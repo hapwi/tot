@@ -512,6 +512,7 @@ const readWorkerControls = (threadId: string, environmentId?: string) => {
 shipmentSettlement.readControls = readWorkerControls;
 const taskChecks = new TaskCheckVerifier(store, readWorkerControls);
 workerGateway.checkVerifier = taskChecks;
+workerGateway.reconcile = chatProvider.reconcileAsHelper.bind(chatProvider);
 engine.checkVerifier = taskChecks;
 nativeProvider.checkVerifier = taskChecks;
 chatProvider.checkVerifier = taskChecks;

@@ -16,6 +16,7 @@ export function update(next: CompanionMood, animate: boolean) {
   mood = next;
   moving = animate;
   render();
+  return stop !== undefined;
 }
 document.addEventListener("visibilitychange", render);
 new IntersectionObserver(([entry]) => {

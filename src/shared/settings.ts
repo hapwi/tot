@@ -690,6 +690,10 @@ export interface Settings {
     ordinal?: number;
     delegatedCompletion?: import("../chat/contracts.ts").ChatRun["delegatedCompletion"];
   };
+  /** Fingerprint of the last dispatched unfinished-request check in one conversation epoch. */
+  [key: `chat-request-review-basis:${string}`]: string;
+  /** The latest browser attempt in one coordinator run: its time and any exact error. */
+  [key: `browser-check:${string}`]: { at: string; operation: string; error: string | null };
   [key: `chat-native-completion:${string}`]: {
     sourceWorkId: string;
     parentRunId: string;

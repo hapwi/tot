@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Tot, project workers, personas and private reviewers can reconcile tasks within the original user request. Each card is checked independently, so one held task does not stop the rest.
+- Finished tasks stay out of routine reconciliation. Tot keeps their completion evidence and can find them by exact title or ID.
+- Reconciliation follow-ups use the browser attached to the original request and check it before reporting a sign-in blocker when it is available.
+- Tot skips repeated checks of unchanged pending requests, which reduces flicker in the working indicator.
+- The iPhone header shows a native orb image if its animated renderer has not drawn a frame.
+
+
 ## 0.42.2 - 2026-11-20
 
 Published as [`v0.42.2`](https://github.com/hapwi/tot/releases/tag/v0.42.2) from `a68c167c9acf18218ce64e166a4b52ad82b1bb08`. GitHub release `452743804` was marked Latest stable with twelve verified assets.

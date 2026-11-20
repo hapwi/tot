@@ -183,8 +183,10 @@ test("task list and explicit reads supply the exact close-out revision without g
   const second = await read();
   assert.equal(second.revision, 1);
   assert.equal(second.statusRevision, 0);
+  // Accepted tasks leave the history scan; an exact query still finds them.
   const page = (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
     includeHistory: true,
+    query: f.input.taskId,
   })) as { items: Array<{ id: string; revision: number; statusRevision: number }> };
   const task = page.items.find((item) => item.id === f.input.taskId)!;
   assert.equal(task.revision, second.revision);
@@ -972,26 +974,37 @@ test("chat task review pages retained history with observed PR states and commit
     work: (id: string) => f.store.all("work", "id=?", id)[0],
     source: () => ({ assertCurrent() {} }),
   } as never;
-  type Page = { total: number; nextOffset: number; items: any[] };
+  type Page = { total: number; finishedCount: number; nextOffset: number | null; items: any[] };
   const one = (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
     includeHistory: true,
   })) as Page;
+  // The accepted backlog is counted, not paged; only cards that still need attention are read.
+  assert.equal(one.finishedCount, 8);
+  assert.equal(one.total, 3);
+  assert.equal(one.nextOffset, null);
+  assert.ok(
+    one.items.every((item: { state: string }) => !["done", "shipped"].includes(item.state)),
+  );
   const two = (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
     includeHistory: true,
-    offset: 6,
+    query: "Finished",
   })) as Page;
-  assert.equal(one.total, 11);
-  assert.equal(one.nextOffset, 6);
-  const linked = [...one.items, ...two.items].find(
-    (item: { id: string }) => item.id === "review-pr",
-  );
+  const linked = (
+    (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+      includeHistory: true,
+      query: "review-pr",
+    })) as Page
+  ).items.find((item: { id: string }) => item.id === "review-pr");
   assert.equal(linked.pullRequests[0].state, "merged");
   assert.deepEqual(linked.commits, ["b".repeat(40), "a".repeat(40)]);
   assert.notEqual(linked.state, "shipped");
   assert.equal(
-    [...one.items, ...two.items].filter((item: { userAcceptedAt?: string }) => item.userAcceptedAt)
-      .length,
-    7,
+    one.items.filter((item: { userAcceptedAt?: string }) => item.userAcceptedAt).length,
+    0,
+  );
+  assert.equal(
+    two.items.filter((item: { userAcceptedAt?: string }) => item.userAcceptedAt).length,
+    0,
   );
   assert.ok(
     one.items.every(

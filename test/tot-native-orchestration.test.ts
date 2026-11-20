@@ -10,6 +10,8 @@ import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { TaskLifecycle } from "../src/task-lifecycle.ts";
+import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
@@ -670,7 +672,7 @@ test("child gateways expose native tools and scoped browser and terminal access"
       (tool: { name: string }) =>
         (!tool.name.startsWith("tot_") ||
           tool.name.startsWith("tot_browser_") ||
-          tool.name === "tot_terminal") &&
+          ["tot_terminal", "tot_tasks", "tot_lifecycle", "tot_requests"].includes(tool.name)) &&
         !tool.name.startsWith("worker_"),
     ),
   );
@@ -2447,4 +2449,356 @@ test("arbitrary server messages cannot impersonate a resolved native answer", (t
     );
     assert.equal(f.store.get("provider-input:async-answer:missing"), null);
   }
+});
+
+function reconcileAllFixture(t: test.TestContext, request = "Reconcile All the tasks.") {
+  const f = fixture(t);
+  f.store.put("work", { ...f.chat.work("input")!, request });
+  f.store.set("provider-input:input", {
+    ...f.store.get("provider-input:input")!,
+    nativeClient: true,
+  });
+  const delivery = { generation: 1, messageId: "completion", taskIds: ["task"] };
+  f.chat.receiveRun(
+    nativeRun("run", "thread", "completed", {
+      userMessageId: "input",
+      delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery },
+    }),
+  );
+  f.store.set("chat-retained-request:input", {
+    workId: "input",
+    sessionId: "session",
+    epoch: "epoch",
+    threadId: "thread",
+    runId: "run",
+    retained: true,
+    retention: "delegated",
+    status: "pending",
+    reason: "Background work accepted; awaiting its result.",
+    revision: 1,
+  });
+  // ~485 history records: the finished backlog stays out of reconciliation reads.
+  for (let index = 0; index < 476; index++) {
+    const id = `done-${index}`;
+    f.store.put("work", {
+      ...f.chat.work("input")!,
+      id,
+      request: `Finished request ${index}`,
+      status: "completed",
+      run_id: `done-run-${index}`,
+      message_id: id,
+    });
+    f.store.set(`workers:${id}`, [
+      {
+        threadId: `${id}-worker`,
+        runId: `${id}-worker-run`,
+        status: "completed",
+        projectId: "project",
+        environmentId: "native",
+      },
+    ] as never);
+    f.store.set(`task-user-acceptance:${id}`, {
+      taskId: id,
+      scopeBasis: taskAcceptanceScope(f.store, id),
+      reason: "Delivered.",
+      recordedAt: "2026-11-01",
+      source: "host-user",
+      evidence: "looks good",
+    } as never);
+  }
+  // Visible cards: two delivered by workers, one held, and one Tot delivered directly.
+  const card = (id: string, text: string, worker: boolean) => {
+    f.store.put("work", {
+      ...f.chat.work("input")!,
+      id,
+      request: text,
+      status: "awaiting_request_review",
+      run_id: `${id}-run`,
+      message_id: id,
+    });
+    f.store.set(`work-source:${id}`, {
+      backend: "tot-t3",
+      sessionId: "session",
+      epoch: "epoch",
+      environmentId: "native",
+      threadId: "thread",
+      runId: `${id}-run`,
+      messageId: id,
+    });
+    if (worker)
+      f.store.set(`workers:${id}`, [
+        {
+          threadId: `${id}-worker`,
+          runId: `${id}-worker-run`,
+          status: "completed",
+          projectId: "project",
+          environmentId: "native",
+        },
+      ] as never);
+  };
+  card("fix-buttons", "Fix the booking buttons", true);
+  card("fast-refresh", "Keep the preview hot reloaded", true);
+  card("held-review", "Restyle the overview", true);
+  f.store.set("stop:held-review", { requestedAt: "2026-11-20" } as never);
+  card("open-browser", "okay well open your browser ?", false);
+  f.chat.taskLifecycle = new TaskLifecycle(f.store, f.chat.worker);
+  // The accepted delegate_task receipt, as recorded when the reviewer was dispatched.
+  f.store.set("chat-child-receipt:task", {
+    taskId: "task",
+    childThreadId: "child",
+    sessionId: "session",
+    environmentId: "native",
+    threadId: "thread",
+    sourceWorkId: "input",
+    parentRunId: "run",
+    accepted: true,
+  });
+  const completion = nativeMessage("completion", {
+    id: "completion",
+    role: "user",
+    createdBy: "agent",
+    creationSource: "server",
+    threadId: "thread",
+    runId: "result-run",
+    text: "Delegated task reached a terminal state.",
+    delegatedCompletion: { parentRunId: "run", generation: 1, taskIds: ["task"] },
+  });
+  f.chat.receive({
+    kind: "event",
+    sequence: 1,
+    event: { type: "message.updated", payload: completion },
+  });
+  const resumed = nativeRun("result-run", "thread", "running", {
+    userMessageId: "completion",
+    providerThreadId: "provider-thread",
+  });
+  f.parent.runs.push(resumed);
+  f.chat.receiveRun(resumed);
+  assert.equal(f.store.get("work-kind:completion"), "native-child-result");
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const { result } = await f.invoke(name, args);
+    if (result.isError) throw new Error(result.content[0].text);
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  return { ...f, call };
+}
+
+test("a child result continues an all-tasks request and reconciles each card independently", async (t) => {
+  const f = reconcileAllFixture(t);
+  const page = await f.call("tot_tasks", { includeHistory: true });
+  assert.equal(page.finishedCount, 476, "finished history is counted, not paged");
+  assert.ok(page.total <= 6 && page.nextOffset === null, "one read covers the actionable cards");
+  const found = await f.call("tot_tasks", { query: "done-12", includeHistory: true });
+  assert.ok(found.items.some((item: any) => item.id === "done-12" && item.state === "done"));
+
+  const result = await f.call("tot_lifecycle", {
+    action: "complete",
+    requestId: "reconcile-all",
+    workId: "fix-buttons",
+    workIds: ["fix-buttons", "fast-refresh", "held-review", "open-browser"],
+    reason: "Each worker delivered its requested change.",
+    evidence: "Reconcile All the tasks.",
+  });
+  const byId = Object.fromEntries(result.items.map((item: any) => [item.workId, item]));
+  assert.equal(byId["fix-buttons"].status, "queued");
+  assert.equal(byId["fast-refresh"].status, "queued");
+  assert.equal(byId["held-review"].status, "unchanged");
+  assert.match(byId["open-browser"].blocker, /no accepted worker.*tot_requests addressed/);
+  for (const index of [0, 1]) {
+    const saved = f.store.get(`task-lifecycle-command:reconcile-all-${index}`)!.receipt as any;
+    assert.equal(saved.authority.workId, "input", "acts under the original user request");
+  }
+
+  // The same continuation keeps the original request pending without reopening anything.
+  const retained = await f.call("tot_requests", {
+    action: "retain",
+    workId: "input",
+    revision: 1,
+    reason: "Continue reconciling the remaining cards.",
+  });
+  assert.equal(retained.status, "pending");
+});
+
+test("an active private reviewer can read and reconcile the original user's task list", async (t) => {
+  const f = reconcileAllFixture(t, "Please reconcile everything.");
+  f.projections.set("child", nativeProjection({
+    thread: nativeThread("child", {
+      lineage: { parentThreadId: "thread", relationshipToParent: "subagent", rootThreadId: "thread" },
+    }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "child-provider" })],
+    providerThreads: [{
+      id: "child-provider", providerInstanceId: "grok", providerSessionId: "grok-session",
+    } as ChatProjection["providerThreads"][number]],
+  }));
+  const claims = { threadId: "child", providerInstanceId: "grok", runtimeProviderSessionId: "grok-session" };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const { result } = await f.invoke(name, args, claims);
+    if (result.isError) throw new Error(result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const listed = await call("tot_tasks", { includeHistory: true });
+  assert.equal(listed.finishedCount, 476);
+  assert.ok(listed.items.some((item: { id: string }) => item.id === "fast-refresh"));
+  const finish = {
+    action: "complete", requestId: "reviewer", workId: "fast-refresh",
+    reason: "The worker delivered the requested change.",
+  };
+  assert.equal((await call("tot_lifecycle", finish)).status, "queued");
+  const direct = f.chat.work("open-browser")!;
+  f.store.set("chat-retained-request:open-browser", {
+    ...f.store.get("chat-retained-request:input")!,
+    workId: direct.id, runId: direct.run_id!, status: "blocked",
+  });
+  const addressed = {
+    action: "addressed", workId: direct.id, revision: 1,
+    reason: "The browser was opened in the original request.", evidence: "I opened the signed-in preview.",
+  };
+  await assert.rejects(call("tot_requests", addressed), /final reply/);
+  f.store.put("messages", {
+    id: "delivered-browser", work_id: direct.id, project_id: direct.project_id,
+    role: "assistant", text: addressed.evidence, created_at: direct.created_at,
+  });
+  f.store.set("message-source:delivered-browser", {
+    sessionId: "session", environmentId: "native", threadId: "thread",
+    runId: direct.run_id!, streaming: false,
+  });
+  assert.equal((await call("tot_requests", addressed)).status, "addressed");
+  assert.equal(f.chat.work(direct.id)?.status, "completed");
+
+  await assert.rejects(call("tot_lifecycle", { ...finish, action: "close-out" }), /authorized reconciliation request/g);
+  f.store.set("stop:input", { requestedAt: "2026-11-20" } as never);
+  await assert.rejects(call("tot_lifecycle", { ...finish, requestId: "stopped-child" }), /authorized reconciliation request/g);
+});
+
+test("a registered persona can reconcile from its exact request even without a browser binding", async (t) => {
+  const f = reconcileAllFixture(t, "Reconcile the tasks.");
+  const persona = (f.chat.actAs = new ActAs(f.directory, f.store));
+  persona.save({id: "review", name: "Reviewer", instructions: "Review tasks."});
+  const threadId = "tot-persona:review";
+  persona.bindThread("review", threadId);
+  const run = nativeRun("persona-run", threadId, "running", {
+    userMessageId: "persona-input", providerThreadId: "persona-provider",
+  });
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, {
+      projectId: "scratch", creationSource: "server", activeProviderThreadId: "persona-provider",
+    }),
+    runs: [run],
+    providerThreads: [{
+      id: "persona-provider", providerInstanceId: "grok", providerSessionId: "grok-persona",
+    } as ChatProjection["providerThreads"][number]],
+    messages: [nativeMessage("Reconcile", {
+      id: "persona-input", role: "user", threadId, runId: run.id,
+    })],
+  }));
+  const claims = { threadId, providerInstanceId: "grok", runtimeProviderSessionId: "grok-persona" };
+  const args = { action: "complete", requestId: "persona-review", workId: "fast-refresh", reason: "Verified." };
+  assert.equal((await f.invoke("tot_lifecycle", args, claims)).result.isError, true);
+  f.store.set(`persona-request-origin:${threadId}:persona-input`, "input");
+  const {result} = await f.invoke("tot_lifecycle", args, claims);
+  assert.equal(JSON.parse(result.content[0].text).status, "queued");
+});
+
+test("a child result cannot borrow a narrower or stopped request for other tasks", async (t) => {
+  const narrow = reconcileAllFixture(t, "Fix the booking buttons");
+  await assert.rejects(
+    narrow.call("tot_lifecycle", {
+      action: "complete",
+      requestId: "narrow",
+      workId: "fast-refresh",
+      reason: "Delivered.",
+      evidence: "Fix the booking buttons",
+    }),
+    /exact current user authority/,
+  );
+  const partial = reconcileAllFixture(t);
+  await assert.rejects(
+    partial.call("tot_lifecycle", {
+      action: "complete",
+      requestId: "partial-quote",
+      workId: "fast-refresh",
+      reason: "Delivered.",
+      evidence: "Reconcile",
+    }),
+    /exact current user authority/,
+  );
+  await assert.rejects(
+    partial.call("tot_lifecycle", {
+      action: "close-out",
+      requestId: "close",
+      workId: "fast-refresh",
+      reason: "Delivered.",
+      evidence: "Reconcile All the tasks.",
+    }),
+    /exact current user authority/,
+  );
+  partial.store.set("stop:input", { requestedAt: "2026-11-20" } as never);
+  await assert.rejects(
+    partial.call("tot_lifecycle", {
+      action: "complete",
+      requestId: "stopped",
+      workId: "fast-refresh",
+      reason: "Delivered.",
+      evidence: "Reconcile All the tasks.",
+    }),
+    /stopped|exact current user authority/,
+  );
+});
+
+test("a child result keeps the request's browser profile and checks it before blaming sign-in", async (t) => {
+  const f = reconcileAllFixture(t);
+  f.store.put("work", {
+    ...f.chat.work("input")!,
+    id: "admin-check",
+    request: "Check the admin page",
+    status: "awaiting_request_review",
+    run_id: "admin-run",
+    message_id: "admin-check",
+  });
+  f.store.set("work-source:admin-check", {
+    backend: "tot-t3",
+    sessionId: "session",
+    epoch: "epoch",
+    environmentId: "native",
+    threadId: "thread",
+    runId: "admin-run",
+    messageId: "admin-check",
+  });
+  f.store.set("chat-retained-request:admin-check", {
+    workId: "admin-check",
+    sessionId: "session",
+    epoch: "epoch",
+    threadId: "thread",
+    runId: "admin-run",
+    retained: true,
+    status: "pending",
+    reason: null,
+    revision: 1,
+  });
+  const blocked = {
+    action: "blocked",
+    workId: "admin-check",
+    revision: 1,
+    reason: "Needs a signed-in browser check of the admin page.",
+  };
+  // Without a reachable browser, Tot can only report the blocker.
+  assert.equal(f.chat.nativeMcp.browserReachable("completion"), false);
+  f.chat.nativeMcp.browsers = {} as never;
+  f.store.set("work-client:input", {
+    clientId: "desktop",
+    nativePreview: true,
+    browserClientId: "desktop-browser",
+  } as never);
+  assert.equal(
+    f.chat.nativeMcp.browserReachable("completion"),
+    true,
+    "the result turn uses the original request's attached browser",
+  );
+  await assert.rejects(f.call("tot_requests", blocked), /Check access before reporting a sign-in/);
+  f.store.set("browser-check:result-run", {
+    at: "2026-11-20T20:30:00Z",
+    operation: "preview_navigate",
+    error: null,
+  });
+  assert.equal((await f.call("tot_requests", blocked)).status, "blocked");
 });

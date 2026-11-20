@@ -191,6 +191,7 @@ type ChatRecord10 = {
     | "require-review";
   requestId: string;
   workId: string;
+  workIds?: Array<string>;
   reason: string;
   evidence: string;
   successorWorkId?: string;

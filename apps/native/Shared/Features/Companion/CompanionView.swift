@@ -9,12 +9,24 @@ extension EnvironmentValues {
 struct CompanionView: View {
     @Environment(\.companionMood) private var sharedMood
     @Environment(\.companionMoves) private var moving
+    @State private var rendererDrewFrame = false
     var working = false
     var waiting = false
 
     var body: some View {
         let mood = waiting || sharedMood == "waiting" ? "waiting" : working ? "working" : sharedMood
-        OrbCanvas(mood: mood, moving: moving).allowsHitTesting(false).accessibilityHidden(true)
+        ZStack {
+            if !rendererDrewFrame {
+                Image(mood == "waiting" ? "MarbleWaiting" : mood == "idle" ? "Marble" : "MarbleWorking")
+                    .resizable()
+                    .scaledToFit()
+            }
+            OrbCanvas(mood: mood, moving: moving) { rendered in
+                if rendererDrewFrame != rendered { rendererDrewFrame = rendered }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -66,20 +78,39 @@ struct CompanionActivity: ViewModifier {
 private struct OrbCanvas: UIViewRepresentable {
     let mood: String
     let moving: Bool
+    let onRender: (Bool) -> Void
     private static let script: String? = Bundle.main.url(forResource: "orb", withExtension: "js", subdirectory: "HostPanels")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     final class Coordinator: NSObject, WKNavigationDelegate {
         var ready = false
         var mood = "idle", moving = false
+        var renderGeneration = 0
+        var onRender: (Bool) -> Void
+
+        init(onRender: @escaping (Bool) -> Void) { self.onRender = onRender }
+
         func apply(_ web: WKWebView) {
             guard ready else { return }
-            web.callAsyncJavaScript("TotOrb.update(mood, moving)", arguments: ["mood": mood, "moving": moving],
-                                    in: nil, in: .defaultClient, completionHandler: nil)
+            renderGeneration += 1
+            let generation = renderGeneration
+            web.callAsyncJavaScript("return TotOrb.update(mood, moving);",
+                                    arguments: ["mood": mood, "moving": moving],
+                                    in: nil, in: .defaultClient) { [weak self] result in
+                guard let self, ready, renderGeneration == generation else { return }
+                if case .success(let value) = result { onRender(value as? Bool == true) }
+                else { onRender(false) }
+            }
         }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = true; apply(webView) }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { ready = false; webView.reload() }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            ready = false
+            renderGeneration += 1
+            onRender(false)
+            webView.reload()
+        }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(onRender: onRender) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -99,6 +130,7 @@ private struct OrbCanvas: UIViewRepresentable {
     }
     func updateUIView(_ web: WKWebView, context: Context) {
         let current = context.coordinator
+        current.onRender = onRender
         guard current.mood != mood || current.moving != moving else { return }
         current.mood = mood; current.moving = moving; current.apply(web)
     }
