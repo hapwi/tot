@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.37.1 - pending publication
+## 0.37.1 - 2026-11-20
+
+Published as [`v0.37.1`](https://github.com/hapwi/tot/releases/tag/v0.37.1) from `4236a327c9d0e64260e91bd1b096c6b79cc368ee`. GitHub release `452361380` was marked Latest stable with twelve verified assets.
 
 - Discuss, file references, and other chat actions use the open desktop mini chat and preserve the current work tab and draft.
 
