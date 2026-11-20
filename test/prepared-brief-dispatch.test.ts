@@ -1649,14 +1649,24 @@ test("a review thread reuses the finished writer's verified worktree without mov
     launch({ type: "existing_worktree", worktreePath: checkout, branch: "other" }),
     /on branch fix\/hapstack, not other/,
   );
-  await assert.rejects(
-    launch({ kind: "existing", path: checkout }),
-    /Another writer is still working in that worktree/,
-  );
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const queued = await launch({ kind: "existing", path: checkout });
+    const response = queued?.content?.[0]?.text;
+    assert.ok(response);
+    assert.equal(JSON.parse(response).queued, true);
+  }
+  const next = f.store.get("task-then:A")!.then;
+  assert.equal(next.split(preparedBriefId(review)).length, 2, "the exact brief is queued once");
+  assert.ok(next.includes(checkout));
   assert.equal(f.calls.length, 1, "nothing launches while the checkout's writer is active");
 
   finishWriter();
-  await launch({ kind: "existing", path: checkout });
+  f.store.set("work-kind:A", "provider-control");
+  const replay = JSON.parse(
+    next.slice(next.indexOf("worker_t3_thread_launch ") + "worker_t3_thread_launch ".length, -1),
+  );
+  await f.bridge.call({ workId: "A", coordinatorRunId: "run" }, "t3_thread_launch", replay);
+  await f.bridge.call({ workId: "A", coordinatorRunId: "run" }, "t3_thread_launch", replay);
   assert.equal(f.calls.length, 2);
   const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
   assert.deepEqual(sent.workspaceStrategy, {
@@ -1669,6 +1679,39 @@ test("a review thread reuses the finished writer's verified worktree without mov
     execFileSync("git", ["-C", checkout, "branch", "--show-current"]).toString().trim(),
     "fix/hapstack",
   );
+});
+
+test("a second provider can start from the pinned local preview commit beside an active writer", async (t) => {
+  const { f, root, checkout, review } = await existingWorktreeFixture(t, true);
+  writeFileSync(join(root, "unrelated.txt"), "local only");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+  git("add", "redesign.tsx");
+  git("commit", "-qm", "Checkpoint preview UI");
+  const workspaceStrategy = {
+    type: "worktree",
+    branch: "button-size",
+    baseRef: git("rev-parse", "HEAD").toString().trim(),
+    startFromOrigin: false,
+  };
+  const modelSelection = {
+    provider: "claudeAgent",
+    model: "claude-opus-5-5",
+    options: { effort: "medium" },
+  };
+  await f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
+    projectId: "project",
+    briefId: preparedBriefId(review),
+    title: "Align header buttons",
+    modelSelection,
+    workspaceStrategy,
+  });
+  assert.equal(f.calls.length, 2);
+  const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+  assert.deepEqual(sent.workspaceStrategy, workspaceStrategy);
+  assert.deepEqual(sent.modelSelection, modelSelection);
+  assert.equal(f.store.get("task-then:A"), null);
+  assert.equal(readFileSync(join(root, "unrelated.txt"), "utf8"), "local only");
 });
 
 // Recorded 0.37.0 retry payload: the coordinator named the strategy as a string and put the

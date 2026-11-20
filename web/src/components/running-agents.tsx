@@ -460,7 +460,6 @@ export function AgentsPopover() {
         </TooltipContent>
       </Tooltip>
       <PopoverContent
-      insideMiniChat
         align="end"
         sideOffset={8}
         className="max-h-[min(32rem,70dvh)] w-[min(24rem,calc(100vw-2rem))] gap-1 overflow-y-auto p-1.5 text-xs"

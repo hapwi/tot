@@ -719,6 +719,34 @@ test("a child-result turn queues one check for an independently retained next st
   assert.equal(store.get("chat-retained-request:second")?.status, "pending");
 });
 
+for (const kind of ["progress", "completed", "failed"]) {
+  test(`a delivered project worker ${kind} event checks the remaining queue only on a result`, async (t) => {
+    const { store, chat, overlap, finish } = fixture(t);
+    overlap();
+    finish();
+    store.set("chat-request-review:session:run", {
+      ...store.get("chat-request-review:session:run")!,
+      phase: "sent",
+    });
+    const work = { ...chat.work("first")!, id: "worker-event", status: "queued" };
+    store.put("work", work);
+    store.set("work-kind:worker-event", "provider-control");
+    t.mock.method(chat, "command", async () => ({ sequence: 1 }));
+    await chat.send(chat.requireSession(), work, [
+      { workId: "first", threadId: "worker", update: { kind } },
+    ]);
+    const id = chat.requireSession().activeInputId!;
+    const { messageId } = store.get(`provider-input:${id}`)!;
+    const run = nativeRun("worker-delivery", "thread", "running", { userMessageId: messageId! });
+    chat.receiveRun(run);
+    chat.receiveRun({ ...run, status: "completed" });
+    assert.equal(
+      store.get("chat-request-review:session:worker-delivery")?.workIds.includes("second") ?? false,
+      kind !== "progress",
+    );
+  });
+}
+
 test("completion-triggered checks never resume a stopped retained next step", (t) => {
   const { store, chat, session, overlap, finish } = fixture(t);
   overlap();

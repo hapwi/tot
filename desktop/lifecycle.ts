@@ -1,4 +1,12 @@
-import type { App } from "electron";
+import type { App, WebContents } from "electron";
+
+// Electron can release a child view's webContents before the window's closed event.
+export function closeViewContents(
+  view: { webContents?: Pick<WebContents, "isDestroyed" | "close"> } | null,
+) {
+  const contents = view?.webContents;
+  if (contents && !contents.isDestroyed()) contents.close();
+}
 
 // Closing the last window quits Tot only after the main window has opened. Before that,
 // startup owns quitting: onboarding closes its own window before the host check creates

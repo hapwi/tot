@@ -129,7 +129,7 @@ struct RootView: View {
 
     @ViewBuilder private var moreMenu: some View {
         #if canImport(UIKit)
-        MoreMenuButton { section = $0 }
+        MoreMenuButton(api: store.api) { section = $0 }
             .frame(width: 44, height: 44)
             .glassEffect(.regular.interactive(), in: .circle)
         #else
@@ -227,9 +227,14 @@ struct RootView: View {
 /// UIKit reports `.menuActionTriggered` after the open gesture (tap or VoiceOver activate) and
 /// before the menu presents, so the keyboard drops with the menu instead of on a later frame.
 private struct MoreMenuButton: UIViewRepresentable {
+    let api: BackendClient?
     let select: (TotSection) -> Void
 
-    final class Coordinator { var select: ((TotSection) -> Void)? }
+    @MainActor final class Coordinator {
+        var api: BackendClient?
+        var select: ((TotSection) -> Void)?
+        var countRequest: Task<Void, Never>?
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UIButton {
@@ -243,23 +248,36 @@ private struct MoreMenuButton: UIViewRepresentable {
         button.preferredMenuElementOrder = .fixed
         button.accessibilityLabel = "More"
         button.accessibilityIdentifier = "tot.menu"
-        button.addAction(UIAction { _ in
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        }, for: .menuActionTriggered)
         let coordinator = context.coordinator
         func item(_ title: String, _ image: UIImage?, _ id: String, _ section: TotSection) -> UIAction {
             UIAction(title: title, image: image, identifier: UIAction.Identifier(id)) { _ in coordinator.select?(section) }
         }
-        button.menu = UIMenu(children: [
-            item("Tasks", UIImage(systemName: "checklist"), "tot.tasks", .tasks),
-            item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals),
-            item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
-            item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
-        ])
+        func menu(count: Int? = nil) -> UIMenu {
+            let terminals = item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals)
+            if let count { terminals.subtitle = "\(count) running" }
+            return UIMenu(children: [
+                item("Tasks", UIImage(systemName: "checklist"), "tot.tasks", .tasks),
+                terminals,
+                item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
+                item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
+            ])
+        }
+        button.menu = menu()
+        button.addAction(UIAction { [weak button] _ in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            coordinator.countRequest?.cancel()
+            guard let api = coordinator.api else { return }
+            coordinator.countRequest = Task { @MainActor [weak button] in
+                let count = try? await api.runningTerminalCount()
+                guard !Task.isCancelled, coordinator.api === api, let button else { return }
+                button.contextMenuInteraction?.updateVisibleMenu { _ in menu(count: count) }
+            }
+        }, for: .menuActionTriggered)
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.api = api
         context.coordinator.select = select
     }
 }

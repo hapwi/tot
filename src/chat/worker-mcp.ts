@@ -1124,7 +1124,8 @@ export class WorkerMcp {
           });
         // Local source absent from HEAD must stay in the project folder: an automatic
         // worktree would silently omit uncommitted/untracked files or an empty initial tree.
-        const localRootRequired = !existing && localRoot && !(await canIsolateProject(localRoot));
+        const localRootRequired =
+          !existing && localRoot && !(await canIsolateProject(localRoot, args.workspaceStrategy));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
         const requested: WorkspaceBinding =
@@ -1138,17 +1139,12 @@ export class WorkerMcp {
           await reserve(requested);
           args.workspaceStrategy = requested;
         } catch (error) {
-          if (localRootRequired && error instanceof WriterBusyError)
-            throw new Error(
-              "This project needs its local files, and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
-            );
-          // Another worktree would omit the changes this work exists to build on.
-          if (existing && error instanceof WriterBusyError)
-            throw new Error(
-              "Another writer is still working in that worktree. Steer it with worker_t3_thread_send, or start this once it finishes.",
-            );
-          // New work never waits for another writer: it starts now in its own worktree.
-          if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested))
+          // Preserve the verified blocking owner so the outer handler can queue an exact replay.
+          if (
+            !(error instanceof WriterBusyError) ||
+            localRootRequired ||
+            !isolatesOnBusyCheckout(requested)
+          )
             throw error;
           const isolated = isolatedWorkspace(requestWorkId);
           await reserve(isolated);
@@ -1408,12 +1404,13 @@ function queueBehindWriter(
       ? `Start the change that was waiting for this checkout, even if this worker failed: worker_t3_thread_launch ${JSON.stringify(args)}.`
       : `Send the follow-up that was waiting for this checkout, even if this worker failed: worker_t3_thread_send ${JSON.stringify(args)}.`;
   const existing = store.get(`task-then:${taskId}`);
-  store.set(`task-then:${taskId}`, {
-    // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
-    then: existing?.then ? `${existing.then} Then: ${step}` : step,
-    sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,
-    recordedAt: new Date().toISOString(),
-  });
+  if (!existing?.then.includes(step))
+    store.set(`task-then:${taskId}`, {
+      // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
+      then: existing?.then ? `${existing.then} Then: ${step}` : step,
+      sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,
+      recordedAt: new Date().toISOString(),
+    });
   return {
     content: [
       {

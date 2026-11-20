@@ -107,6 +107,7 @@ import {
   thenText,
   trackedQuestionText,
   capturePromisedSteps,
+  isWorkerResult,
   completePromisedSteps,
 } from "./developer-brief.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -1355,6 +1356,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       phase: "dispatching",
       kind: eventBatch ? "tool-result" : "user",
       createdAt: now(),
+      ...(eventBatch?.some(isWorkerResult) &&
+      this.store.get(`work-kind:${work.id}`) === "provider-control"
+        ? { projectWorkerResult: true }
+        : {}),
       ...(eventBatch ? { promisedSteps: capturePromisedSteps(this.store, eventBatch) } : {}),
     };
     this.store.transaction(() => {
@@ -1804,8 +1809,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input.phase !== "terminal",
         input.phase !== "terminal" &&
           run.status === "completed" &&
-          this.store.get(`work-kind:${workId}`) === "native-child-result" &&
-          Boolean(this.store.get(`chat-native-completion:${workId}`)),
+          (input.projectWorkerResult === true ||
+            (this.store.get(`work-kind:${workId}`) === "native-child-result" &&
+              Boolean(this.store.get(`chat-native-completion:${workId}`)))),
       );
       // A transport terminal is not evidence that every overlapping request was addressed.
       if (!this.store.get(`workers:${workId}`, []).length)

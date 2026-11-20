@@ -24,7 +24,7 @@ const OVERLAYS = [
 const overlayPresent = () =>
   Array.from(document.body.querySelectorAll(OVERLAYS)).some(
     (element) =>
-      !element.closest(".tot-mini-chat [data-radix-popper-content-wrapper]") &&
+      !element.closest(".tot-mini-chat") &&
       (element.getAttribute("data-state") !== "closed" ||
         element.getAnimations().some((animation) => animation.playState === "running")),
   );

@@ -200,7 +200,7 @@ function PersonaActivityCard({
               )}
             </button>
           </PopoverTrigger>
-          <PopoverContent insideMiniChat align="start" side="top" className="max-h-72 gap-1 overflow-y-auto">
+          <PopoverContent align="start" side="top" className="max-h-72 gap-1 overflow-y-auto">
             {roots.map((root) => (
               <button
                 key={root.threadId}
@@ -457,7 +457,6 @@ function ActivityCardContent({
   const { row, members, onOpenAgent, warm, setOpen, control } = sectionState;
   return (
     <PopoverContent
-      insideMiniChat
       side="top"
       align="start"
       className="w-80 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"

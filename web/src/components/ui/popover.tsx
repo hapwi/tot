@@ -1,3 +1,4 @@
+import { useMiniChatPortals } from "@/lib/mini-chat-portals";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Popover as PopoverPrimitive } from "radix-ui";
@@ -10,18 +11,13 @@ function PopoverTrigger({ ...props }: React.ComponentProps<typeof PopoverPrimiti
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />;
 }
 
-export const ActivityPopoverDock =
-  React.createContext<React.RefObject<HTMLDivElement | null> | null>(null);
-
 function PopoverContent({
-  insideMiniChat = false,
   className,
   align = "center",
   sideOffset = 4,
   ...props
-}: React.ComponentProps<typeof PopoverPrimitive.Content> & { insideMiniChat?: boolean }) {
-  const dock = React.useContext(ActivityPopoverDock);
-  const panel = insideMiniChat ? dock?.current?.closest<HTMLElement>(".tot-mini-chat") : null;
+}: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  const panel = useMiniChatPortals();
   return (
     <PopoverPrimitive.Portal container={panel}>
       <PopoverPrimitive.Content

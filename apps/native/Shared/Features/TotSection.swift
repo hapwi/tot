@@ -5,6 +5,19 @@ enum TotSection: String, Identifiable {
     var id: String { rawValue }
 }
 
+private struct TerminalCount: Decodable, Sendable {
+    struct Row: Decodable, Sendable { let status: String }
+    let runningCount: Int?
+    let terminals: [Row]?
+}
+
+extension BackendClient {
+    func runningTerminalCount() async throws -> Int? {
+        let response: TerminalCount = try await get("/api/terminals?count=1")
+        return response.runningCount ?? response.terminals?.filter { ["running", "starting"].contains($0.status) }.count
+    }
+}
+
 struct AgentTerminalsView: View {
     private struct Session: Decodable, Identifiable, Sendable {
         let terminalId, threadId, name, owner, status: String
@@ -55,6 +68,7 @@ struct AgentTerminalsView: View {
         .refreshable { await load() }
         .task(id: store.connection?.instanceId) {
             snapshot = nil
+            error = nil
             repeat {
                 await load()
                 try? await Task.sleep(for: .seconds(5))
@@ -67,7 +81,23 @@ struct AgentTerminalsView: View {
             let data: Snapshot = try await api.get("/api/terminals")
             if !Task.isCancelled && store.api === api { snapshot = data; error = nil }
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            guard !Task.isCancelled, store.api === api else { return }
+            var message = error.localizedDescription
+            if case TotError.http(let status, let detail) = error,
+               status == 404 || (status == 403 && detail == "This device has not been approved for this action."),
+               api.record.scopes.contains("read") {
+                struct Identity: Decodable, Sendable {
+                    struct Host: Decodable, Sendable { let version: String }
+                    let host: Host
+                }
+                if let identity: Identity = try? await api.get("/api/machines?identity=1"),
+                   identity.host.version.compare("0.40.0", options: .numeric) == .orderedAscending {
+                    message = "Your host is running Tot " + identity.host.version + ". Update the host to 0.40.0 or later to view its terminals."
+                }
+            }
+            guard !Task.isCancelled, store.api === api else { return }
+            snapshot = nil
+            self.error = message
         }
     }
     private func stop(_ row: Session) async {

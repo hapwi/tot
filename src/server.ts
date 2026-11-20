@@ -2336,6 +2336,8 @@ const server = createServer(async (req, res) => {
         ),
       );
     if (url.pathname === "/api/terminals" && req.method === "GET") {
+      if (url.searchParams.get("count") === "1")
+        return json(res, 200, { runningCount: await chatProvider.terminals.runningCount() });
       return json(res, 200, {
         terminals: await chatProvider.terminals.list(),
         canStop: deviceControls,

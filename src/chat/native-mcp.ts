@@ -627,7 +627,14 @@ export class NativeMcp {
     const { browserComputer = "request", ...input } = args;
     if (browserComputer !== "request" && browserComputer !== "workerHost")
       throw new Error("Choose the requesting computer or the project worker host.");
-    if (!sources.length || (browserComputer === "request" && routes.size !== 1))
+    const retained =
+      browserComputer === "request" && sources.length
+        ? this.browsers?.workerTabClient?.(
+            projection.thread.id,
+            typeof input.tabId === "string" ? input.tabId : undefined,
+          )
+        : undefined;
+    if (!sources.length || (!retained && browserComputer === "request" && routes.size !== 1))
       throw new Error(
         "This worker has no unambiguous accepted browser computer. Send its task from the Tot window on the computer to use; no other browser was used.",
       );
@@ -638,7 +645,8 @@ export class NativeMcp {
           (source) =>
             !this.chat.store.get(`stop:${source.workId}`) &&
             !this.chat.store.get(`stop:${source.sourceId}`) &&
-            JSON.stringify(this.browserRoute(source.sourceId)) === JSON.stringify(source.route),
+            (retained ||
+              JSON.stringify(this.browserRoute(source.sourceId)) === JSON.stringify(source.route)),
         )
       )
         throw new Error(
@@ -651,7 +659,11 @@ export class NativeMcp {
     await verify();
     current();
     return this.callBrowser(
-      browserComputer === "workerHost" ? { binding: "host", clientId: null } : [...routes.values()][0]!,
+      browserComputer === "workerHost"
+        ? { binding: "host", clientId: null }
+        : retained
+          ? { binding: "device", clientId: retained }
+          : [...routes.values()][0]!,
       projection,
       operation,
       input,

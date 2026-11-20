@@ -124,6 +124,26 @@ export class DesktopBrowsers {
         attached: false,
       });
   }
+  /** Existing tab ownership survives a new input or host restart, including while its device is offline. */
+  workerTabClient(threadId: string, tabId?: string) {
+    const clients = new Set<string>();
+    for (const tab of this.tabs.values()) {
+      if (
+        tab.threadId === threadId &&
+        (!tabId || tab.tabId === tabId) &&
+        tab.claimed &&
+        !tab.closed &&
+        !tab.pendingRelease &&
+        !tab.claimPending
+      )
+        clients.add(tab.clientId);
+    }
+    if (clients.size > 1)
+      throw new Error(
+        "This worker has tabs on several computers. Select the exact tabId to continue.",
+      );
+    return clients.values().next().value;
+  }
   private browserThreads() {
     const owners = new Set<string>();
     for (const tab of this.tabs.values())

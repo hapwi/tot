@@ -390,17 +390,25 @@ try {
     await context.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/api/agents") return route.fulfill({ json: activity });
+      if (path === "/api/terminals") return route.fulfill({ json:
+        new URL(route.request().url()).searchParams.has("count")
+          ? { runningCount: 2 }
+          : { terminals: [], canStop: true }
+      });
       if (path === "/api/state")
         return route.fulfill({
           json: {
             agents: activity,
+            ...(route.request().frame().url().includes("directFixture=1") && {
+              coordinator: { backend: "tot-t3", session: { environmentId: "local", threadId: "chat" } },
+            }),
             connection: {
               endpoint: "http://fixture.invalid",
               environmentId: "local",
               expiresAt: Date.now() + 60000,
             },
             selection: { providerId: "fixture", modelId: "fixture" },
-            discovery: { projects: [], providers: [] },
+            discovery: { projects: [], providers: [{ providerInstanceId: "fixture", driverKind: "codex", canRunChildTask: true, models: [{ id: "fixture", label: "Fixture model" }] }] },
             preferences: { motion: false },
             pendingInputs: [
               {
@@ -472,6 +480,7 @@ try {
       await page.keyboard.press("Control+m");
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
+    await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
     await openFullscreen();
     const chat = page.getByRole("region", { name: "Mini chat" });
     const message = chat.getByText("Changes ready to review.");
@@ -589,6 +598,7 @@ try {
         .getByRole("button", { name: "Remove notes.txt" })
         .click();
       await details.waitFor({ state: "hidden" });
+      await waitForAnchor();
       assert.deepEqual(await mini.boundingBox(), withAttachment);
       await attachment.getByRole("button", { name: "Remove compact.png" }).click();
       await attachment.waitFor({ state: "hidden" });
@@ -801,6 +811,30 @@ try {
     );
     await guest.keyboard.press("Escape");
     await threadList.waitFor({ state: "hidden" });
+    const checkPicker = async (name: RegExp) => {
+      const before = await native.evaluate(placements);
+      const editor = await guestEditor.elementHandle();
+      await guestChat.getByRole("button", { name }).click();
+      const popup = guestChat.locator("[data-slot=popover-content]");
+      await popup.waitFor();
+      const bounds = (await popup.boundingBox())!;
+      const panelBounds = (await guestChat.boundingBox())!;
+      assert.ok(bounds.width <= panelBounds.width && bounds.height <= panelBounds.height);
+      await guest.keyboard.press("Escape");
+      await popup.waitFor({ state: "hidden" });
+      assert.deepEqual(await native.evaluate(placements), before);
+      assert.ok(await editor!.evaluate((node) => node.isConnected));
+    };
+    await checkPicker(/Model that leads Tot/);
+    for (const name of ["Restore beside the conversation", "Hide work area"]) {
+      const button = native.getByRole("button", { name });
+      await button.hover();
+      assert.ok(await button.getAttribute("title"));
+    }
+    assert.deepEqual(await native.evaluate(placements), placementsBeforeCard);
+    assert.ok(await editorBeforeCard!.evaluate((node) => node.isConnected));
+    assert.ok(await latestBeforeCard!.evaluate((node) => node.isConnected));
+    console.log("PASS: model picker and toolbar hovers preserve mini chat and the native preview");
     await checkPinnedComposer(guest, guestChat);
     await guestEditor.fill("Draft while using browser controls");
     await native.getByRole("button", { name: "More browser controls" }).click();
@@ -844,6 +878,11 @@ try {
       .click();
     await heldTab.waitFor({ state: "detached" });
     console.log("PASS: a Tot-controlled tab can be closed alongside the user's tab");
+    await guestChat.getByRole("button", { name: "Expand mini chat" }).click();
+    await guest.goto(`${url}?tot-composer-overlay=1&directFixture=1`);
+    await guestChat.getByRole("button", { name: /Saved prompts/ }).waitFor();
+    await checkPicker(/Saved prompts/);
+    console.log("PASS: saved prompts stay in the direct chat guest above the native preview");
     await context.close();
 
     const detail = await browser.newPage({ viewport: { width: 941, height: 900 } });

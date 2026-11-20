@@ -1,4 +1,5 @@
-"use client";
+import { useMiniChatPortals } from "@/lib/mini-chat-portals";
+("use client");
 
 import * as React from "react";
 import { cn } from "@/lib/utils";
@@ -20,7 +21,8 @@ function SheetClose({ ...props }: React.ComponentProps<typeof SheetPrimitive.Clo
 }
 
 function SheetPortal({ ...props }: React.ComponentProps<typeof SheetPrimitive.Portal>) {
-  return <SheetPrimitive.Portal data-slot="sheet-portal" {...props} />;
+  const panel = useMiniChatPortals();
+  return <SheetPrimitive.Portal container={panel} data-slot="sheet-portal" {...props} />;
 }
 
 function SheetOverlay({
