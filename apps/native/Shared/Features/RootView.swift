@@ -67,7 +67,7 @@ struct RootView: View {
                     }
             }
             .accessibilityAction(.escape) { section = nil }
-            .sheetSizing(expandable: selected != .settings, openingHeight: selected == .tasks ? .fraction(0.68) : .medium)
+            .sheetSizing(expandable: selected == .tasks, openingHeight: .fraction(0.68))
         }
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
