@@ -14,15 +14,17 @@ struct ProjectIconView: View {
 
     var body: some View {
         Group {
-            if let image { Image(decorative: image, scale: 2).resizable().scaledToFit() }
-            else if missing || projectId == nil { Image(systemName: "folder").foregroundStyle(.secondary) }
-            else { Color.clear }
+            if version == nil || missing {
+                Image(systemName: "folder").resizable().scaledToFit().foregroundStyle(.secondary)
+            } else if let image {
+                Image(decorative: image, scale: 2).resizable().scaledToFit().clipShape(.rect(cornerRadius: 2))
+            } else { Color.clear }
         }
-        .frame(width: 14, height: 14).clipShape(.rect(cornerRadius: 8))
+        .frame(width: 14, height: 14)
         .accessibilityHidden(true)
         .task(id: "\(store.connection?.instanceId ?? ""):\(projectId ?? ""):\(version ?? "")") {
             image = nil; missing = false
-            guard let projectId, let api = store.api else { missing = true; return }
+            guard let projectId, let version, !version.isEmpty, let api = store.api else { missing = true; return }
             do {
                 let data = try await api.projectIcon(projectId, version: version)
                 try Task.checkCancellation()
@@ -34,7 +36,7 @@ struct ProjectIconView: View {
                       ] as CFDictionary) else { missing = true; return }
                 image = thumbnail
             } catch is CancellationError { }
-            catch { missing = true }
+            catch { if !Task.isCancelled { missing = true } }
         }
     }
 }

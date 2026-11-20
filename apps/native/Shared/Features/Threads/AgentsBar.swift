@@ -4,6 +4,7 @@ struct AgentsBar: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: ProjectActivity?
     @State private var selectedPersona: PersonaActivity?
     @State private var action: Agent?
@@ -13,9 +14,14 @@ struct AgentsBar: View {
     var body: some View {
         let groups = store.projectActivity
         let personas = store.personaActivity
-        // The parent animates arrival and removal together with the transcript inset.
         let children = store.delegatedChildren
-        DockSlot(present: !groups.isEmpty || !personas.isEmpty || store.coordinatorActivityLabel != nil || !children.isEmpty) {
+        let cards = (store.coordinatorActivityLabel == nil ? [] : ["tot"])
+            + personas.map { "persona:\($0.id)" } + children.map { "child:\($0.id)" } + groups.map { "project:\($0.id)" }
+        let entrance: AnyTransition = reduceMotion ? .identity : .scale(scale: 0.97, anchor: .leading).combined(with: .opacity)
+        let exit: AnyTransition = reduceMotion ? .identity : .scale(scale: 1.06).combined(with: .opacity)
+        let barExit: AnyTransition = reduceMotion ? .identity : .scale(scale: 1.06, anchor: .leading).combined(with: .opacity)
+        let transition = AnyTransition.asymmetric(insertion: entrance, removal: exit)
+        DockSlot(present: !cards.isEmpty, insertion: entrance, removal: barExit) {
             GlassEffectContainer(spacing: 8) {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -29,9 +35,11 @@ struct AgentsBar: View {
                             .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("tot.coordinator-working")
+                            .transition(transition)
                         }
                         ForEach(personas) { persona in
                             personaCard(persona)
+                                .transition(transition)
                         }
                         // Delegated work Tot started keeps its own pill until that child's run ends.
                         ForEach(children) { child in
@@ -45,6 +53,7 @@ struct AgentsBar: View {
                             .accessibilityElement(children: .combine)
                             .accessibilityLabel("\(child.title), still working")
                             .accessibilityIdentifier("tot.delegated.\(child.id)")
+                            .transition(transition)
                         }
                         ForEach(groups) { group in
                             HStack(spacing: 0) {
@@ -77,6 +86,7 @@ struct AgentsBar: View {
                             }
                             .foregroundStyle(theme.foreground)
                             .glassEffect(.regular.interactive(), in: .capsule)
+                            .transition(transition)
                         }
                     }.padding(.horizontal, 4).padding(.vertical, 2)
                 }
@@ -99,6 +109,7 @@ struct AgentsBar: View {
                 Text("The worker keeps its existing thread and edits. Host permissions and pending approvals still apply.")
             }
         }
+        .animation(reduceMotion ? nil : .smooth(duration: DockContraction.duration), value: cards)
         .sheet(item: $selectedPersona) { persona in
             if let environment = store.personaEnvironment {
                 NavigationStack { PersonaActivityView(persona: persona, environment: environment) }.sheetSizing(expandable: true)
