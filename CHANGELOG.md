@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Queued workers inherit the original request’s desktop browser and can open their own background tab for signed-in preview checks.
+
 - Typing in desktop chat or mini chat keeps its keyboard focus while an agent opens or navigates a browser tab.
 - Tot can restart managed dev servers in their existing checkouts and run interactive shell aliases. Worker and persona prompts are shorter for routine requests.
 - Working tasks appear first. Blocked requests show their recorded reason, and a rejected send to a historical worker no longer turns a direct browser action into unfinished work. Verified closure also settles previously blocked requests.

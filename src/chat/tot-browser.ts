@@ -94,7 +94,7 @@ const descriptions: Record<string, string> = {
   preview_status:
     "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first when the user refers to the current tab or another existing tab. attached=false means the debugger is still disconnected.",
   preview_open:
-    "Open a new background Tot browser tab. When the user asks about a page already open in Tot Desktop, begin with tot_browser_list and tot_browser_claim. Pass tabId or explicitly request reuse to continue an owned tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. Separate independent jobs by tab.",
+    "Open a new background Tot browser tab. For independent work at a known URL, open your own tab even if someone else is using that site. Claim an existing tab only when you need that particular tab’s live state. Pass tabId or explicitly request reuse to continue an owned tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. Separate independent jobs by tab.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:
@@ -166,7 +166,7 @@ export function projectBrowserTools(tools: McpTool[]) {
             type: "string",
             enum: ["request", "workerHost"],
             description:
-              "Default request uses the requesting computer. For independent preview work use workerHost to open and manage your own background tab on the project host, including while the requesting desktop is offline. Pass workerHost on each call for that tab. It has its own sign-in state. Use request for a particular desktop page or login.",
+              "Default request opens your own background tab in the requesting computer’s browser profile, alongside other workers and the user. Use the original preview URL for signed-in checks. Choose workerHost for work that can use the project host’s separate browser profile. Pass workerHost on each call for that tab.",
           },
         },
       },

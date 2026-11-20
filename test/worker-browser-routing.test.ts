@@ -43,11 +43,15 @@ test("a native project worker uses its accepted request's exact browser computer
     rpc: { runtime: () => ({ environmentId: "tot-host" }) },
   } as unknown as T3ChatCoordinator;
   const native = new NativeMcp(chat);
-  t.mock.method(native, "tools", async () => [{ name: "preview_status" }] as never);
+  t.mock.method(
+    native,
+    "tools",
+    async () => [{ name: "preview_status" }, { name: "preview_open" }] as never,
+  );
   const calls: unknown[] = [];
   native.browsers = {
-    call: async (client: string, thread: string) => {
-      calls.push({ client, thread });
+    call: async (client: string, thread: string, operation: string, args: unknown) => {
+      calls.push({ client, thread, ...(operation === "preview_open" && { operation, args }) });
       return { content: [] };
     },
     callHost: async (thread: string, name: string, input: unknown) => {
@@ -111,6 +115,36 @@ test("a native project worker uses its accepted request's exact browser computer
     { client: "mac-browser", thread: projection.thread.id },
     { client: "mac-browser", thread: projection.thread.id },
   ]);
+  // Queued launches originate in an internal turn that can subsequently focus another task.
+  const dispatch = values.get("native-mcp:dispatch") as { source: { workId: string } };
+  values.set("native-mcp:dispatch", {
+    ...dispatch,
+    assignmentWorkId: "work",
+    source: { workId: "review" },
+  });
+  values.set("work-kind:review", "request-control");
+  values.set("work-source:review", { assignmentWorkId: "different-task" });
+  values.set("work-client:different-task", { nativePreview: true, browserClientId: "linux" });
+  values.set("work-client:work", { nativePreview: true, browserClientId: "mac-browser" });
+  const open = { url: "https://preview.example/admin", reuseExistingTab: false };
+  await native.projectBrowserCall(
+    {},
+    projection,
+    "tot_browser_open",
+    open,
+    () => {},
+    async () => {},
+  );
+  assert.deepEqual(calls.at(-1), {
+    client: "mac-browser",
+    thread: projection.thread.id,
+    operation: "preview_open",
+    args: open,
+  });
+  values.set("stop:work", true);
+  await assert.rejects(call(), /no unambiguous accepted browser computer/);
+  values.delete("stop:work");
+  values.set("native-mcp:dispatch", dispatch);
   values.set("stop:request", true);
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
   values.delete("stop:request");
@@ -123,7 +157,7 @@ test("a native project worker uses its accepted request's exact browser computer
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
   assert.equal(
     calls.length,
-    3,
+    4,
     "unresolved, stopped and external executions never borrow another browser",
   );
 });
