@@ -4,6 +4,8 @@
 
 ## 0.42.0 - pending publication
 
+- Follow-up messages promoted into a new turn keep their request tracking. Worker selection recognizes requests to continue with Opus, Sonnet or Haiku.
+
 - Tot keeps access to the browser tab it opened when the same conversation turn switches task focus.
 - Queued workers inherit the original request’s desktop browser and can open their own background tab for signed-in preview checks.
 - Typing in desktop chat or mini chat keeps its keyboard focus while an agent opens or navigates a browser tab.

@@ -33,7 +33,12 @@ export function requestedModelSelection(store: Pick<Store, "get">, text: string)
     (provider) => provider.enabled && provider.models?.length,
   );
   const lower = ` ${text.toLowerCase()} `;
+  const familyRequest = lower.match(
+    /\b(?:ask|have|use|keep|let|with|why did you stop)\s+(opus|sonnet|haiku)\b/,
+  )?.[1];
   const asked = providers.filter((provider) => {
+    const driver = provider.driver ?? provider.instanceId;
+    if (familyRequest && driver === "claudeAgent") return true;
     const names = [
       ...(ALIASES[provider.driver ?? provider.instanceId] ?? []),
       provider.displayName?.toLowerCase() ?? "",
@@ -46,7 +51,14 @@ export function requestedModelSelection(store: Pick<Store, "get">, text: string)
   });
   if (asked.length !== 1) return null;
   const provider = asked[0]!;
-  const models = provider.models!;
+  const models =
+    familyRequest && (provider.driver ?? provider.instanceId) === "claudeAgent"
+      ? provider.models!.filter((model) =>
+          new RegExp(`\\b${familyRequest}\\b`, "i").test(model.slug + " " + (model.name ?? "")),
+        )
+      : provider.models!;
+  if (!models.length)
+    throw new Error(`The requested ${familyRequest} model is unavailable on this provider.`);
   const named = models.find((model) =>
     [model.slug, model.name].filter(Boolean).some((label) => lower.includes(label!.toLowerCase())),
   );

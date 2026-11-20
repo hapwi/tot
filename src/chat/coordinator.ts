@@ -1754,6 +1754,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         source.runId === input.runId &&
         source.messageId === run.userMessageId
       ) {
+        const retained = this.store.get(`chat-retained-request:${workId}`);
+        if (
+          retained?.runId === input.runId &&
+          retained.epoch === session.epoch &&
+          !this.store.get(`stopped-run:${input.runId}`)
+        ) {
+          const endedWithPreviousTurn =
+            !retained.retained &&
+            retained.status === "addressed" &&
+            retained.reason === "Conversation response ended." &&
+            previous.status === "completed" &&
+            !this.store.get(`stop:${workId}`) &&
+            !this.store.get(`task-closed:${workId}`);
+          this.store.set(`chat-retained-request:${workId}`, {
+            ...retained,
+            runId: run.id,
+            ...(endedWithPreviousTurn && { status: "pending", reason: null, revision: retained.revision + 1 }),
+          });
+        }
         input = { ...input, runId: run.id, delivery: "start" };
       }
     }
@@ -2303,10 +2322,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         (input.nativeMessageSha256
           ? input.nativeMessageSha256 !== nativeMessageSha256
           : input.nativeClient &&
-            reference.taskId !== (this.store.get(`message-task:${workId}`)?.taskId ?? null)) ||
-        (input.runId && input.runId !== message.runId)
+            reference.taskId !== (this.store.get(`message-task:${workId}`)?.taskId ?? null))
       )
         throw new Error("The steering acknowledgement changed message or run identity.");
+      if (input.runId && input.runId !== message.runId) {
+        // A promoted steer's message update can precede its run.created event. Only the
+        // run event can establish its new identity; keep the old binding until then.
+        const previous = this.store.get(`chat-run:${session.id}:${input.runId}`);
+        if (
+          input.nativeClient &&
+          previous?.status === "completed" &&
+          (!run || run.userMessageId === message.id)
+        ) return;
+        throw new Error("The steering acknowledgement changed message or run identity.");
+      }
       const status = run?.status ?? "running";
       this.store.set(`provider-input:${workId}`, {
         ...input,

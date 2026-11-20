@@ -45,6 +45,17 @@ test("a request naming one provider picks it, and a named model", () => {
     instanceId: "grok",
     model: "grok-4.6",
   });
+  assert.deepEqual(
+    requestedModelSelection(store, "why did you stop opus from continuing this redesign"),
+    {
+      instanceId: "claudeAgent",
+      model: "claude-opus-5-5",
+    },
+  );
+  assert.deepEqual(requestedModelSelection(store, "keep Sonnet working on the redesign"), {
+    instanceId: "claudeAgent",
+    model: "claude-sonnet-5-5",
+  });
   assert.deepEqual(requestedModelSelection(store, "use claude sonnet 5.5 for this"), {
     instanceId: "claudeAgent",
     model: "claude-sonnet-5-5",
