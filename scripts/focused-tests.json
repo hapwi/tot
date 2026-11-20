@@ -106,6 +106,7 @@
   "test/card-summary-performance.test.ts",
   "test/provider-maintenance.test.ts",
   "test/chat-browser-grant.test.ts",
+  "test/agent-terminals.test.ts",
   "test/app-connection-gateway.test.ts",
   "test/worker-browser-routing.test.ts",
   "test/device-browser.test.ts",
