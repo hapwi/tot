@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type { ServerResponse } from "node:http";
 import { Store } from "../src/store.ts";
 import { DeviceBrowser } from "../desktop/device-browser.ts";
+import { NativeMcp } from "../src/chat/native-mcp.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { WorkClientAccess } from "../src/shared/work-area.ts";
@@ -1136,6 +1137,32 @@ test("independent jobs in Tot's same conversation never borrow or implicitly nav
     /requesting computer/,
   );
   await assert.rejects(browsers.pin(device.clientId, "tot", b.tabId, "job-a"), /No matching/);
+  const native = new NativeMcp({
+    store: browsers.store,
+    requireSession: () => ({ threadId: "tot" }),
+    source: () => ({ assertCurrent() {}, verify: async () => {} }),
+  } as unknown as T3ChatCoordinator);
+  native.browsers = browsers;
+  browsers.store.set("work-client:job-a", {
+    bootId: "boot",
+    clientId: "mac-window",
+    nativePreview: true,
+    browserClientId: device.clientId,
+  });
+  t.mock.method(native, "tools", async () => [{ name: "preview_snapshot" }] as never);
+  t.mock.method(native, "client", () => ({
+    rpc: async (_method: string, payload: { name: string; arguments: Record<string, unknown> }) =>
+      invoke(payload.name, payload.arguments),
+  }));
+  const afterFocus = (args: Record<string, unknown>) =>
+    native.call(
+      { workId: "job-b", sourceWorkId: "job-a", coordinatorRunId: "run" },
+      {},
+      "tot_browser_snapshot",
+      args,
+    );
+  assert.equal((await afterFocus({ tabId: a.tabId })).structuredContent.tabId, a.tabId);
+  assert.equal((await afterFocus({})).structuredContent.tabId, b.tabId);
   const lease = await browsers.pin(device.clientId, "tot", a.tabId, "job-a");
   [...browsers.tabs.values()].find((tab) => tab.tabId === a.tabId)!.ownerId = "job-b";
   await assert.rejects(lease.run("preview_click", {}, invoke), /changed/);

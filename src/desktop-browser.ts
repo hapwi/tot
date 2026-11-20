@@ -124,6 +124,20 @@ export class DesktopBrowsers {
         attached: false,
       });
   }
+  ownsCreatedTab(clientId: string | null, threadId: string, tabId: string, ownerId: string) {
+    const key = desktopBrowserKey({ threadId, tabId });
+    if (!clientId) return this.hostOwners.get(key) === ownerId;
+    const tab = this.tabs.get(key);
+    return (
+      tab?.clientId === clientId &&
+      tab.ownerId === ownerId &&
+      tab.agentCreated === true &&
+      tab.claimed === true &&
+      !tab.closed &&
+      !tab.claimPending &&
+      !tab.pendingRelease
+    );
+  }
   /** Existing tab ownership survives a new input or host restart, including while its device is offline. */
   workerTabClient(threadId: string, tabId?: string) {
     const clients = new Set<string>();
