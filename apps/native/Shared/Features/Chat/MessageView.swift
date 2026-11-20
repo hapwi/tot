@@ -536,7 +536,7 @@ struct RoutineRunView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            card
+            if run.active { card }
             if let error = run.error, run.status == "failed" || run.status == "confirming" {
                 Text(error).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).padding(.horizontal, 4)
             }
@@ -545,6 +545,7 @@ struct RoutineRunView: View {
                 ResponseView(workId: run.workId, messages: messages,
                              continues: run.personaID.map(Speaker.persona) ?? .tot)
             }
+            if !run.active { card }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.routine.\(run.id)")
@@ -560,7 +561,7 @@ struct RoutineRunView: View {
                     .frame(width: 30, height: 30).background(theme.muted, in: .rect(cornerRadius: 8)).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(run.title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
+                Text(run.title).font(.tot(.subheadline, weight: .medium)).lineLimit(2)
                 Text(subtitle).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).lineLimit(1)
             }
             Spacer(minLength: 8)

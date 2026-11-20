@@ -3543,7 +3543,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 const deferredStreamingUpdate =
                   !update.completed &&
                   (completedTexts.size > 0 || firstFinalAnswerItemId !== update.itemId);
-                if (deferredStreamingUpdate || duplicateCompletion) {
+                if (deferredStreamingUpdate || (duplicateCompletion && !update.superseded)) {
                   return;
                 }
               }
@@ -3557,7 +3557,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 driver: CODEX_PROVIDER,
                 node: artifacts.node,
               });
-              if (update.completed) {
+              if (update.completed && !update.superseded) {
                 yield* emitProviderEvent({
                   type: "message.updated",
                   driver: CODEX_PROVIDER,
@@ -3569,7 +3569,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 driver: CODEX_PROVIDER,
                 turnItem: artifacts.turnItem,
               });
-              if (finalAnswerItem && update.completed) {
+              if (finalAnswerItem && update.completed && !update.superseded) {
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
                   const updated = new Map(current);
                   const texts = new Set(updated.get(update.turnId) ?? []);
@@ -6034,7 +6034,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   return updated;
                 });
               }
-              yield* agentMessageDeltas.flushTurn(input.nativeTurnId);
+              // Steering may abandon a streamed answer without item/completed. Once a final
+              // answer was confirmed, clear provisional rows left by those unfinished items.
+              const confirmed = (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(input.nativeTurnId);
+              const abandoned = input.status === "completed" && confirmed?.size
+                ? (yield* Ref.get(finalAnswerItemIdsByTurn)).get(input.nativeTurnId)
+                : undefined;
+              yield* agentMessageDeltas.flushTurn(input.nativeTurnId, abandoned);
               yield* reasoningDeltas.flushTurn(input.nativeTurnId);
               yield* planDeltas.flushTurn(input.nativeTurnId);
               for (const [key, part] of reasoningParts) {

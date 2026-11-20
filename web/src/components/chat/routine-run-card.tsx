@@ -64,7 +64,7 @@ export function RoutineRunCard({ run }: { run: RoutineTimelineRun }) {
           </span>
         )}
         <span className="flex min-w-0 flex-col">
-          <span className="truncate text-ui font-medium">{run.title}</span>
+          <span className="line-clamp-2 text-ui font-medium">{run.title}</span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             {persona && <span className="truncate">{persona.name} ·</span>}
             <span className="shrink-0">

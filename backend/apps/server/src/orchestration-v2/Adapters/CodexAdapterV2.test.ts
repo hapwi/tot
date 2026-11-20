@@ -4800,7 +4800,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect("buffers an overlapping later final stream until duplicate detection", () =>
+  for (const abandoned of [false, true]) it.effect(abandoned
+    ? "clears an abandoned partial stream when steering produced a complete answer"
+    : "buffers an overlapping later final stream until duplicate detection", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const scenario = "codex-overlapping-duplicate-final";
@@ -4845,18 +4847,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       threadId: nativeThreadId,
                       turnId: nativeTurnId,
                       itemId,
-                      delta: "CODEX_RECOVERY_OK",
+                      delta: abandoned && index === 0 ? "Partial **" : "CODEX_RECOVERY_OK",
                     },
                   },
                 },
               ],
             ),
-            {
-              type: "emit_inbound",
+            ...(!abandoned ? [{
+              type: "emit_inbound" as const,
               label: "item/completed/answer-overlap-original",
               afterMs: 100,
               frame: {
-                method: "item/completed",
+                method: "item/completed" as const,
                 params: {
                   item: answerItem("answer-overlap-original", "CODEX_RECOVERY_OK"),
                   threadId: nativeThreadId,
@@ -4864,9 +4866,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   completedAtMs: 1782622441000,
                 },
               },
-            },
+            }] : []),
             {
               type: "emit_inbound",
+              ...(abandoned && { afterMs: 100 }),
               label: "item/completed/answer-overlap-duplicate",
               frame: {
                 method: "item/completed",
@@ -4911,6 +4914,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
         yield* TestClock.adjust("50 millis");
         yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
+        if (abandoned) {
+          assert.deepEqual(assistantMessages(harness.events).map((event) => event.message.text), ["CODEX_RECOVERY_OK"]);
+          const latest = new Map(assistantTurnItems(harness.events).map((item) => [item.id, item]));
+          assert.ok([...latest.values()].every((item) => item.text !== "Partial **"));
+        }
         assert.equal(
           new Set(assistantMessages(harness.events).map((event) => event.message.id)).size,
           1,
