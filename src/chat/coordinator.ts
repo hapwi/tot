@@ -81,6 +81,8 @@ import {
   settleRequests,
   retainedStatus,
   requestReconciliations,
+  deliveredRequestMessage,
+  originalRequestReply,
   pendingChildren,
   pendingReconciliation,
 } from "./requests.ts";
@@ -1180,6 +1182,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           gate: requestGate(this.store, requestSession, row),
           children: this.nativeMcp.requestChildren(row.workId),
           reconciliations: requestReconciliations(this.store, row.workId),
+          originalReply: originalRequestReply(this.store, requestSession, row),
         })),
         nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
       };
@@ -1211,10 +1214,22 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
       throw new Error("This request was already addressed; a new request does not reopen it.");
-    if (args.action === "addressed" && row.pendingWorkerDelivery)
-      throw new Error(
-        "The worker has not accepted this follow-up. Keep it pending and reconcile its exact dispatch receipt before claiming delivery.",
+    let deliveryMessageId: string | undefined;
+    if (args.action === "addressed" && (row.pendingWorkerDelivery || row.status === "blocked")) {
+      const gate = requestGate(this.store, requestSession, row);
+      if (gate || pendingChildren(this.store, requestSession, row.workId))
+        throw new Error(gate ?? "Work on this request is still active.");
+      deliveryMessageId = deliveredRequestMessage(
+        this.store,
+        requestSession,
+        row.workId,
+        args.evidence,
       );
+      if (!deliveryMessageId)
+        throw new Error(
+          "If the outcome was delivered by Tot or another worker, pass evidence quoting the final reply that delivered it and a reason matching the full request. Otherwise keep the follow-up pending.",
+        );
+    }
     if (args.action === "addressed" && pendingReconciliation(this.store, row.workId))
       throw new Error("Background verification is unfinished. Keep its original request pending.");
     if (args.action === "focus") {
@@ -1270,7 +1285,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       );
     if (
       ["cancelled", "blocked"].includes(row.status) &&
-      !["cancelled", "resume"].includes(String(args.action))
+      !["cancelled", "resume"].includes(String(args.action)) &&
+      !(row.status === "blocked" && deliveryMessageId)
     )
       throw new Error(
         "This request is stopped or blocked. It cannot be reopened by a notification.",
@@ -1302,6 +1318,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         : (args.action as "addressed" | "blocked" | "cancelled"),
       reason: reason.trim(),
     };
+    if (deliveryMessageId) {
+      delete next.pendingWorkerDelivery;
+      next.deliveryMessageId = deliveryMessageId;
+    }
     this.store.transaction(() => {
       this.store.set(`chat-retained-request:${row.workId}`, next);
       // This is intake accounting, never worker assessment or canonical-task completion.

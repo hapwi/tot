@@ -55,6 +55,7 @@ type LifecycleBasis = {
   recordedAt: string;
   source?: string;
   reportKey?: string | null;
+  workerDeliveryId?: string;
   results?: TerminalProof[];
   authority?: LifecycleAuthority;
 };

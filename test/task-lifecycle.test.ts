@@ -1023,3 +1023,55 @@ test("a background result rearms one exact request report after an earlier check
   await f.service.reconcileCommands();
   assert.deepEqual(f.store.get("chat-request-review:chat:genuine-run"), review);
 });
+
+test("a finished worker handoff closes ordinary work without another assessment", (t) => {
+  const f = fixture(t);
+  f.accepted("local");
+  f.store.set("provider-outcome:local", null);
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "local")?.status, "done");
+  assert.equal(f.store.get("provider-outcome:local"), null);
+  f.store.set("provider-outcome:local", {
+    status: "blocked",
+    assessedAt: "2020-01-01T00:00:00Z",
+    evidence: "Waiting for the result",
+  });
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "local")?.status, "done");
+});
+
+test("a matching merged PR settles delivered code without a second generic check", (t) => {
+  const f = fixture(t);
+  f.accepted("merged");
+  const card = {
+    id: "pr",
+    workId: "merged",
+    host: "github.com",
+    repository: "owner/repo",
+    number: 1,
+    url: "https://github.com/owner/repo/pull/1",
+    source: "github_live" as const,
+    linkedThreadId: "merged",
+    linkedEnvironmentId: "regular",
+    state: "open",
+    headCommit: "a".repeat(40),
+    checkedAt: new Date().toISOString(),
+  };
+  f.store.set("pull-request-cards", [card]);
+  f.store.set("provider-outcome:merged", null);
+  seedTaskEvidence(f.store, "merged", f.store.get("workers:merged")![0], []);
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "merged"), null);
+  f.store.set("pull-request-cards", [{ ...card, state: "merged" }]);
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "merged")?.status, "done");
+  f.store.set("pull-request-cards", [{ ...card, state: "merged", headCommit: "b".repeat(40) }]);
+  assert.equal(taskLifecycle(f.store, "merged"), null);
+  f.store.set("pull-request-cards", [{ ...card, state: "merged" }]);
+  seedTaskEvidence(f.store, "merged", f.store.get("workers:merged")![0], [], {
+    checks: "required",
+    commands: ["verify-preview"],
+  });
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "merged"), null);
+});

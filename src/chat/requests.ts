@@ -21,6 +21,7 @@ export interface RetainedRequest {
   retained: boolean;
   retention?: "explicit" | "delegated" | "task";
   waitingForCheckout?: { blockingWorkId: string; briefId: string };
+  deliveryMessageId?: string;
   pendingWorkerDelivery?: { threadId: string };
   status: "pending" | "addressed" | "blocked" | "cancelled";
   reason: string | null;
@@ -39,7 +40,7 @@ export interface RequestReview {
 export const requestTool = {
   name: "tot_requests",
   description:
-    "Retain unfinished genuine user requests independently of model turns. Current tools already bind their request; accepted child dispatch retains it automatically. Omit workId and revision to update that exact bound request. Read/focus only to switch owners or recover unfinished work, not before ordinary chat or current-request dispatch. Explicit revisions are checked; switching to another request requires its current revision. focus does not resume blocked work: when the current user resolves a blocker, use resume with their exact words and a next step, then focus the returned revision. A verified task wake or completion may reconcile only its original requests. read includes retained child task IDs and background reconciliation results. Queued/running reconciliation keeps its request pending; never poll it or retry its action. addressed needs a concrete delivered result and never completes worker tasks, assessment, shipments or approvals. blocked retains its next step. cancelled/resume need the current user's exact words and preserve all task gates. New messages never cancel older requests.",
+    "Retain unfinished genuine user requests independently of model turns. Current tools already bind their request; accepted child dispatch retains it automatically. Omit workId and revision to update that exact bound request. Read/focus only to switch owners or recover unfinished work, not before ordinary chat or current-request dispatch. Explicit revisions are checked; switching to another request requires its current revision. focus does not resume blocked work: when the current user resolves a blocker, use resume with their exact words and a next step, then focus the returned revision. A verified task wake or completion may reconcile only its original requests. read includes retained child task IDs, background reconciliation results and the original reply for blocked follow-ups. Queued/running reconciliation keeps its request pending; never poll it or retry its action. For a stale blocked request or an unaccepted follow-up whose outcome was delivered directly or in later work, use addressed with reason explaining how the entire request was met and evidence quoting the matching delivered assistant result in this conversation. A merged implementation satisfies a code-delivery request. Additional checks apply when requested or required. addressed needs a concrete delivered result and never completes worker tasks, assessment, shipments or approvals. blocked retains its next step. cancelled/resume need the current user's exact words and preserve all task gates. New messages never cancel older requests.",
   inputSchema: {
     type: "object",
     properties: {
@@ -54,7 +55,7 @@ export const requestTool = {
       evidence: {
         type: "string",
         description:
-          "Exact current user words for cancelled/resume. For addressed only, may supply the delivered result when reason is omitted.",
+          "Exact current user words for cancelled/resume. For addressed, quote the matching result from a final assistant message when reconciling an older blocker or failed handoff.",
       },
       offset: { type: "integer", minimum: 0 },
     },
@@ -193,6 +194,51 @@ export function requestGate(store: ReadStore, session: ChatProviderSession, row:
     continuationGate(store, row.workId) ||
     (store.get(`stopped-run:${row.runId}`) ? "The original turn was stopped." : null)
   );
+}
+
+/** Include the original turn's reply when Tot revisits an unresolved request. */
+export function originalRequestReply(
+  store: Store,
+  session: ChatProviderSession,
+  row: RetainedRequest,
+) {
+  if (row.status !== "blocked" && !row.pendingWorkerDelivery) return;
+  const result = store
+    .statement(`
+    SELECT m.text FROM messages m
+    JOIN work w ON w.id = m.work_id
+    JOIN settings s ON s.key = 'message-source:' || m.id
+    WHERE w.run_id = ? AND m.role = 'assistant' AND length(trim(m.text)) > 0
+      AND json_extract(s.value,'$.runId') = ? AND json_extract(s.value,'$.streaming') = 0
+      AND json_extract(s.value,'$.sessionId') = ? AND json_extract(s.value,'$.environmentId') = ?
+      AND json_extract(s.value,'$.threadId') = ?
+    ORDER BY m.created_at DESC LIMIT 1
+  `)
+    .get(row.runId, row.runId, session.id, session.environmentId, session.threadId);
+  return typeof result?.text === "string" ? result.text.slice(0, 1500) : undefined;
+}
+
+/** Tot assesses scope; this lookup ties its reconciliation to a result actually delivered in this conversation. */
+export function deliveredRequestMessage(
+  store: Store,
+  session: ChatProviderSession,
+  workId: string,
+  evidence: unknown,
+) {
+  if (typeof evidence !== "string" || !evidence.trim() || evidence.length > 2000) return;
+  return store
+    .statement(`
+    SELECT m.id FROM messages m
+    JOIN settings s ON s.key = 'message-source:' || m.id
+    JOIN work w ON w.id = ?
+    WHERE m.role = 'assistant' AND m.created_at >= w.created_at
+      AND json_extract(s.value,'$.sessionId') = ? AND json_extract(s.value,'$.environmentId') = ?
+      AND json_extract(s.value,'$.threadId') = ? AND json_extract(s.value,'$.streaming') = 0
+      AND instr(m.text, ?) > 0 ORDER BY m.created_at DESC LIMIT 1
+  `)
+    .get(workId, session.id, session.environmentId, session.threadId, evidence.trim())?.id as
+    | string
+    | undefined;
 }
 
 export function requestReconciliations(store: Store, workId: string) {
@@ -416,7 +462,19 @@ export function settleFinishedTaskRequests(store: Store) {
     const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
     const receipt = userTaskDismissal(store, taskId) ?? userTaskAcceptance(store, taskId);
     if (receipt) return [{ row, reason: `Task closed by the user: ${receipt.reason}` }];
+    // A task's completion cannot answer an additional instruction the worker never received.
+    // Tot can address that follow-up separately when its requested result has been delivered.
     if (row.pendingWorkerDelivery) return [];
+    const lifecycle = taskLifecycle(store, taskId);
+    if (
+      lifecycle &&
+      ["done", "shipped", "superseded"].includes(lifecycle.status) &&
+      !taskHasLiveWorker(store, taskId) &&
+      !continuationGate(store, row.workId) &&
+      !pendingReconciliation(store, row.workId) &&
+      !store.get(`stopped-run:${row.runId}`)
+    )
+      return [{ row, reason: lifecycle.reason }];
     const ran = taskRows(store, taskId).filter(
       (work) => store.get(`workers:${work.id}`, []).length,
     );
@@ -426,9 +484,6 @@ export function settleFinishedTaskRequests(store: Store) {
       !ran.every((work) => toldTaskStatus(store, work.id))
     )
       return [];
-    const lifecycle = taskLifecycle(store, taskId);
-    if (lifecycle && ["done", "shipped", "superseded"].includes(lifecycle.status))
-      return [{ row, reason: lifecycle.reason }];
     // A blocked request may have acquired a verified result since it was blocked.
     // Only pending requests should schedule new work.
     if (
