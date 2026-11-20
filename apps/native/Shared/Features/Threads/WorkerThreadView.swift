@@ -27,27 +27,26 @@ struct WorkerThreadView: View {
     @State private var atEnd = true
     @State private var showJump = false
     @State private var initialBottomApplied = false
+    /// Saved history paints at once; run state comes from the store until this open has read the host.
+    @State private var fresh = false
+    @State private var showReading = false
     private let latestAnchor = "tot-worker-latest"
 
-    /// Web `threadDisclosures` and the agent thread cache: reopening a thread keeps what was read and opened.
-    @MainActor private static var cache: [String: Cached] = [:]
-    private struct Cached {
-        var items: [WorkerTranscript.Item]
-        var page: WorkerTranscript.Page?
-        var before: Int?
-        var after: Int?
-        var expanded: Set<String>
+    /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
+    private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
+    private var cacheEntry: WorkerThreadCache.Entry {
+        WorkerThreadCache.Entry(items: items, page: page, before: before, after: after, expanded: expanded)
     }
-    private var cacheKey: String { "\(store.connection?.instanceId ?? ""):\(worker.environmentId ?? "primary"):\(worker.threadId)" }
 
     // The reference is a navigation snapshot; the store's agent list is the live status.
     private var agent: Agent? {
         store.agents.first { $0.threadId == worker.threadId && $0.environmentId == worker.environmentId }
     }
-    private var activeRunId: String? { page?.thread?.activeRunId }
+    private var activeRunId: String? { fresh || agent?.isExecuting == true ? page?.thread?.activeRunId : nil }
     private var status: String {
         let thread = page?.thread
         let run = page?.recentRuns?.first { $0.runId == (thread?.activeRunId ?? thread?.latestRunId ?? agent?.runId) }
+        if !fresh, let agent { return agent.status }
         return run?.status ?? thread?.status ?? agent?.status ?? worker.status
     }
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
@@ -119,12 +118,14 @@ struct WorkerThreadView: View {
         .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle(title).inlineNavigationTitle()
         .toolbar {
-            // Web header: the project, then the thread title.
+            // Web header: the thread title, then its project, model and reasoning effort.
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
-                    if let project = agent?.projectTitle {
-                        Text(project).font(.tot(.caption2)).foregroundStyle(theme.mutedForeground).lineLimit(1)
+                    let detail = [agent?.projectTitle, agent?.model, agent?.reasoning?.label].compactMap { $0 }
+                    if !detail.isEmpty {
+                        Text(detail.joined(separator: " · ")).font(.tot(.caption2)).foregroundStyle(theme.mutedForeground)
+                            .lineLimit(1).truncationMode(.middle)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -132,6 +133,7 @@ struct WorkerThreadView: View {
             }
         }
         .refreshable { await read() }
+        .onAppear { if !loaded { restore() } }
         // Web agent-thread: the first read never waits; the repeating refresh pauses in the background.
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -164,8 +166,11 @@ struct WorkerThreadView: View {
                 .buttonStyle(.plain).foregroundStyle(theme.mutedForeground).disabled(readingOlder)
             }
             if !loaded {
+                // Held back briefly, as T3 delays its loading status, so a quick first read never flashes.
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading recent activity…") }
                     .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground).padding(.vertical, 24)
+                    .opacity(showReading ? 1 : 0)
+                    .task { try? await Task.sleep(for: .milliseconds(400)); showReading = true }
             } else if items.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
                 Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .padding(.vertical, 24)
@@ -200,7 +205,7 @@ struct WorkerThreadView: View {
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            Text([agent?.driverKind, agent?.model, agent?.projectTitle].compactMap { $0 }.joined(separator: " · "))
+            Text([agent?.driverKind, agent?.model, agent?.reasoning?.label, agent?.projectTitle].compactMap { $0 }.joined(separator: " · "))
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 8)
             if agent?.isExecuting == true || status == "running" { ProgressView().controlSize(.mini) }
@@ -336,20 +341,16 @@ struct WorkerThreadView: View {
         // Opening a fold must not pull the reader to the end.
         following = false
         if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
-        Self.cache[cacheKey, default: Cached(items: items, page: page, before: before, after: after, expanded: [])].expanded = expanded
+        WorkerThreadCache.store(cacheEntry, key: cacheKey, persist: false)
     }
 
     private func restore() {
-        guard let cached = Self.cache[cacheKey] else { return }
+        guard let cached = WorkerThreadCache.entry(cacheKey) else { return }
         items = cached.items; page = cached.page; before = cached.before; after = cached.after
         expanded = cached.expanded; loaded = true
     }
 
-    private var threadQuery: String {
-        let thread = worker.threadId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        guard let environment = worker.environmentId?.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return thread }
-        return thread + "&environmentId=" + environment
-    }
+    private var threadQuery: String { WorkerThreadCache.query(worker) }
 
     /// The first read takes the recent window; later reads continue after the last position seen, so
     /// polls never leave a gap and never drop older pages or text the reader already expanded.
@@ -366,8 +367,9 @@ struct WorkerThreadView: View {
             if !older, let last = next.items.last?.position { after = max(0, last - 1) }
             if !older || page == nil { page = next }
             loaded = true
+            fresh = true
             error = nil
-            Self.cache[cacheKey] = Cached(items: items, page: page, before: before, after: after, expanded: expanded)
+            WorkerThreadCache.store(cacheEntry, key: cacheKey)
         } catch is CancellationError {
         } catch {
             loaded = true
@@ -400,7 +402,7 @@ struct WorkerThreadView: View {
             if let index = items.firstIndex(where: { $0.id == item.id }) {
                 items[index].text = (items[index].text ?? "") + (continuation.text ?? "")
                 items[index].nextTextOffset = continuation.nextTextOffset
-                Self.cache[cacheKey]?.items = items
+                WorkerThreadCache.store(cacheEntry, key: cacheKey, persist: false)
             }
         } catch { self.error = error.localizedDescription }
     }

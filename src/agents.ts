@@ -8,6 +8,7 @@ import { isRecord, errorMessage } from "./shared/json.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 import type { Agent, PendingInput } from "../web/src/lib/api.ts";
 import type { ChatMethods } from "./shared/chat-contracts.ts";
+import { workerReasoning, type WorkerReasoning } from "./shared/reasoning-effort.ts";
 export type AgentInventory = Extract<
   ChatMethods["orchestration.subscribeShell"]["event"],
   { kind: "snapshot" }
@@ -32,6 +33,7 @@ type AgentRow = Pick<
   runId?: string | null;
   role?: string | null;
   attention?: "question" | "approval";
+  reasoning?: WorkerReasoning;
 };
 const running = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
@@ -105,15 +107,23 @@ export async function agents(
       const project = projectById.get(thread.projectId);
       if (!project || thread.deletedAt || thread.archivedAt) continue;
       const runId = thread.activeRunId ?? thread.latestRunId;
+      const providerInstanceId = String(
+        thread.modelSelection.instanceId ?? thread.providerInstanceId ?? "",
+      );
+      const reasoning = workerReasoning(
+        thread.modelSelection.options,
+        providers
+          .find((provider) => provider.providerInstanceId === providerInstanceId)
+          ?.models?.find((model) => model.id === thread.modelSelection.model),
+      );
       rows.push({
         threadId: thread.id,
         projectId: project.id,
         projectTitle: project.title,
         title: thread.title,
-        providerInstanceId: String(
-          thread.modelSelection.instanceId ?? thread.providerInstanceId ?? "",
-        ),
+        providerInstanceId,
         model: String(thread.modelSelection.model ?? ""),
+        ...(reasoning ? { reasoning } : {}),
         status: thread.activeRunId ? (thread.activityRunStatus ?? thread.status) : thread.status,
         updatedAt: thread.updatedAt,
         parentThreadId: thread.lineage.parentThreadId,
@@ -316,6 +326,7 @@ export async function agents(
             providers.find((p) => p.providerInstanceId === row.providerInstanceId)?.driverKind ??
             null,
           model: row.model,
+          ...(row.reasoning ? { reasoning: row.reasoning } : {}),
           status: row.status,
           updatedAt: row.updatedAt,
           parentThreadId: row.parentThreadId,
@@ -482,6 +493,15 @@ export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
         Date.parse(prior.updatedAt ?? "") > Date.parse(work.updated_at)
       )
         continue;
+      const instanceId = worker.providerInstanceId ?? worker.modelSelection?.instanceId;
+      const own = workerReasoning(
+        worker.modelSelection?.options,
+        discovery?.providers
+          ?.find((provider) => provider.providerInstanceId === instanceId)
+          ?.models?.find((model) => model.id === worker.modelSelection?.model),
+      );
+      // A recorded effort wins; an older record without one defers to T3's thread selection.
+      const reasoning = own?.effort ? own : (prior?.reasoning ?? own);
       rows.set(key, {
         ...prior,
         environmentId: worker.environmentId,
@@ -502,6 +522,7 @@ export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
           driverOf(worker.providerInstanceId ?? worker.modelSelection?.instanceId) ??
           null,
         model: worker.model ?? prior?.model ?? worker.modelSelection?.model ?? null,
+        ...(reasoning ? { reasoning } : {}),
         status: worker.status,
         startedAt:
           worker.startedAt ?? (prior?.runId === worker.runId ? prior?.startedAt : null) ?? null,

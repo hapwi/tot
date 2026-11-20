@@ -37,8 +37,9 @@ import type {
   PullRequest,
 } from "../web/src/lib/api.ts";
 import { isRecord } from "./shared/json.ts";
+import { workerReasoning } from "./shared/reasoning-effort.ts";
 import { researchTasks } from "./chat/research-tasks.ts";
-type AcceptedSelection = { instanceId: string; model?: string | null };
+type AcceptedSelection = { instanceId: string; model?: string | null; options?: unknown };
 type TaskRow = WorkRow & { workers: WorkerRecord[]; outcome: ReturnType<typeof taskOutcome> };
 type ReportSummary = { status: string; phase: string; at: string; summary: string | null };
 type SummaryCard = Omit<Settings["pull-request-cards"][number], "source" | "checkedAt" | "host"> & {
@@ -132,6 +133,7 @@ export function acceptedSelections(store: Pick<ReadStore, "db">) {
       selections.set(row.threadId, {
         instanceId: value.instanceId,
         model: typeof value.model === "string" ? value.model : null,
+        options: value.options,
       });
   }
   return selections;
@@ -144,21 +146,26 @@ export function workerIdentity(
   providers: DiscoveryRecord["providers"] = [],
 ) {
   const selection = worker.modelSelection ?? selections.get(worker.threadId);
-  if (!selection?.instanceId) return { provider: null, model: null, driverKind: null };
+  if (!selection?.instanceId)
+    return { provider: null, model: null, driverKind: null, reasoning: undefined };
   const advertised = providers.find(
     (provider) => provider.providerInstanceId === selection.instanceId,
   );
+  const advertisedModel = advertised?.models?.find((model) => model.id === selection.model);
+  // Older worker records dropped options; the accepted receipt still holds what T3 accepted.
+  const reasoning = workerReasoning(
+    selection.options ?? selections.get(worker.threadId)?.options,
+    advertisedModel,
+  );
   return {
+    reasoning,
     driverKind: advertised?.driverKind ?? null,
     provider: {
       instanceId: selection.instanceId,
       driverKind: advertised?.driverKind ?? null,
       name: advertised?.displayName ?? advertised?.driverKind ?? "Configured provider",
     },
-    model: selection.model
-      ? (advertised?.models?.find((model) => model.id === selection.model)?.label ??
-        selection.model)
-      : null,
+    model: selection.model ? (advertisedModel?.label ?? selection.model) : null,
   };
 }
 

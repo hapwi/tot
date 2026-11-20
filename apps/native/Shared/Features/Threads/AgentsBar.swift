@@ -110,6 +110,11 @@ struct AgentsBar: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: DockContraction.duration), value: cards)
+        // Active project threads open from these pills; keep their recent history ready.
+        .task(id: groups.flatMap { $0.agents.map(\.id) }) {
+            guard let api = store.api, let instance = store.connection?.instanceId else { return }
+            for agent in groups.flatMap(\.agents).prefix(3) { WorkerThreadCache.warm(agent.reference, instance: instance, api: api) }
+        }
         .sheet(item: $selectedPersona) { persona in
             if let environment = store.personaEnvironment {
                 NavigationStack { PersonaActivityView(persona: persona, environment: environment) }.sheetSizing(expandable: true)

@@ -1,9 +1,13 @@
 import type { Agent } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
+import { workerReasoning } from "../../../src/shared/reasoning-effort.ts";
 import { useStoreSelector } from "@/state/selectors";
 
+/** `options`, when given, is the thread's own model selection and wins over the host's `reasoning`. */
 export function useThreadModel(
-  identity: Pick<Agent, "providerInstanceId" | "driverKind" | "model">,
+  identity: Pick<Agent, "providerInstanceId" | "driverKind" | "model" | "reasoning"> & {
+    options?: unknown;
+  },
   environmentId?: string | null,
 ) {
   const { providerInstanceId, model } = identity;
@@ -20,12 +24,18 @@ export function useThreadModel(
     return null;
   });
   const driverKind = provider?.driverKind ?? identity.driverKind;
+  const advertised = provider?.models.find((item) => item.id === model);
+  const reasoning =
+    identity.options === undefined
+      ? identity.reasoning
+      : (workerReasoning(identity.options, advertised) ?? identity.reasoning);
   return {
     driverKind: driverKind ?? providerInstanceId,
     label: [
       provider?.displayName ??
         (driverKind || providerInstanceId ? providerLabel(driverKind ?? providerInstanceId) : null),
-      provider?.models.find((item) => item.id === model)?.label ?? model,
+      advertised?.label ?? model,
+      reasoning?.label,
     ]
       .filter(Boolean)
       .join(" · "),

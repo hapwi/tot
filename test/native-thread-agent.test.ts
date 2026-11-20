@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   knownThreadAgent,
   nativeThreadModel,
+  nativeThreadStatus,
   personaThreadAgent,
 } from "../web/src/lib/native-thread-agent.ts";
 import type { WorkSummaryItem } from "../web/src/lib/api.ts";
@@ -78,4 +79,51 @@ test("a persona uses its active run model even when reused provider metadata nam
     driverKind: "claudeAgent",
     model: "claude-opus",
   });
+});
+
+test("a reopened worker paints saved history with the host's live status, never 'Syncing'", () => {
+  const agent = { status: "completed", runId: "run-1", attention: null };
+  const stale = { status: "running" };
+  for (const stream of ["connecting", "synchronizing"] as const)
+    assert.deepEqual(nativeThreadStatus({ stream, loaded: true, run: stale, agent }), {
+      label: "Finished",
+      running: false,
+    });
+  assert.deepEqual(
+    nativeThreadStatus({
+      stream: "synchronizing",
+      loaded: true,
+      run: null,
+      agent: { status: "running", runId: "run-2", attention: null },
+    }),
+    { label: "Working", running: true },
+  );
+  assert.equal(
+    nativeThreadStatus({
+      stream: "synchronizing",
+      loaded: true,
+      run: null,
+      agent: { ...agent, attention: "question" },
+    }).label,
+    "Waiting for input",
+  );
+  assert.equal(
+    nativeThreadStatus({ stream: "connecting", loaded: false, run: null, agent }).label,
+    "Loading…",
+  );
+  assert.equal(
+    nativeThreadStatus({ stream: "disconnected", loaded: true, run: null, agent }).label,
+    "Reconnecting…",
+  );
+  assert.deepEqual(
+    nativeThreadStatus({ stream: "live", loaded: true, run: { status: "waiting" }, agent }),
+    {
+      label: "Waiting for input",
+      running: true,
+    },
+  );
+  assert.equal(
+    nativeThreadStatus({ stream: "live", loaded: true, run: null, agent }).label,
+    "Finished",
+  );
 });

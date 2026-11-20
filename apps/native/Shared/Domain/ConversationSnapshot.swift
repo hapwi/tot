@@ -33,6 +33,10 @@ struct ConversationSnapshot: Codable, Sendable {
     static func remove(_ instance: String) throws {
         let url = try file(instance)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        // Worker thread reading copies (WorkerThreadCache) leave with this host's conversation.
+        let workers = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "WorkerThreads").appending(path: instance)
+        if FileManager.default.fileExists(atPath: workers.path) { try FileManager.default.removeItem(at: workers) }
     }
 
     static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = []) throws {

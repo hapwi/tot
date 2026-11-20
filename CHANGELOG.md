@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Desktop and iPhone open saved worker history while the live thread catches up.
+- Project workers record their reasoning effort when available, and Tot and the worker previews show the setting for the run.
+
 - iPhone notifications name routine runs and project work. Choose alerts for replies, projects, routines, and requests for input separately.
 - Newly accepted webhook and project events wake their routine immediately. Duplicate deliveries share the original run.
 

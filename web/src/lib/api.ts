@@ -175,6 +175,8 @@ export type Agent = {
   providerInstanceId: string | null;
   driverKind: string | null;
   model: string | null;
+  /** The worker's reasoning effort; `effort: null` when the model supports one but none was recorded. Absent when not applicable. */
+  reasoning?: { effort: string | null; label: string };
   status: string;
   updatedAt: string | null;
   /** When the current run actually started in T3; null when T3 has not reported it. */

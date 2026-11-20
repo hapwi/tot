@@ -4,7 +4,7 @@ import Foundation
 /// `web/src/lib/agent-turns.ts` (adapted from T3 MessagesTimeline.logic deriveTurnFolds, MIT) and
 /// the activity labels in `web/src/lib/thread-presentation.ts`.
 enum WorkerTranscript {
-    struct Item: Decodable, Identifiable, Equatable, Sendable {
+    struct Item: Codable, Identifiable, Equatable, Sendable {
         let itemId: String?
         let type: String?
         let title: String?
@@ -28,8 +28,8 @@ enum WorkerTranscript {
         }
     }
 
-    struct Publication: Decodable, Identifiable, Sendable { let id, title: String; let itemId: String? }
-    struct Page: Decodable, Sendable {
+    struct Publication: Codable, Identifiable, Sendable { let id, title: String; let itemId: String? }
+    struct Page: Codable, Sendable {
         let artifacts: [Publication]
         let items: [Item]
         let historyBefore: Int?
@@ -46,8 +46,16 @@ enum WorkerTranscript {
             thread = try? container.decodeIfPresent(Thread.self, forKey: .thread)
             recentRuns = ((try? container.decodeIfPresent([Lossy<Run>].self, forKey: .recentRuns)) ?? []).compactMap(\.value)
         }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Key.self)
+            try container.encode(artifacts, forKey: .artifacts)
+            try container.encode(items, forKey: .items)
+            try container.encodeIfPresent(historyBefore, forKey: .historyBefore)
+            try container.encodeIfPresent(thread, forKey: .thread)
+            try container.encodeIfPresent(recentRuns, forKey: .recentRuns)
+        }
     }
-    struct Thread: Decodable, Sendable {
+    struct Thread: Codable, Sendable {
         let title: String?
         let status: String?
         let activeRunId: String?
@@ -61,8 +69,16 @@ enum WorkerTranscript {
             title = text(.title); status = text(.status); activeRunId = text(.activeRunId)
             latestRunId = text(.latestRunId); relationshipToParent = text(.relationshipToParent)
         }
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Key.self)
+            try container.encodeIfPresent(title, forKey: .title)
+            try container.encodeIfPresent(status, forKey: .status)
+            try container.encodeIfPresent(activeRunId, forKey: .activeRunId)
+            try container.encodeIfPresent(latestRunId, forKey: .latestRunId)
+            try container.encodeIfPresent(relationshipToParent, forKey: .relationshipToParent)
+        }
     }
-    struct Run: Decodable, Sendable {
+    struct Run: Codable, Sendable {
         let runId: String?
         let status: String?
         let startedAt: String?
@@ -204,5 +220,112 @@ enum WorkerTranscript {
         if starts(#"^(?:python3?|node)\b"#) { return "Run \(command.split(separator: " ").first.map(String.init) ?? command) script" }
         if command.count > 100 { return String(command.prefix(97)) + "…" }
         return command.isEmpty ? "Run command" : command
+    }
+}
+
+/// Recently read worker threads, kept like the web app's warm worker conversations (T3's persisted
+/// projection approach, MIT). A bounded, device-protected reading copy: it paints history at once and
+/// every open still refreshes from the host. It is never evidence of a live run's state.
+@MainActor enum WorkerThreadCache {
+    struct Entry: Codable {
+        var items: [WorkerTranscript.Item]
+        var page: WorkerTranscript.Page?
+        var before: Int?
+        var after: Int?
+        var expanded: Set<String> = []
+    }
+
+    nonisolated private static let limit = 8
+    private static let maxBytes = 1_500_000
+    private static var memory: [String: Entry] = [:]
+    private static var recent: [String] = []
+    private static var warming: Set<String> = []
+
+    static func key(instance: String, worker: WorkerReference) -> String {
+        "\(instance):\(worker.environmentId ?? "primary"):\(worker.threadId)"
+    }
+
+    static func entry(_ key: String) -> Entry? {
+        if let entry = memory[key] { touch(key); return entry }
+        guard let url = file(key), let data = try? Data(contentsOf: url), data.count <= maxBytes,
+              let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
+        memory[key] = entry; touch(key); trimMemory()
+        return entry
+    }
+
+    /// Disclosure changes stay in memory; transcript reads also replace the saved copy.
+    static func store(_ entry: Entry, key: String, persist: Bool = true) {
+        // A poll that brought nothing new leaves the saved copy alone.
+        let unchanged = memory[key].map { $0.items == entry.items && $0.before == entry.before } ?? false
+        memory[key] = entry; touch(key); trimMemory()
+        guard persist, !unchanged, let url = file(key) else { return }
+        var saved = entry; saved.expanded = []
+        guard let data = try? JSONEncoder().encode(saved), data.count <= maxBytes else { return }
+        Task.detached(priority: .utility) { WorkerThreadCache.write(data, to: url) }
+    }
+
+    /// The first window a view would read, fetched ahead of a likely open. An existing copy is left
+    /// for the view's own continuation read, so warming never rewinds what a reader has.
+    static func warm(_ worker: WorkerReference, instance: String, api: BackendClient) {
+        let cacheKey = key(instance: instance, worker: worker)
+        guard !warming.contains(cacheKey), entry(cacheKey) == nil else { return }
+        warming.insert(cacheKey)
+        let path = "/api/agent?threadId=\(query(worker))&window=recent"
+        Task {
+            defer { WorkerThreadCache.warming.remove(cacheKey) }
+            guard let page: WorkerTranscript.Page = try? await api.get(path),
+                  WorkerThreadCache.entry(cacheKey) == nil else { return }
+            let items = page.items.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
+            WorkerThreadCache.store(Entry(items: items, page: page, before: page.historyBefore,
+                                          after: items.last?.position.map { max(0, $0 - 1) }), key: cacheKey)
+        }
+    }
+
+    static func query(_ worker: WorkerReference) -> String {
+        let thread = worker.threadId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        guard let environment = worker.environmentId?.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return thread }
+        return thread + "&environmentId=" + environment
+    }
+
+    /// Removed with the conversation snapshot when this device forgets a host.
+    nonisolated static func directory(_ instance: String) throws -> URL {
+        guard UUID(uuidString: instance) != nil else { throw TotError.message("Invalid host identity.") }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appending(path: "WorkerThreads").appending(path: instance)
+    }
+
+    private static func file(_ key: String) -> URL? {
+        guard let instance = key.split(separator: ":", maxSplits: 1).first,
+              let directory = try? directory(String(instance)) else { return nil }
+        let name = Data(key.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "=", with: "")
+        return directory.appending(path: name + ".json")
+    }
+
+    private static func touch(_ key: String) {
+        recent.removeAll { $0 == key }
+        recent.append(key)
+    }
+
+    private static func trimMemory() {
+        while recent.count > limit { memory[recent.removeFirst()] = nil }
+    }
+
+    nonisolated private static func write(_ data: Data, to url: URL) {
+        let manager = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            #else
+            try data.write(to: url, options: [.atomic])
+            #endif
+            var target = url; var values = URLResourceValues(); values.isExcludedFromBackup = true
+            try? target.setResourceValues(values)
+            let saved = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+            let dated = saved.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+            for (old, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(WorkerThreadCache.limit) { try? manager.removeItem(at: old) }
+        } catch {}
     }
 }
