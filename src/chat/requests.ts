@@ -407,16 +407,16 @@ export function settleRequests(
 export function settleFinishedTaskRequests(store: Store) {
   const pending = store.db
     .prepare(
-      "SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*' AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.retained')",
+      "SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*' AND json_extract(value,'$.status') IN ('pending','blocked') AND json_extract(value,'$.retained')",
     )
     .all()
     .map((row) => JSON.parse(String(row.value)) as RetainedRequest);
   // Decide from one read generation, then write once: interleaved writes would rebuild task reads per request.
   const finished = pending.flatMap((row) => {
-    if (row.pendingWorkerDelivery) return [];
     const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
     const receipt = userTaskDismissal(store, taskId) ?? userTaskAcceptance(store, taskId);
     if (receipt) return [{ row, reason: `Task closed by the user: ${receipt.reason}` }];
+    if (row.pendingWorkerDelivery) return [];
     const ran = taskRows(store, taskId).filter(
       (work) => store.get(`workers:${work.id}`, []).length,
     );
@@ -429,7 +429,14 @@ export function settleFinishedTaskRequests(store: Store) {
     const lifecycle = taskLifecycle(store, taskId);
     if (lifecycle && ["done", "shipped", "superseded"].includes(lifecycle.status))
       return [{ row, reason: lifecycle.reason }];
-    if (continuationGate(store, row.workId) || pendingReconciliation(store, row.workId)) return [];
+    // A blocked request may have acquired a verified result since it was blocked.
+    // Only pending requests should schedule new work.
+    if (
+      row.status === "blocked" ||
+      continuationGate(store, row.workId) ||
+      pendingReconciliation(store, row.workId)
+    )
+      return [];
     const runs = ran
       .flatMap((work) =>
         store
@@ -455,8 +462,9 @@ export function settleFinishedTaskRequests(store: Store) {
   if (finished.length)
     store.transaction(() => {
       for (const { row, reason } of finished) {
+        const { pendingWorkerDelivery: _, ...resolved } = row;
         store.set(`chat-retained-request:${row.workId}`, {
-          ...row,
+          ...resolved,
           status: "addressed",
           reason: reason.slice(0, 2000),
           revision: row.revision + 1,

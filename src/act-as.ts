@@ -478,7 +478,7 @@ export class ActAs {
   brief(persona: Persona) {
     const rules = this.writeRules(persona);
     const folder = this.folderOf(persona.id);
-    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Your skill is ${join(folder, "SKILL.md")} and Tot's rules for personas are ${rules}. Read both files before your first reply and follow them for everything in this thread. Re-read them whenever Tot says they changed. Your notes live in ${folder}.\n\nRequest:\n`;
+    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Tot is the project lead; send it cross-project decisions and blockers through tot_message_tot. Your skill is ${join(folder, "SKILL.md")} and Tot's rules for personas are ${rules}. Read both files before your first reply and follow them for everything in this thread. Re-read them whenever Tot says they changed. Your notes live in ${folder}.\n\nRequest:\n`;
   }
   /** A one-line notice when the skill or rules change; the thread re-reads instead of a re-paste. */
   briefUpdate(persona: Persona) {

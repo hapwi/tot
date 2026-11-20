@@ -450,14 +450,6 @@ export class WorkerMcp {
     const threadId = typeof args.threadId === "string" ? args.threadId : undefined;
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
     if (send && !threadId) throw new Error("Choose an exact worker thread.");
-    if (send && threadId)
-      retainWorkerDelivery(
-        store,
-        chat.requireSession(),
-        sourceWorkId,
-        binding.coordinatorRunId,
-        threadId,
-      );
     if (launch && !projectId) throw new Error("Choose an authorized project.");
     if (args.briefId !== undefined && args.message !== undefined)
       throw new Error("Pass briefId or message, not both.");
@@ -832,6 +824,15 @@ export class WorkerMcp {
       }
       if (selectedBrief?.projectId && selectedBrief.projectId !== target.projectId)
         throw new Error("The worker project differs from the selected request.");
+      // A refused historical target received no instruction. Only bind a pending delivery
+      // after validating its owner; uncertain sends still retain their exact destination.
+      retainWorkerDelivery(
+        store,
+        chat.requireSession(),
+        sourceWorkId,
+        binding.coordinatorRunId,
+        threadId!,
+      );
     }
     let contract: ReturnType<typeof checkedTaskContract> | undefined;
     if (launch || send) {
@@ -990,12 +991,16 @@ export class WorkerMcp {
         content = `${content}\n\nAnother thread is also working in this checkout right now. Leave files it is changing alone and check git status before committing.`;
       // Preparing a first correction can precede its canonical goal association. Bind the report
       // capability to the accepted owner, not that temporary source identity.
-      const reporting = selectedBrief?.content.split("\n\n").findLast(
-        (section) =>
-          section === nativeWorkerReporting ||
-          (section.startsWith("Report to Tot. Send short typed reports while you work") &&
-            section.includes("\nHandoff JSON shape: ")),
-      );
+      const reporting =
+        selectedBrief?.reporting ??
+        selectedBrief?.content
+          .split("\n\n")
+          .findLast(
+            (section) =>
+              section === nativeWorkerReporting ||
+              (section.startsWith("Report to Tot. Send short typed reports while you work") &&
+                section.includes("\nHandoff JSON shape: ")),
+          );
       const reportToken = reporting?.match(/capability (totcap_[\w-]+)/)?.[1];
       const connection = worker.connection();
       const bundled = hasSignedWorkerTools(connection);
@@ -1007,7 +1012,11 @@ export class WorkerMcp {
           !bundled &&
           (!reportToken ||
             !(channels.mcp || channels.url) ||
-            reporting !== workerReportingInstructions(reportToken, channels))
+            (reporting !== workerReportingInstructions(reportToken, channels) &&
+              !(
+                !selectedBrief.reporting &&
+                reporting.includes(`${workerReportingRoute(channels)} A report answers`)
+              )))
         )
           throw new Error(
             "The prepared brief's reporting channel changed. Prepare a fresh brief before dispatching it.",
@@ -1021,7 +1030,8 @@ export class WorkerMcp {
         const updated = workerReportingInstructions(token, channels);
         const update = (text: string) => {
           const start = text.lastIndexOf(reporting);
-          if (start < 0) throw new Error("The prepared brief's reporting instructions are missing.");
+          if (start < 0)
+            throw new Error("The prepared brief's reporting instructions are missing.");
           return text.slice(0, start) + updated + text.slice(start + reporting.length);
         };
         content = update(content);
@@ -1029,6 +1039,7 @@ export class WorkerMcp {
           ...selectedBrief,
           content,
           message: update(selectedBrief.message),
+          reporting: updated,
         };
       }
       const workflowWorkId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);

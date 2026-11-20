@@ -258,14 +258,8 @@ test("managed workflow is injected automatically, carried by native worker calls
   });
   assert.doesNotMatch(sent[3].arguments.message, /Hapstack remains OFF|tot-workflow-context/);
   for (const sentMessage of [sent[0], sent[2]]) {
-    assert.match(
-      sentMessage.arguments.message,
-      /Do not commit, push, create or merge PRs, update\/restart apps/,
-    );
-    assert.match(
-      sentMessage.arguments.message,
-      /Tot owns those delivery actions under user authority/,
-    );
+    assert.match(sentMessage.arguments.message, /Do not commit, push, release/);
+    assert.match(sentMessage.arguments.message, /Tot owns delivery/);
     assert.equal(sentMessage.arguments.message.split("Worker handoff\n").length - 1, 1);
   }
   assert.ok(!sent[3].arguments.message.includes("tot-workflow-context"));
@@ -333,14 +327,10 @@ test("fresh worker configuration and changed pins require full initialization", 
     const message = workerWorkflowContext("Keep only this task scope.", pin, previous);
     assert.match(message, /^Keep only this task scope\.\n\n<tot-workflow-context>/);
     assert.ok(message.includes(bundle.commit));
-    assert.match(message, /workflows grant no extra agents, publishing or deployment authority/);
-    // Only Tot's pin: skills are the bundle's own files, never an installed plugin of another version.
-    assert.ok(message.includes("under /managed/pin/skills (skills/<name>/SKILL.md)"));
-    assert.match(
-      message,
-      /Never invoke an installed Hapstack plugin or skill \(such as hapstack:\*/,
-    );
-    assert.match(message, /continue without Hapstack rather than using another copy/);
+    assert.match(message, /User and repository permissions still apply/);
+    assert.equal(message.split(bundle.entryPath).length - 1, 1);
+    assert.match(message, /Use only this pin/);
+    assert.match(message, /continue without Hapstack/);
   }
 });
 
@@ -354,17 +344,12 @@ test("retained worker pins remain visible without repeating full setup or adding
   };
   const pin = { enabled: true as const, bundle };
   const initial = workerWorkflowContext("Implement only this change.", pin, undefined, true);
-  assert.match(initial, /apply hap-mode/);
-  assert.match(initial, /project .agent-workflow\/hapstack.md before/);
-  assert.match(initial, /current provider’s available native tools, apps and plugins/);
-  assert.match(initial, /Perform authorized project delivery/);
-  assert.match(initial, /An implementation request grants no release/);
+  assert.match(initial, /hap-mode\/SKILL.md/);
+  assert.match(initial, /Tot is the user’s project lead/);
+  assert.match(initial, /Perform only authorized delivery/);
   const follow = workerWorkflowContext("Continue with this correction.", pin, pin, true);
   assert.match(follow, /Hapstack remains ON at pinned commit/);
-  // Follow-ups keep the pinned-only rule, so a later turn never drifts to an installed copy.
-  assert.match(follow, /from Tot's pinned files only, never hapstack:\* or local copies/);
-  assert.match(follow, /ordinary chat\/status needs no workflow/);
-  assert.match(follow, /never unperformed steps/);
+  assert.match(follow, /Routine commands need no workflow/);
   assert.ok(!follow.includes("tot-workflow-context"));
   assert.equal(
     workerWorkflowContext(follow, pin, pin, true),

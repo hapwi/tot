@@ -280,9 +280,9 @@ function Row({
 
 // A section names only actual work or a concrete unfinished gate.
 const GROUPS: { label: string; states: WorkSummaryState[]; status: boolean }[] = [
+  { label: "Working", states: ["working", "checking"], status: false },
   { label: "Needs you", states: ["needs-input"], status: true },
   { label: "Needs attention", states: ["blocked", "budget-wait", "failed"], status: true },
-  { label: "Working", states: ["working", "checking"], status: false },
   { label: "To review", states: ["ready-to-test"], status: false },
   { label: "To finish", states: ["partial"], status: true },
   { label: "Up next", states: ["queued"], status: true },

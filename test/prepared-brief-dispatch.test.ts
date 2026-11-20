@@ -293,8 +293,8 @@ test("Tot-owned project dispatch uses its native environment and preserves the o
   assert.equal(worker?.sourceEnvironmentId, "tot");
   assert.equal(f.store.get("work-source:A")?.threadId, "thread");
   const message = (f.calls[0] as { arguments: { message: string } }).arguments.message;
-  assert.match(message, /Perform authorized project delivery in this bound thread/);
-  assert.match(message, /An implementation request grants no release/);
+  assert.match(message, /Perform only authorized delivery/);
+  assert.match(message, /approval gates/);
 });
 
 test("capable Tot-owned launch uses native intake and retains canonical reporting without an MCP execution call", async (t) => {
@@ -539,10 +539,10 @@ test("prepare A, new input B, async inputs C/D: accepted worker and track stay w
   assert.ok(isRecord(call) && isRecord(call.arguments));
   const message = call.arguments.message;
   assert.ok(typeof message === "string");
-  assert.match(message, /A read-only request stays read-only/);
-  assert.match(message, /For source changes, include the checkout, branch, base HEAD/);
-  assert.match(message, /Do not commit, push, create or merge PRs, update\/restart apps/);
-  assert.match(message, /release, settle threads or clean up local\/remote branches or worktrees/);
+  assert.match(message, /read-only scope/);
+  assert.match(message, /Tot is the user’s project lead/);
+  assert.match(message, /Do not commit, push, release/);
+  assert.match(message, /settle threads or clean up worktrees/);
   assert.equal(message.split("Worker handoff\n").length - 1, 1);
   assert.ok(Buffer.byteLength(f.brief.content) < 2000);
   assert.deepEqual(receipt.workflow, { enabled: true, bundle: pin });
@@ -654,11 +654,10 @@ test("a brief offers typed reporting where it can be used, with a capability for
   const mcp = prepare();
   const token = mcp.message.match(/capability (totcap_[\w-]+)/)?.[1];
   assert.ok(token);
+  assert.doesNotMatch(mcp.message, /Handoff JSON shape|Handoff fields:/);
+  assert.equal(mcp.message.split(token).length - 1, 1);
   assert.match(mcp.message, /kind "progress"[\s\S]*"needs-input"[\s\S]*"handoff-ready"/);
-  assert.match(
-    mcp.message,
-    /Use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/,
-  );
+  assert.match(mcp.message, /Use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/);
   assert.ok(
     !mcp.message.includes("/worker/report"),
     "no local route is offered to a remote worker",
@@ -693,10 +692,7 @@ test("a brief offers typed reporting where it can be used, with a capability for
   assert.match(local.message, /Use POST JSON to http:\/\/127\.0\.0\.1:43210\/report/);
   assert.ok(!local.message.includes("tot_report"));
   for (const message of [mcp.message, local.message]) {
-    assert.match(
-      message,
-      /answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task/,
-    );
+    assert.match(message, /handoff-ready/);
     assert.match(message, /put the result and reporting error in your final message/);
     assert.doesNotMatch(message, /Task contract \(requirements/);
     assert.match(
@@ -943,6 +939,7 @@ test("an unregistered settled thread is history and cannot receive new project c
     ),
     /settled history/,
   );
+  assert.equal(f.store.get("chat-retained-request:B")!.pendingWorkerDelivery, undefined);
   assert.equal(f.calls.length, 0);
 });
 

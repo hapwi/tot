@@ -5927,6 +5927,17 @@ type ChatRecord356 = {
   label: string;
   updatedAt: string;
 };
+type ChatRecord357 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  cwd: string;
+  worktreePath?: (string | null) | null;
+  cols: number;
+  rows: number;
+  env?: { [key: string]: unknown } | null;
+  providerInstanceId?: string | null;
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -6133,6 +6144,8 @@ export type ChatEvent33 =
   | { [key: string]: unknown; type: "snapshot"; terminals: Array<ChatRecord356> }
   | { [key: string]: unknown; type: "upsert"; terminal: ChatRecord356 }
   | { [key: string]: unknown; type: "remove"; threadId: string; terminalId: string };
+export type ChatInput34 = ChatRecord357;
+export type ChatOutput34 = ChatRecord347;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -6168,4 +6181,5 @@ export type ChatMethods = {
   "terminal.close": { input: ChatInput31; output: ChatOutput31; event: never };
   "terminal.observe": { input: ChatInput32; output: void; event: ChatEvent32 };
   subscribeTerminalMetadata: { input: ChatInput33; output: void; event: ChatEvent33 };
+  "terminal.restart": { input: ChatInput34; output: ChatOutput34; event: never };
 };

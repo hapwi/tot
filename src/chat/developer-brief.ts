@@ -351,7 +351,7 @@ export function prepareDeveloperBrief(
     .digest("hex");
   const reporting =
     projectId && environmentId && (mcp || reportUrl)
-      ? `\n\n${workerReportingInstructions(
+      ? workerReportingInstructions(
           mintWorkerCapability(store, {
             workId: assignmentWorkId,
             projectId,
@@ -359,15 +359,31 @@ export function prepareDeveloperBrief(
             scope: reportScope,
           }),
           { mcp, url: reportUrl },
-        )}`
-      : `\n\n${nativeWorkerReporting}`;
+        )
+      : nativeWorkerReporting;
   // The structured contract stays on the dispatch receipt. Workers need its
   // requirements once, not another JSON copy of the same outcome and criteria.
   // Questions come first: the user is waiting on answers about current behavior, not on the change.
   const questionContent = questions.length
     ? `User questions to answer\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nAnswer each from the project's current behavior before changing it, with the file or check that shows it. ${mcp || reportUrl ? 'Send the answers in a "progress" report as soon as you have them' : "Answer in this native thread as soon as you have the findings"}, then continue the implementation. In your final report, repeat each answer and say what your changes altered.\n\n`
     : "";
-  const taskContent = `${questionContent}Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : (contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes.")}` : ""}${reporting}`;
+  const additionalCriteria = criteria.filter((item) => item !== behavior);
+  const evidence = contract?.requiredEvidence;
+  const checks =
+    evidence?.checks === "not-applicable" ? evidence.reason : evidence?.commands?.join("\n");
+  const taskContent = [
+    `${questionContent}Intended behavior\n${behavior}`,
+    input.context !== behavior && `Relevant context\n${input.context}`,
+    target && `Release target\n${target.version}`,
+    additionalCriteria.length &&
+      `Acceptance criteria\n${additionalCriteria.map((item) => `- ${item}`).join("\n")}`,
+    contract?.constraints.length &&
+      `Constraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}`,
+    checks && `Checks\n${checks}`,
+    reporting,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const change = taskChangeCurrent(store, assignmentWorkId);
   const scopedContent = change
     ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`
@@ -393,6 +409,7 @@ export function prepareDeveloperBrief(
     coordination,
     targetVersion: target?.version,
     content,
+    reporting,
     runId: source.run_id,
     feedbackIds: ordered ? [orderedWork(store).source?.workId ?? source.id] : ids,
     message,

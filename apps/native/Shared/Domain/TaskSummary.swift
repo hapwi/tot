@@ -176,10 +176,9 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
         var id: String { title + "\u{0}" + gate }
     }
 
-    /// The backend lists what needs the user first. Unknown states keep the backend's own order
-    /// after the known ones.
+    /// Mirror the host’s task order and preserve its ordering within each state.
     private static let order = [
-        "needs-input", "working", "checking", "budget-wait", "queued", "blocked", "failed", "partial",
+        "working", "checking", "needs-input", "budget-wait", "queued", "blocked", "failed", "partial",
         "ready-to-test", "held", "done", "shipped"
     ]
 
