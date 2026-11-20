@@ -2,6 +2,7 @@
 import { useContext, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   PlusIcon,
+  PanelRightOpenIcon,
   XIcon,
   CircleAlertIcon,
   CircleCheckIcon,
@@ -186,10 +187,12 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 /** One readable title, project and gate badge. Full evidence remains in task details. */
 function Row({
   item,
+  onAttach,
   showStatus = true,
   onClear,
 }: {
   item: WorkSummaryItem;
+  onAttach: (task: WorkSummaryItem) => void;
   showStatus?: boolean;
   /** Finished rows: hide this task from the list. */
   onClear?: () => void;
@@ -205,17 +208,10 @@ function Row({
     <li className="flex items-center gap-1">
       <button
         type="button"
-        onClick={() => {
-          if (navigation) navigation.work(item.id);
-          else
-            window.dispatchEvent(
-              new CustomEvent("tot-task-reference", { detail: taskReference(item) }),
-            );
-          closeWorkSummary();
-        }}
+        onClick={() => onAttach(item)}
         onPointerDown={preserveEditorFocus}
-        title={context}
-        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${status.label}. Open task`}
+        title={`Add to chat\n${context}`}
+        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${status.label}. Add to chat`}
         className="flex w-full min-w-0 items-start gap-2.5 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <StateMark state={status.state} working={taskWorking(item)} className="mt-0.5 size-4" />
@@ -249,6 +245,22 @@ function Row({
           </span>
         </span>
       </button>
+      {navigation && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 text-muted-foreground"
+          aria-label={`Open ${item.title} in work area`}
+          title="Open in work area"
+          onClick={() => {
+            closeWorkSummary();
+            navigation.work(item.id);
+          }}
+        >
+          <PanelRightOpenIcon aria-hidden />
+        </Button>
+      )}
       {onClear && (
         <Button
           variant="ghost"
@@ -380,6 +392,12 @@ export function TasksMenu() {
     }))
     .filter((group) => group.items.length);
   const needsYou = items.some((item) => item.state === "needs-input");
+  const attaching = useRef(false);
+  const attach = (item: WorkSummaryItem) => {
+    attaching.current = true;
+    closeWorkSummary();
+    window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: taskReference(item) }));
+  };
   const addTask = () => {
     closeWorkSummary();
     window.dispatchEvent(
@@ -420,6 +438,10 @@ export function TasksMenu() {
         collisionPadding={12}
         aria-label="Tasks"
         className="w-[min(32rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
+        onCloseAutoFocus={(event) => {
+          if (attaching.current) event.preventDefault();
+          attaching.current = false;
+        }}
         // Focus the panel, not its first tab, so opening never outlines a control. Keyboard users
         // still start inside it and Tab reaches the tabs.
         onOpenAutoFocus={(event) => {
@@ -478,7 +500,7 @@ export function TasksMenu() {
                   </h3>
                   <ul>
                     {group.items.map((item) => (
-                      <Row key={item.id} item={item} showStatus={group.status} />
+                      <Row key={item.id} item={item} onAttach={attach} showStatus={group.status} />
                     ))}
                   </ul>
                 </section>
@@ -511,7 +533,7 @@ export function TasksMenu() {
             )}
             <ul>
               {done.map((item) => (
-                <Row key={item.id} item={item} onClear={() => clear([item.id], item.id)} />
+                <Row key={item.id} item={item} onAttach={attach} onClear={() => clear([item.id], item.id)} />
               ))}
             </ul>
             {!done.length && <TaskTabEmpty tab="Done" onAdd={addTask} />}
