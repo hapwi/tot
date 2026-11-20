@@ -83,7 +83,7 @@ struct ConversationView: View {
                             }
                     }
                     .scrollTargetLayout()
-                    .background(TranscriptScrollerLocator(scroller: scroller))
+                    .background(TranscriptScrollerLocator(scroller: scroller, dismissPadding: max(0, dockHeight - cardSlot - 6)))
                 }
                 // History that arrives after an empty first frame gets a fresh scroll view, so its initial
                 // offset is placed at the end of real rows instead of carried over from no content.
@@ -346,6 +346,7 @@ private struct RowExtent: Equatable {
 
 private struct TranscriptScrollerLocator: UIViewRepresentable {
     let scroller: TranscriptScroller
+    let dismissPadding: CGFloat
 
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
@@ -355,15 +356,47 @@ private struct TranscriptScrollerLocator: UIViewRepresentable {
         return probe
     }
 
-    func updateUIView(_ probe: Probe, context: Context) { probe.scroller = scroller }
+    func updateUIView(_ probe: Probe, context: Context) {
+        probe.scroller = scroller
+        probe.dismissPadding = dismissPadding
+    }
+
+    static func dismantleUIView(_ probe: Probe, coordinator: ()) {
+        probe.restoreDismissPadding()
+    }
 
     final class Probe: UIView {
         weak var scroller: TranscriptScroller?
+        private weak var keyboardGuide: UIKeyboardLayoutGuide?
+        private var previousPadding: CGFloat = 0
+        var dismissPadding: CGFloat = 0 {
+            didSet {
+                if dismissPadding != oldValue { keyboardGuide?.keyboardDismissPadding = dismissPadding }
+            }
+        }
+
+        func restoreDismissPadding() {
+            if keyboardGuide?.keyboardDismissPadding == dismissPadding {
+                keyboardGuide?.keyboardDismissPadding = previousPadding
+            }
+            keyboardGuide = nil
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             var view = superview
             while let current = view, !(current is UIScrollView) { view = current.superview }
             scroller?.view = view as? UIScrollView
+            restoreDismissPadding()
+            guard window != nil else { return }
+            var responder: UIResponder? = view
+            while let current = responder, !(current is UIViewController) { responder = current.next }
+            if let guide = (responder as? UIViewController)?.viewIfLoaded?.keyboardLayoutGuide {
+                // Start moving the keyboard when the finger reaches the composer glass.
+                keyboardGuide = guide
+                previousPadding = guide.keyboardDismissPadding
+                guide.keyboardDismissPadding = dismissPadding
+            }
         }
     }
 }

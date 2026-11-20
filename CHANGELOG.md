@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On iPhone, dragging the keyboard lets the controls track its height without rebuilding the message list. The chat keeps following the latest reply until you scroll away.
+- On iPhone, swiping down to dismiss the keyboard starts at the composer. During the gesture, only the controls track the changing height. The chat keeps following the latest reply until you scroll away.
 
 - The iPhone composer switches between compact and expanded layouts without repeatedly rewrapping the draft during the keyboard transition.
 
