@@ -13,6 +13,8 @@ export interface WorkerCapability {
   issuedAt: string;
 }
 const LIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const CAPABILITY_LENGTH = 43;
+const CAPABILITY = new RegExp(`^totcap_[\\w-]{${CAPABILITY_LENGTH}}$`);
 const canonical = (store: Pick<Store, "get">, id: string) => store.get(`work-goal:${id}`) ?? id;
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -72,16 +74,24 @@ export function workerForCapability(
   const refused = (reason: string) => new Error(`This capability cannot act here: ${reason}`);
   if (
     typeof token !== "string" ||
-    !/^totcap_[\w-]{20,}$/.test(token) ||
+    !token.startsWith("totcap_") ||
     (threadId !== undefined && typeof threadId !== "string")
   )
     throw refused("name your capability and, if supplied, your own threadId.");
+  // Every capability is an HMAC-SHA256 in base64url, so a damaged copy is told apart from a revoked
+  // one and the worker can correct it, while Tot still accepts only the exact issued value.
+  if (!CAPABILITY.test(token))
+    throw refused(
+      `this value is not a complete capability. A capability is totcap_ followed by ${CAPABILITY_LENGTH} letters, digits, - or _; this one has ${token.length - "totcap_".length}. Copy it character for character from your latest brief and send the same report again.`,
+    );
   const capability = store.get<WorkerCapability>(`worker-capability:${digest(token)}`);
   if (
     !capability ||
     capability.epoch !== (store.get<number>(`worker-capability-epoch:${capability.workId}`, 0) ?? 0)
   )
-    throw refused("it was not issued or has been revoked.");
+    throw refused(
+      "it was not issued or has been revoked. Compare it character for character with the capability in your latest brief; if it differs, send the same report again with that exact value.",
+    );
   if (!environmentId || ![environmentId].flat().includes(capability.environmentId))
     throw refused("it belongs to another T3 environment.");
   if (!projectAuthorized(store, capability.projectId, capability.environmentId))
@@ -212,14 +222,14 @@ export function workerReportingChannels(store: Store, connection: unknown) {
 }
 
 export const workerReportingRoute = (where: { mcp: boolean; url: string | null }) =>
-  `${where.mcp ? ` If available in this session, use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional).` : ""}`;
+  `${where.mcp ? ` If available in this session, use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional). A refused report returns HTTP 422 with JSON {"error"} naming what to fix; read that body (curl -f or --fail hides it).` : ""}`;
 
 /** The brief's reporting step, restricted to channels on the worker's own host. */
 export const workerReportingInstructions = (
   token: string,
   where: { mcp: boolean; url: string | null },
 ) =>
-  `Report to Tot. Send short typed reports while you work with capability ${token}. Omit threadId unless it was supplied: Tot resolves your exact accepted thread and run from this capability. Do not call another app's thread-list tools or ask the user for internal IDs. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely. ${HANDOFF_FIELDS}${workerReportingRoute(where)} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. If reporting fails, do not loop on it: put the result and reporting error in your final message. Tot also reads the native completion and final reply.\nHandoff JSON shape: ${JSON.stringify({ capability: token, kind: "handoff-ready", summary: "Replace with the actual result.", changedFiles: [], checks: [], unfinished: [], proof: [] })}`;
+  `Report to Tot. Send short typed reports while you work with capability ${token}. Omit threadId unless it was supplied: Tot resolves your exact accepted thread and run from this capability. Do not call another app's thread-list tools or ask the user for internal IDs. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely. ${HANDOFF_FIELDS}${workerReportingRoute(where)} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. Copy the capability character for character; never retype it. If a report is refused, fix only what the error names and send it once more. If it still fails, do not loop on it: put the result and reporting error in your final message, quoting the error exactly. Tot also reads the native completion and final reply.\nHandoff JSON shape: ${JSON.stringify({ capability: token, kind: "handoff-ready", summary: "Replace with the actual result.", changedFiles: [], checks: [], unfinished: [], proof: [] })}`;
 
 /** Where workers reach Tot's private transport right now, read from its own lifecycle record. */
 export const workerReportUrl = (store: Store) => {
