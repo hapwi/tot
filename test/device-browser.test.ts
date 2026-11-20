@@ -668,6 +668,8 @@ test("an existing backend grant without browser permission is renewed", (t) => {
       "providers:manage",
       "filesystem:read",
       "filesystem:write",
+      "terminal:read",
+      "terminal:operate",
     ],
   };
   store.set("chat-t3-auth", auth as never);

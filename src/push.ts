@@ -45,7 +45,7 @@ type PushSend = (
 ) => Promise<unknown>;
 type VapidDetails = NonNullable<webpush.RequestOptions["vapidDetails"]>;
 import { createECDH, createHash, randomBytes } from "node:crypto";
-import webpush from "web-push";
+import * as webpush from "web-push";
 import { workerEnvironment } from "./connections.ts";
 import { environmentClient, workerEnvironmentIds } from "./shipment-closeout.ts";
 import { taskResumeAuthorization, taskReview } from "./task-lifecycle.ts";

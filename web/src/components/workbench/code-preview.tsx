@@ -58,7 +58,7 @@ function sourceItem(path: string, text: string, rawDiff = false): CodeViewItem<u
 
 function diffItems(path: string, diff: string): CodeViewItem<undefined>[] {
   try {
-    const files = parsePatchFiles(diff, undefined, true).flatMap((patch) => patch.files);
+    const files = parsePatchFiles(diff, { throwOnError: true }).flatMap((patch) => patch.files);
     if (files.length)
       return files.map((fileDiff, index) => ({
         type: "diff",
