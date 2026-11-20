@@ -141,6 +141,7 @@ export interface BudgetInspection {
   threadId: string;
   runId: string;
   phase: "pending" | "probing" | "armed" | "none" | "unknown" | "resumed" | "exhausted";
+  nativeRecovery?: "pending" | "snoozed" | "released" | "manual";
   resumeCheckAt?: string;
   resumeFailures?: { attempts?: number; retryStartedAt?: string; exhaustedAt?: string };
   resumedRunId?: string;

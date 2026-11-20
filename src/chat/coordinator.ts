@@ -38,7 +38,13 @@ import type { Selection } from "../../web/src/lib/api.ts";
 import type { T3 } from "../t3.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import { errorMessage, isRecord } from "../shared/json.ts";
-import { nativeModelSelection, coordinatorEvent, coordinatorTurnItem } from "./contracts.ts";
+import {
+  nativeModelSelection,
+  coordinatorEvent,
+  coordinatorTurnItem,
+  latestExecutedRun,
+  rootProviderFailure,
+} from "./contracts.ts";
 import type { ChatMessage, PublicChatMessage } from "./contracts.ts";
 import { taskReference } from "../autonomous-coordination.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
@@ -2889,15 +2895,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const projection = await this.rpc.request("orchestration.getThreadProjection", {
         threadId: session.threadId,
       });
-      const latest = projection.runs
-        ?.slice()
-        .sort((a: { ordinal: number }, b: { ordinal: number }) => b.ordinal - a.ordinal)[0];
+      const latest = latestExecutedRun(projection.runs);
       if (latest?.id !== wait.runId || latest.status !== "failed")
         return save({ phase: "superseded" });
-      const raw = projection.turnItems
-        ?.filter((item) => item.runId === wait.runId && item.type === "error")
-        .at(-1)?.failure;
-      const failure = isRecord(raw) ? raw : null;
+      const failure = rootProviderFailure(projection, latest);
       const resetAt =
         failure?.class === "usage_limit" &&
         typeof failure.resetAt === "string" &&
@@ -2930,12 +2931,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (Date.parse(resetAt) <= Date.parse(latest.completedAt ?? latest.requestedAt ?? ""))
         return save({ phase: "reset-passed", resetAt });
       const armed = projection.thread?.limitRecovery;
-      if (armed?.runId !== wait.runId || armed.resetAt !== resetAt || !armed.autoResume)
+      if (armed?.runId === wait.runId && armed.resetAt === resetAt && !armed.autoResume)
+        return save({ phase: "held", resetAt });
+      if (armed?.runId !== wait.runId || armed.resetAt !== resetAt)
         await this.command({
           type: "thread.metadata.update",
           commandId: `tot-limit:${wait.runId}:${resetAt}`,
           threadId: session.threadId,
-          limitRecovery: { runId: wait.runId, resetAt, autoResume: true },
+          limitRecovery: {
+            runId: wait.runId,
+            resetAt,
+            autoResume: true,
+            snooze:
+              Date.parse(resetAt) > Date.now() &&
+              !(Date.parse(projection.thread?.snoozedUntil ?? "") > Date.parse(resetAt)),
+          },
         });
       save({ phase: "armed", resetAt });
     } catch (error) {

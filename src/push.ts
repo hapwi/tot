@@ -293,15 +293,17 @@ export class PushNotifications {
       const at = String("at" in wait ? wait.at : (wait.resetAt ?? ""));
       const known = Number.isFinite(Date.parse(at));
       const probing = "probes" in wait && wait.probes !== undefined;
+      const manual = "phase" in wait && wait.phase === "held";
       const exhausted = probing && /manually/i.test(String(wait.reason ?? ""));
       if (probing && !exhausted) continue;
       events.push({
         ...base,
-        id: hash(["budget", taskId, wait.runId, exhausted ? "manual" : at]),
+        id: hash(["budget", taskId, wait.runId, exhausted || manual ? "manual" : at]),
         workId: taskId,
         kind: "budget-wait",
-        body:
-          exhausted || !known
+        body: manual
+          ? "Work is paused for a usage limit. Open Tot to resume it manually."
+          : exhausted || !known
             ? "Work is paused for a usage limit with no reset time. Open Tot to resume it."
             : `Work is paused for a usage limit. It resumes at ${new Date(at).toUTCString()}.`,
       });

@@ -16,10 +16,11 @@ import type {
   WorkerWake,
 } from "../shared/worker-events.ts";
 import type { ChatThreadEvent, ChatRun, ChatProjection } from "../chat/contracts.ts";
-import { coordinatorEvent, coordinatorTurnItem } from "../chat/contracts.ts";
+import { coordinatorEvent, latestExecutedRun, rootProviderFailure } from "../chat/contracts.ts";
 import { isRecord, errorMessage } from "../shared/json.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { OrderedFollowThrough } from "../ordered-work.ts";
+import type { BudgetInspection } from "../shared/task-records.ts";
 import type { Settings } from "../shared/settings.ts";
 type StreamTarget = {
   key: string;
@@ -87,9 +88,11 @@ export function applyShellEvent(live: LiveInventory, value: unknown) {
 import {
   AutonomousCoordination,
   assertWriterAvailable,
+  WriterBusyError,
   canonicalTaskId,
   classifyWakeFailure,
   continuationGate,
+  lifecycleStatus,
   retryWake,
   wakeBackoffMs,
 } from "../autonomous-coordination.ts";
@@ -1147,7 +1150,15 @@ export class WorkerStream {
         };
       }
     }
-    if (run.status === "failed") await this.inspectBudget(event);
+    if (run.status === "failed") {
+      await this.inspectBudget(event);
+      const inspection = this.store.get(
+        `budget-inspection:${canonicalTaskId(this.store, event.workId)}:${event.runId}`,
+      );
+      if (inspection && ["probing", "armed", "unknown"].includes(inspection.phase)) return null;
+      if (inspection?.phase === "pending" && this.worker.connection()?.owner === "tot")
+        return { defer: true };
+    }
     if (["completed", "failed"].includes(run.status)) {
       const found = await this.terminalReport(event, run.status, page.thread.itemCount);
       return {
@@ -1320,7 +1331,8 @@ export class WorkerStream {
       });
       if (exhausted) this.parkRecovery(event, "budget");
     };
-    if (!this.view().authenticated)
+    if (this.worker.connection()?.environmentId !== event.environmentId) return;
+    if (this.worker.connection()?.owner !== "tot" && !this.view().authenticated)
       return failedRead("Reading public T3 state needs the separate orchestration:read pairing.");
     let projection: ChatProjection;
     try {
@@ -1331,35 +1343,52 @@ export class WorkerStream {
     saved.attempts = 0;
     saved.retryStartedAt = undefined;
     saved.exhaustedAt = undefined;
-    const failureItem = projection.turnItems
-      .map(coordinatorTurnItem)
-      .filter((item) => item?.runId === event.runId && item.type === "error")
-      .at(-1);
-    const failure =
-      failureItem?.type === "error" && isRecord(failureItem.failure) ? failureItem.failure : null;
+    const run = latestExecutedRun(projection.runs);
     if (
-      failure?.class !== "usage_limit" ||
-      projection.thread?.id !== event.threadId ||
-      projection.thread.latestRunId !== event.runId
+      run?.id !== event.runId ||
+      run.status !== "failed" ||
+      projection.thread.id !== event.threadId
     )
       return save({ phase: "none" });
+    const failure = rootProviderFailure(projection, run);
+    if (failure?.class !== "usage_limit") return save({ phase: "none" });
     const taskKey = `task-budget-wait:${id}` as const;
-    if (typeof failure.resetAt === "string" && Number.isFinite(Date.parse(failure.resetAt))) {
-      const wake = this.autonomy.schedule({
+    if (
+      typeof failure.resetAt === "string" &&
+      Date.parse(failure.resetAt) > Date.parse(run.completedAt ?? run.requestedAt)
+    ) {
+      const owned = this.worker.connection()?.owner === "tot";
+      const request = {
         workId: event.workId,
         threadId: event.threadId,
         runId: event.runId,
-        kind: "usage-reset",
+        kind: "usage-reset" as const,
         at: failure.resetAt,
         timeZone: "UTC",
         identity: `usage-reset:${failure.resetAt}`,
         reason: "Provider budget reached. Continue the same authorized scope after its reset.",
-      });
+      };
+      const wake = owned
+        ? {
+            ...request,
+            key,
+            environmentId: event.environmentId,
+            projectId: projection.thread.projectId,
+            phase: "waiting" as const,
+            recordedAt: now(),
+          }
+        : this.autonomy.schedule(request);
       this.store.set(taskKey, {
         ...wake,
         providerInstanceId: projection.thread.providerInstanceId,
       });
-      return save({ phase: "armed", resetAt: failure.resetAt, error: undefined });
+      return save({
+        phase: "armed",
+        resetAt: failure.resetAt,
+        ...(owned ? { nativeRecovery: "pending" as const } : {}),
+        resumeCheckAt: undefined,
+        error: undefined,
+      });
     }
     // No reset time yet: show the wait, and ask the provider again a bounded number of times.
     const probes = saved.probes ?? 0,
@@ -1390,19 +1419,119 @@ export class WorkerStream {
         : { phase: "unknown", probes: probes + 1 },
     );
   }
+  // Snooze immediately. Authorize the backend's idempotent continuation only after the
+  // reset, so holds and checkout reservations taken during the wait still apply.
+  private async recoverOwnedLimit(saved: BudgetInspection) {
+    const { workId, environmentId, threadId, runId, resetAt, nativeRecovery } = saved;
+    if (!resetAt || !nativeRecovery || nativeRecovery === "released" || nativeRecovery === "manual")
+      return nativeRecovery;
+    const due = Date.parse(resetAt) <= Date.now();
+    if (!due && nativeRecovery === "snoozed") return nativeRecovery;
+    const connection = this.worker.connection();
+    const runtime = this.store.get("chat-t3-runtime");
+    const allowed = () => {
+      const current = this.worker.connection();
+      return (
+        connection?.owner === "tot" &&
+        connection.environmentId === environmentId &&
+        current?.owner === "tot" &&
+        current.environmentId === environmentId &&
+        current.endpoint === connection.endpoint &&
+        runtime?.environmentId === environmentId &&
+        runtime.endpoint === connection.endpoint &&
+        JSON.stringify(runtime) === JSON.stringify(this.store.get("chat-t3-runtime")) &&
+        !["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, workId) ?? "") &&
+        !continuationGate(this.store, workId) &&
+        !automationPaused(this.store, this.coordinator?.session())
+      );
+    };
+    if (!allowed()) return nativeRecovery;
+    const projection = await this.threadControls(threadId);
+    const { thread } = projection;
+    const owner = () =>
+      this.store
+        .get(`workers:${workId}`, [])
+        .some(
+          (worker) =>
+            worker.environmentId === environmentId &&
+            worker.projectId === thread.projectId &&
+            worker.threadId === threadId &&
+            worker.runId === runId &&
+            worker.status === "failed",
+        );
+    if (
+      !owner() ||
+      thread.id !== threadId ||
+      thread.archivedAt ||
+      thread.settledOverride === "settled" ||
+      projection.runs.some((run) => run.status === "queued") ||
+      projection.runtimeRequests.some((request) => request.status === "pending")
+    )
+      return nativeRecovery;
+    const failed = projection.runs.find((run) => run.id === runId);
+    if (
+      !failed ||
+      failed.status !== "failed" ||
+      failed.providerInstanceId !== thread.providerInstanceId ||
+      failed.modelSelection?.model !== thread.modelSelection?.model
+    )
+      return "manual";
+    const prefix = `tot-worker-limit:${threadId}:${runId}:${resetAt}`;
+    const recovery = thread.limitRecovery;
+    if (
+      !recovery &&
+      nativeRecovery === "pending" &&
+      Date.parse(saved.observedAt) - Date.parse(resetAt) > 24 * 60 * 60 * 1000
+    )
+      return "manual";
+    if (recovery?.runId === runId) {
+      if (recovery.autoResume) return "released";
+      if (recovery.requestId !== prefix + ":snooze") return "manual";
+      if (!due) return "snoozed";
+    } else if (nativeRecovery === "snoozed") return "manual";
+    if (Date.parse(thread.snoozedUntil ?? "") > (due ? Date.now() : Date.parse(resetAt)))
+      return nativeRecovery;
+    if (due) await assertWriterAvailable(this.store, workId, threadId, this.worker);
+    if (!owner() || !allowed()) return nativeRecovery;
+    const client = new T3ChatClient(this.store);
+    try {
+      await client.request(
+        "orchestration.dispatchCommand",
+        {
+          type: "thread.metadata.update",
+          commandId: prefix + (due ? ":resume" : ":snooze"),
+          threadId,
+          limitRecovery: { runId, resetAt, snooze: !due, autoResume: due },
+        },
+        { mutation: true },
+      );
+    } finally {
+      client.close();
+    }
+    return due ? "released" : "snoozed";
+  }
   // A usage-limited worker the user (or T3) resumed natively starts a new run on the same thread.
   // The stream only follows live runs, so this checks the armed or probing ones and, once the exact
   // native continuation is verified, advances the accepted owner so completion is observed.
   async observeNativeResumes() {
     for (const row of this.store.db
       .prepare(
-        "SELECT key FROM settings WHERE key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase') IN ('armed','probing','unknown') LIMIT 16",
+        `SELECT key FROM settings WHERE key GLOB 'budget-inspection:*'
+         AND json_extract(value,'$.phase') IN ('armed','probing','unknown')
+         AND json_extract(value,'$.environmentId')=?
+         AND COALESCE(julianday(json_extract(value,'$.resumeCheckAt')),0)<=julianday(?)
+         ORDER BY COALESCE(json_extract(value,'$.resumeCheckAt'),'') LIMIT 16`,
       )
-      .all()) {
+      .all(this.worker.connection()?.environmentId ?? "", now())) {
       const key = row.key as `budget-inspection:${string}`,
         saved = this.store.get(key);
       if (!saved || (saved.resumeCheckAt && Date.parse(saved.resumeCheckAt) > Date.now())) continue;
-      const later = { resumeCheckAt: new Date(Date.now() + RESUME_CHECK_MS).toISOString() };
+      const nextReset = Date.parse(saved.resetAt ?? "");
+      const checkAt =
+        nextReset > Date.now()
+          ? Math.min(nextReset, Date.now() + RESUME_CHECK_MS)
+          : Date.now() + RESUME_CHECK_MS;
+      const later = { resumeCheckAt: new Date(checkAt).toISOString() };
       const tracked = this.store
         .get(`workers:${saved.workId}`, [])
         .find((worker) => worker.threadId === saved.threadId && worker.runId === saved.runId);
@@ -1423,7 +1552,19 @@ export class WorkerStream {
           maxCharsPerItem: 1,
         });
         if (latest.thread?.latestRunId === saved.runId) {
-          this.store.set(key, { ...saved, ...later, resumeFailures: undefined });
+          const nativeRecovery = await this.recoverOwnedLimit(saved);
+          if (nativeRecovery === "manual" && saved.nativeRecovery !== "manual") {
+            const waitKey =
+              `task-budget-wait:${canonicalTaskId(this.store, saved.workId)}` as const;
+            const wait = this.store.get(waitKey);
+            if (wait?.runId === saved.runId && wait.threadId === saved.threadId)
+              this.store.set(waitKey, {
+                ...wait,
+                phase: "held",
+                reason: "Automatic recovery is off for this run. Resume the thread manually.",
+              });
+          }
+          this.store.set(key, { ...saved, ...later, nativeRecovery, resumeFailures: undefined });
           continue;
         }
         // projectOwner verifies the exact native continuation before it advances the owner.
@@ -1438,6 +1579,10 @@ export class WorkerStream {
         });
         void this.recover();
       } catch (error) {
+        if (error instanceof WriterBusyError) {
+          this.store.set(key, { ...saved, ...later });
+          continue;
+        }
         const { exhausted, ...retry } = retryFailure(saved.resumeFailures ?? {});
         this.store.set(key, {
           ...saved,
@@ -1454,9 +1599,13 @@ export class WorkerStream {
   async retryBudgetInspections() {
     for (const row of this.store.db
       .prepare(
-        "SELECT key FROM settings WHERE key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase') IN ('pending','probing') LIMIT 32",
+        `SELECT key FROM settings WHERE key GLOB 'budget-inspection:*'
+         AND json_extract(value,'$.phase') IN ('pending','probing')
+         AND json_extract(value,'$.environmentId')=?
+         AND COALESCE(julianday(json_extract(value,'$.nextAttemptAt')),0)<=julianday(?)
+         ORDER BY COALESCE(json_extract(value,'$.nextAttemptAt'),'') LIMIT 32`,
       )
-      .all()) {
+      .all(this.worker.connection()?.environmentId ?? "", now())) {
       const saved = this.store.get(row.key as `budget-inspection:${string}`);
       if (!saved) continue;
       try {
@@ -2065,6 +2214,25 @@ export class WorkerStream {
       }
       try {
         if (event.wakeKey) {
+          if (event.update?.wakeKind === "usage-reset") {
+            const inspection = this.store.get(
+              `budget-inspection:${canonicalTaskId(this.store, work.id)}:${runId}`,
+            );
+            if (
+              inspection?.nativeRecovery &&
+              inspection.threadId === threadId &&
+              inspection.environmentId === event.environmentId
+            ) {
+              // The native thread owns this reset, including a user's decision to disable it.
+              // A second reminder from an explicit authorization must not start a coordinator turn.
+              this.store.set(row.key, { ...saved, phase: "observed" });
+              this.store.set(event.wakeKey, {
+                ...this.store.get(event.wakeKey),
+                phase: "obsolete",
+              });
+              continue;
+            }
+          }
           work = retainUnassessedAssignment(this.store, work);
           const gate = continuationGate(this.store, work.id);
           if (gate) {

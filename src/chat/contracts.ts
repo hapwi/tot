@@ -26,6 +26,43 @@ export function coordinatorTurnItem(value: ChatTurnItem): KnownItem<ChatTurnItem
     ? (value as KnownItem<ChatTurnItem>)
     : null;
 }
+// The full projection carries run history. The latestRunId shortcut is only on thread shells.
+export function latestExecutedRun(runs: ChatRun[]) {
+  let latest: ChatRun | undefined;
+  let latestEnd = -Infinity;
+  for (const run of runs) {
+    if (run.status === "queued" || (run.status === "cancelled" && !run.startedAt)) continue;
+    const end = run.completedAt ? Date.parse(run.completedAt) : Infinity;
+    if (!latest || end > latestEnd || (end === latestEnd && run.ordinal > latest.ordinal)) {
+      latest = run;
+      latestEnd = end;
+    }
+  }
+  return latest;
+}
+
+export function rootProviderFailure(projection: ChatProjection, run: ChatRun) {
+  let latest: Extract<KnownItem<ChatTurnItem>, { type: "error" }> | undefined;
+  for (const raw of projection.turnItems) {
+    if (
+      raw.type !== "error" ||
+      raw.runId !== run.id ||
+      raw.nodeId !== run.rootNodeId ||
+      raw.status !== "failed"
+    )
+      continue;
+    const item = coordinatorTurnItem(raw);
+    if (item?.type !== "error") continue;
+    const order =
+      latest &&
+      (Date.parse(item.updatedAt) - Date.parse(latest.updatedAt) ||
+        item.ordinal - latest.ordinal ||
+        item.id.localeCompare(latest.id));
+    if (!latest || (order ?? 0) > 0) latest = item;
+  }
+  return latest?.failure;
+}
+
 export type ChatRuntimeRequest = ChatProjection["runtimeRequests"][number];
 export type ChatThreadEvent = ChatMethods["orchestration.subscribeThread"]["event"];
 export type ChatCommand = ChatMethods["orchestration.dispatchCommand"]["input"];
