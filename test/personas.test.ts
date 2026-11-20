@@ -76,7 +76,8 @@ test("persona briefs name native Tot browser tools and retain account-action bou
     /write, run and test scripts, programs or data pipelines in your notes folder/,
   );
   assert.match(brief, /your own managed Tot browser tab in the background/);
-  assert.match(brief, /reuseExistingTab:false and open:false/);
+  assert.match(brief, /reuse your own tabId when available/);
+  assert.match(brief, /reuseExistingTab:false only for a separate parallel tab/);
   assert.match(brief, /Do not navigate another persona's or the user's tab/);
   assert.match(brief, /Honor authority already granted by the user's request or your saved skill/);
   assert.match(brief, /perform it yourself in your managed tab after approval/);
