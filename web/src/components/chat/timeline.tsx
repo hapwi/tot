@@ -834,7 +834,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
   const { row, showResults, outcomes, stack, fullActivity, mark, work } = sectionState;
   const headTask =
     mark?.head &&
-    row.kind === "message" &&
+    row.kind === "message" && !row.routine &&
     row.row.item.type === "assistant_message" &&
     !outcomes.length ? (
       <MessageTask
@@ -876,7 +876,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
             setup={row.setup}
             setupPersona={row.setupPersona}
             stack={stack}
-            taskInHeader={Boolean(headTask)}
+            taskInHeader={Boolean(headTask || row.routine)}
             inTurn={Boolean(mark)}
           />
         );

@@ -9,6 +9,7 @@ export interface ProviderTextDeltaUpdate {
   readonly itemId: string;
   readonly text: string;
   readonly completed: boolean;
+  readonly superseded?: boolean;
 }
 
 export interface ProviderTextDeltaCoalescer {
@@ -23,7 +24,7 @@ export interface ProviderTextDeltaCoalescer {
     readonly finalText?: string;
     readonly emitEmpty?: boolean;
   }) => Effect.Effect<string>;
-  readonly flushTurn: (turnId: string) => Effect.Effect<void>;
+  readonly flushTurn: (turnId: string, supersededItems?: ReadonlySet<string>) => Effect.Effect<void>;
 }
 
 interface BufferedProviderText {
@@ -52,6 +53,7 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
       readonly completed: boolean;
       readonly onlyDirty: boolean;
       readonly releaseSchedule?: boolean;
+      readonly supersededItems?: ReadonlySet<string>;
     }) =>
       flushLock.withPermit(
         Effect.gen(function* () {
@@ -64,7 +66,8 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
             updates.push({
               turnId: message.turnId,
               itemId: message.itemId,
-              text: message.text,
+              text: options.supersededItems?.has(message.itemId) ? "" : message.text,
+              ...(options.supersededItems?.has(message.itemId) && { superseded: true }),
               completed: options.completed,
             });
           }
@@ -145,9 +148,10 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
             return text;
           }),
         ),
-      flushTurn: (turnId) =>
+      flushTurn: (turnId, supersededItems) =>
         drain({
           predicate: (message) => message.turnId === turnId,
+          ...(supersededItems && { supersededItems }),
           completed: true,
           onlyDirty: false,
         }),

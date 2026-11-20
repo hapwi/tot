@@ -79,7 +79,17 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
                 continue
             }
             if message.role == "assistant", let run = routines.first(where: { $0.claims(message) }) {
-                claimed[run.id, default: (at, order, [])].messages.append(message)
+                if let id = message.work_id { representedWork.insert(id) }
+                if !run.active {
+                    // Keep earlier notes in transcript order while the finished card follows the last finding.
+                    if let previous = claimed[run.id] {
+                        entries.append(Entry(at: previous.at, order: previous.order,
+                                             row: .response(workId: nil, messages: previous.messages)))
+                    }
+                    claimed[run.id] = (at, order, [message])
+                } else {
+                    claimed[run.id, default: (at, order, [])].messages.append(message)
+                }
                 continue
             }
             if WorkerResult(message) != nil {
