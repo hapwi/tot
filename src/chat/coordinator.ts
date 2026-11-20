@@ -1,3 +1,4 @@
+import { reconciliationTool, reconciliationTools } from "./reconciliation-tools.ts";
 import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
 import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
@@ -85,6 +86,8 @@ import {
   originalRequestReply,
   pendingChildren,
   pendingReconciliation,
+  continuedUserRequest,
+  coversAllTasks,
 } from "./requests.ts";
 import type { RequestReview } from "./requests.ts";
 import { T3ChatClient } from "./t3-client.ts";
@@ -118,6 +121,8 @@ import type { Store } from "../store.ts";
 
 const now = () => new Date().toISOString();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** Task text that claims sign-in or login blocks progress. */
+const SIGN_IN_BLOCKER = /\b(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|authenticat\w*)\b/i;
 /** Clients answer exactly the questions they were shown; a changed schema must be reviewed again. */
 const chatRequestSchema = (request: SavedChatRequest) =>
   request.kind === "user_input" ? hash(request.questions ?? null) : undefined;
@@ -1008,6 +1013,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const launch = wait && this.store.get(`queued-launch:${wait.briefId}`)?.launch;
       return launch ? [{ workId: row!.workId, launch }] : [];
     });
+    // A check over unchanged requests, children and launches can only repeat the last one. Skip it
+    // so the conversation does not flash working for a no-op; any change to that state re-arms it.
+    const basisKey = `chat-request-review-basis:${session.id}:${session.epoch}` as const;
+    const basis = hash([
+      contextRows.map((row) => [
+        row!.workId,
+        row!.revision,
+        row!.reason,
+        row!.pendingWorkerDelivery ?? null,
+        this.nativeMcp.requestChildren(row!.workId),
+        requestReconciliations(this.store, row!.workId),
+      ]),
+      remaining,
+      launches,
+    ]);
+    if (this.store.get(basisKey) === basis) {
+      this.store.set(key, { ...review, phase: "sent" });
+      return false;
+    }
     const event = {
       kind: "tot-request-review",
       runId: review.runId,
@@ -1015,6 +1039,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(contextRows.map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.${launches.length ? ` The checkout waits have cleared. Focus each original request and replay its exact worker_t3_thread_launch arguments: ${JSON.stringify(launches)}` : ""}`,
     };
     this.store.transaction(() => {
+      this.store.set(basisKey, basis);
       this.store.put("work", work);
       this.store.set(`work-kind:${id}`, "request-control");
       this.store.set(`chat-request-control:${id}`, review.runId);
@@ -1067,6 +1092,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .catch((error) => {
         // Acceptance can be uncertain. Keep the exact command receipt; never send a second copy.
         this.store.set(key, { ...review, phase: "failed", error: errorMessage(error) });
+        if (this.store.get(basisKey) === basis) this.store.delete(basisKey);
       });
     return true;
   }
@@ -1173,11 +1199,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const reviewWorkIds = controlRun
       ? (this.store.get(`chat-request-review:${requestSession.id}:${controlRun}`)?.workIds ?? [])
       : [];
+    // A result or request-check turn acts under its pending genuine user request. When that
+    // request covers all tasks, its continuation may reconcile every request in this conversation.
+    const continued = continuedUserRequest(this.store, requestSession, source.id);
+    const continuedAll = !!continued && coversAllTasks(this.work(continued)?.request ?? "");
     const inScope = (workId: string) =>
       (input.nativeClient && input.kind === "user") ||
       reviewWorkIds.includes(workId) ||
       completionWorkIds.includes(workId) ||
-      workId === workerWorkId;
+      workId === workerWorkId ||
+      workId === continued ||
+      continuedAll;
     if (args.action === "read") {
       const offset = args.offset ?? 0;
       if (!Number.isSafeInteger(offset) || Number(offset) < 0)
@@ -1282,7 +1314,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("Record a concrete result or unfinished next step, up to 2000 characters.");
     if (
       args.action === "retain" &&
-      (row.workId !== source.id || !input.nativeClient || row.status !== "pending")
+      (((row.workId !== source.id || !input.nativeClient) && row.workId !== continued) ||
+        row.status !== "pending")
     )
       throw new Error(
         "Retain only this genuine user's unfinished request; do not reopen old requests.",
@@ -1311,6 +1344,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     )
       throw new Error(
         "Only blocked intake can resume; task holds and stops retain their own controls.",
+      );
+    if (args.action === "blocked")
+      this.assertSignInChecked(
+        {
+          workId: input.assignmentWorkId ?? source.id,
+          sourceWorkId: source.id,
+          coordinatorRunId: source.run_id,
+        },
+        reason,
       );
     const next = {
       ...row,
@@ -3412,6 +3454,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.update(id, { status: "interrupted" });
     this.update(work.id, { status: "interrupted" });
   }
+  protected override assertSignInChecked(binding: CoordinatorBinding, text: unknown) {
+    if (typeof text !== "string" || !SIGN_IN_BLOCKER.test(text)) return;
+    if (this.store.get(`browser-check:${binding.coordinatorRunId}`)) return;
+    if (!this.nativeMcp.browserReachable(binding.sourceWorkId ?? binding.workId, binding.workId))
+      return;
+    throw new Error(
+      "Check access before reporting a sign-in blocker: open this task's preview in the attached Tot browser and read the page. Report a sign-in redirect or the exact browser error you saw; if the page is signed in, continue the pending verification.",
+    );
+  }
   source({
     workId,
     coordinatorRunId,
@@ -3762,6 +3813,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                   (tool) => !consultation || consultationToolAllowed(tool.name),
                 )
               : await this.nativeMcp.advertised(claims)),
+            ...(child && !consultation ? reconciliationTools : []),
             ...(registeredPersona() ? [personaCollaborationTool, personaTotTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
@@ -3795,6 +3847,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             assertInvocation,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (child && reconciliationTool(params.name)) {
+          if (consultation || !childProjection)
+            throw new Error("Task reconciliation is unavailable in this consultation.");
+          assertInvocation();
+          const value = await this.reconcileAsHelper(params.name!, (params.arguments ?? {}) as Record<string, unknown>, {
+            originId: this.nativeMcp.childTaskOrigin(childProjection, session),
+          });
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
         }
         if (child && params.name === terminalTool.name) {
           if (consultation || !childProjection)

@@ -117,11 +117,17 @@ export function retainWorkerDelivery(
   });
 }
 
-export function acceptWorkerDelivery(store: Store, workId: string, threadId: string) {
+export function acceptWorkerDelivery(
+  store: Store,
+  workId: string,
+  threadId: string,
+  runId?: string | null,
+) {
   const row = store.get(`chat-retained-request:${workId}`);
   if (!row || row.pendingWorkerDelivery?.threadId !== threadId) return;
   const { pendingWorkerDelivery: _, ...rest } = row;
   store.transaction(() => {
+    if (runId) store.set(`worker-request-origin:${threadId}:${runId}`, workId);
     store.set(`chat-retained-request:${workId}`, {
       ...rest,
       revision: row.revision + 1,
@@ -194,6 +200,51 @@ export function requestGate(store: ReadStore, session: ChatProviderSession, row:
     continuationGate(store, row.workId) ||
     (store.get(`stopped-run:${row.runId}`) ? "The original turn was stopped." : null)
   );
+}
+
+/** The user's quoted words explicitly cover every task, as in "Reconcile all the tasks". */
+export const coversAllTasks = (text: string) =>
+  /^\s*(?:(?:please|(?:can|could|would|will) you|i (?:need|want) you to)\s+)*(?:reconcile|(?:clean|tidy) up)\s+(?:everything|(?:(?:the|my|our)\s+)?(?:tasks|task list|tasks bar)|(?:(?:status|statuses)\s+(?:for|of)\s+)?(?:all|every|each)\b(?:\s+(?:of|the|my|our|these|those|open|current|remaining|visible))*\s+(?:tasks?|todos?|requests?))\b/i.test(
+    text,
+  ) && !/\b(?:don['’]?t|do not|never)\s+(?:reconcile|clean up|tidy up)\b/i.test(text);
+
+/**
+ * The genuine user request that a child-result or request-check turn continues. The turn itself
+ * grants nothing; it may act only under that request's exact words while it stays pending, retained
+ * and ungated in this conversation.
+ */
+export function continuedUserRequest(
+  store: ReadStore,
+  session: ChatProviderSession | null,
+  sourceWorkId: string,
+) {
+  if (!session) return null;
+  const kind = store.get(`work-kind:${sourceWorkId}`);
+  const control = kind === "request-control" && store.get(`chat-request-control:${sourceWorkId}`);
+  const reviewed = control
+    ? (store.get(`chat-request-review:${session.id}:${control}`)?.workIds ?? [])
+    : [];
+  const originId =
+    kind === "native-child-result"
+      ? store.get(`chat-native-completion:${sourceWorkId}`)?.sourceWorkId
+      : kind === "request-control"
+        ? (store.get(`chat-request-focus:${sourceWorkId}`)?.workId ??
+          (reviewed.length === 1 ? reviewed[0] : undefined))
+        : undefined;
+  if (!originId) return null;
+  const input = store.get(`provider-input:${originId}`);
+  const row = store.get(`chat-retained-request:${originId}`);
+  if (
+    input?.kind !== "user" ||
+    !input.nativeClient ||
+    store.get(`work-kind:${originId}`)?.endsWith("control") ||
+    !row?.retained ||
+    row.status !== "pending" ||
+    store.get(`stop:${originId}`) ||
+    requestGate(store, session, row)
+  )
+    return null;
+  return originId;
 }
 
 /** Include the original turn's reply when Tot revisits an unresolved request. */

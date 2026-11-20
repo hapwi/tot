@@ -889,11 +889,14 @@ for (const gate of ["deferred", "stopped", "check"] as const) {
       version: 1,
       items: [{ id: "held-owner", workId: "original", gate }],
     });
-    f.service.enqueueCompletion(f.command("original"), authority);
     const plan = f.store.get("ordered-work");
     const workers = f.store.get("workers:original");
+    assert.throws(
+      () => f.service.enqueueCompletion(f.command("original"), authority),
+      /holds, stops and user checks must remain unfinished/,
+    );
     await f.service.reconcileCommands();
-    assert.equal(f.store.get("task-lifecycle-command:original")!.receipt.status, "blocked");
+    assert.equal(f.store.get("task-lifecycle-command:original"), null);
     assert.equal(f.store.get("task-lifecycle:original"), null);
     assert.deepEqual(f.store.get("ordered-work"), plan);
     assert.deepEqual(f.store.get("workers:original"), workers);

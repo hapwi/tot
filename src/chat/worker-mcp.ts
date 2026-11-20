@@ -592,7 +592,7 @@ export class WorkerMcp {
       accepted?.phase === "accepted" &&
       accepted.environmentId === environmentId
     ) {
-      if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId);
+      if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId, accepted.accepted?.runId);
       return accepted.result;
     }
 
@@ -1446,7 +1446,7 @@ export class WorkerMcp {
           )
             ensureGoal(store, requestWorkId, acceptedProjectId, workId);
           bindOrderedContinuation(store, sourceWorkId, workId);
-          if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId);
+          if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId, accepted.runId);
         });
       }
       return result;

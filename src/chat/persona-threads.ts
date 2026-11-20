@@ -502,6 +502,8 @@ export class PersonaThreads {
       };
       if (!previous)
         this.main.store.transaction(() => {
+          if (sourceWorkId)
+            this.main.store.set(`persona-request-origin:${threadId}:${messageId}`, sourceWorkId);
           this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
           this.main.store.set(
             `persona-request-kind:${threadId}:${messageId}`,

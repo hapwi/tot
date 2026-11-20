@@ -70,6 +70,8 @@ type ChildReceipt = {
   accepted?: boolean;
 };
 
+const DELEGATED_TASK_HANDOFF =
+  "For task reconciliation, use tot_tasks and tot_lifecycle complete to verify the assigned tasks. Report completed changes and concrete remaining blockers. For direct requests delivered in chat, use tot_requests addressed with the exact ID, revision and quote from the final reply that delivered the result. If a task needs signed-in verification, open its known preview in the requesting device's existing profile and check before carrying forward a sign-in blocker.";
 export class NativeMcp {
   chat: T3ChatCoordinator;
   browsers?: DesktopBrowsers;
@@ -300,6 +302,13 @@ export class NativeMcp {
     return projection;
   }
   /** Desktops retain their exact device; web/phone requests select a background browser on use. */
+  /** Whether this turn can reach a browser for its request: the attached device or the host. */
+  browserReachable(sourceWorkId: string, assignmentWorkId?: string) {
+    return (
+      this.browsers !== undefined &&
+      this.browserRoute(sourceWorkId, assignmentWorkId).binding !== "unresolved"
+    );
+  }
   private browserRoute(sourceWorkId: string, assignmentWorkId?: string): BrowserRoute {
     const key = `work-client:${sourceWorkId}` as const;
     const saved = this.chat.store.get(key);
@@ -307,10 +316,14 @@ export class NativeMcp {
     if (!live && !saved) {
       // A queued request check can dispatch several workers for different desktops.
       // Use the assignment bound to this call, even after the check focuses another task.
+      // A child result keeps the device and browser profile of the request that started the child.
+      const kind = this.chat.store.get(`work-kind:${sourceWorkId}`);
       const original =
-        this.chat.store.get(`work-kind:${sourceWorkId}`) === "request-control"
+        kind === "request-control"
           ? assignmentWorkId
-          : this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
+          : kind === "native-child-result"
+            ? this.chat.store.get(`chat-native-completion:${sourceWorkId}`)?.sourceWorkId
+            : this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
       return original && original !== sourceWorkId
         ? this.browserRoute(original)
         : { binding: "unresolved" };
@@ -382,6 +395,25 @@ export class NativeMcp {
     if (typeof receipt.sourceWorkId !== "string" || !receipt.sourceWorkId) return undefined;
     const route = this.browserRoute(receipt.sourceWorkId);
     return route;
+  }
+  childTaskOrigin(projection: ChatProjection, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
+    // Accepted dispatch receipts and the exact active persona message identify the request.
+    const rows = this.chat.store.db.prepare(
+      "SELECT json_extract(value,'$.sourceWorkId') AS source FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.childThreadId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.threadId')=? AND json_extract(value,'$.accepted')=1 LIMIT 2",
+    ).all(projection.thread.id, session.id, session.environmentId, session.threadId);
+    if (rows.length) return rows.length === 1 && typeof rows[0]?.source === "string" ? rows[0].source : undefined;
+    if (!this.chat.actAs?.ownsThread(projection.thread.id)) return;
+    const run = projection.runs.findLast((item) =>
+      ["starting", "running", "waiting"].includes(item.status) &&
+      item.providerThreadId === projection.thread.activeProviderThreadId,
+    );
+    const message = run && projection.messages.findLast(item => item.runId === run.id &&
+      item.role === "user" && (this.chat.store.get(`persona-request-origin:${projection.thread.id}:${item.id}`) ||
+      this.chat.store.get(`persona-browser-input:${projection.thread.id}:${item.id}`)));
+    return message && (
+      this.chat.store.get<string>(`persona-request-origin:${projection.thread.id}:${message.id}`) ??
+      this.chat.store.get<{ sourceWorkId?: string }>(`persona-browser-input:${projection.thread.id}:${message.id}`)?.sourceWorkId
+    );
   }
   private childBrowserRoute(projection: ChatProjection, claims?: unknown): BrowserRoute {
     const run = projection.runs.find((item) => {
@@ -1033,7 +1065,7 @@ export class NativeMcp {
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
     if (name === "delegate_task" && typeof forwarded.task === "string")
-      forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
+      forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_TASK_HANDOFF}`;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
@@ -1066,15 +1098,29 @@ export class NativeMcp {
       this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId)
         ? sourceWorkId
         : binding.workId;
+    // A sign-in blocker needs this turn's own browser evidence: a page read or an exact error.
+    const noteBrowserCheck = (error: string | null) =>
+      this.chat.store.set(`browser-check:${binding.coordinatorRunId}`, {
+        at: new Date().toISOString(),
+        operation,
+        error: error?.slice(0, 500) ?? null,
+      });
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
       const plan = prepareBrowserAction(await this.tools(claims), forwarded);
-      return runBrowserAction(
-        plan,
-        () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId)),
-        assertCurrent,
-        (tool, input) => invoke(tool, input).then(totBrowserResult),
-      );
+      try {
+        const acted = await runBrowserAction(
+          plan,
+          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId)),
+          assertCurrent,
+          (tool, input) => invoke(tool, input).then(totBrowserResult),
+        );
+        noteBrowserCheck(null);
+        return acted;
+      } catch (error) {
+        noteBrowserCheck(error instanceof Error ? error.message : String(error));
+        throw error;
+      }
     }
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
@@ -1110,6 +1156,8 @@ export class NativeMcp {
                 tabOwner(forwarded.tabId),
               ),
         );
+    if (["preview_open", "preview_navigate", "preview_snapshot"].includes(operation))
+      noteBrowserCheck(result.isError ? JSON.stringify(result.content ?? "").slice(0, 500) : null);
     if (name === "delegate_task" && !result.isError && isRecord(result.structuredContent)) {
       const value = result.structuredContent;
       if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {

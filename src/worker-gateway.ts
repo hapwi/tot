@@ -1,3 +1,4 @@
+import { reconciliationTool, reconciliationTools } from "./chat/reconciliation-tools.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { attachProof, type ProofPost } from "./proof-attachments.ts";
@@ -138,6 +139,17 @@ export const workerTools = [
       additionalProperties: false,
     },
   },
+  ...reconciliationTools.map((tool) => ({
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...tool.inputSchema.properties, capability, threadId: { type: "string" } },
+      required: [
+        ...("required" in tool.inputSchema ? (tool.inputSchema.required ?? []) : []),
+        "capability",
+      ],
+    },
+  })),
 ];
 
 /**
@@ -150,6 +162,11 @@ export const workerTools = [
  */
 export class WorkerGateway {
   checkVerifier?: TaskCheckVerifier;
+  reconcile?: (
+    name: string,
+    args: Record<string, unknown>,
+    scope: { originId: string; taskId: string; projectId?: string },
+  ) => unknown;
   /** Tot's routine scheduler, so workers can manage their project's routines on request. */
   routines?: RoutineScheduler;
   store: Store;
@@ -178,6 +195,18 @@ export class WorkerGateway {
       args.capability,
       args.threadId,
     );
+    if (reconciliationTool(name)) {
+      if (!this.reconcile) throw new Error("Tot task reconciliation is unavailable.");
+      const { capability: _capability, threadId: _threadId, ...request } = args;
+      const origin =
+        worker.runId &&
+        this.store.get<string>(`worker-request-origin:${worker.threadId}:${worker.runId}`);
+      return this.reconcile(name, request, {
+        originId: origin || rowId,
+        taskId: workId,
+        projectId: worker.projectId,
+      });
+    }
     if (name === "tot_report") {
       const reported = reportWorker(
         this.store,

@@ -1225,7 +1225,8 @@ test("a failed worker follow-up survives turn completion until its exact worker 
   assert.deepEqual(row.pendingWorkerDelivery, { threadId: "worker" });
   acceptWorkerDelivery(store, "delivery", "unrelated-worker");
   assert.ok(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery);
-  acceptWorkerDelivery(store, "delivery", "worker");
+  acceptWorkerDelivery(store, "delivery", "worker", "worker-run");
+  assert.equal(store.get("worker-request-origin:worker:worker-run"), "delivery");
   assert.equal(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery, undefined);
 });
 
@@ -1402,4 +1403,41 @@ test("a delivered result settles blocked intake despite an obsolete worker send"
   assert.equal(resolved.deliveryMessageId, "delivered");
   assert.equal(resolved.status, "addressed");
   assert.equal(resolved.pendingWorkerDelivery, undefined);
+});
+
+test("an unchanged unfinished-request check is not dispatched again, so Tot does not flash working", async (t) => {
+  const { store, chat, session, overlap, finish } = fixture(t);
+  overlap();
+  finish();
+  const sent: unknown[] = [];
+  t.mock.method(chat, "dispatch", async (work: unknown) => {
+    sent.push(work);
+  });
+  assert.equal(chat.recoverRequests(), true);
+  await Promise.resolve();
+  assert.equal(sent.length, 1);
+  // The check changed nothing; a later trigger over the same requests stays quiet.
+  const again = (runId: string) =>
+    store.set(`chat-request-review:session:${runId}`, {
+      sessionId: session.id,
+      epoch: session.epoch,
+      runId,
+      workIds: ["first", "second"],
+      phase: "pending",
+    });
+  again("repeat");
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(sent.length, 1);
+  assert.equal(store.get("chat-request-review:session:repeat")?.phase, "sent");
+  // A real change to a request re-arms the check.
+  const row = store.get("chat-retained-request:first")!;
+  store.set("chat-retained-request:first", {
+    ...row,
+    revision: row.revision + 1,
+    reason: "A new result arrived.",
+  });
+  again("changed");
+  assert.equal(chat.recoverRequests(), true);
+  await Promise.resolve();
+  assert.equal(sent.length, 2);
 });

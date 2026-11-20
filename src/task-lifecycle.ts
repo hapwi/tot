@@ -814,6 +814,9 @@ export class TaskLifecycle {
       const id = root(this.store, input.workId);
       if (!workById(this.store, id) || !workersOf(this.store, taskRows(this.store, id)).length)
         throw new Error("Choose a verified original task owner.");
+      // Holds never resume on their own, so report them now instead of queuing a certain refusal.
+      if (held(this.store, taskRows(this.store, id)))
+        throw new Error("Explicit holds, stops and user checks must remain unfinished.");
       const receipt: BackgroundLifecycleReceipt = {
         status: "queued",
         requestId: input.requestId,

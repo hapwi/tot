@@ -103,7 +103,7 @@ const tools = [
   {
     name: "tot_tasks",
     description:
-      "Read Tot's Tasks bar and canonical task IDs, revisions, outcomes, PRs and recorded commits. Use revision for task activity; use statusRevision as revision for override-status/clear-status. For screenshot references inspect unfiltered visible rows first. includeHistory:true includes finished history; follow nextOffset. Unknown delivery stays unknown. Read-only; never resumes or completes work.",
+      "Read Tot's Tasks bar and canonical task IDs, revisions, outcomes, PRs and recorded commits. Use revision for task activity; use statusRevision as revision for override-status/clear-status. For screenshot references inspect unfiltered visible rows first. includeHistory:true adds unfinished history (stale, blocked, held or partial cards); follow nextOffset. Finished tasks are omitted and counted as finishedCount; find one with an exact query. Unknown delivery stays unknown. Read-only; never resumes or completes work.",
     inputSchema: schema({
       query: string,
       projectId: string,
@@ -263,7 +263,7 @@ const tools = [
   {
     name: "tot_lifecycle",
     description:
-      "Reconcile exact task scope with current user evidence and terminal results. close-out is only for an explicit user request to close a selected task and delete its history: removes task records and deletes its idle exclusively owned native threads. It does not assert delivery or shipment. Rejects active work, holds, stops, pending questions, shared threads, external environments and unfinished cleanup. Shared conversation, files and shipment facts remain; native event journals and provider transcripts are retained, so disclose this restriction. Future work uses a fresh task/thread. Never use close-out for routine completion or notification dismissal. complete queues verification. For a finished worker handoff try complete directly with the original user evidence; omit results when its verified handoff is saved. Queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes.",
+      "Reconcile exact task scope with current user evidence and terminal results. close-out is only for an explicit user request to close a selected task and delete its history: removes task records and deletes its idle exclusively owned native threads. It does not assert delivery or shipment. Rejects active work, holds, stops, pending questions, shared threads, external environments and unfinished cleanup. Shared conversation, files and shipment facts remain; native event journals and provider transcripts are retained, so disclose this restriction. Future work uses a fresh task/thread. Never use close-out for routine completion or notification dismissal. complete queues verification. For a finished worker handoff try complete directly with the original user evidence; omit results when its verified handoff is saved. Queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes. To reconcile several cards for one request, pass workIds (up to 20) with complete: each card is verified independently; a blocked card reports its own blocker without stopping the others. A result or request-check turn acts under its original user request; quote those words, which must cover every target or all tasks.",
     inputSchema: schema(
       {
         action: {
@@ -279,6 +279,7 @@ const tools = [
         },
         requestId: string,
         workId: string,
+        workIds: { type: "array", items: string, minItems: 1, maxItems: 20 },
         reason: string,
         evidence: string,
         successorWorkId: string,
