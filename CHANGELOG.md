@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.37.0 - pending publication
+## 0.37.0 - 2026-11-20
+
+Published as [`v0.37.0`](https://github.com/hapwi/tot/releases/tag/v0.37.0) from `934d5f46dca647a1e8edbf279c081d83c65de53c`. GitHub release `452346936` was marked Latest stable with twelve verified assets.
 
 - Tot can hand off unfinished local changes to a new project worker in the same worktree. It verifies the checkout and branch and checks for an active writer before dispatch.
 
