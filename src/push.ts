@@ -1,3 +1,4 @@
+import { projectRoutineScope } from "./chat/project-routines.ts";
 import { NativePush } from "./native-push.ts";
 import type { T3 } from "./t3.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
@@ -29,6 +30,11 @@ type PushEvent = {
   requestKey?: string;
   /** Task events name no worker run; they carry their own text and are not tied to a live worker. */
   body?: string;
+  title?: string;
+  projectTitle?: string;
+  routineRunId?: string;
+  routineId?: string;
+  occurredAt?: number;
 };
 // A device that reported it is looking at Tot this recently needs no notification.
 const FOCUS_FRESH_MS = 45000;
@@ -54,6 +60,8 @@ import type { Store } from "./store.ts";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
 const copy: Record<string, string> = {
+  "routine-succeeded": "Your routine finished. Open Tot to see the run.",
+  "routine-failed": "Your routine couldn’t finish. Open Tot to review the run.",
   reply: "Tot has a reply. Open Tot to read it.",
   completed: "Project work finished. Open Tot to review the result.",
   failed: "Project work stopped with an error. Open Tot to review it.",
@@ -125,6 +133,7 @@ export class PushNotifications {
   polling: Promise<void> | null = null;
   closed = false;
   coordinatorEvents: () => PushEvent[] = () => [];
+  routineEvents: (since: number) => PushEvent[] = () => [];
 
   constructor(
     store: Store,
@@ -322,6 +331,7 @@ export class PushNotifications {
           ...base,
           id: hash(["blocked", row.key, wake.error]),
           kind: "needs-human",
+          workId: wake.workId,
           body: `Delivery needs you: ${brief(humanText(wake.error ?? "Open Tot for details."), 120)}`,
         });
     }
@@ -369,6 +379,8 @@ export class PushNotifications {
         threadId: event.threadId,
         id: hash(["worker-needs-input", event.update.receiptId]),
         kind: "needs-human",
+        workId: event.workId,
+        title: target.title,
         body: `A worker is asking you something: ${brief(humanText(event.update.text ?? ""), 100)}`,
       });
     }
@@ -390,7 +402,7 @@ export class PushNotifications {
         ...(card.associations ?? []),
       ];
       // A pull request on Tot Chat's shared thread belongs to a task only by explicit link.
-      const owned = links.some(
+      const owned = links.find(
         (link) =>
           link.workId &&
           !done(this.store.get(`work-goal:${link.workId}`) ?? link.workId) &&
@@ -404,6 +416,8 @@ export class PushNotifications {
           ...base,
           id: hash(["pr-ready", card.id, checks.total, card.review ?? null]),
           kind: "pr-ready",
+          workId: owned.workId ?? undefined,
+          title: card.title ?? undefined,
           body: `Pull request ready: ${brief(humanText(card.title ?? ""), 80)}. Open Tot to review it. Nothing is merged.`,
         });
     }
@@ -594,7 +608,14 @@ export class PushNotifications {
         workId: work.id,
       });
     }
-    for (const event of [...this.taskEvents(), ...this.coordinatorEvents(), ...directResults]) {
+    for (const event of [
+      ...this.taskEvents(),
+      ...this.coordinatorEvents(),
+      ...directResults,
+      ...(this.native.configuration
+        ? this.routineEvents(Math.max(floor, this.now() - 3600000))
+        : []),
+    ]) {
       const seen = `push-task-seen:${event.id}` as const;
       if (this.store.get(seen) || this.closed) continue;
       // eslint-disable-next-line react-doctor/async-await-in-loop -- each task event claims its delivery rows before the next
@@ -636,7 +657,7 @@ export class PushNotifications {
       )
     )
       return;
-    const at = this.now();
+    const at = event.occurredAt ?? this.now();
     this.store.db
       .prepare("INSERT OR IGNORE INTO push_events VALUES (?,?,?,?,?)")
       .run(event.id, event.kind, event.environmentId, event.threadId, at);
@@ -644,7 +665,28 @@ export class PushNotifications {
       .prepare("SELECT observed_at FROM push_events WHERE id=?")
       .get(event.id);
     if (!saved || typeof saved.observed_at !== "number") return;
-    await this.native.event(event, copy[event.kind]);
+    const taskId = event.workId && (this.store.get(`work-goal:${event.workId}`) ?? event.workId);
+    const name = event.routineRunId
+      ? event.title
+      : (taskId &&
+          (this.store.get(`task-title:${taskId}`)?.title ||
+            this.store.get(`task-name:${taskId}`)?.title)) ||
+        event.title ||
+        event.projectTitle;
+    const title = name ? brief(humanText(name), 90) : "Tot";
+    const body =
+      event.kind === "completed" && name
+        ? event.projectTitle && name !== event.projectTitle
+          ? `Work finished in ${brief(humanText(event.projectTitle), 70)}. Open Tot to review it.`
+          : "Work finished. Open Tot to review it."
+        : copy[event.kind];
+    // Project routines report one terminal alert when the occurrence itself settles.
+    const routineWorker =
+      event.workId &&
+      (event.kind === "completed" || event.kind === "failed") &&
+      projectRoutineScope(this.store, event.workId);
+    if (!routineWorker) await this.native.event(event, body, title);
+    if (event.routineRunId) return;
     if (!this.enabled || !this.vapid) return;
     for (const row of this.subscriptions()) {
       if (this.closed || row.created_at > saved.observed_at) continue;

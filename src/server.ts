@@ -435,6 +435,17 @@ const appConnections = new AppConnections({
 });
 chatProvider.appConnections = appConnections;
 const provider = new Coordinators(store, nativeProvider, chatProvider);
+push.routineEvents = (since) =>
+  routines.finishedForNotifications(since).map((run) => ({
+    id: `routine:${run.id}`,
+    routineRunId: String(run.id),
+    routineId: String(run.routine_id),
+    kind: `routine-${run.status}`,
+    title: String(run.title),
+    environmentId: "",
+    threadId: "",
+    occurredAt: Number(run.at),
+  }));
 push.coordinatorEvents = () =>
   provider
     .pending()
@@ -2930,11 +2941,23 @@ let backendSettled = false;
 void backendReady.finally(() => {
   backendSettled = true;
 });
+const tickRoutines = () =>
+  void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
+// Use the same scheduler and startup gate as timer recovery. Multiple accepted events share a wake.
+let eventWakeScheduled = false;
+routines.onEventPending = () => {
+  if (eventWakeScheduled) return;
+  eventWakeScheduled = true;
+  void backendReady.then(() => {
+    eventWakeScheduled = false;
+    tickRoutines();
+  });
+};
 const recovery = setInterval(() => {
   if (!backendSettled) return;
   void reconcile();
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
-  void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
+  tickRoutines();
   environmentStreams.tick();
   void chatProvider.threadWatchHost.tick().catch(() => {});
   void pendingInputs.refresh();

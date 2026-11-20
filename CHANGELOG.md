@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- iPhone notifications name routine runs and project work. Choose alerts for replies, projects, routines, and requests for input separately.
+- Newly accepted webhook and project events wake their routine immediately. Duplicate deliveries share the original run.
+
 - Project workers use the saved workspace project-work model when a launch omits an override. Tot checks that model against the worker’s catalog before launch.
 
 - On iPhone, Tot’s chat avatar follows the toolbar marble’s activity colors and motion setting. Projects without artwork show a full folder outline in the activity bar, task cards and Settings.

@@ -9,6 +9,7 @@ struct RootView: View {
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
     @State private var questionTarget: String?
+    @State private var notificationRoutine: NativeNotifications.Route?
     @State private var notificationTask: TaskSummary?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
@@ -81,6 +82,9 @@ struct RootView: View {
             if phase != .inactive { store.setForeground(phase == .active) }
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
         }
+        .sheet(item: $notificationRoutine) { route in
+            NavigationStack { NativeRoutines(routineID: route.routineId).toolbar { Button("Done") { notificationRoutine = nil } } }
+        }
         .sheet(item: $notificationTask) { task in
             NavigationStack {
                 TaskDetailView(taskID: task.id)
@@ -143,6 +147,13 @@ struct RootView: View {
         }
         section = nil; showBrowser = false
         notificationTask = nil; notificationWorker = nil; workerQuestion = nil; questionTarget = nil
+        notificationRoutine = nil
+        if let run = route.routineRunId {
+            let row = "routine:\(run)"
+            if store.conversationRows.contains(where: { $0.id == row }) { store.jumpTarget = row }
+            else { notificationRoutine = route }
+            return
+        }
         if route.kind == "reply" {
             if let workId = route.workId,
                let message = store.messages.last(where: { $0.role == "assistant" && $0.work_id == workId }) {

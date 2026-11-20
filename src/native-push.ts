@@ -12,7 +12,16 @@ export type NativePushEvent = {
   runId?: string;
   workId?: string;
   requestKey?: string;
+  routineRunId?: string;
+  routineId?: string;
 };
+const categories = ["replies", "projects", "routines", "attention"] as const;
+function category(kind: string) {
+  if (kind.startsWith("routine-")) return "routines";
+  if (kind === "reply") return "replies";
+  return kind === "completed" || kind === "failed" ? "projects" : "attention";
+}
+
 type Subscription = { device_id: string; token: string; created_at: number; focused_at: number };
 type PushConfiguration = {
   keyId: string;
@@ -77,6 +86,7 @@ export class NativePush {
     this.configuration = configuration;
     store.db.exec(`CREATE TABLE IF NOT EXISTS native_push_subscriptions (
       device_id TEXT PRIMARY KEY, token TEXT NOT NULL, created_at INTEGER NOT NULL, focused_at INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS native_push_preferences (device_id TEXT PRIMARY KEY, categories TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS native_push_deliveries (
       event_id TEXT NOT NULL, device_id TEXT NOT NULL, state TEXT NOT NULL, status_code INTEGER,
       payload TEXT NOT NULL, attempted_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
@@ -100,9 +110,19 @@ export class NativePush {
     });
   }
 
+  private categories(deviceId?: string): string[] {
+    const row =
+      deviceId &&
+      this.store
+        .statement("SELECT categories FROM native_push_preferences WHERE device_id=?")
+        .get(deviceId);
+    return row ? JSON.parse(String(row.categories)) : [...categories];
+  }
+
   status(deviceId?: string) {
     return {
       configured: this.configuration !== null,
+      categories: this.categories(deviceId),
       environment: this.configuration?.environment ?? null,
       topic: this.configuration?.topic ?? null,
       subscribed: this.subscriptions().some((row) => row.device_id === deviceId),
@@ -118,13 +138,29 @@ export class NativePush {
 
   register(
     deviceId: string | undefined,
-    input: { token?: unknown; enabled?: unknown; focused?: unknown },
+    input: { token?: unknown; enabled?: unknown; focused?: unknown; categories?: unknown },
   ) {
     if (
       !deviceId ||
       !this.pairing.active(this.pairing.devices().find((device) => device.deviceId === deviceId))
     )
       throw new Error("Pair this device before enabling native notifications.");
+    if (input.categories !== undefined) {
+      if (
+        !Array.isArray(input.categories) ||
+        !input.categories.every((value) => categories.some((category) => category === value))
+      )
+        throw new Error("Choose valid notification categories.");
+      const choices = categories.filter((category) =>
+        (input.categories as unknown[]).includes(category),
+      );
+      this.store
+        .statement(
+          "INSERT INTO native_push_preferences VALUES (?,?) ON CONFLICT(device_id) DO UPDATE SET categories=excluded.categories",
+        )
+        .run(deviceId, JSON.stringify(choices));
+      return this.status(deviceId);
+    }
     if (input.enabled === false) {
       this.store.db
         .prepare("DELETE FROM native_push_subscriptions WHERE device_id=?")
@@ -155,9 +191,10 @@ export class NativePush {
         .run(focused ? this.now() : 0, deviceId);
   }
 
-  async event(event: NativePushEvent, body: string) {
+  async event(event: NativePushEvent, body: string, title = "Tot") {
     if (!this.configuration) return;
     for (const row of this.subscriptions()) {
+      if (!this.categories(row.device_id).includes(category(event.kind))) continue;
       const eventTime = this.store.db
         .prepare("SELECT observed_at FROM push_events WHERE id=?")
         .get(event.id)?.observed_at;
@@ -166,10 +203,10 @@ export class NativePush {
         row.focused_at > 0 && this.now() - row.focused_at < 45000 ? "focused" : "sending";
       const payload = JSON.stringify({
         aps: {
-          alert: { title: "Tot", body },
+          alert: { title, body },
           sound: "default",
           "thread-id": `tot-${createHash("sha256")
-            .update(event.environmentId + event.threadId)
+            .update(event.routineId ?? event.environmentId + event.threadId)
             .digest("hex")
             .slice(0, 24)}`,
         },
@@ -181,6 +218,8 @@ export class NativePush {
           workId: event.workId,
           kind: event.kind,
           requestKey: event.requestKey,
+          routineRunId: event.routineRunId,
+          routineId: event.routineId,
         },
       });
       this.store.db
@@ -206,7 +245,8 @@ export class NativePush {
       )
         continue;
       const subscription = this.subscriptions().find((saved) => saved.device_id === row.device_id);
-      if (!subscription) {
+      const kind = (JSON.parse(String(row.payload)) as { tot: { kind: string } }).tot.kind;
+      if (!subscription || !this.categories(subscription.device_id).includes(category(kind))) {
         this.store.db
           .prepare(
             "UPDATE native_push_deliveries SET state='revoked' WHERE event_id=? AND device_id=?",

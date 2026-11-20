@@ -127,3 +127,34 @@ test("transient Apple failures retry from durable delivery state, expired tokens
   await f.push.event({ ...f.event, id: "expired" }, "Finished.");
   assert.equal(f.push.status("phone").subscribed, false);
 });
+
+test("native categories mute retries and route named routine alerts to the saved occurrence", async (t) => {
+  const f = fixture(t);
+  f.push.register("phone", { token: "a".repeat(64) });
+  f.result(503);
+  f.observe();
+  await f.push.event(f.event, "Work finished.", "AirPlay");
+  f.push.register("phone", { categories: ["routines"] });
+  f.tick();
+  f.result(200);
+  await f.push.drain();
+  assert.equal(f.sent.length, 1);
+  f.observe("routine");
+  await f.push.event(
+    {
+      ...f.event,
+      id: "routine",
+      kind: "routine-succeeded",
+      routineId: "morning",
+      routineRunId: "today",
+    },
+    "Routine finished.",
+    "Morning briefing",
+  );
+  assert.deepEqual(f.sent[1].payload.aps.alert, {
+    title: "Morning briefing",
+    body: "Routine finished.",
+  });
+  assert.equal(f.sent[1].payload.tot.routineRunId, "today");
+  assert.deepEqual(f.push.status("phone").categories, ["routines"]);
+});
