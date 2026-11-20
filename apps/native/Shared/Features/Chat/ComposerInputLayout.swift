@@ -8,34 +8,52 @@ struct ComposerInputLayout: Layout {
         set { expansion = newValue }
     }
 
-    private func between(_ compact: CGFloat, _ open: CGFloat) -> CGFloat {
-        compact + (open - compact) * expansion
-    }
     let actionsWidth: CGFloat
+    let compactInset: CGFloat
+
+    // The glass follows the keyboard through its whole travel. Bring the contents to rest
+    // before the final part so a settling keyboard cannot nudge the caret and buttons sideways.
+    static func controlProgress(at expansion: CGFloat) -> CGFloat {
+        let t = min(1, max(0, (expansion - 0.15) / 0.7))
+        return t * t * (3 - 2 * t)
+    }
+
+    private var progress: CGFloat { Self.controlProgress(at: expansion) }
+    private var insetAdjustment: CGFloat { compactInset * (expansion - progress) }
+
+    private func editorWidth(in width: CGFloat) -> CGFloat {
+        let compact = 68 + actionsWidth
+        return max(1, width - 2 * insetAdjustment - (compact + (32 - compact) * progress))
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 320
-        let editorWidth = max(1, width - between(68 + actionsWidth, 32))
+        let editorWidth = editorWidth(in: width)
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
         let compactHeight = max(44, editor.height) + 4
-        return CGSize(width: width, height: between(compactHeight, editor.height + 54))
+        return CGSize(width: width, height: compactHeight + (editor.height + 54 - compactHeight) * expansion)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let editorWidth = max(1, bounds.width - between(68 + actionsWidth, 32))
+        let editorWidth = editorWidth(in: bounds.width)
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
-        let rowY = bounds.maxY - between(24, 26)
-        subviews[0].place(at: CGPoint(x: bounds.minX + 8, y: rowY), anchor: .leading, proposal: .init(width: 44, height: 44))
-        subviews[1].place(at: CGPoint(x: bounds.minX + between(56, 12), y: bounds.minY + between(max(2, (48 - editor.height) / 2), 6)),
+        let left = bounds.minX + insetAdjustment
+        let right = bounds.maxX - insetAdjustment
+        let rowY = bounds.maxY - (24 + 2 * progress)
+        let toolbarWidth = max(1, right - left - 72 - actionsWidth)
+        let compactTopFromBottom = max(44, editor.height) + 4 - max(2, (48 - editor.height) / 2)
+        let expandedTopFromBottom = editor.height + 48
+        let editorY = bounds.maxY - (compactTopFromBottom + (expandedTopFromBottom - compactTopFromBottom) * progress)
+
+        subviews[0].place(at: CGPoint(x: left + 8, y: rowY), anchor: .leading, proposal: .init(width: 44, height: 44))
+        subviews[1].place(at: CGPoint(x: left + 56 - 44 * progress, y: editorY),
                           anchor: .topLeading, proposal: .init(width: editorWidth, height: editor.height))
-        subviews[2].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
-                          proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: 44))
-        subviews[3].place(at: CGPoint(x: bounds.maxX - 8, y: rowY), anchor: .trailing, proposal: .init(width: 44, height: 44))
-        // The waveform fills the slot between Cancel and Finish on their shared centerline. Voice
-        // never moves a slot, so starting and ending dictation cannot change the composer's frame.
-        subviews[4].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
-                          proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: between(28, 36)))
-        subviews[5].place(at: CGPoint(x: bounds.maxX - 52, y: rowY), anchor: .trailing,
+        subviews[2].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
+                          proposal: .init(width: toolbarWidth, height: 44))
+        subviews[3].place(at: CGPoint(x: right - 8, y: rowY), anchor: .trailing, proposal: .init(width: 44, height: 44))
+        subviews[4].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
+                          proposal: .init(width: toolbarWidth, height: 28 + 8 * progress))
+        subviews[5].place(at: CGPoint(x: right - 52, y: rowY), anchor: .trailing,
                           proposal: .init(width: 44, height: 44))
     }
 }

@@ -178,7 +178,8 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expansion, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
+        let controls = ComposerInputLayout.controlProgress(at: expansion)
+        return ComposerInputLayout(expansion: expansion, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44, compactInset: Self.compactInset) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -205,10 +206,10 @@ struct ComposerView: View {
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
-            modelControls.opacity(max(0, (expansion - 0.5) * 2))
+            modelControls.opacity(max(0, (controls - 0.5) * 2))
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
-                .allowsHitTesting(expansion > 0.9 && !voiceActive)
-                .accessibilityHidden(expansion <= 0.9 || voiceActive)
+                .allowsHitTesting(controls > 0.9 && !voiceActive)
+                .accessibilityHidden(controls <= 0.9 || voiceActive)
             submissionControl
             DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
                 previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
