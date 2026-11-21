@@ -145,7 +145,7 @@ export class DesktopBrowsers {
     const tab = this.tabs.get(key);
     return (
       tab?.clientId === clientId &&
-      tab.ownerId === ownerId &&
+      (tab.ownerId ?? tab.threadId) === ownerId &&
       tab.agentCreated === true &&
       tab.claimed === true &&
       !tab.closed &&

@@ -8,6 +8,12 @@ Matching cookies in Tot are replaced. Later login changes remain separate. Passw
 
 **Cancel import** stops further copying. Cookies already copied remain in Tot. The result reports copied, skipped and rejected counts. It also reports whether copies were saved to disk. Failed persistence is never reported as a successful import. Refresh profiles after resolving a running-browser or permission error.
 
+## Private sign-in cards
+
+When an agent reaches a supported sign-in form, Tot can show a private card in chat. Check the website address on the card, enter the requested details and select **Sign in privately**. Tot sends the values once to the exact open form, without adding them to chat history, saving them, or returning them to the agent. The agent checks the website after the form is submitted.
+
+Private cards support same-origin HTTPS forms that submit a password or one-time code with a standard POST. Passkeys, embedded sign-in frames and custom sign-in flows use the browser's sign-in page directly.
+
 ## Source browser constraints
 
 - macOS and Linux discover Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium, Firefox and Zen stores. macOS also discovers Arc and Safari. Linux includes native, Snap and Flatpak Firefox profiles and native/legacy/Flatpak Zen roots. Profiles must have an existing cookie store.

@@ -602,6 +602,7 @@ const projector = new StateProjector({
   t3,
   engine,
   pendingInputs,
+  browserSignIns: () => chatProvider.nativeMcp.browserSignIns.view(),
   pairing,
   hapstack: hapstackUpdates,
   serviceVersion,
@@ -1085,6 +1086,23 @@ const server = createServer(async (req, res) => {
         return json(res, 403, {
           error: "Open Tot at its configured address to perform this action.",
         });
+      if (url.pathname === "/api/browser-sign-in/answer") {
+        res.setHeader("Cache-Control", "no-store");
+        const assertAccess = () => {
+          if (hostControls) return;
+          const device = pairing.devices().find((item) => item.deviceId === access.device?.deviceId);
+          if (!pairing.active(device) || !device?.scopes.includes("approvals:answer"))
+            throw new Error("This Tot client cannot answer private requests.");
+        };
+        try {
+          assertAccess();
+          const input = await body(req, 8192);
+          return json(res, 200, await chatProvider.nativeMcp.browserSignIns.answer(input, assertAccess));
+        } catch {
+          // Never propagate a JSON parser or browser error that may contain a submitted value.
+          return json(res, 422, { error: "This private sign-in answer could not be accepted." });
+        }
+      }
       if (url.pathname === "/api/photos") {
         const buffers = [];
         let size = 0;

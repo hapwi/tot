@@ -1,6 +1,7 @@
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
 import { BROWSER_ACT, browserActionTool } from "./browser-actions.ts";
+import { browserSignInTool } from "./browser-sign-in.ts";
 
 // Tot's browser tool family. Tot's own pinned backend executes each operation
 // through its T3-derived preview_* handler; the provider sees Tot names so the
@@ -110,6 +111,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
   const compound = browserActionTool(tools);
   return [
     ...(tools.some((tool) => tool.name === "preview_open") ? managementTools : []),
+    ...(tools.some((tool) => tool.name === "preview_evaluate") ? [browserSignInTool] : []),
     ...(compound ? [compound] : []),
     ...tools
       .filter((tool) => !isBrowserManagementOperation(tool.name))

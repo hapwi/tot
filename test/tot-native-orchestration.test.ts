@@ -125,6 +125,7 @@ function fixture(t: test.TestContext) {
     "t3_project_delete",
     "t3_project_update",
     "preview_open",
+    "preview_evaluate",
     "request_secret",
     "t3_thread_send",
     "t3_thread_send_attachments",
@@ -1060,7 +1061,26 @@ test("registered personas have native browser tools with exact per-request devic
   };
   const routed: unknown[][] = [];
   const managed: unknown[][] = [];
+  let controlGeneration = 1;
+  let secretCalls = 0;
   f.chat.nativeMcp.browsers = {
+    ownsCreatedTab: (client: string, thread: string, tabId: string, owner: string) =>
+      client === "device-one" && thread === threadId && tabId === "persona-tab" && owner === threadId,
+    pin: async (client: string, thread: string, tabId: string) => {
+      assert.deepEqual([client, thread, tabId], ["device-one", threadId, "persona-tab"]);
+      return {
+        run: async (name: string, args: { expression?: string }) => {
+          if (name === "preview_status") return {
+            structuredContent: {
+              url: "https://example.test/login", loading: false,
+              control: { owner: "agent", ownedByCaller: true, generation: controlGeneration },
+            },
+          };
+          if (args.expression?.includes("fixture-password")) secretCalls++;
+          return { structuredContent: { value: 123 } };
+        },
+      };
+    },
     manage: async (...args: unknown[]) => {
       managed.push(args.slice(0, 4));
       return { content: [] };
@@ -1097,8 +1117,27 @@ test("registered personas have native browser tools with exact per-request devic
   );
   const tools = listed.result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_request_sign_in"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_routine"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_remember"));
+  const card = Promise.withResolvers<void>();
+  t.mock.method(f.chat, "notify", () => {
+    if (f.chat.nativeMcp.browserSignIns.view().length) card.resolve();
+  });
+  const signIn = f.invoke("tot_browser_request_sign_in", {
+    tabId: "persona-tab", kind: "password", secretSelector: "input[type=password]",
+  }, claims);
+  await Promise.race([card.promise, signIn.then(({ result }) => {
+    throw new Error(JSON.stringify(result));
+  })]);
+  const [request] = f.chat.nativeMcp.browserSignIns.view();
+  assert.equal(request.origin, "https://example.test");
+  controlGeneration++;
+  await f.chat.nativeMcp.browserSignIns.answer({
+    id: request.id, action: "submit", secret: "fixture-password",
+  }, () => {});
+  assert.equal(secretCalls, 0, "a tab whose control changed never receives a credential");
+  assert.deepEqual(JSON.parse((await signIn).result.content[0].text), { status: "unavailable" });
   projection.thread.createdBy = "system";
   const systemTools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(systemTools.some((tool: { name: string }) => tool.name === "tot_browser_open"));

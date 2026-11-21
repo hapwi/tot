@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { signInExpression } from "../../src/chat/browser-sign-in.ts";
 const { chromium } = createRequire(
   process.env.TOT_PLAYWRIGHT_PACKAGE ??
     new URL("../../backend/apps/server/package.json", import.meta.url),
@@ -48,6 +49,53 @@ try {
   });
   const entries: any[] = [];
   const recipientsOnly = process.argv.includes("--recipients");
+  const signInOnly = process.argv.includes("--sign-in");
+  if (signInOnly) {
+    const site = await context.newPage();
+    const loginUrl = "https://sign-in.example/login";
+    const target = { url: loginUrl, kind: "password", secretSelector: "#pass", usernameSelector: "#email" } as const;
+    await site.route(loginUrl, async (route) => {
+      if (route.request().method() === "POST")
+        await route.fulfill({ body: "Signed in" });
+      else
+        await route.fulfill({ contentType: "text/html", body:
+          '<form method="post"><input type="email" id="email" name="email" required><input type="password" id="pass" name="pass" required></form>',
+        });
+    });
+    await site.goto(loginUrl);
+    const documentStart = await site.evaluate<number>(signInExpression(target));
+    assert.equal(typeof documentStart, "number");
+    const fakeValues = { username: "test@example.test", secret: "synthetic-private-password" };
+    assert.equal(await site.evaluate(signInExpression({ ...target, url: loginUrl + "?different=1" }, fakeValues)), false);
+    assert.equal(await site.evaluate(signInExpression({ ...target, documentStart: documentStart + 10 }, fakeValues)), false);
+    await site.locator("form").evaluate((form) => form.setAttribute("action", "https://other.example/login"));
+    assert.equal(await site.evaluate(signInExpression(target, fakeValues)), false);
+    await site.locator("form").evaluate((form) => form.removeAttribute("action"));
+    const sitePost = site.waitForRequest((request) => request.method() === "POST" && request.url() === loginUrl);
+    void sitePost.catch(() => {});
+    await page.route("**/api/browser-sign-in/answer", async (route) => {
+      const input = route.request().postDataJSON();
+      assert.deepEqual(input, { id: "fixture-login", action: "submit", ...fakeValues });
+      const didSubmit = await site.evaluate(signInExpression({ ...target, documentStart }, fakeValues));
+      assert.equal(didSubmit, true);
+      await route.fulfill({ json: { status: "submitted" } });
+    });
+    await page.goto("http://127.0.0.1:5199/__ui-redesign?sign-in");
+    const card = page.getByRole("form", { name: "Private browser sign-in" });
+    const editor = page.getByTestId("composer-editor");
+    await editor.fill("Keep this draft");
+    await card.getByLabel("Username or email").fill(fakeValues.username);
+    await card.getByLabel("Password").fill(fakeValues.secret);
+    await card.getByRole("button", { name: "Sign in privately" }).click();
+    assert.deepEqual(Object.fromEntries(new URLSearchParams((await sitePost).postData() ?? "")), {
+      email: fakeValues.username, pass: fakeValues.secret,
+    });
+    await card.waitFor({ state: "hidden" });
+    assert.equal(await editor.inputValue(), "Keep this draft");
+    assert.equal((await page.locator("body").innerText()).includes(fakeValues.secret), false);
+    assert.deepEqual(errors, []);
+    console.log("PASS private sign-in sends only to the confirmed form and leaves the chat draft intact");
+  }
   await context.route("**/api/**", async (route) => {
     if (new URL(route.request().url()).pathname === "/api/prompt-stash") {
       if (route.request().method() === "POST")
@@ -124,7 +172,7 @@ try {
     assert.deepEqual(errors, []);
     console.log("PASS slash recipients and app mentions send in one message");
   }
-  for (const [platform, shortcut] of (recipientsOnly ? [] : [
+  for (const [platform, shortcut] of (recipientsOnly || signInOnly ? [] : [
     ["MacIntel", "Meta+s"],
     ["Linux x86_64", "Control+s"],
   ])) {
@@ -194,7 +242,7 @@ try {
     await page.screenshot({ path: `/tmp/tot-prompt-workbench-${platform}.png` });
   }
   assert.deepEqual(errors, []);
-  if (!recipientsOnly) console.log(
+  if (!recipientsOnly && !signInOnly) console.log(
     "PASS: Mac/Linux shortcuts, image save button and header alignment in isolated browser fixture",
   );
 } finally {

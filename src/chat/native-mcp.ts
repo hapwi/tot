@@ -16,6 +16,7 @@ import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
+import { BROWSER_SIGN_IN, BrowserSignInRequests, signInExpression } from "./browser-sign-in.ts";
 import {
   TOT_BROWSER_PREFIX,
   browserOperation,
@@ -96,6 +97,7 @@ export class NativeMcp {
     this.chat = chat;
     this.clients = new Map();
   }
+  readonly browserSignIns = new BrowserSignInRequests(() => this.chat.notify(["pendingInputs"]));
   client(claims: unknown): Pick<T3, "rpc"> {
     const runtime = this.chat.rpc.runtime();
     if (
@@ -231,6 +233,9 @@ export class NativeMcp {
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
   private async operation(claims: unknown, name: string) {
     if (!nativeToolAllowed(name)) return null;
+    if (name === BROWSER_SIGN_IN)
+      return (await this.tools(claims)).some((tool) => tool.name === "preview_evaluate")
+        ? BROWSER_SIGN_IN : null;
     if (name === BROWSER_ACT)
       return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
     const operation = browserOperation(name) ?? name;
@@ -645,6 +650,7 @@ export class NativeMcp {
         ),
       assertCurrent,
       await this.tools(claims),
+      claims,
     );
   }
 
@@ -796,6 +802,8 @@ export class NativeMcp {
       },
       current,
       await this.tools(claims),
+      claims,
+      runId,
     );
   }
 
@@ -810,8 +818,12 @@ export class NativeMcp {
     ) => Promise<Awaited<ReturnType<T3["rpc"]>>>,
     assertCurrent: () => void,
     tools: McpTool[],
+    claims: unknown,
+    runId?: string,
   ) {
     const clientId = this.browserClient(route);
+    if (operation === BROWSER_SIGN_IN)
+      return this.requestBrowserSignIn(projection, claims, clientId, args, invoke, assertCurrent, runId);
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
       const plan = prepareBrowserAction(tools, args);
@@ -855,6 +867,86 @@ export class NativeMcp {
           )
         : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
     );
+  }
+  private async requestBrowserSignIn(
+    projection: ChatProjection,
+    claims: unknown,
+    clientId: string | null,
+    args: Record<string, unknown>,
+    invoke: Parameters<NativeMcp["callBrowser"]>[4],
+    assertCurrent: () => void,
+    runId?: string,
+    ownerId?: string,
+  ) {
+    const { tabId, kind, secretSelector, usernameSelector } = args;
+    const selector = (value: unknown): value is string =>
+      typeof value === "string" && value.trim().length > 0 && value.length <= 256;
+    if (
+      typeof tabId !== "string" || !tabId ||
+      (kind !== "password" && kind !== "code") || !selector(secretSelector) ||
+      (usernameSelector !== undefined && !selector(usernameSelector)) ||
+      Object.keys(args).some((key) => !["tabId", "kind", "secretSelector", "usernameSelector"].includes(key))
+    ) throw new Error("Choose one owned tab and supply the sign-in field selectors.");
+
+    const threadId = projection.thread.id;
+    const provider = isRecord(claims) && projection.providerThreads.find(
+      (item) => item.providerSessionId === claims.runtimeProviderSessionId &&
+        item.providerInstanceId === claims.providerInstanceId,
+    );
+    const active = (run: ChatProjection["runs"][number]) =>
+      !!provider && run.providerThreadId === provider.id &&
+      ["running", "waiting"].includes(run.status) && !this.chat.store.get(`stopped-run:${run.id}`);
+    const run = projection.runs.find((item) => (!runId || item.id === runId) && active(item));
+    if (!run || !this.browsers?.ownsCreatedTab(clientId, threadId, tabId, ownerId ?? threadId))
+      throw new Error("Open the sign-in page in your own tab during the active run.");
+
+    assertCurrent();
+    const lease = await this.browsers.pin(clientId, threadId, tabId, ownerId);
+    const onTab = async (operation: string, input: Record<string, unknown>) => {
+      assertCurrent();
+      const result = await lease.run(operation, input, invoke);
+      return !result.isError && isRecord(result.structuredContent) ? result.structuredContent : null;
+    };
+    const status = await onTab("preview_status", {});
+    const control = status && isRecord(status.control) ? status.control : null;
+    if (!status || typeof status.url !== "string" || control?.owner !== "agent" ||
+      !control.ownedByCaller || typeof control.generation !== "number" || status.loading)
+      throw new Error("The sign-in page is not ready in your tab. Inspect it again.");
+    const url = new URL(status.url);
+    if (url.protocol !== "https:" || url.username || url.password)
+      throw new Error("Use the sign-in page directly for this address.");
+    const target: Parameters<typeof signInExpression>[0] = {
+      url: url.href, kind, secretSelector, usernameSelector,
+    };
+    const documentStart = (await onTab("preview_evaluate", { expression: signInExpression(target) }))?.value;
+    if (typeof documentStart !== "number")
+      throw new Error("This page has no matching secure POST sign-in form. Ask the user to sign in in the browser.");
+
+    const result = await this.browserSignIns.ask(
+      threadId,
+      { origin: url.origin, title: projection.thread.title, kind, username: !!usernameSelector },
+      async (values, assertAccess) => {
+        assertCurrent();
+        const latest = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
+        if (
+          latest.thread.id !== threadId ||
+          !latest.runs.some((item) => item.id === run.id && active(item)) ||
+          !this.browsers!.ownsCreatedTab(clientId, threadId, tabId, ownerId ?? threadId)
+        ) return false;
+        const page = await onTab("preview_status", {});
+        const current = page && isRecord(page.control) ? page.control : null;
+        if (!page || page.url !== url.href || current?.owner !== "agent" ||
+          !current.ownedByCaller || current.generation !== control.generation || page.loading)
+          return false;
+        assertAccess();
+        // Validate the user grant immediately before the private call. Only this fixed script,
+        // with its exact page check, receives the submitted values.
+        return (await onTab("preview_evaluate", {
+          expression: signInExpression({ ...target, documentStart }, values),
+        }))?.value === true;
+      },
+    );
+    return { content: [{ type: "text" as const, text: JSON.stringify({ status: result }) }] };
   }
   private async registerProject(
     claims: unknown,
@@ -1115,7 +1207,8 @@ export class NativeMcp {
       try {
         authority.assertCurrent();
       } catch (error) {
-        if (!browserTool || !(error instanceof Error) || error.message !== NO_OWNERSHIP_TRANSFER)
+        if (!browserTool || name === BROWSER_SIGN_IN ||
+          !(error instanceof Error) || error.message !== NO_OWNERSHIP_TRANSFER)
           throw error;
         taskless = true;
       }
@@ -1168,6 +1261,14 @@ export class NativeMcp {
       this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId)
         ? sourceWorkId
         : binding.workId;
+    if (operation === BROWSER_SIGN_IN) {
+      const projection = invocation?.projection ??
+        (await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: sessionThread }));
+      return this.requestBrowserSignIn(
+        projection, claims, browserId, forwarded, invoke, assertCurrent,
+        binding.coordinatorRunId, tabOwner(forwarded.tabId),
+      );
+    }
     // A sign-in blocker needs this turn's own browser evidence: a page read or an exact error.
     const noteBrowserCheck = (error: string | null) =>
       this.chat.store.set(`browser-check:${binding.coordinatorRunId}`, {

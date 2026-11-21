@@ -354,6 +354,7 @@ export type ReleaseEvent = {
   verification?: "github_default_branch_and_package_version";
 };
 export type TotState = {
+  browserSignIns?: import("../../../src/chat/browser-sign-in.ts").BrowserSignInCard[];
   /** Changes after a persona is saved, edited or deleted on the host. */
   personasRevision?: string | null;
   /** Recent routine executions and the exact chat messages each produced. */

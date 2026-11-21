@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { ConversationRequests } from "../../web/src/components/chat/requests-band.tsx";
 import { WorkbenchPanel } from "../../web/src/components/workbench/workbench-panel";
 import { DirectComposer } from "../../web/src/components/chat/composer";
 import { ThreadConversationProvider } from "../../web/src/components/chat/chat-context";
@@ -52,6 +53,9 @@ const shell = new TotStore();
 Object.assign(shell.getState(), {
   loaded: true,
   meta: {
+    browserSignIns: new URLSearchParams(location.search).has("sign-in")
+      ? [{ id: "fixture-login", origin: "https://sign-in.example", title: "Calendar worker", kind: "password", username: true }]
+      : [],
     selection: {
       providerTitle: "Codex",
       modelTitle: "GPT-6.1 Terra",
@@ -116,6 +120,10 @@ function Fixture() {
         <div className="tot-composer-dock absolute inset-x-0 bottom-0 px-3 pb-5 sm:px-6">
           <div className="tot-composer-shell mx-auto flex w-full max-w-[46rem] flex-col gap-2">
             <div className="tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card">
+              {new URLSearchParams(location.search).has("sign-in") && (
+                <ConversationRequests directChat={false} name="Tot" environmentId="fixture"
+                  pendingInputs={[]} onChanged={async () => {}} />
+              )}
               <DirectComposer
                 editorRef={editorRef}
                 attachRef={attachRef}

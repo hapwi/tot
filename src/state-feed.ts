@@ -9,6 +9,7 @@ import type { agents } from "./agents.ts";
 import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
 import type { Activity } from "../web/src/lib/api.ts";
+import type { BrowserSignInCard } from "./chat/browser-sign-in.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 import { workerEnvironmentIds } from "./shipment-closeout.ts";
 
@@ -18,6 +19,7 @@ type ProjectorOptions = {
   t3: T3;
   engine: Engine;
   pendingInputs: PendingInputConnections;
+  browserSignIns?: () => BrowserSignInCard[];
   pairing: Pairing;
   hapstack: HapstackUpdates;
   serviceVersion: string;
@@ -124,7 +126,7 @@ const fields: Record<string, string[]> = {
   messages: ["messages", "history"],
   work: ["work"],
   agents: ["agents"],
-  pendingInputs: ["pendingInputs"],
+  pendingInputs: ["pendingInputs", "browserSignIns"],
   pullRequests: ["pullRequests"],
   releases: ["releases"],
   knowledge: ["knowledge"],
@@ -176,6 +178,7 @@ export class StateProjector {
   t3: T3;
   engine: Engine;
   pendingInputs: PendingInputConnections;
+  browserSignIns: () => BrowserSignInCard[];
   pairing: Pairing;
   hapstack: HapstackUpdates;
   serviceVersion: string;
@@ -191,6 +194,7 @@ export class StateProjector {
     this.t3 = options.t3;
     this.engine = options.engine;
     this.pendingInputs = options.pendingInputs;
+    this.browserSignIns = options.browserSignIns ?? (() => []);
     this.pairing = options.pairing;
     this.hapstack = options.hapstack;
     this.serviceVersion = options.serviceVersion;
@@ -441,7 +445,10 @@ export class StateProjector {
         const inventory = this.agents();
         result.agents = { ...inventory, agents: currentAgents(this.store, inventory.agents) };
       }
-      if (topic === "pendingInputs") result.pendingInputs = this.pendingInputs.view();
+      if (topic === "pendingInputs") {
+        result.pendingInputs = this.pendingInputs.view();
+        result.browserSignIns = this.browserSignIns();
+      }
       if (topic === "pullRequests") result.pullRequests = store.get("pull-request-cards", []);
       if (topic === "releases")
         result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));
