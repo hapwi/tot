@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new request sent while an unfinished-request check is waiting keeps its own tools. Before this fix, the queued check could take over the conversation, and the request's launches were refused with a prompt to focus an unfinished request. The check now starts after that turn and covers only its own earlier requests.
+
 ## 0.43.0 - 2026-11-21
 
 Published as [`v0.43.0`](https://github.com/hapwi/tot/releases/tag/v0.43.0) from `d383110149b26b587cd0174a084bf8340e37d241`. GitHub release `453334893` was marked Latest stable with twelve verified assets.

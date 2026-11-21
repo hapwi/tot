@@ -2049,6 +2049,92 @@ test("a waiting earlier run does not take the live source from a newer turn", as
   assert.equal(f.workerCalls.length, 1);
 });
 
+test("a request check queued behind a genuine user turn cannot take that turn's tools", async (t) => {
+  const f = fixture(t);
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input"), nativeClient: true });
+  observeRequest(f.store, f.session, "input", "run");
+  f.store.set("chat-retained-request:input", {
+    ...f.store.get("chat-retained-request:input")!,
+    retained: true,
+    retention: "explicit",
+    reason: "The requested research is unfinished.",
+    revision: 1,
+  });
+  const first = nativeRun("run", "thread", "completed", {
+    userMessageId: "input",
+    providerThreadId: "provider-thread",
+    ordinal: 1,
+  });
+  f.parent.runs.splice(0, 1, first);
+  f.chat.receiveRun(first);
+  assert.equal(f.store.get("chat-request-review:session:run")?.phase, "pending");
+  // The genuine message is observed before its run, so the conversation still looks idle.
+  f.chat.adoptNativeMessage(
+    nativeMessage("new", {
+      runId: "run2",
+      text: "Ask Opus to review the admin and start dev with hot reload",
+      createdAt: "2026-10-21T00:00:00Z",
+    }),
+  );
+  const commands: any[] = [];
+  t.mock.method(f.chat, "refreshInstructions", async () => {});
+  t.mock.method(f.chat, "command", async (command: any) => {
+    commands.push(command);
+    return { sequence: 1 };
+  });
+  assert.equal(f.chat.recoverRequests(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(commands.length, 1);
+  const live = nativeRun("run2", "thread", "running", {
+    userMessageId: "new",
+    providerThreadId: "provider-thread",
+    ordinal: 2,
+  });
+  f.parent.runs.push(live);
+  f.chat.receiveRun(live);
+  assert.equal(commands[0].dispatchMode.type, "queue_after_active");
+  // V2 records the background check as a queued run on the same provider thread.
+  const queued = nativeRun("review-run", "thread", "queued", {
+    userMessageId: commands[0].messageId,
+    providerThreadId: "provider-thread",
+    ordinal: 3,
+  });
+  f.parent.runs.push(queued);
+  f.chat.receiveRun(queued);
+  assert.equal(f.chat.requireSession().activeRunId, "run2");
+  assert.equal(f.chat.requireSession().activeInputId, "new");
+  const bindings: any[] = [];
+  t.mock.method(f.chat.workerMcp, "call", async (binding: any) => {
+    bindings.push(binding);
+    return { structuredContent: { accepted: true } };
+  });
+  const launch = await f.invoke("worker_t3_thread_launch", {
+    projectId: "project",
+    message: "Review the admin UI inspiration",
+  });
+  assert.notEqual(launch.result?.isError, true, JSON.stringify(launch));
+  assert.deepEqual(bindings, [{ workId: "new", sourceWorkId: "new", coordinatorRunId: "run2" }]);
+  // After the user turn, the queued check owns the conversation, scoped and focus-guarded.
+  f.chat.receiveRun({ ...live, status: "completed" });
+  const between = f.chat.requireSession();
+  assert.equal(between.state, "sending");
+  assert.equal(f.store.get(`provider-input:${between.activeInputId}`)?.runId, "review-run");
+  const started = { ...queued, status: "running" as const };
+  f.parent.runs.splice(0, f.parent.runs.length, first, { ...live, status: "completed" }, started);
+  f.chat.receiveRun(started);
+  const controlWork = f.store.get(`provider-input:${f.chat.requireSession().activeInputId}`)!.workId;
+  assert.equal(f.store.get(`work-kind:${controlWork}`), "request-control");
+  const refused = await f.invoke("worker_t3_thread_launch", { projectId: "project", message: "x" });
+  assert.equal(refused.result?.isError, true);
+  assert.match(refused.result.content[0].text, /tot_requests focus/);
+  const read = await f.invoke("tot_requests", { action: "read" });
+  assert.deepEqual(
+    JSON.parse(read.result.content[0].text).items.map((row: { workId: string }) => row.workId),
+    ["input"],
+  );
+});
+
 async function researchReturn(t: test.TestContext) {
   const { observeRequest } = await import("../src/chat/requests.ts");
   const f = fixture(t);
