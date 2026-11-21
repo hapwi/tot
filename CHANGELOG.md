@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-- iPhone Host Updates uses fewer labels and an easy-to-read update button.
+## 0.48.2 - pending publication
+
+This update fixes checkout waits and improves how iPhone shows updates, dictation, and images.
+
+- A closed task no longer blocks a checkout. Tot can start new work from a named PR branch even when the main checkout has local edits.
+- iPhone Host Updates shows a simpler version and action, with a progress bar during download, installation, and reconnecting. Errors from earlier attempts clear when the host is already running the requested version.
+- The iPhone dictation waveform fills the space between Cancel and Finish while Tot is working.
+- Pinch or double-tap to zoom into images in the iPhone viewer, then drag to see another part of the image.
 
 ## 0.48.1 - 2026-11-21
 

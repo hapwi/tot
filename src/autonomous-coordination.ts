@@ -317,6 +317,9 @@ export function reserveFocusedScope(
       continue;
     const receipt = store.get<Receipt>(previous.receiptKey);
     if (receipt?.phase === "rejected") continue;
+    // Older close-outs removed the receipt after verifying the worker was idle and deleting
+    // its thread, but left the checkout reservation. An unresolved receipt still blocks.
+    if (!receipt && store.get(`task-closed:${previous.workId}`)) continue;
     const idle = idleReceipts.has(previous.receiptKey);
     if (
       idle &&

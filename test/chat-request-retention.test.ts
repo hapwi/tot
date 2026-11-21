@@ -176,6 +176,26 @@ test("legacy chat-only cleanup is retired before another model can be dispatched
   assert.equal(chat.work("second").status, "completed");
 });
 
+test("a restart reopens the exact queued launch after its old writer was closed", async (t) => {
+  const { store, chat, start, finish, control } = fixture(t);
+  start();
+  finish();
+  const prior = store.get("chat-retained-request:first")!;
+  const launch = { projectId: "tot", briefId: "voice-brief" };
+  store.set("chat-retained-request:first", {
+    ...prior, status: "pending", retained: true, retention: "task",
+    waitingForCheckout: { blockingWorkId: "old", briefId: launch.briefId },
+  });
+  chat.update("first", { status: "awaiting_request_review" });
+  store.set(`queued-launch:${launch.briefId}`, {
+    blockingWorkId: "old", requestWorkId: "first", launch, recordedAt: "2026-10-22",
+  });
+  store.set("task-closed:old", { taskId: "old", recordedAt: "2026-10-22" });
+  const sent = await control();
+  assert.match(sent.events[0].text, /"briefId":"voice-brief"/);
+  assert.match(sent.events[0].text, /"previousWriterClosed":true/);
+});
+
 test("a later ordinary turn cannot re-arm legacy chat-only intake from a different completed run", (t) => {
   const { store, chat, session, start, finish, message } = fixture(t);
   start();

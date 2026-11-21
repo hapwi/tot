@@ -62,6 +62,14 @@ test("automatic isolation preserves local-only and uncommitted project source", 
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "update");
   writeFileSync(join(root, "keyboard.swift"), "untracked keyboard");
   assert.equal(await canIsolateProject(root), false);
+  git("branch", "existing-pr");
+  assert.equal(await canIsolateProject(root, { type: "worktree", baseRef: "existing-pr" }), true);
+  git("remote", "add", "origin", root);
+  assert.equal(await canIsolateProject(root, { type: "worktree", baseRef: "existing-pr", startFromOrigin: true }), true);
+  await assert.rejects(
+    canIsolateProject(root, { type: "worktree", baseRef: "missing-pr", startFromOrigin: true }),
+    /could not be verified on origin/,
+  );
 });
 
 test("an existing worktree binding is verified against the project's own worktrees", async (t) => {

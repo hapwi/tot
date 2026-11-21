@@ -372,6 +372,32 @@ test("focused tracks allow isolated writers and reject duplicate scopes, checkou
   );
 });
 
+test("a historical close-out with no receipt cannot keep its checkout locked", (t) => {
+  const f = fixture(t);
+  const input = {
+    workId: "task",
+    projectId: "tot",
+    environmentId: "regular",
+    receiptKey: "route:closed",
+    workspace: { type: "root" as const },
+    scope: { key: "task", files: ["*"], dependsOn: [], integrationOwnerWorkId: "task" },
+  };
+  reserveFocusedScope(f.store, input);
+  f.store.set("task-closed:task", { taskId: "task", recordedAt: "2026-11-02" });
+  f.store.delete("workers:task");
+  f.store.statement("DELETE FROM work WHERE id=?").run("task");
+  const next = {
+    ...input,
+    workId: "other",
+    receiptKey: "route:new",
+    scope: { ...input.scope, key: "other", integrationOwnerWorkId: "other" },
+  };
+  f.store.set(input.receiptKey, { phase: "uncertain" });
+  assert.throws(() => reserveFocusedScope(f.store, next), /owns this checkout/);
+  f.store.delete(input.receiptKey);
+  assert.doesNotThrow(() => reserveFocusedScope(f.store, next));
+});
+
 test("replacement messages retain the canonical integration owner instead of creating split ownership", (t) => {
   const f = fixture(t);
   f.add("replacement");

@@ -5,6 +5,7 @@ import SwiftUI
 struct NativeHostUpdates: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("Tot.hostUpdateReceipt") private var receiptData: Data?
     @State private var view: UpdateView?
     @State private var offered: String?
@@ -27,27 +28,27 @@ struct NativeHostUpdates: View {
     }
 
     var body: some View {
-        List {
-            if let error {
-                Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card)
-            }
-            Section {
+        ScrollView {
+            VStack(spacing: 26) {
                 if let view {
-                    versionRow(view)
-                    if manage && !updating { updateAction(view) }
+                    updateStatus(view)
+                    if !updating && !busy && manage { updateAction(view) }
+                    Divider()
+                    recoveryRow(view)
+                } else if let connectionError {
+                    Text(connectionError)
+                        .font(.tot(.subheadline))
+                        .foregroundStyle(theme.mutedForeground)
                 } else {
-                    if let connectionError {
-                        Text(connectionError).foregroundStyle(.secondary)
-                    } else {
-                        ProgressView("Checking host version…")
-                    }
+                    updateProgress("Checking host version…")
                 }
-            }.listRowBackground(theme.card)
-            if let view {
-                Section { recoveryRow(view) }.listRowBackground(theme.card)
             }
+            .frame(maxWidth: 400)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
         }
-        .phoneListSurface()
+        .background(theme.background)
         .navigationTitle("Host updates").navigationBarTitleDisplayMode(.inline)
         .task(id: store.api?.record.deviceId) {
             manage = false
@@ -73,69 +74,97 @@ struct NativeHostUpdates: View {
 
     // MARK: Rows
 
-    private func versionRow(_ view: UpdateView) -> some View {
+    private func updateStatus(_ view: UpdateView) -> some View {
         let download = !waitingForHost && connectionError == nil && view.available && view.activeRequest?.phase == "downloading"
-        let progress = download ? view.activeRequest?.progress.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil } : nil
-        let failure = view.request?.phase == "error" || (!updating && checkError != nil)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: "desktopcomputer")
-                    .font(.title3)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(versionTitle(view)).font(.tot(.headline))
-                    if progress == nil, let status = status(view) {
-                        Text(status).font(.tot(.footnote))
-                            .foregroundStyle(failure ? theme.destructive : .secondary)
-                            .accessibilityIdentifier("tot.host-updates.status")
+        let progress = download ? view.activeRequest?.progress.flatMap { $0.isFinite ? min(max($0, 0), 100) / 100 : nil } : nil
+        let failure = error != nil || view.failedRequest != nil || (!updating && checkError != nil)
+        return VStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 28, weight: .regular))
+                .frame(width: 64, height: 64)
+                .background(theme.card, in: .rect(cornerRadius: 18))
+                .accessibilityHidden(true)
+
+            Text(versionTitle(view))
+                .font(.tot(.title2, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+
+            if updating && (connectionError == nil || transportInterrupted) {
+                updateProgress(status(view) ?? "Updating…", value: progress)
+                    .padding(.top, 6)
+            } else if busy {
+                updateProgress(offered == nil ? "Checking for updates…" : "Starting update…")
+                    .padding(.top, 6)
+            } else if let message = error ?? status(view) {
+                Text(message)
+                    .font(.tot(.subheadline))
+                    .foregroundStyle(failure ? theme.destructive : theme.mutedForeground)
+                    .accessibilityIdentifier("tot.host-updates.status")
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private func updateProgress(_ label: String, value: Double? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(label)
+                Spacer(minLength: 8)
+                if let value {
+                    Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                }
+            }
+            .font(.tot(.footnote, weight: .medium))
+            .foregroundStyle(theme.mutedForeground)
+
+            if let value {
+                ProgressView(value: value)
+                    .progressViewStyle(.linear)
+                    .tint(theme.foreground)
+            } else {
+                GeometryReader { proxy in
+                    let segment = proxy.size.width * 0.25
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+                        let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                        Capsule()
+                            .fill(theme.foreground)
+                            .frame(width: segment)
+                            .offset(x: reduceMotion ? (proxy.size.width - segment) / 2 : (proxy.size.width + segment) * phase - segment)
                     }
                 }
-                Spacer(minLength: 0)
-                if progress == nil && updating && (connectionError == nil || transportInterrupted) {
-                    ProgressView().controlSize(.small).accessibilityLabel("Host update in progress")
-                }
+                .frame(height: 4)
+                .background(theme.border)
+                .clipShape(Capsule())
             }
-            if let progress {
-                ProgressView(value: progress, total: 100) {
-                    Text("Downloading")
-                } currentValueLabel: {
-                    Text("\(Int(progress))%").monospacedDigit()
-                }
-                .font(.tot(.footnote, weight: .medium))
-                .tint(theme.foreground)
-            }
-        }.padding(.vertical, 4)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "")
+        .accessibilityIdentifier("tot.host-updates.status")
     }
 
     private func updateAction(_ view: UpdateView) -> some View {
         let canInstall = offered != nil && connectionError == nil && view.available
         return Button {
             if canInstall { confirming = true }
-            else { Task { busy = true; await load(); await check(); busy = false } }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: canInstall ? "arrow.down.circle" : "arrow.clockwise")
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
-                Text(canInstall ? "Update now" : "Check for updates")
-                    .font(.tot(.body, weight: .semibold))
-                Spacer(minLength: 0)
-                if busy {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+            else {
+                Task {
+                    busy = true
+                    error = nil
+                    await load()
+                    await check()
+                    busy = false
                 }
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-            .foregroundStyle(theme.foreground)
+        } label: {
+            Text(canInstall ? "Update now" : "Check for updates")
+                .font(.tot(.body, weight: .semibold))
+                .foregroundStyle(canInstall ? theme.background : theme.foreground)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(canInstall ? theme.foreground : theme.card, in: Capsule())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(busy)
     }
 
     @ViewBuilder private func recoveryRow(_ view: UpdateView) -> some View {
@@ -157,9 +186,9 @@ struct NativeHostUpdates: View {
 
     private func versionTitle(_ view: UpdateView) -> String {
         if let request = view.activeRequest { return "Updating to \(request.version)" }
-        if let offered { return "Tot \(offered) is available" }
+        if let offered { return "Tot \(offered) available" }
         guard let app = view.appVersion else { return "Tot version unavailable" }
-        return app != view.backendVersion ? "Update incomplete" : "Version \(view.backendVersion)"
+        return app != view.backendVersion ? "Update incomplete" : "Tot \(view.backendVersion)"
     }
 
     private func status(_ view: UpdateView) -> String? {
@@ -173,7 +202,7 @@ struct NativeHostUpdates: View {
             default: "Installing…"
             }
         }
-        if view.request?.phase == "error" { return view.request?.error ?? "Update failed." }
+        if let failed = view.failedRequest { return failed.error ?? "Update failed." }
         if let checkError { return checkError }
         if !manage { return "Chat and control access required to update." }
         if !view.available { return "Open Tot on the host to update." }
@@ -344,6 +373,11 @@ private struct UpdateView: Codable, Equatable, Sendable {
     let available: Bool
     let request: Request?
     var activeRequest: Request? { request.flatMap { ["queued", "downloading", "installing"].contains($0.phase) ? $0 : nil } }
+    var failedRequest: Request? {
+        guard let request, request.phase == "error" else { return nil }
+        // Also handle paired hosts that still return attempts superseded by an installation.
+        return appVersion == backendVersion && request.version == backendVersion ? nil : request
+    }
 }
 
 private struct UpdateReceipt: Codable {
