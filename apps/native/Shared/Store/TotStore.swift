@@ -85,7 +85,18 @@ final class TotStore {
     private var personaRevision: String?
     private var activePersonas: [PersonaActivity] = []
     private var personaImages: [PersonaImageRow] = []
-    var selectedPersona: String?
+    var selectedPersonas: [String] = []
+    var selectedComposerProject: ProjectFolder?
+    var selectedPersona: String? {
+        get { selectedPersonas.count == 1 ? selectedPersonas.first : nil }
+        set { selectedPersonas = newValue.map { [$0] } ?? [] }
+    }
+
+    func attachPersona(_ id: String) {
+        if id == "actas" { selectedPersona = id; return }
+        selectedPersonas.removeAll { $0 == "actas" }
+        if !selectedPersonas.contains(id) { selectedPersonas.append(id) }
+    }
     private var loadedPersonas = false
     private var personaNames: [String: String] = [:]
     /// Saved personas in host order, with what Tot needs to offer them in an ordinary message.
@@ -364,7 +375,7 @@ final class TotStore {
         guard let connection, state?.instanceId == connection.instanceId else { return false }
         if !restoredSnapshot { return true }
         return chatWriteReady && conversationTarget != nil && draft.photos.isEmpty && draft.reply == nil &&
-            selectedPersona == nil && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+            !recipientSelectionApplies && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
     }
 
     var sendAvailability: SendAvailability {
@@ -606,7 +617,7 @@ final class TotStore {
     func usePersona(_ id: String) {
         guard personaProfiles[id] != nil, draft.reply == nil, draft.pending == nil,
               customizeRequest == nil, connection?.canChat == true else { return }
-        selectedPersona = id
+        attachPersona(id)
         composerFocusRequest += 1
     }
 
@@ -886,6 +897,7 @@ final class TotStore {
         personaSummaries = []
         personaProfiles = [:]
         selectedPersona = nil
+        selectedComposerProject = nil
         personaWorking = false
         personaWaiting = false
     }
@@ -973,19 +985,27 @@ final class TotStore {
         var body: String?
         do {
             let route = try DesktopDraftRules.route(trimmed, names: personaNames, selected: selectedPersona, reply: draft.reply)
-            recipient = route.id
+            let grouped = recipientSelectionApplies && !route.create && (selectedComposerProject != nil || selectedPersonas.count > 1)
+            recipient = grouped ? nil : route.id
             let plain = route.command ? command.map { String(trimmed[$0.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? trimmed : trimmed
             let decorated = try DesktopDraftRules.text(draft.text, context: draft.contextRecords)
             let referenced = TaskReference.attach(decorated.isEmpty && draft.contextRecords != nil ? "Review the attached context." : decorated, draft.task, draft.extraTasks)
             // A quoted Tot reply answers Tot; a hidden selection must not tell Tot to stay silent.
-            wireText = recipient != nil ? referenced
-                : try DesktopDraftRules.actAs(referenced, personas: personaSummaries, selected: draft.reply == nil ? selectedPersona : nil)
+            if grouped {
+                let participants = personaSummaries.filter { selectedPersonas.contains($0.id) || $0.id == route.id }
+                wireText = try DesktopDraftRules.recipients(referenced, project: selectedComposerProject, personas: participants, direct: route.id != nil)
+            } else {
+                wireText = recipient != nil ? referenced
+                    : try DesktopDraftRules.actAs(referenced, personas: personaSummaries, selected: draft.reply == nil ? selectedPersona : nil)
+            }
             guard wireText.utf16.count <= 30000 else { throw TotError.message("The message and its references exceed 30,000 characters.") }
             if recipient != nil {
                 let addressed = try DesktopDraftRules.text(plain, context: draft.contextRecords)
                 body = TaskReference.attach(addressed.isEmpty && !draft.photos.isEmpty ? "Review these attachments." : addressed, draft.task, draft.extraTasks)
             }
-            selectedPersona = route.selected
+            if !grouped && draft.reply == nil && customizeRequest == nil && (route.create || selectedPersonas.count <= 1) {
+                selectedPersona = route.selected
+            }
         } catch { self.error = error.localizedDescription; return }
         if recipient != nil {
             guard let body, !body.isEmpty, body.utf16.count <= 20000 else {
@@ -1027,12 +1047,14 @@ final class TotStore {
 
     /// Whether messages currently go to the selected persona or Create a persona. A quoted reply
     /// and `/customize` take precedence over the selection without clearing it.
-    var personaSelectionApplies: Bool { selectedPersona != nil && draft.reply == nil && customizeRequest == nil }
+    var recipientSelectionApplies: Bool {
+        (!selectedPersonas.isEmpty || selectedComposerProject != nil) && draft.reply == nil && customizeRequest == nil
+    }
 
     /// Desktop's composer notices that keep a draft from sending until it is corrected.
     var composerNotice: String? {
         if customizeRequest == "", draft.photos.isEmpty { return "Describe the change, like “make the chat text larger.”" }
-        if personaSelectionApplies, let id = selectedPersona, id != "actas", personaNames[id] == nil {
+        if recipientSelectionApplies, selectedPersonas.contains(where: { $0 != "actas" && personaNames[$0] == nil }) {
             return loadedPersonas ? "The selected persona is unavailable. Remove it or choose another." : "Loading the selected persona…"
         }
         return nil

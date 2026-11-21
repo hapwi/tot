@@ -232,3 +232,56 @@ test("a later private run cannot settle from an older retained result", async (t
   );
   assert.equal(f.calls.length, 0);
 });
+
+test("a project thread settles after its retained request is addressed, without a second acceptance", async (t) => {
+  const f = fixture(t);
+  const workId = "assignment";
+  f.store.put("work", {
+    id: workId,
+    project_id: "project",
+    coordinator_id: "main",
+    request: "Build the preview.",
+    prompt: "",
+    status: "completed",
+    thread_id: "main",
+    run_id: "source",
+    activity: "[]",
+    created_at: "2026-10-26",
+    updated_at: "2026-10-26",
+  });
+  f.store.set(`workers:${workId}`, [
+    {
+      threadId: "private",
+      environmentId: "tot-env",
+      runId: "done",
+      projectId: "project",
+      status: "completed",
+    },
+  ]);
+  const request = {
+    workId,
+    sessionId: "main-session",
+    epoch: "epoch",
+    threadId: "main",
+    runId: "source",
+    retained: true,
+    status: "pending" as const,
+    revision: 1,
+  };
+  f.store.set(`chat-retained-request:${workId}`, request);
+  f.service.start();
+  try {
+    await f.service.flush();
+    assert.equal(f.calls.length, 0, "a worker ending a run leaves the assignment open");
+    f.store.set(`chat-retained-request:${workId}`, {
+      ...request,
+      revision: 2,
+      status: "addressed",
+    });
+    await f.service.flush();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.store.get("chat-thread-settlement:private")?.phase, "settled");
+  } finally {
+    f.service.close();
+  }
+});

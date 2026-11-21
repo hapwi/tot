@@ -443,13 +443,24 @@ export class WorkerMcp {
       const merged = this.projectList();
       if (merged) return merged;
     }
+    const launch = name === "t3_thread_launch";
+    const send = name === "t3_thread_send";
+    const attachedProject =
+      launch || send
+        ? store.get(
+            `chat-selected-project:${continuedUserRequest(store, chat.session(), sourceWorkId) ?? sourceWorkId}`,
+          )
+        : undefined;
+    if (launch && attachedProject) {
+      if (args.projectId !== undefined && args.projectId !== attachedProject)
+        throw new Error("Launch this work in the project attached to the request.");
+      args.projectId = attachedProject;
+    }
     const worker = this.target(name, args);
     delete args.environmentId;
     const environmentId = worker.connection()?.environmentId;
     if (!environmentId || !store.get(worker.discoveryKey)?.projects)
       throw new Error("Connect the regular T3 project environment first.");
-    const launch = name === "t3_thread_launch";
-    const send = name === "t3_thread_send";
     const projectRoutine = projectRoutineScope(store, sourceWorkId);
     const threadId = typeof args.threadId === "string" ? args.threadId : undefined;
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
@@ -853,7 +864,10 @@ export class WorkerMcp {
             "The target is unavailable, stopped or a delegated child. Inspect the exact thread before continuing.",
           );
       }
-      if (selectedBrief?.projectId && selectedBrief.projectId !== target.projectId)
+      if (
+        (attachedProject && attachedProject !== target.projectId) ||
+        (selectedBrief?.projectId && selectedBrief.projectId !== target.projectId)
+      )
         throw new Error("The worker project differs from the selected request.");
       // A refused historical target received no instruction. Only bind a pending delivery
       // after validating its owner; uncertain sends still retain their exact destination.

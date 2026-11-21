@@ -1,11 +1,13 @@
 // Uses T3's native automatic-settlement command and snapshot guard. No transcript or workspace deletion.
-import { ownerRequestId } from "../request-owner.ts";
+import { ownerRequestId, requestNextStep } from "../request-owner.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "../store.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { taskRows, taskLifecycle } from "../task-lifecycle.ts";
 import { userTaskAcceptance } from "../task-acceptance.ts";
 import { isRecord } from "../shared/json.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
+import { pendingReconciliation } from "./requests.ts";
 
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -50,9 +52,16 @@ export class PrivateThreadSettlement {
       if (key === `chat-session:${this.store.get("chat-background-session")}`)
         this.enqueue("background");
       if (key.startsWith("workers:"))
-        this.enqueue(
-          `task-user-acceptance:${ownerRequestId(this.store, key.slice(8))}`,
-        );
+        this.enqueue(`task-user-acceptance:${ownerRequestId(this.store, key.slice(8))}`);
+      if (key.startsWith("chat-retained-request:")) {
+        const id = key.slice("chat-retained-request:".length);
+        if (this.requestAddressed(id))
+          this.enqueue(`task-user-acceptance:${ownerRequestId(this.store, id)}`);
+      }
+      if (/^(request-next:|task-then:)/.test(key)) {
+        const id = key.slice(key.indexOf(":") + 1);
+        if (this.taskDone(id)) this.enqueue(`task-user-acceptance:${id}`);
+      }
     });
     for (const row of this.store.db
       .prepare(
@@ -61,6 +70,14 @@ export class PrivateThreadSettlement {
       .all())
       this.enqueue(String(row.key));
     this.enqueue("background");
+    for (const row of this.store.db
+      .prepare(
+        "SELECT json_extract(value, '$.workId') AS id FROM settings WHERE key GLOB 'chat-retained-request:*' AND json_extract(value, '$.retained') = 1 AND json_extract(value, '$.status') = 'addressed'",
+      )
+      .all()) {
+      if (typeof row.id === "string" && this.store.get(`workers:${row.id}`, []).length)
+        this.enqueue(`task-user-acceptance:${ownerRequestId(this.store, row.id)}`);
+    }
   }
   close() {
     this.closed = true;
@@ -96,21 +113,28 @@ export class PrivateThreadSettlement {
   taskDone(id: string) {
     return (
       Boolean(userTaskAcceptance(this.store, id)) ||
-      ["done", "shipped"].includes(taskLifecycle(this.store, id)?.status ?? "")
+      ["done", "shipped"].includes(taskLifecycle(this.store, id)?.status ?? "") ||
+      this.requestAddressed(id)
     );
   }
+  private requestAddressed(id: string) {
+    const row = this.store.get(`chat-retained-request:${id}`);
+    return row?.retained === true && row.status === "addressed" && !row.pendingWorkerDelivery;
+  }
   taskClear(id: string) {
-    const rows = taskRows(this.store, id),
-      ids = new Set(rows.map((row) => row.id));
+    const rows = taskRows(this.store, id);
     return (
       this.taskDone(id) &&
-      !rows.some((row) => this.store.get(`stop:${row.id}`)) &&
-      !(this.store.get("ordered-work")?.items ?? []).some(
-        (item) =>
-          item.workId &&
-          ids.has(item.workId) &&
-          ["deferred", "check", "stopped"].includes(item.gate),
-      )
+      !requestNextStep(this.store, id)?.then &&
+      !rows.some((row) => {
+        const request = this.store.get(`chat-retained-request:${row.id}`);
+        return (
+          (request?.retained && request.status !== "addressed") ||
+          request?.pendingWorkerDelivery ||
+          pendingReconciliation(this.store, row.id)
+        );
+      }) &&
+      !continuationGate(this.store, id)
     );
   }
   async subject(key: string) {
@@ -254,7 +278,7 @@ export class PrivateThreadSettlement {
       return;
     if (!clear() || this.chat.session()?.environmentId !== session.environmentId || this.closed)
       return;
-    if (thread.archivedAt || thread.settledAt) {
+    if (thread.archivedAt || thread.settledAt || thread.settledOverride === "settled") {
       save("settled");
       return;
     }
@@ -286,6 +310,12 @@ export class PrivateThreadSettlement {
       settledAt: new Date().toISOString(),
     });
     const after = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
-    save(after.thread.settledAt || after.thread.archivedAt ? "settled" : "deferred");
+    save(
+      after.thread.settledAt ||
+        after.thread.archivedAt ||
+        after.thread.settledOverride === "settled"
+        ? "settled"
+        : "deferred",
+    );
   }
 }

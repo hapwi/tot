@@ -649,6 +649,54 @@ export class DesktopBrowsers {
       });
     return tab;
   }
+  private async requestTab(
+    clientId: string,
+    channel: BrowserSink,
+    current: () => void,
+    command: BrowserTabRequest,
+  ) {
+    current();
+    if (this.managementRequests.size >= 64) throw new Error("Too many pending tab requests.");
+    const requestId = randomUUID();
+    const reply = await new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.managementRequests.delete(requestId);
+        reject(
+          new Error(
+            "The desktop did not confirm the tab request within 5 seconds. The tab operation may be uncertain. List again before acting; older desktops need an update for this capability.",
+          ),
+        );
+      }, 5000);
+      this.managementRequests.set(requestId, {
+        clientId,
+        channel,
+        finish: (value) => {
+          clearTimeout(timer);
+          this.managementRequests.delete(requestId);
+          resolve(value);
+        },
+      });
+      this.write(channel, { ...command, type: "manage-tabs", requestId });
+    });
+    current();
+    if (!isRecord(reply)) throw new Error("Invalid desktop tab response.");
+    // Device failures are fixed protocol messages, never page or native error text.
+    if (typeof reply.error === "string") {
+      const errors: Record<string, string> = {
+        changed: "The tab navigated since it was listed. List again before acting.",
+        busy: "The user or browser automation is using this tab. Nothing was changed. Wait and list again.",
+        protected:
+          "The page prevented closing, possibly due to unsaved changes. Close it manually on the requesting computer.",
+        failed: "The desktop could not confirm the operation. List again before acting.",
+        "resize-failed": "The desktop could not apply the requested viewport.",
+      };
+      const message = errors[reply.error] ?? "The desktop rejected this tab request.";
+      throw ["changed", "busy", "protected"].includes(reply.error)
+        ? new BrowserTabRejected(message)
+        : new Error(message);
+    }
+    return reply;
+  }
   async manage(
     clientId: string | null,
     threadId: string,
@@ -670,48 +718,8 @@ export class DesktopBrowsers {
       if (this.connected(clientId).response !== channel || this.runtime !== runtime)
         throw this.connectionChanged();
     };
-    const request = async (command: BrowserTabRequest) => {
-      current();
-      if (this.managementRequests.size >= 64) throw new Error("Too many pending tab requests.");
-      const requestId = randomUUID();
-      const reply = await new Promise<unknown>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.managementRequests.delete(requestId);
-          reject(
-            new Error(
-              "The desktop did not confirm the tab request within 5 seconds. The tab operation may be uncertain. List again before acting; older desktops need an update for this capability.",
-            ),
-          );
-        }, 5000);
-        this.managementRequests.set(requestId, {
-          clientId,
-          channel,
-          finish: (value) => {
-            clearTimeout(timer);
-            this.managementRequests.delete(requestId);
-            resolve(value);
-          },
-        });
-        this.write(channel, { ...command, type: "manage-tabs", requestId });
-      });
-      current();
-      if (!isRecord(reply)) throw new Error("Invalid desktop tab response.");
-      // Device failures are fixed protocol messages, never page or native error text.
-      if (typeof reply.error === "string") {
-        const errors: Record<string, string> = {
-          changed: "The tab navigated since it was listed. List again before acting.",
-          busy: "The user or browser automation is using this tab. Nothing was changed. Wait and list again.",
-          protected:
-            "The page prevented closing, possibly due to unsaved changes. Close it manually on the requesting computer.",
-          failed: "The desktop could not confirm closing. List again before acting.",
-        };
-        const message = errors[reply.error] ?? "The desktop rejected this tab request.";
-        throw ["changed", "busy", "protected"].includes(reply.error)
-          ? new BrowserTabRejected(message)
-          : new Error(message);
-      }
-      return reply;
-    };
+    const request = (command: BrowserTabRequest) =>
+      this.requestTab(clientId, channel, current, command);
     if (operation === "preview_list") {
       if (Object.keys(args).length) throw new Error("Tab listing takes no arguments.");
       const reply = await request({ operation: "list" });
@@ -1192,6 +1200,40 @@ export class DesktopBrowsers {
         value = await invoke("preview_status", { tabId: tab.tabId });
         assertCurrent();
       }
+    }
+    if (name === "preview_resize" && !value.isError) {
+      const data = value.structuredContent;
+      if (!tab.localTabId || !channel || !isRecord(data) || !isRecord(data.setting))
+        throw new Error("The desktop viewport could not be confirmed.");
+      const { setting } = data;
+      const viewport =
+        setting._tag === "fill"
+          ? null
+          : {
+              width: Number(setting.width),
+              height: Number(setting.height),
+              ...(typeof setting.presetId === "string" && { presetId: setting.presetId }),
+            };
+      const binding = { threadId, tabId: tab.tabId };
+      const current = () => {
+        discovery?.assertCurrent();
+        if (
+          this.connected(clientId).response !== channel ||
+          this.runtime !== runtime ||
+          tab.closed ||
+          !tab.attached
+        )
+          throw this.connectionChanged();
+      };
+      const reply = await this.requestTab(clientId, channel, current, {
+        operation: "resize",
+        localTabId: tab.localTabId,
+        binding,
+        viewport,
+      });
+      if (reply.status !== "resized" || !isRecord(reply.viewport))
+        throw new Error("The desktop viewport could not be confirmed.");
+      value = result({ ...data, viewport: reply.viewport });
     }
     if (name === "preview_close") {
       tab.closed = true;

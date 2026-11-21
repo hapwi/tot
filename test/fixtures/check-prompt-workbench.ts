@@ -47,11 +47,21 @@ try {
     console.error(error.message);
   });
   const entries: any[] = [];
+  const recipientsOnly = process.argv.includes("--recipients");
   await context.route("**/api/**", async (route) => {
     if (new URL(route.request().url()).pathname === "/api/prompt-stash") {
       if (route.request().method() === "POST")
         entries.push(...(route.request().postDataJSON().put ?? []));
       await route.fulfill({ json: { revision: entries.length, entries } });
+    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/act-as") {
+      await route.fulfill({
+        json: {
+          personas: [
+            { id: "reviewer", name: "Code Reviewer", description: "Review code" },
+            { id: "designer", name: "Designer", description: "Review layouts" },
+          ],
+        },
+      });
     } else if (new URL(route.request().url()).pathname === "/api/fixture-image.png")
       await route.fulfill({
         contentType: "image/png",
@@ -62,10 +72,35 @@ try {
       });
     else await route.fulfill({ json: { personas: [], entries: [] } });
   });
-  for (const [platform, shortcut] of [
+  if (recipientsOnly) {
+    await page.goto("http://127.0.0.1:5199/__ui-redesign?recipients");
+    const editor = page.getByTestId("composer-editor");
+    await editor.fill("@cal");
+    await page.getByRole("option", { name: "Calendar Studio" }).click();
+    await editor.fill("/reviewer");
+    await page.getByRole("option", { name: /Code Reviewer/ }).click();
+    await editor.fill("/designer");
+    await page.getByRole("option", { name: /Designer/ }).click();
+    assert.equal(await page.locator('[data-slot="composer-act-as"]').count(), 2);
+    assert.equal(await page.locator('[data-slot="composer-project"]').count(), 1);
+    await editor.fill("Review the calendar from both perspectives.");
+    await editor.press("Enter");
+    const message = await page.waitForFunction(() => (window as any).sent?.text);
+    const wire = (await message.jsonValue()) as string;
+    assert.deepEqual(JSON.parse(/<tot-act-as>(.+)<\/tot-act-as>$/.exec(wire)?.[1] ?? ""), {
+      project: { id: "calendar", title: "Calendar Studio" },
+      participants: [
+        { id: "reviewer", name: "Code Reviewer" },
+        { id: "designer", name: "Designer" },
+      ],
+    });
+    assert.deepEqual(errors, []);
+    console.log("PASS project and multiple personas send in one message");
+  }
+  for (const [platform, shortcut] of (recipientsOnly ? [] : [
     ["MacIntel", "Meta+s"],
     ["Linux x86_64", "Control+s"],
-  ]) {
+  ])) {
     if (platform.startsWith("Linux")) {
       await page.close();
       page = await context.newPage();
@@ -132,7 +167,7 @@ try {
     await page.screenshot({ path: `/tmp/tot-prompt-workbench-${platform}.png` });
   }
   assert.deepEqual(errors, []);
-  console.log(
+  if (!recipientsOnly) console.log(
     "PASS: Mac/Linux shortcuts, image save button and header alignment in isolated browser fixture",
   );
 } finally {

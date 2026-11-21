@@ -810,6 +810,7 @@ test("workers claim and release individual local tabs without navigating, creati
     send() {},
   });
   const page = { id: "local", wc: wc as never, selected: true };
+  const viewports: unknown[] = [];
   const device = new DeviceBrowser({
     origin: "http://fixture",
     fetchHost: fetch,
@@ -827,6 +828,11 @@ test("workers claim and release individual local tabs without navigating, creati
     ],
     closePage: async () => {
       throw Error("Claim must not close a page");
+    },
+    resizePage: async (id, viewport) => {
+      assert.equal(id, "local");
+      viewports.push(viewport);
+      return viewport ?? { width: 1280, height: 800 };
     },
     changed() {},
   });
@@ -891,6 +897,41 @@ test("workers claim and release individual local tabs without navigating, creati
     linux.frames.some((frame) => frame.type === "manage-tabs"),
     false,
   );
+  const resize = (mode: "preset" | "fill") =>
+    browsers.call(
+      mac.clientId,
+      "worker-one",
+      "preview_resize",
+      {
+        tabId,
+        mode,
+        ...(mode === "preset" && { preset: "iphone-12-pro" }),
+      },
+      async (_name, args) => {
+        assert.equal(args.tabId, tabId);
+        return {
+          structuredContent: {
+            tabId,
+            viewport: { width: 1280, height: 800 },
+            setting:
+              mode === "preset"
+                ? { _tag: "preset", width: 390, height: 844, presetId: "iphone-12-pro" }
+                : { _tag: "fill" },
+          },
+        };
+      },
+    );
+  const resized = await resize("preset");
+  assert.deepEqual((resized.structuredContent as { viewport: object }).viewport, {
+    width: 390,
+    height: 844,
+    presetId: "iphone-12-pro",
+  });
+  assert.equal(device.takeOver("local"), true);
+  await assert.rejects(resize("fill"), /using this tab/);
+  device.handBack("local");
+  await resize("fill");
+  assert.deepEqual(viewports, [{ width: 390, height: 844, presetId: "iphone-12-pro" }, null]);
   await assert.rejects(
     browsers.call(mac.clientId, "tot", "preview_snapshot", { tabId: original.tabId }, async () => ({
       content: [],

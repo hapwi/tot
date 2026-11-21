@@ -3,6 +3,7 @@ export { replyRecord } from "../../../web/src/lib/chat/reply-context";
 import { withReplyLink } from "../../../web/src/lib/chat/reply-context";
 import { withAppMentionLinks } from "../../../web/src/lib/chat/app-mentions";
 import { withRoutineLinks } from "../../../web/src/lib/chat/routine-references";
+import { withChatRecipients, type ChatProject } from "../../../src/shared/chat-recipients";
 import {
   addressesTot,
   customizeRequest,
@@ -14,6 +15,15 @@ export function messageText(text: string, records: unknown[]) {
 }
 
 type PersonaNote = { id: string; name: string; description?: string; threadId?: string | null };
+
+export function recipientText(
+  text: string,
+  project: ChatProject | null,
+  list: PersonaNote[],
+  direct: boolean,
+) {
+  return withChatRecipients(text, project, list, !direct && addressesTot(text));
+}
 
 /** Desktop `withActAs`, without its React catalog: the hidden note Tot reads after the message. */
 export function actAsText(text: string, list: readonly PersonaNote[], invoked: string | null) {

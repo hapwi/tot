@@ -5,7 +5,7 @@ import { TooltipProvider } from "../../web/src/components/ui/tooltip";
 import { TotStore, TotStoreContext } from "../../web/src/state/tot-store";
 import { ChatSession } from "../../web/src/lib/chat/session";
 import { nativeThreadSessions } from "../../web/src/lib/native-thread-sessions";
-import { nativeProjection, nativeRun } from "./native-projection";
+import { nativeProjection, nativeRun, nativeThread } from "./native-projection";
 import type { ChatRun } from "../../src/chat/contracts";
 import "../../web/src/index.css";
 
@@ -25,6 +25,7 @@ function update(status: ChatRun["status"] = "running", type = "", connected = tr
     kind: "snapshot",
     snapshotSequence: ++sequence,
     projection: nativeProjection({
+      thread: nativeThread("thread", { title: "Worker activity fixture" }),
       runs: [nativeRun("run", "thread", status)],
       visibleTurnItems: [
         ...(sequence > 1
@@ -72,6 +73,7 @@ function update(status: ChatRun["status"] = "running", type = "", connected = tr
   });
   if (connected) session.thread.receive({ kind: "synchronized" });
 }
+session.thread.start();
 update();
 nativeThreadSessions.get = () => session;
 nativeThreadSessions.retain = () => () => {};

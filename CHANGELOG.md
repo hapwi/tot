@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Use `@` to select a project in chat and add multiple personas with `/`. Attached personas can work in the selected project.
+- Worker threads show live activity near the title and expand their latest activity group while the run is active.
+- Tot settles idle project threads when their requests are fully addressed. Later work opens a fresh thread.
+- Project subagents can use their parent assignment’s browser computer in their own tabs.
+- Tot and workers can resize their browser tabs using the same dimensions as the desktop controls.
+
 ## 0.43.2 - 2026-11-21
 
 Published as [`v0.43.2`](https://github.com/hapwi/tot/releases/tag/v0.43.2) from `2c08af7b789a7bf60764c217828d1f385909b205`. GitHub release `453415891` was marked Latest stable with twelve verified assets.

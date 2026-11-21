@@ -17,7 +17,14 @@ const projection = () =>
       : [],
   });
 const rpc = {
-  request: async (tag: string) => {
+  request: async (tag: string, input?: unknown) => {
+    if (
+      tag === "orchestration.dispatchCommand" &&
+      new URLSearchParams(location.search).has("recipients")
+    ) {
+      Object.assign(window, { sent: input });
+      return {};
+    }
     if (tag === "attachments.createUploadUrl")
       return {
         attachmentId: "fixture-image",
@@ -74,7 +81,9 @@ Object.assign(shell.getState(), {
           ],
         },
       ],
-      projects: [],
+      projects: new URLSearchParams(location.search).has("recipients")
+        ? [{ id: "calendar", title: "Calendar Studio" }]
+        : [],
     },
     workSummary: {
       items: [
