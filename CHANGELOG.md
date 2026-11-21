@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.43.2 - pending publication
+## 0.43.2 - 2026-11-21
+
+Published as [`v0.43.2`](https://github.com/hapwi/tot/releases/tag/v0.43.2) from `2c08af7b789a7bf60764c217828d1f385909b205`. GitHub release `453415891` was marked Latest stable with twelve verified assets.
 
 - Tot can read, close or restart a worker’s managed terminal using its terminal ID alone.
 - The picture-in-picture composer has a clearer surface and more room in short windows.
