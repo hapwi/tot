@@ -24,29 +24,24 @@ struct BrowserView: View {
             // Keep the page below the status bar, including with viewport-fit=cover.
             Color.clear.frame(height: 1).accessibilityHidden(true)
             if model.started {
-                GeometryReader { bounds in
-                    WebView(model.page)
-                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                        .webViewOnScrollGeometryChange(for: BrowserScrollSample.self, of: BrowserScrollSample.init) {
-                            pageDidScroll(from: $0, to: $1)
-                        }
-                        #if DEBUG
-                        .webViewOnScrollGeometryChange(for: BrowserScrollProbe.self, of: { BrowserScrollProbe($0) }) { _, value in
-                            maximumHorizontalOffset = max(maximumHorizontalOffset, abs(value.x))
-                            scrollDiagnostic = " nativeScroll=" + value.description + " maxHorizontalOffset=" + String(describing: maximumHorizontalOffset)
-                        }
-                        #endif
-                        // WebView expands its UIKit surface internally; clip it to this mode's visible bounds.
-                        .frame(width: bounds.size.width, height: bounds.size.height)
-                        .clipped()
-                        #if DEBUG
-                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
-                            layoutDiagnostic = " nativeLayoutTop=\(frame.minY) nativeLayoutHeight=\(frame.height)"
-                        }
-                        #endif
-                        .accessibilityIdentifier("tot.browser-page")
-                }
-                .ignoresSafeArea(.container, edges: .bottom)
+                WebView(model.page)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .webViewOnScrollGeometryChange(for: BrowserScrollSample.self, of: BrowserScrollSample.init) {
+                        pageDidScroll(from: $0, to: $1)
+                    }
+                    #if DEBUG
+                    .webViewOnScrollGeometryChange(for: BrowserScrollProbe.self, of: { BrowserScrollProbe($0) }) { _, value in
+                        maximumHorizontalOffset = max(maximumHorizontalOffset, abs(value.x))
+                        scrollDiagnostic = " nativeScroll=" + value.description + " maxHorizontalOffset=" + String(describing: maximumHorizontalOffset)
+                    }
+                    .onGeometryChange(for: String.self) { bounds in
+                        let frame = bounds.frame(in: .global)
+                        return " nativeSafeBottom=\(bounds.safeAreaInsets.bottom) nativeLayoutTop=\(frame.minY) nativeLayoutHeight=\(frame.height + bounds.safeAreaInsets.bottom)"
+                    } action: { value in
+                        layoutDiagnostic = value
+                    }
+                    #endif
+                    .accessibilityIdentifier("tot.browser-page")
             } else {
                 ContentUnavailableView {
                     Label("Browse with Tot", systemImage: "globe")
@@ -56,11 +51,12 @@ struct BrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .overlay(alignment: .bottom) {
+        // WebView passes this inset to WebKit and draws its backing surface through the inset.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             browserControls
                 .environment(\.colorScheme, chromeScheme ?? colorScheme)
         }
-        // Use the page's color behind the status bar while the page extends behind the bottom controls.
+        // Use the page's color behind the status bar.
         .background((model.page.themeColor ?? pageBackground ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
         .preferredColorScheme(chromeScheme)
         .task(id: model.page.isLoading) {
@@ -382,7 +378,7 @@ private struct BrowserGlassSurface: ViewModifier {
                 .background(palette.background, in: .capsule)
                 .overlay { Capsule().strokeBorder(palette.separator, lineWidth: 0.5).allowsHitTesting(false) }
         } else {
-            content.glassEffect(.regular.tint(palette.background.opacity(0.55)).interactive(interactive), in: .capsule)
+            content.glassEffect(.regular.interactive(interactive), in: .capsule)
         }
     }
 }
