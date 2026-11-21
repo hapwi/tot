@@ -26,7 +26,7 @@ final class DeviceReviewTests: XCTestCase {
             XCTAssertTrue((composer.value as? String) == short + extra)
             composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (short + extra).count))
         }
-        dismissKeyboard(in: app, composer: composer)
+        dismissKeyboard(in: app)
         XCTAssertTrue((composer.value as? String) == original, "Composer inspection must preserve the phone's draft")
         capture("phone-idle-composer")
         app.swipeDown(velocity: .fast); app.swipeUp(velocity: .fast)
@@ -104,10 +104,8 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(element.isHittable)
     }
 
-    private func dismissKeyboard(in app: XCUIApplication, composer: XCUIElement) {
-        let start = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 40))
-        start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+    private func dismissKeyboard(in app: XCUIApplication) {
+        app.scrollViews["tot.transcript"].swipeUp(velocity: .slow)
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
     }

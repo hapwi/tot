@@ -107,7 +107,7 @@ struct ConversationView: View {
                                         tail.atEnd = true
                                         // Hide the arrow now. Let a manual glide finish before reattaching
                                         // the size-change anchor to the newest row.
-                                        if !userScrolling || scroller.isDraggingWithKeyboard { following = true }
+                                        if !userScrolling { following = true }
                                         returning = false
                                         if !rows.isEmpty { initialBottomApplied = true }
                                     }
@@ -121,7 +121,7 @@ struct ConversationView: View {
                         }
                 }
                 .scrollTargetLayout()
-                .background(TranscriptScrollerLocator(scroller: scroller, metrics: dockMetrics, reservedHeight: cardSlot + 6))
+                .background(TranscriptScrollerLocator(scroller: scroller))
             }
             // History that arrives after an empty first frame gets a fresh scroll view, so its initial
             // offset is placed at the end of real rows instead of carried over from no content.
@@ -198,7 +198,7 @@ struct ConversationView: View {
                 following = true
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { position.scrollTo(edge: .bottom) }
             }
-            .dismissKeyboardOnScroll()
+            .scrollDismissesKeyboard(.immediately)
             .scrollEdgeEffectStyle(.soft, for: .top)
         }
     }
@@ -219,7 +219,6 @@ struct ConversationView: View {
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
         .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { dockMetrics.height = $0 }
         .transformAnchorPreference(key: DockBounds.self, value: .bounds) { $0.append($1) }
     }
 
@@ -350,9 +349,7 @@ private struct TranscriptJumpButton: View {
     }
 }
 
-// Height here controls the keyboard gesture area. The transcript inset uses native layout.
 @MainActor @Observable private final class ComposerDockMetrics {
-    var height: CGFloat = 0
     var inset = ComposerView.compactInset
     var restingBottom: CGFloat?
 }
@@ -360,12 +357,6 @@ private struct TranscriptJumpButton: View {
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
 @MainActor private final class TranscriptScroller {
     weak var view: UIScrollView?
-    weak var keyboardGuide: UIKeyboardLayoutGuide?
-
-    var isDraggingWithKeyboard: Bool {
-        guard view?.isDragging == true, let keyboardGuide, let owner = keyboardGuide.owningView else { return false }
-        return keyboardGuide.layoutFrame.height > owner.safeAreaInsets.bottom + 1
-    }
 
     func moveToBottom(animated: Bool) {
         guard let view else { return }
@@ -390,8 +381,6 @@ private struct TranscriptJumpButton: View {
 
 private struct TranscriptScrollerLocator: UIViewRepresentable {
     let scroller: TranscriptScroller
-    let metrics: ComposerDockMetrics
-    let reservedHeight: CGFloat
 
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
@@ -403,46 +392,16 @@ private struct TranscriptScrollerLocator: UIViewRepresentable {
 
     func updateUIView(_ probe: Probe, context: Context) {
         probe.scroller = scroller
-        probe.dismissPadding = max(0, metrics.height - reservedHeight)
-    }
-
-    static func dismantleUIView(_ probe: Probe, coordinator: ()) {
-        probe.restoreDismissPadding()
     }
 
     final class Probe: UIView {
         weak var scroller: TranscriptScroller?
-        private weak var keyboardGuide: UIKeyboardLayoutGuide?
-        private var previousPadding: CGFloat = 0
-        var dismissPadding: CGFloat = 0 {
-            didSet {
-                if dismissPadding != oldValue { keyboardGuide?.keyboardDismissPadding = dismissPadding }
-            }
-        }
-
-        func restoreDismissPadding() {
-            if keyboardGuide?.keyboardDismissPadding == dismissPadding {
-                keyboardGuide?.keyboardDismissPadding = previousPadding
-            }
-            keyboardGuide = nil
-        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             var view = superview
             while let current = view, !(current is UIScrollView) { view = current.superview }
             scroller?.view = view as? UIScrollView
-            restoreDismissPadding()
-            guard window != nil else { return }
-            var responder: UIResponder? = view
-            while let current = responder, !(current is UIViewController) { responder = current.next }
-            if let guide = (responder as? UIViewController)?.viewIfLoaded?.keyboardLayoutGuide {
-                // Start moving the keyboard when the finger reaches the composer glass.
-                keyboardGuide = guide
-                scroller?.keyboardGuide = guide
-                previousPadding = guide.keyboardDismissPadding
-                guide.keyboardDismissPadding = dismissPadding
-            }
         }
     }
 }

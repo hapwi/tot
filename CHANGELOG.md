@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+## 0.46.1 - pending publication
+
 - Attached projects and personas stand out more clearly in the composer. Project bots use their project favicon in chat and activity, with a folder icon when no favicon is available.
+- On iPhone, scroll the conversation to dismiss the keyboard. Scrolling within a long draft keeps the keyboard open and preserves your text.
+- Messages with browser annotations reach project bots and personas. You can retry a saved message that previously failed to send.
 
 ## 0.46.0 - 2026-11-21
 

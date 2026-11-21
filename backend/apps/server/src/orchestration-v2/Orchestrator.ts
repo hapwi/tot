@@ -27,6 +27,7 @@ import {
   MessageId,
   type NodeId,
   type ModelSelection,
+  OrchestrationMessageContext,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
   type OrchestrationV2ServerCommand,
@@ -10634,6 +10635,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (projection.messages.some((message) => message.id === command.messageId)) {
       return;
     }
+    // Verify the signed wire context before the message schema normalizes its records.
+    const context =
+      command.context === undefined
+        ? undefined
+        : yield* Schema.decodeUnknownEffect(OrchestrationMessageContext)(command.context).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause,
+                }),
+            ),
+          );
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const user = command.role === "user";
@@ -10650,7 +10665,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: null,
         role: user ? "user" : "assistant",
         text: command.text,
-        ...(command.context === undefined ? {} : { context: command.context }),
+        ...(context === undefined ? {} : { context }),
         attachments: command.attachments ?? [],
         streaming: false,
         createdAt: now,

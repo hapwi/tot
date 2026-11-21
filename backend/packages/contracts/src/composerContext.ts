@@ -258,8 +258,8 @@ export type ComposerContextRecord = typeof ComposerContextRecord.Type;
 export const COMPOSER_CONTEXT_MAX_RECORDS = 200;
 const COMPOSER_CONTEXT_MAX_SERIALIZED_CHARS = 16_000_000;
 
-/** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
-export const OrchestrationMessageContext = Schema.Struct({
+/** The wire fields before records are normalized or dropped. */
+export const OrchestrationMessageContextInput = Schema.Struct({
   version: Schema.Literal(1),
   records: Schema.Array(Schema.Unknown)
     .check(
@@ -271,7 +271,13 @@ export const OrchestrationMessageContext = Schema.Struct({
           return false;
         }
       }),
-    )
+    ),
+});
+
+/** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
+export const OrchestrationMessageContext = Schema.Struct({
+  ...OrchestrationMessageContextInput.fields,
+  records: OrchestrationMessageContextInput.fields.records
     .pipe(Schema.decodeTo(ForwardCompatibleArray(ComposerContextRecord)))
     .check(
       Schema.makeFilter(

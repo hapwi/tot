@@ -42,9 +42,11 @@ struct ComposerTextView: UIViewRepresentable {
         view.textContainer.lineBreakMode = .byWordWrapping
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.keyboardDismissMode = .interactive
+        view.keyboardDismissMode = .none
         view.alwaysBounceHorizontal = false
         view.alwaysBounceVertical = false
+        view.bounces = false
+        view.showsVerticalScrollIndicator = false
         view.isScrollEnabled = true
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = "Message"
@@ -70,12 +72,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.pasteAttachments = pasteAttachments
         // Assigning isEditable can end editing; only a real change of chat access may close the keyboard.
         if view.isEditable != editable { view.isEditable = editable }
-        // A focused editor keeps its pan for interactive keyboard dismissal; the offset clamp keeps
-        // text that fits from moving under that pan.
-        if view.alwaysBounceVertical != focused { view.alwaysBounceVertical = focused }
-        if view.bounces != (focused || view.overflows) { view.bounces = focused || view.overflows }
         if !view.isSelectable { view.isSelectable = true }
-        if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }
         context.coordinator.updating = true
         if view.text != text {
             let selection = view.selectedRange
@@ -91,9 +88,7 @@ struct ComposerTextView: UIViewRepresentable {
         context.coordinator.updating = false
         // Replacing the text resets typing attributes, so restore the kerning the sizing pass measures.
         if view.typingAttributes[.kern] as? Double != -0.15 { view.typingAttributes[.kern] = -0.15 }
-        // Interactive dismissal temporarily changes responder state while UIKit tracks the
-        // finger. Only react to explicit focus requests; reasserting focus on every layout
-        // update cancels the native transition and reopens the keyboard.
+        // Reasserting focus on every layout would reopen the keyboard after a transcript scroll.
         if context.coordinator.requestedFocus != focused {
             context.coordinator.requestedFocus = focused
             if focused && editable && !view.isFirstResponder { view.becomeFirstResponder() }
@@ -207,15 +202,12 @@ struct ComposerTextView: UIViewRepresentable {
             pasteAttachments(providers)
         }
 
-        /// Set by the sizing pass. While the text fits, the editor holds its resting offset: TextKit's
-        /// own content height can exceed the measured frame by a rounding step, and the focused pan
-        /// used for keyboard dismissal would otherwise let an empty or short draft drift, bounce or
-        /// keep a stale offset after deletion or send.
+        /// While the text fits, hold the resting offset even if TextKit rounds the height up.
         var overflows = false {
             didSet {
                 guard overflows != oldValue else { return }
                 showsVerticalScrollIndicator = overflows
-                bounces = alwaysBounceVertical || overflows
+                bounces = overflows
                 if !overflows { holdRestingOffset() }
                 else { needsSelectionReveal = true; setNeedsLayout() }
             }
