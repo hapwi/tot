@@ -5,7 +5,7 @@
 ## 0.48.1 - pending publication
 
 - Browser screenshots published in chat load from Tot’s own capture folder after the host updates. iPhone displays them in wider previews.
-- The iPhone model picker opens at full height with the active model at the top. Provider rows open their model lists, and search only returns models from connected providers.
+- The iPhone model picker opens at full height with the active model at the top. Provider rows open their model lists, and search only returns models from connected providers. Reasoning and Service Tier show their current values and a menu indicator.
 
 ## 0.48.0 - 2026-11-21
 

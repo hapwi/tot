@@ -74,15 +74,29 @@ struct ComposerSettingsView: View {
                         } else {
                             Menu {
                                 ForEach(option.options ?? []) { choice in
-                                    Button(choice.label) { change(provider: selected.providerId, model: selected.modelId, option: (option.id, .text(choice.id))) }
+                                    Button {
+                                        change(provider: selected.providerId, model: selected.modelId, option: (option.id, .text(choice.id)))
+                                    } label: {
+                                        if (selected.options?[option.id] ?? option.currentValue) == .text(choice.id) {
+                                            Label(choice.label, systemImage: "checkmark")
+                                        } else { Text(choice.label) }
+                                    }
                                 }
                             } label: {
-                                HStack {
+                                HStack(spacing: 8) {
                                     Text(option.label)
-                                    Spacer()
-                                    Text(valueLabel(option)).foregroundStyle(.secondary)
+                                    Spacer(minLength: 12)
+                                    Text(valueLabel(option))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.footnote.weight(.semibold)).accessibilityHidden(true)
                                 }
-                            }.disabled(saving || store.modelSettingsBlocker != nil)
+                                .foregroundStyle(theme.foreground)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .contentShape(.rect)
+                            }
+                            .accessibilityLabel(Text(option.label))
+                            .accessibilityValue(Text(valueLabel(option)))
+                            .disabled(blocked)
                         }
                     }
                     if let access = selected.runtimeMode { LabeledContent("Execution access", value: access) }
