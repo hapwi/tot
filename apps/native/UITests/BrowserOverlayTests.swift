@@ -114,7 +114,7 @@ final class BrowserOverlayTests: XCTestCase {
         address.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(address.frame.maxY, app.keyboards.firstMatch.frame.minY)
-        XCTAssertEqual(address.frame.midY, app.buttons["tot.browser-back"].frame.midY, accuracy: 2)
+        XCTAssertFalse(app.buttons["tot.browser-back"].exists)
         capture("bottom-browser-controls-above-keyboard")
         address.typeText("https://example.com\n")
         let page = app.webViews.firstMatch
@@ -125,7 +125,7 @@ final class BrowserOverlayTests: XCTestCase {
         XCTAssertLessThanOrEqual(page.frame.maxY, address.frame.minY + 1)
         XCTAssertGreaterThan(address.frame.minY, page.frame.minY)
         XCTAssertGreaterThan(address.frame.minY, app.frame.midY)
-        XCTAssertEqual(address.frame.midY, app.buttons["tot.browser-forward"].frame.midY, accuracy: 2)
+        XCTAssertLessThan(address.frame.maxY, app.buttons["tot.browser-forward"].frame.midY)
         XCTAssertGreaterThan(app.buttons["Hide address bar"].frame.minY, app.frame.midY)
         capture("light-website-floating-controls")
         let frame = page.frame

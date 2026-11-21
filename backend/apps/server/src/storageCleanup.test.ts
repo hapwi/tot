@@ -526,6 +526,43 @@ const runCleanupTest = <A, E>(
 ) => effect.pipe(Effect.provide(cleanupTestLayer), Effect.scoped);
 
 describe("subagent worktree ownership", () => {
+  it.effect.each(["integrated", "dirty", "advanced", "moved-integration", "pinned", "busy"] as const)(
+    "applies a project bot cleanup decision to its exact integration checkpoint (%s)",
+    (scenario) => Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const f = yield* cleanupFixture();
+      const bot = ThreadId.make("tot-project-bot:calendar");
+      const worker = shell({
+        branch: "feature",
+        worktreePath: f.worktree,
+        settledAt: at(-1000),
+        lineage: { parentThreadId: bot, rootThreadId: bot, relationshipToParent: "subagent" },
+        ...(scenario === "pinned" ? { pinnedAt: at(-1000) } : {}),
+        ...(scenario === "busy" ? { status: "running" } : {}),
+      });
+      f.setThreads([worker]);
+      yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "worker result\n");
+      yield* f.command(f.worktree, ["commit", "-am", "Calendar update"]);
+      yield* f.command(f.repo, ["merge", "--ff-only", "feature"]);
+      const expectedHead = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+      if (scenario === "dirty") yield* f.fs.writeFileString(`${f.worktree}/draft.txt`, "Keep me.\n");
+      if (scenario === "advanced") yield* f.command(f.worktree, ["commit", "--allow-empty", "-m", "Later work"]);
+      if (scenario === "moved-integration") yield* f.command(f.repo, ["reset", "--hard", "HEAD^"]);
+      const report = yield* f.service.runWorktree({
+        projectId: worker.projectId,
+        threadIds: [worker.id],
+        path: f.worktree,
+        branch: "feature",
+        expectedHead,
+        deliveredCommit: expectedHead,
+        projectBotCleanup: { parentThreadId: bot },
+      });
+      expect(report.entries[0]?.outcome).toBe(scenario === "integrated" ? "removed" : "kept");
+      expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "integrated");
+      expect((yield* f.command(f.repo, ["rev-parse", "feature"])).stdout.trim()).toMatch(/^[a-f0-9]{40}$/);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
   it.effect.each(["recent", "pinned", "dirty", "unmerged", "integrated"] as const)(
     "retains project bot worktrees until settled and integrated (%s)",
     (scenario) => Effect.gen(function* () {

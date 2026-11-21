@@ -193,6 +193,11 @@ struct ResponseView: View {
                         } else if !text.isEmpty {
                             replyText(message, lead: leads.contains(message.id))
                         }
+                        if message.personaReply != nil {
+                            ForEach(store.state?.coordinator?.worktreeCleanups?.filter { $0.messageId == message.sourceID } ?? []) { card in
+                                WorktreeCleanupCard(card: card)
+                            }
+                        }
                     }
                     .accessibilityIdentifier("tot.reply.\(message.id)")
                 case .activity(let items): WorkLogView(items: items, settled: settled)

@@ -136,6 +136,7 @@ const writes: Record<string, string> = {
   "/api/agent/resume": "agents:operate",
   "/api/pending-input/answer": "approvals:answer",
   "/api/browser-sign-in/answer": "approvals:answer",
+  "/api/worktree-cleanup/answer": "approvals:answer",
   "/api/connect": "t3:connect",
   "/api/discover": "t3:connect",
   "/api/reconcile": "work:manage",

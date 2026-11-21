@@ -728,11 +728,16 @@ final class ViewportTests: XCTestCase {
     }
 
     private func dismissKeyboard(_ app: XCUIApplication, towardHistory: Bool = false) {
-        let transcript = app.scrollViews["tot.transcript"]
-        if towardHistory { transcript.swipeDown(velocity: .slow) }
-        else { transcript.swipeUp(velocity: .slow) }
+        let editor = app.textViews["tot.composer"]
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: editor.frame.minY - 35))
+        let end = origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 45))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        if !towardHistory, app.buttons["tot.jump-to-latest"].exists {
+            app.buttons["tot.jump-to-latest"].tap()
+        }
     }
 
     private func capture(_ name: String) {

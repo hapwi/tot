@@ -64,6 +64,7 @@ import { TotTurn } from "./turn";
 import { timelineTurns, turnWork, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 import { ImageGeneration } from "./image-generation";
 import { RoutineRunCard } from "./routine-run-card";
+import { WorktreeCleanupCards } from "./worktree-cleanup-card";
 import { withRoutineRuns } from "@/lib/chat/routine-runs";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
@@ -218,9 +219,14 @@ const MessageItem = memo(function MessageItem({
     );
   const report = !streaming ? parseTaskReport(text) : null;
   const body = (
-    <MessageItemFragment
-      sectionState={{ text, report, visibleText, streaming, item, session, attachments }}
-    />
+    <>
+      <MessageItemFragment
+        sectionState={{ text, report, visibleText, streaming, item, session, attachments }}
+      />
+      {personaId && item.type === "assistant_message" && (
+        <WorktreeCleanupCards messageId={item.messageId} />
+      )}
+    </>
   );
   const foldedReport = Boolean(report);
   return (

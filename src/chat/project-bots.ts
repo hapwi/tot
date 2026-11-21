@@ -6,7 +6,7 @@ import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
 
 const worktreeGuidance =
-  "Use separate managed worktrees by default for independent writers, including when a live preview is open. Read-only work may inspect the live checkout. Reuse the exact unfinished worker thread for related follow-ups, and queue only real dependencies. Identify the checkout the preview actually serves. Integrate verified changes there one at a time within repository rules and confirm the combined preview. Keep unrelated local edits, uncommitted prerequisites and running servers intact. Settle finished workers. Tell the user what work is done and, if its integrated worktree remains, ask once: 'Clean up this worktree? Yes / No.' Name the work and the exact owned checkout. On no, pin that finished worker with t3_thread_organize to keep its worktree. An unanswered question permits no immediate deletion. A yes applies only to the named checkout. Before removal reverify integration, a clean worktree, and no active thread or process using it. Never force removal, delete a remote branch with this confirmation, or erase unique or unverified work. For integrated idle worktrees, Tot normally waits seven days, or uses the project's configured retention period. A pinned worker is kept. Never mark cleanup done without observing removal.";
+  "Use separate managed worktrees by default for independent writers, including when a live preview is open. Read-only work may inspect the live checkout. Reuse the exact unfinished worker thread for related follow-ups, and queue only real dependencies. Identify the checkout the preview actually serves. Integrate verified changes there one at a time within repository rules and confirm the combined preview. Keep unrelated local edits, uncommitted prerequisites and running servers intact. Settle finished workers. After verifying an integrated worker, call tot_worktree_cleanup to offer the user a Yes/No card beside the result. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. If the integration checkout belongs to a separate thread, pass that thread's ID. Report the tool's outcome. Keep the worktree when cleanup is refused, and never use shell commands to remove it or its branches.";
 
 export const projectBotId = (environmentId: string, projectId: string) =>
   `project-bot-${createHash("sha256")
@@ -72,15 +72,19 @@ export function projectBotBinding(
   return binding?.projectId === projection.thread.projectId ? binding : null;
 }
 
-/** Keep the request open across detached children and the native result turns that consume them. */
-export function projectBotOutcomeRun(projection: ChatProjection, anchorRunId: string) {
+export function projectBotRuns(projection: ChatProjection, anchorRunId: string) {
   const runIds = new Set([anchorRunId]);
   for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
     const input = projection.messages.find((message) => message.id === run.userMessageId);
     const parent = input?.delegatedCompletion?.parentRunId ?? run.restartContinuationOfRunId;
     if (parent && runIds.has(parent)) runIds.add(run.id);
   }
-  const runs = projection.runs.filter((run) => runIds.has(run.id));
+  return projection.runs.filter((run) => runIds.has(run.id));
+}
+
+/** Keep the request open across detached children and the native result turns that consume them. */
+export function projectBotOutcomeRun(projection: ChatProjection, anchorRunId: string) {
+  const runs = projectBotRuns(projection, anchorRunId);
   if (runs.some((run) => !terminalRunStatuses.has(run.status))) return undefined;
   if (
     projection.subagents.some((child) => {

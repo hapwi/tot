@@ -1642,6 +1642,30 @@ const server = createServer(async (req, res) => {
             answers: input.answers,
           }),
         );
+      if (url.pathname === "/api/worktree-cleanup/answer") {
+        const assertAccess = () => {
+          if (hostControls) return;
+          const device = pairing
+            .devices()
+            .find((item) => item.deviceId === access.device?.deviceId);
+          if (!pairing.active(device) || !device?.scopes.includes("approvals:answer"))
+            throw new Error("This Tot client cannot answer worktree cleanup requests.");
+        };
+        assertAccess();
+        const session = chatProvider.session();
+        if (!session || typeof input.id !== "string" || typeof input.remove !== "boolean")
+          return json(res, 400, { error: "Select Yes or No on an active cleanup card." });
+        return json(
+          res,
+          200,
+          await chatProvider.nativeMcp.worktreeCleanup.answer(
+            input.id,
+            session.id,
+            input.remove,
+            assertAccess,
+          ),
+        );
+      }
       if (url.pathname === "/api/photo/discard") {
         await discardPhoto(
           t3,

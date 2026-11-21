@@ -151,13 +151,20 @@ function PersonaActivityCard({
         ).values(),
       ]
     : [];
+  const workers = new Map(persona.workers?.map((worker) => [worker.threadId, worker]));
+  for (const agent of children)
+    workers.set(agent.threadId, {
+      threadId: agent.threadId,
+      title: agent.title,
+      status: agent.status,
+    });
   const needsInput = roots.some((root) => root.attention);
   const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
   const visit = (threadId: string) => {
     setOpen(false);
     const agent =
       children.find((agent) => agent.threadId === threadId) ??
-      (environmentId
+      (environmentId && !workers.has(threadId)
         ? personaThreadAgent(
             { ...persona, ...roots.find((root) => root.threadId === threadId), threadId },
             environmentId,
@@ -193,9 +200,9 @@ function PersonaActivityCard({
               {!needsInput && since !== null && (
                 <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />
               )}
-              {children.length + roots.length > 1 && (
+              {workers.size + roots.length > 1 && (
                 <span className="text-muted-foreground tabular-nums">
-                  {children.length + roots.length}
+                  {workers.size + roots.length}
                 </span>
               )}
             </button>
@@ -221,7 +228,7 @@ function PersonaActivityCard({
                 </span>
               </button>
             ))}
-            {children.map((agent) => (
+            {[...workers.values()].map((agent) => (
               <button
                 key={agent.threadId}
                 type="button"
@@ -229,7 +236,9 @@ function PersonaActivityCard({
                 className="rounded-lg px-2 py-2 text-left hover:bg-accent"
               >
                 <span className="block truncate text-sm">{agent.title}</span>
-                <span className="text-xs text-muted-foreground">{agent.status}</span>
+                <span className="text-xs text-muted-foreground">
+                  {agent.status === "completed" ? "Finished" : agent.status}
+                </span>
               </button>
             ))}
           </PopoverContent>
