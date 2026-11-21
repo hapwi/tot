@@ -10,6 +10,8 @@ const parentTools = new Set([
   "request_secret",
   "t3_thread_send",
   "t3_project_create",
+  "link_pull_request",
+  "link_pull_requests",
 ]);
 const projectTools = new Set([
   "t3_thread_launch",
