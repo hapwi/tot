@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.45.0 - pending publication
+## 0.45.0 - 2026-11-21
+
+Published as [`v0.45.0`](https://github.com/hapwi/tot/releases/tag/v0.45.0) from `9238c106ad77fa0ef9d21631d422635d86296096`. GitHub release `453591095` was marked Latest stable with twelve verified assets.
 
 - Tot can continue the original worker when its result was reported but the user’s request is still pending.
 - Tot and its agents can request private browser sign-in details in chat for supported forms.
