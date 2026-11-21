@@ -1,5 +1,6 @@
 import type { ReadStore } from "../store.ts";
 import type { Settings, WorkerControlMember } from "../shared/settings.ts";
+import { acceptedRun } from "../accepted-runs.ts";
 
 type ControlProof = Settings[`worker-control:${string}`];
 
@@ -15,6 +16,16 @@ export function controlMember(proof: ControlProof | null | undefined, workId?: u
   const members = controlMembers(proof);
   if (workId === undefined || workId === null || workId === "") return members[0] ?? null;
   return members.find((member) => member.workId === workId) ?? null;
+}
+
+/** A server-delivered result can wake work waiting on that exact finished writer. */
+export function finishedWriterResult(store: ReadStore, sourceWorkId: string, writerId: string) {
+  if (store.get(`work-kind:${sourceWorkId}`) !== "provider-control") return false;
+  const result = controlMember(store.get(`worker-control:${sourceWorkId}`), writerId);
+  if (!result || store.get(`stop:${writerId}`) || store.get(`stopped-run:${result.runId}`))
+    return false;
+  const writer = acceptedRun(store, writerId, result);
+  return writer?.status === "completed" || writer?.status === "failed";
 }
 
 /**

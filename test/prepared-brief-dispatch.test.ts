@@ -1789,6 +1789,70 @@ test("a review thread reuses the finished writer's verified worktree without mov
   );
 });
 
+test("a result for a completed request can start the exact launch waiting for its checkout", async (t) => {
+  const { f, checkout, review, finishWriter } = await existingWorktreeFixture(t);
+  const launch = {
+    projectId: "project",
+    briefId: preparedBriefId(review),
+    workspaceStrategy: { kind: "existing", path: checkout },
+  };
+  await f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", launch);
+  const request = f.store.get("chat-retained-request:B")!;
+  assert.ok(request.waitingForCheckout);
+  finishWriter();
+  f.store.set(
+    "workers:A",
+    f.store.get("workers:A", []).map((w) => ({ ...w, status: "completed" })),
+  );
+  const result = f.chat.retainedEventWork({
+    key: "writer-finished",
+    workId: "A",
+    environmentId: "tot",
+    threadId: "worker-A",
+    runId: "worker-run",
+  });
+  f.chat.update("A", { status: "completed" });
+  const run = nativeRun("writer-result", "thread", "running", { userMessageId: "result-message" });
+  f.store.set("provider-input:result-input", {
+    id: "result-input",
+    workId: result.id,
+    assignmentWorkId: "A",
+    sessionId: "session",
+    messageId: "result-message",
+    phase: "accepted",
+    kind: "tool-result",
+    createdAt: new Date().toISOString(),
+  });
+  f.store.set("chat-message-work:session:result-message", result.id);
+  f.store.set("chat-message-input:session:result-message", "result-input");
+  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ runs: [run] }));
+  f.chat.receiveRun(run);
+
+  const focus = { action: "focus", workId: "B", revision: request.revision };
+  f.store.set("stopped-run:worker-run", true);
+  await assert.rejects(f.chat.requestToolCall("session", focus), /ownership transfer/);
+  f.store.delete("stopped-run:worker-run");
+  f.store.set("chat-retained-request:B", { ...request, status: "cancelled" });
+  await assert.rejects(f.chat.requestToolCall("session", focus));
+  f.store.set("chat-retained-request:B", request);
+  await f.chat.requestToolCall("session", focus);
+  const binding = { workId: "B", sourceWorkId: result.id, coordinatorRunId: run.id };
+  await assert.rejects(
+    f.bridge.call(binding, "t3_thread_launch", { ...launch, title: "Changed launch" }),
+    /ownership transfer|prepared brief source changed/i,
+  );
+  await f.bridge.call(binding, "t3_thread_launch", launch);
+  await f.bridge.call(binding, "t3_thread_launch", launch);
+  assert.equal(f.calls.length, 2, "the queued assignment starts once");
+  assert.equal(f.store.get("chat-retained-request:B")?.waitingForCheckout, undefined);
+  const worker = f.store.get("workers:B")?.[0];
+  assert.ok(worker?.runId);
+  assert.equal(
+    actingFor(f.store, { environmentId: "tot", threadId: worker.threadId, runId: worker.runId })?.originId,
+    "B",
+  );
+});
+
 test("a second provider can start from the pinned local preview commit beside an active writer", async (t) => {
   const { f, root, checkout, review } = await existingWorktreeFixture(t, true);
   writeFileSync(join(root, "unrelated.txt"), "local only");
