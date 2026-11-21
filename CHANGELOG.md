@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+## 0.46.0 - pending publication
+
 - Local projects have a persistent project bot. Use `/` to talk to it directly, attach personas, and see the bot’s results in chat as it coordinates its own worker threads. Project bots follow Tot’s model by default, with an override in Providers settings.
+- Project bots manage terminals and keep one checkout serving the live preview as independent workers use separate worktrees.
+- Project bots ask before immediate worktree cleanup. Idle cleanup preserves pinned, dirty, unmerged, and in-use checkouts.
 
 ## 0.45.0 - 2026-11-21
 
