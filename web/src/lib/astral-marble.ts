@@ -5,6 +5,17 @@
 import type { CompanionMood } from "./companion-mood";
 
 type Rgb = readonly [number, number, number];
+type MarbleLook = { glass: Rgb; mist: Rgb; accent: Rgb };
+export type MarbleRaster = (frame: {
+  rotation: readonly [number, number, number, number];
+  field: readonly [number, number, number, number];
+  highlight: readonly [number, number, number, number];
+  tangent: Rgb;
+  bitangent: Rgb;
+  glow: number;
+  base: MarbleLook;
+  sweeps: readonly { look: MarbleLook; edge: number }[];
+}) => void;
 const rgb = (hex: number): Rgb => [
   ((hex >> 16) & 255) / 255,
   ((hex >> 8) & 255) / 255,
@@ -125,9 +136,10 @@ export function drawMarble(
   moving: boolean,
   motion: { current: MarbleMotion | null },
   rasterLimit = Infinity,
+  raster?: MarbleRaster,
 ) {
-  const context = canvas.getContext("2d");
-  if (!context) return;
+  const context = raster ? null : canvas.getContext("2d");
+  if (!raster && !context) return;
   let pixels: ReturnType<typeof surface>;
   let frame: ImageData;
   const seed = Math.random() * 512;
@@ -185,6 +197,19 @@ export function drawMarble(
       const eased = front.progress * front.progress * (3 - 2 * front.progress);
       return { look: looks[front.mood], edge: -1.6 + 3.3 * eased };
     });
+    if (raster) {
+      raster({
+        rotation: [sinSpin, cosSpin, sinTilt, cosTilt],
+        field: [a, b, c, rise],
+        highlight: [hx, hy, hz, strength],
+        tangent: [tx, ty, tz],
+        bitangent: [bx, by, bz],
+        glow,
+        base,
+        sweeps,
+      });
+      return;
+    }
     const data = frame.data;
 
     for (const p of pixels) {
@@ -273,6 +298,7 @@ export function drawMarble(
     }
     context!.putImageData(frame, 0, 0);
   }
+  let lastSize = 0;
   function resize() {
     const size = Math.max(
       1,
@@ -281,10 +307,13 @@ export function drawMarble(
         Math.round(canvas.getBoundingClientRect().width * window.devicePixelRatio),
       ),
     );
-    if (frame?.width === size) return;
+    if (lastSize === size) return;
+    lastSize = size;
     canvas.width = canvas.height = size;
-    frame = context!.createImageData(size, size);
-    pixels = surface(size);
+    if (context) {
+      frame = context.createImageData(size, size);
+      pixels = surface(size);
+    }
     paint();
   }
   // CSS size and device density can change independently when zooming or moving displays.

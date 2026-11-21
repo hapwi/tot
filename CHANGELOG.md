@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tap the Tot orb on iPhone for voice mode. It greets you by name, listens for a message and reads a short reply while keeping the conversation in the thread. Minimize voice mode to return to chat.
+- Tap the Tot orb on iPhone for voice mode. The orb expands at screen resolution as Tot greets you by name, listens for a message and reads a short reply. The full conversation stays in the thread, which you can return to by minimizing voice mode.
 
 ## 0.48.0 - 2026-11-21
 

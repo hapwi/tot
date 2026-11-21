@@ -29,7 +29,7 @@ struct VoiceModeView: View {
                         .frame(maxWidth: .infinity, alignment: wide ? .trailing : .center)
                 }
                 // The same rendering surface moves between the navigation bar and the voice view.
-                CompanionView(working: expanded && voice.orbWorking)
+                CompanionView(working: expanded && voice.orbWorking, highDefinition: true)
                     .environment(\.companionMoves, companionMoves && (!expanded || !voice.muted || voice.speaking))
                     .frame(width: expanded ? size : headerOrb.width, height: expanded ? size : headerOrb.height)
                     .position(expanded ? center : CGPoint(x: headerOrb.midX - frame.minX, y: headerOrb.midY - frame.minY))

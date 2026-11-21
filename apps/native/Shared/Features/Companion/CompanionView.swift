@@ -11,10 +11,11 @@ struct CompanionView: View {
     @Environment(\.companionMoves) private var moving
     var working = false
     var waiting = false
+    var highDefinition = false
 
     var body: some View {
         let mood = waiting || sharedMood == "waiting" ? "waiting" : working ? "working" : sharedMood
-        OrbCanvas(mood: mood, moving: moving)
+        OrbCanvas(mood: mood, moving: moving, highDefinition: highDefinition)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -64,6 +65,7 @@ struct CompanionActivity: ViewModifier {
 private struct OrbCanvas: UIViewRepresentable {
     let mood: String
     let moving: Bool
+    let highDefinition: Bool
     private static let script: String? = Bundle.main.url(forResource: "orb", withExtension: "js", subdirectory: "HostPanels")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     private static let html = """
@@ -74,13 +76,16 @@ private struct OrbCanvas: UIViewRepresentable {
     """
 
     final class Coordinator: NSObject, WKNavigationDelegate {
+        let highDefinition: Bool
         var ready = false
         var mood = "idle", moving = false
 
+        init(highDefinition: Bool) { self.highDefinition = highDefinition }
+
         func apply(_ web: WKWebView) {
             guard ready else { return }
-            web.callAsyncJavaScript("TotOrb.update(mood, moving);",
-                                    arguments: ["mood": mood, "moving": moving],
+            web.callAsyncJavaScript("TotOrb.update(mood, moving, highDefinition);",
+                                    arguments: ["mood": mood, "moving": moving, "highDefinition": highDefinition],
                                     in: nil, in: .defaultClient, completionHandler: nil)
         }
 
@@ -94,7 +99,7 @@ private struct OrbCanvas: UIViewRepresentable {
             webView.loadHTMLString(OrbCanvas.html, baseURL: nil)
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(highDefinition: highDefinition) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
