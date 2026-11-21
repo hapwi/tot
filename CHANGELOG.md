@@ -7,6 +7,7 @@
 - Tot settles idle project threads when their requests are fully addressed. Later work opens a fresh thread.
 - Project subagents can use their parent assignment’s browser computer in their own tabs.
 - Tot and workers can resize their browser tabs using the same dimensions as the desktop controls.
+- Browser tools guide agents through visible controls and full-size image viewers, and report when a requested image capture is missing.
 
 ## 0.43.2 - 2026-11-21
 

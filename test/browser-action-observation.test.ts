@@ -339,6 +339,32 @@ test("a blocked click returns a dialog image without replay or hiding the failed
   }
 });
 
+test("an image review opens the visible media and distinguishes a missing image from a successful click", async () => {
+  for (const captured of [true, false]) {
+    const r = runner();
+    const image = { type: "image" as const, data: "full-size-fixture", mimeType: "image/png" };
+    r.respond(async (operation) => operation === "preview_snapshot"
+      ? { structuredContent: { accessibilityTree: "dialog Photo viewer" }, content: captured ? [image] : [] }
+      : success());
+    const result = await r.run({
+      tabId: "exact-tab",
+      action: { kind: "click", input: { locator: "aria-ref=photo" } },
+      wait: { locator: "role=dialog" },
+      observation: { includeImage: true },
+    });
+    assert.deepEqual(r.calls, [
+      { name: "preview_click", args: { locator: "aria-ref=photo", tabId: "exact-tab" } },
+      { name: "preview_wait_for", args: { locator: "role=dialog", timeoutMs: 5000, tabId: "exact-tab" } },
+      { name: "preview_snapshot", args: { includeImage: true, tabId: "exact-tab" } },
+    ]);
+    assert.equal(result.isError, !captured);
+    const steps = result.structuredContent as { action: { status: string }; observation: { error?: string } };
+    assert.equal(steps.action.status, "success");
+    assert.deepEqual(result.content?.filter((block) => block.type === "image"), captured ? [image] : []);
+    if (!captured) assert.match(steps.observation.error ?? "", /returned text without an image/);
+  }
+});
+
 test("an uncertain click can be inspected without falsely reporting success", async () => {
   const r = runner();
   r.respond(async (name) => {
