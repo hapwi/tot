@@ -822,14 +822,60 @@ const server = createServer(async (req, res) => {
         ? await pairing.guard(req, res, url)
         : { device: null };
     if (!access) return;
-    if (req.method === "POST" && url.pathname === "/api/voice/session") {
+    if (
+      req.method === "POST" &&
+      (url.pathname === "/api/voice/session" || url.pathname === "/api/voice/transcript")
+    ) {
       if (
         !access.device?.scopes.includes("chat:write") ||
         !req.headers.authorization ||
         req.headers["x-tot-request"] !== "1"
       )
         return json(res, 403, { error: "Live Voice requires a paired Tot app with chat access." });
-      return json(res, 201, await startLiveVoice(await body(req), pairing.instanceId));
+      if (url.pathname === "/api/voice/session")
+        return json(res, 201, await startLiveVoice(await body(req), pairing.instanceId));
+
+      const { id, role, text, conversation } = await body(req);
+      if (
+        typeof id !== "string" ||
+        id.length !== 36 ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+        (role !== "user" && role !== "assistant") ||
+        typeof text !== "string" ||
+        text.length > 16000 ||
+        !text.trim() ||
+        !isRecord(conversation) ||
+        typeof conversation.environmentId !== "string" ||
+        !conversation.environmentId.trim() ||
+        conversation.environmentId.length > 256 ||
+        typeof conversation.threadId !== "string" ||
+        !conversation.threadId.trim() ||
+        conversation.threadId.length > 256
+      )
+        return json(res, 400, {
+          error: "Expected one Live Voice transcript and its conversation.",
+        });
+
+      try {
+        const receipt = await chatProvider.recordFact({
+          messageId: `live-voice:${id.toLowerCase()}`,
+          text: text.trim(),
+          attempt: 1,
+          ...(role === "user" ? { role } : {}),
+          expectedConversation: {
+            environmentId: conversation.environmentId,
+            threadId: conversation.threadId,
+          },
+        });
+        if (receipt) return json(res, 200, receipt);
+      } catch (error) {
+        if (isRecord(error) && error.status === 409)
+          return json(res, 409, { error: "The Live Voice conversation changed." });
+      }
+      res.setHeader("Retry-After", "5");
+      return json(res, 503, {
+        error: "Tot Chat is unavailable. Retry with the same transcript ID.",
+      });
     }
     if (req.method === "GET" && url.pathname === "/api/desktop-updates")
       return json(

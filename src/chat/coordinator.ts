@@ -3209,48 +3209,89 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
-  // A signed, factual assistant message in Tot Chat's own thread. It needs no model turn, so it
-  // lands while the coordinator is busy or waiting on an unrelated question, and a repeated
-  // message ID is recorded once. The command returns only after T3 commits the message, and a
-  // forged or unsupported command throws. It never starts, steers or answers anything.
+  // T3 commits a signed fact and its receipt without starting a model turn, even while another
+  // run is active. The same command ID replays its receipt.
   async recordFact(fact: {
     messageId: string;
     text: string;
     attempt: number;
     attachments?: FactAttachment[];
-    /** "user" records the user's message to an Act As persona; no run starts. */
     role?: "user";
     context?: NonNullable<ChatMessage["context"]>;
+    expectedConversation?: Pick<ChatProviderSession, "environmentId" | "threadId">;
   }) {
     const session = this.session();
     if (!this.active() || !session) return null;
-    const secret = (await readFile(this.rpc.runtime().secretFile, "utf8")).trim();
-    await this.rpc.request(
-      "orchestration.dispatchCommand",
-      {
-        type: "tot.fact.record",
-        commandId: `tot-fact:${fact.messageId}:${fact.attempt}`,
+    const { expectedConversation } = fact;
+    const changed = () => Object.assign(new Error("The conversation changed."), { status: 409 });
+    if (
+      expectedConversation &&
+      (session.environmentId !== expectedConversation.environmentId ||
+        session.threadId !== expectedConversation.threadId)
+    )
+      throw changed();
+    const runtime = this.rpc.runtime();
+    if (expectedConversation && runtime.environmentId !== session.environmentId) return null;
+
+    // The RPC may have to reconnect after signing. Keep the original target valid until it replies.
+    const binding = expectedConversation ? new AbortController() : undefined;
+    const unsubscribe =
+      binding &&
+      this.store.subscribe((table, key) => {
+        if (table !== "settings") return;
+        if (
+          !key ||
+          key === "coordinator-backend" ||
+          key === "chat-current-session" ||
+          key === `chat-session:${session.id}`
+        ) {
+          const current = this.session();
+          if (
+            !this.active() ||
+            current?.id !== session.id ||
+            current.epoch !== session.epoch ||
+            current.environmentId !== session.environmentId ||
+            current.threadId !== session.threadId
+          )
+            binding.abort(changed());
+        }
+        if (!key || key === "chat-t3-runtime") {
+          const current = this.store.get("chat-t3-runtime");
+          if (
+            current?.environmentId !== runtime.environmentId ||
+            current.endpoint !== runtime.endpoint ||
+            current.secretFile !== runtime.secretFile
+          )
+            binding.abort(new Error("The Tot Chat runtime changed."));
+        }
+      });
+    try {
+      const secret = (await readFile(runtime.secretFile, "utf8")).trim();
+      binding?.signal.throwIfAborted();
+      const claim = {
         threadId: session.threadId,
         messageId: fact.messageId,
         text: fact.text,
         ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
         ...(fact.role ? { role: fact.role } : {}),
         ...(fact.context ? { context: fact.context } : {}),
-        proof: totFactProof(
-          {
-            threadId: session.threadId,
-            messageId: fact.messageId,
-            text: fact.text,
-            ...(fact.attachments ? { attachments: fact.attachments } : {}),
-            ...(fact.role ? { role: fact.role } : {}),
-            ...(fact.context ? { context: fact.context } : {}),
-          },
-          secret,
-        ),
-      } as unknown as ChatCommand,
-      { mutation: true },
-    );
-    return { messageId: fact.messageId };
+      };
+      const receipt = await this.rpc.request(
+        "orchestration.dispatchCommand",
+        {
+          type: "tot.fact.record",
+          commandId: `tot-fact:${fact.messageId}:${fact.attempt}`,
+          ...claim,
+          proof: totFactProof(claim, secret),
+        } as unknown as ChatCommand,
+        { mutation: true, ...(binding ? { signal: binding.signal } : {}) },
+      );
+      if (binding && (!Number.isSafeInteger(receipt?.sequence) || receipt.sequence < 1))
+        return null;
+      return { messageId: fact.messageId };
+    } finally {
+      unsubscribe?.();
+    }
   }
   retainedEventWork(event: WorkerEventReference) {
     const original = this.work(event.workId),
