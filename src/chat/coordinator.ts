@@ -4231,6 +4231,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       promptSuggestion: this.promptSuggestion(session?.threadId),
       resultPreviews: resultPreviewView(this.store, this.worker.connection()?.environmentId),
       workerResults: workerResultLinks(this.store),
+      worktreeCleanups: session ? this.nativeMcp.worktreeCleanup.cards(session.id) : [],
       providerAccess: this.store.get("chat-catalog")?.providers.map((provider) => ({
         instanceId: provider.instanceId,
         name: provider.displayName ?? provider.instanceId,

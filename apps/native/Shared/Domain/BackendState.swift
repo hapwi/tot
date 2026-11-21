@@ -126,6 +126,11 @@ struct BackendState: Decodable, Sendable {
         /// Each visible worker result message and the exact thread run that produced it.
         let workerResults: [WorkerResultLink]?
         struct WorkerResultLink: Decodable, Sendable { let messageId, environmentId, threadId, runId: String }
+        let worktreeCleanups: [WorktreeCleanup]?
+        struct WorktreeCleanup: Decodable, Identifiable, Sendable {
+            let id, messageId, title, status: String
+            let reason: String?
+        }
         let promptSuggestion: Suggestion?
         struct Suggestion: Decodable, Sendable { let threadId, runId, text: String }
         let session: Session?

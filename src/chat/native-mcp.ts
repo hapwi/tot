@@ -33,7 +33,8 @@ import {
 import { browserTiming } from "./browser-performance.ts";
 import { INPUT_LINK_WINDOW_MS } from "./web-client.ts";
 import { privateWorkflowGuidance, requestWorkflow } from "../hapstack-context.ts";
-import { projectBotBinding } from "./project-bots.ts";
+import { projectBotBinding, projectBotOriginRun, projectBotRuns } from "./project-bots.ts";
+import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { hasCommittedSource } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
@@ -78,8 +79,24 @@ type ChildReceipt = {
 
 const DELEGATED_HANDOFF =
   "Report completed changes and concrete remaining blockers. If the work needs signed-in verification, open its known preview in the requesting device's existing profile and check before carrying forward a sign-in blocker.";
+const worktreeCleanupTool = {
+  name: "tot_worktree_cleanup",
+  description:
+    "After verifying a finished worker's integration, offer an inline Yes/No card. Use auto only for a quick one-off with one worker. If a separate project thread hosts the integration checkout, pass its exact thread ID.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      threadId: { type: "string" },
+      integrationThreadId: { type: "string" },
+      auto: { type: "boolean" },
+    },
+    required: ["threadId"],
+    additionalProperties: false,
+  },
+} satisfies McpTool;
 export class NativeMcp {
   chat: T3ChatCoordinator;
+  readonly worktreeCleanup: ProjectWorktreeCleanup;
   browsers?: DesktopBrowsers;
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
@@ -100,6 +117,9 @@ export class NativeMcp {
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
     this.clients = new Map();
+    this.worktreeCleanup = new ProjectWorktreeCleanup(chat.store, chat.rpc, () =>
+      chat.notify(["connection"]),
+    );
   }
   readonly browserSignIns = new BrowserSignInRequests(() => this.chat.notify(["pendingInputs"]));
   client(claims: unknown): Pick<T3, "rpc"> {
@@ -173,6 +193,7 @@ export class NativeMcp {
       tools.some((tool) => tool.name === "t3_thread_organize")
       ? [
           ...catalog,
+          worktreeCleanupTool,
           {
             name: "t3_thread_organize",
             description:
@@ -618,12 +639,13 @@ export class NativeMcp {
     args: Record<string, unknown>,
     invocation?: Invocation,
   ) {
-    const settle =
-      name === "t3_thread_organize" &&
+    const projectBot =
       isRecord(claims) &&
       typeof claims.threadId === "string" &&
       claims.threadId.startsWith("tot-project-bot:");
-    if (!nativeToolAllowed(name) && !settle) throw new Error(toolBoundaryMessage);
+    const settle = projectBot && name === "t3_thread_organize";
+    const cleanup = projectBot && name === worktreeCleanupTool.name;
+    if (!nativeToolAllowed(name) && !settle && !cleanup) throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
@@ -649,6 +671,54 @@ export class NativeMcp {
         throw new Error("The child provider session is no longer active.");
     };
     assertCurrent();
+    if (cleanup) {
+      const { id: sessionId, environmentId } = this.chat.requireSession();
+      const run = projection.runs.findLast((item) => {
+        const provider = projection.providerThreads.find(
+          (entry) => entry.id === item.providerThreadId,
+        );
+        return (
+          !terminalRunStatuses.has(item.status) &&
+          provider?.providerSessionId === claims.runtimeProviderSessionId &&
+          provider?.providerInstanceId === claims.providerInstanceId
+        );
+      });
+      const origin = run && projectBotOriginRun(projection, run.id);
+      const binding = run && projectBotBinding(this.chat.store, environmentId, projection, run.id);
+      if (
+        !run ||
+        !origin ||
+        !binding ||
+        binding.stopped ||
+        continuationGate(this.chat.store, binding.originId)
+      )
+        throw new Error("Worktree cleanup needs the active project request.");
+      const family = new Set(projectBotRuns(projection, origin.id).map((item) => item.id));
+      const workers = projection.subagents.filter(
+        (item) => item.origin === "app_owned" && item.runId && family.has(item.runId),
+      );
+      if (
+        typeof args.threadId !== "string" ||
+        !workers.some((item) => item.childThreadId === args.threadId && item.status === "completed")
+      )
+        throw new Error("Choose a completed worker from this project request.");
+      const result = await this.worktreeCleanup.offer(
+        {
+          sessionId,
+          environmentId,
+          originId: binding.originId,
+          runId: run.id,
+          projectId: projection.thread.projectId,
+          parentThreadId: projection.thread.id,
+          threadId: args.threadId,
+          integrationThreadId:
+            typeof args.integrationThreadId === "string" ? args.integrationThreadId : undefined,
+          auto: args.auto === true && workers.length === 1,
+        },
+        assertCurrent,
+      );
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+    }
     if (settle) {
       const child = projection.subagents.find(
         (item) =>

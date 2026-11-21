@@ -841,6 +841,7 @@ final class TotStore {
                 let description: String?; let threadId: String?
                 let projectId: String?
                 let projectBot: Bool?
+                let workers: [PersonaActivity.Worker]?
                 let startedAt: String?
                 let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
                 var activeThreads: [PersonaActivity.Thread] {
@@ -858,7 +859,7 @@ final class TotStore {
                 let recipients = catalog.personas + (catalog.projectBots ?? [])
                 activePersonas = recipients.compactMap { persona in
                     let threads = persona.activeThreads
-                    return threads.isEmpty ? nil : PersonaActivity(id: persona.id, name: persona.name, threads: threads)
+                    return threads.isEmpty ? nil : PersonaActivity(id: persona.id, name: persona.name, threads: threads, workers: persona.workers ?? [])
                 }
                 personaWaiting = activePersonas.contains(where: \.needsInput)
                 personaWorking = activePersonas.contains { $0.threads.contains(where: \.isWorking) } ||

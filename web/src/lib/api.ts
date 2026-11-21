@@ -529,6 +529,13 @@ export type CoordinatorStatus = {
   resultPreviews?: { id: string; displayWorkId: string; workId?: string; title: string }[];
   /** Each visible worker result message and the exact thread run that produced it. */
   workerResults?: { messageId: string; environmentId: string; threadId: string; runId: string }[];
+  worktreeCleanups?: {
+    id: string;
+    messageId: string;
+    title: string;
+    status: "pending" | "removed" | "kept";
+    reason?: string;
+  }[];
   backend: "legacy-t3" | "tot-provider" | "tot-t3" | "paused";
   providerAccess?: {
     instanceId: string;

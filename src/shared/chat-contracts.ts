@@ -61,6 +61,7 @@ type ChatRecord1 = {
   totNativeProjectDispatch?: boolean;
   totManagedWorktreeCleanup?: boolean;
   totManagedWorktreeDiscard?: boolean;
+  totProjectBotWorktreeCleanup?: boolean;
   totProjectStorageCleanup?: boolean;
 };
 type ChatRecord2 = {

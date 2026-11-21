@@ -12,9 +12,15 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         var isWorking: Bool { working == true && !needsInput }
     }
 
+    struct Worker: Decodable, Equatable, Identifiable, Sendable {
+        let threadId, title, status: String
+        var id: String { threadId }
+    }
+
     let id: String
     let name: String
     let threads: [Thread]
+    var workers: [Worker] = []
     var needsInput: Bool { threads.contains(where: \.needsInput) }
     var startedAt: Date? {
         threads.filter(\.isWorking).compactMap { $0.startedAt.flatMap(NativeTimestampParser.parse) }.min()

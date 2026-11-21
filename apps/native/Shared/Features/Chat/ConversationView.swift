@@ -139,12 +139,13 @@ struct ConversationView: View {
             .defaultScrollAnchor(.bottom, for: .alignment)
             // While following, keyboard, composer and streaming size changes keep the end in view;
             // while reading history, nothing moves the reader's place.
-            .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+            .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
             .onScrollPhaseChange { _, phase in
                 let wasScrolling = userScrolling
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
                 if phase == .interacting { returning = false; initialBottomApplied = true }
-                userScrolling = !returning && (phase == .interacting || phase == .decelerating)
+                // Tracking starts before the keyboard and composer begin to change the inset.
+                userScrolling = !returning && (phase == .tracking || phase == .interacting || phase == .decelerating)
                 if userScrolling && !tail.atEnd {
                     following = false
                 }
@@ -198,7 +199,7 @@ struct ConversationView: View {
                 following = true
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { position.scrollTo(edge: .bottom) }
             }
-            .scrollDismissesKeyboard(.immediately)
+            .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
         }
     }

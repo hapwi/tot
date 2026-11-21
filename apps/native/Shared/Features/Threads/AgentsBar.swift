@@ -124,8 +124,9 @@ struct AgentsBar: View {
 
     private func personaCard(_ persona: PersonaActivity) -> some View {
         let profile = store.personaProfiles[persona.id]
-        let workers = store.personaEnvironment.map { persona.children(in: store.agents, environment: $0).count } ?? 0
-        let count = persona.threads.count + workers
+        let liveWorkers = store.personaEnvironment.map { persona.children(in: store.agents, environment: $0) } ?? []
+        let workers = Set(liveWorkers.map(\.threadId)).union(persona.workers.map(\.id))
+        let count = persona.threads.count + workers.count
         let label = persona.needsInput ? "\(persona.name) needs you" : "\(persona.name) is working"
         return Button { selectedPersona = persona } label: {
             HStack(spacing: 8) {

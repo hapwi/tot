@@ -552,6 +552,50 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(totChatApplicationInstructions(root, threadId), /Delegate implementation, including small fixes/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
+  const workerPath = join(f.directory, "worker");
+  git("worktree", "add", "-qb", "calendar-worker", workerPath);
+  t.mock.method(f.chat.rpc, "descriptor", async () => ({
+    capabilities: { totProjectBotWorktreeCleanup: true },
+  }));
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [{ id: "project", workspaceRoot: root }],
+    threads: [{
+      id: "prior-thread", projectId: "project", worktreePath: workerPath, branch: "calendar-worker",
+      title: "Calendar layout", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
+    }],
+    archivedThreads: [],
+  }));
+  const routed = f.chat.rpc.request.bind(f.chat.rpc);
+  let cleaned: unknown;
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
+    if (method !== "server.runStorageCleanup") return routed(method as never, input as never);
+    cleaned = input.worktree;
+    return { entries: [{ path: workerPath, outcome: "removed", reason: "Integrated." }] };
+  });
+  const offered = await f.invoke("tot_worktree_cleanup", { threadId: "prior-thread" }, claims);
+  assert.equal(offered.result.structuredContent?.status, "pending", JSON.stringify(offered.result));
+  assert.equal(cleaned, undefined);
+  const cleanup = f.chat.nativeMcp.worktreeCleanup;
+  cleanup.attach("session", threadId, new Set(["wake"]), "act-as-reply:wake");
+  const [card] = cleanup.cards("session");
+  assert.equal(card?.messageId, "act-as-reply:wake");
+  assert.equal((await cleanup.answer(card!.id, "session", true, () => {})).status, "removed");
+  assert.deepEqual(cleaned, {
+    projectId: "project", path: workerPath, branch: "calendar-worker",
+    expectedHead: git("rev-parse", "HEAD").toString().trim(),
+    deliveredCommit: git("rev-parse", "HEAD").toString().trim(),
+    threadIds: ["prior-thread"], projectBotCleanup: { parentThreadId: threadId },
+  });
+  assert.equal(cleanup.cards("session")[0]?.status, "removed");
+  execFileSync("git", [
+    "-C", workerPath, "-c", "user.email=fixture@example.invalid", "-c", "user.name=Fixture",
+    "commit", "--allow-empty", "-qm", "One-off result",
+  ]);
+  git("merge", "--ff-only", "calendar-worker");
+  const automatic = await f.invoke("tot_worktree_cleanup", { threadId: "prior-thread", auto: true }, claims);
+  assert.equal(automatic.result.structuredContent?.status, "removed", JSON.stringify(automatic.result));
+  assert.equal((cleaned as { expectedHead: string }).expectedHead, git("rev-parse", "HEAD").toString().trim());
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
   const prs = [
     "https://github.com/example/calendar/pull/1",

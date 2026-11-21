@@ -4,6 +4,7 @@ import WebKit
 struct BrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: BrowserModel
     @FocusState private var addressFocused: Bool
     @State private var toolbarCollapsed = false
@@ -46,19 +47,8 @@ struct BrowserView: View {
                     Text("Search with Brave or enter a website address. Public sites and reachable private sites use their own sign-in session.")
                 }
             }
-            if toolbarCollapsed {
-                HStack {
-                    Button { toolbarCollapsed = false } label: {
-                        Text(model.page.url?.host ?? "Address").lineLimit(1)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .accessibilityLabel("Show address bar")
-                    closeButton
-                }
-                .padding(.horizontal, 12)
-            } else {
-                addressBar.padding(.horizontal, 12).padding(.vertical, 4)
-            }
+            browserControls
+                .environment(\.colorScheme, chromeScheme ?? colorScheme)
         }
         // Only the page color extends behind the system indicators. Web content stays
         // within the safe viewport, including sites with viewport-fit=cover.
@@ -144,44 +134,26 @@ struct BrowserView: View {
             .accessibilityIdentifier("tot.browser-close")
     }
 
-    private var addressBar: some View {
+    private var browserControls: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 0) {
-                Button("Back", systemImage: "chevron.left") {
-                    if let item = model.page.backForwardList.backList.last { model.go(item) }
+            if toolbarCollapsed {
+                HStack(spacing: 4) {
+                    Button { toolbarCollapsed = false } label: {
+                        Label(model.page.url?.host ?? "Address", systemImage: "chevron.up")
+                            .font(.tot(.footnote))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show address bar")
+                    .accessibilityValue(model.page.url?.host ?? "")
+                    closeButton
                 }
-                .disabled(model.page.backForwardList.backList.isEmpty)
-                .accessibilityIdentifier("tot.browser-back")
-                Button("Forward", systemImage: "chevron.right") {
-                    if let item = model.page.backForwardList.forwardList.first { model.go(item) }
-                }
-                .disabled(model.page.backForwardList.forwardList.isEmpty)
-                .accessibilityIdentifier("tot.browser-forward")
-                Divider().frame(height: 20).padding(.trailing, 10)
-                TextField("Search Brave or enter address", text: $model.address).addressEntry().keyboardType(.webSearch).focused($addressFocused)
-                    .submitLabel(.go).onSubmit { addressFocused = false; model.open(model.address) }
-                    .accessibilityIdentifier("tot.browser-address")
-                    .font(.tot(.callout)).frame(minHeight: 44)
-                if addressFocused && !model.address.isEmpty {
-                    Button("Clear address", systemImage: "xmark.circle.fill") { model.address = "" }
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("tot.browser-clear")
-                }
-                Button(addressFocused ? "Go" : model.page.isLoading ? "Stop loading" : "Reload",
-                       systemImage: addressFocused ? "arrow.right" : model.page.isLoading ? "xmark" : "arrow.clockwise") {
-                    if addressFocused { addressFocused = false; model.open(model.address) }
-                    else if model.page.isLoading { model.stop() } else { model.reload() }
-                }
-                .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                .accessibilityIdentifier("tot.browser-reload")
-                if model.started && !addressFocused {
-                    Button("Hide address bar", systemImage: "chevron.down") { toolbarCollapsed = true }
-                }
-                closeButton
+            } else {
+                addressBar
+                if !addressFocused { navigationControls }
             }
-            .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle())
-            .padding(.horizontal, 4)
-            .glassEffect(.regular.interactive(), in: .capsule)
             if let url = model.page.url, BrowserAddress.isLoopback(url) {
                 Text("Localhost is this iPhone").font(.tot(.caption)).foregroundStyle(.orange).padding(.horizontal, 14)
             } else if model.page.url?.scheme == "http" {
@@ -195,12 +167,96 @@ struct BrowserView: View {
                 ProgressView(value: model.page.estimatedProgress).controlSize(.mini).padding(.horizontal, 14)
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .background {
+            Rectangle().fill(.background).ignoresSafeArea(edges: .bottom)
+        }
+        .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
+        .foregroundStyle(.primary)
+    }
+
+    private var addressBar: some View {
+        let host = addressFocused ? nil : model.page.url?.host
+        return HStack(spacing: 0) {
+            Image(systemName: host == nil ? "magnifyingglass" : "globe")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .accessibilityHidden(true)
+            ZStack(alignment: .leading) {
+                TextField("Search or enter address", text: $model.address)
+                    .addressEntry()
+                    .keyboardType(.webSearch)
+                    .focused($addressFocused)
+                    .submitLabel(.go)
+                    .onSubmit(openAddress)
+                    .foregroundStyle(host == nil ? Color.primary : Color.clear)
+                    .accessibilityIdentifier("tot.browser-address")
+                if let host {
+                    Text(host)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.tot(.callout))
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            if addressFocused && !model.address.isEmpty {
+                Button("Clear address", systemImage: "xmark.circle.fill") { model.address = "" }
+                    .accessibilityIdentifier("tot.browser-clear")
+            }
+            Button(addressFocused ? "Go" : model.page.isLoading ? "Stop loading" : "Reload",
+                   systemImage: addressFocused ? "arrow.right" : model.page.isLoading ? "xmark" : "arrow.clockwise") {
+                if addressFocused { openAddress() }
+                else if model.page.isLoading { model.stop() } else { model.reload() }
+            }
+            .disabled(addressFocused ? model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !model.started)
+            .accessibilityIdentifier("tot.browser-reload")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(FloatingBrowserControlStyle())
+        .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+        .overlay {
+            Capsule().strokeBorder(Color(uiColor: .separator), lineWidth: 0.5).allowsHitTesting(false)
+        }
+    }
+
+    private var navigationControls: some View {
+        HStack(spacing: 2) {
+            Button("Back", systemImage: "chevron.left") {
+                if let item = model.page.backForwardList.backList.last { model.go(item) }
+            }
+            .disabled(model.page.backForwardList.backList.isEmpty)
+            .accessibilityIdentifier("tot.browser-back")
+            Button("Forward", systemImage: "chevron.right") {
+                if let item = model.page.backForwardList.forwardList.first { model.go(item) }
+            }
+            .disabled(model.page.backForwardList.forwardList.isEmpty)
+            .accessibilityIdentifier("tot.browser-forward")
+            Spacer()
+            if model.started {
+                Button("Hide address bar", systemImage: "chevron.down") { toolbarCollapsed = true }
+            }
+            closeButton
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(FloatingBrowserControlStyle())
+    }
+
+    private func openAddress() {
+        addressFocused = false
+        model.open(model.address)
     }
 }
 
 private struct FloatingBrowserControlStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.frame(width: 44, height: 44).contentShape(.rect)
-            .opacity(configuration.isPressed ? 0.55 : 1)
+            .foregroundStyle(.primary)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.38)
     }
 }

@@ -6,6 +6,7 @@ export interface ManagedWorktreeCleanup {
   deliveredCommit: string;
   threadIds: string[];
   discardLocalChanges?: boolean;
+  projectBotCleanup?: { parentThreadId: string; integrationThreadId?: string };
 }
 
 export interface ManagedWorktreeCleanupReport {

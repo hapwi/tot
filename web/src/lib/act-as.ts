@@ -18,6 +18,7 @@ export type PersonaThreadSummary = {
 export type PersonaSummary = Persona & {
   threadIds?: string[];
   threads?: PersonaThreadSummary[];
+  workers?: { threadId: string; title: string; status: string }[];
   threadId?: string | null;
   working?: boolean;
   startedAt?: string | null;

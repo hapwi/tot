@@ -591,8 +591,9 @@ const make = Effect.gen(function* () {
     scopeProjectId?: ProjectId,
   ) {
     if (!target && !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled)) return;
+    const projectBotCleanup = target?.projectBotCleanup;
     const journalPath =
-      target &&
+      target && !projectBotCleanup &&
       path.join(
         config.stateDir,
         "managed-closeouts",
@@ -880,6 +881,14 @@ const make = Effect.gen(function* () {
             group.length !== targetThreadIds!.size ||
             group.some(member => !targetThreadIds!.has(member.id) || !storageCleanupThreadIdle(member, now))))
           return keep("closeout owners or branch changed, or an owner is not idle");
+        if (projectBotCleanup &&
+            (target.discardLocalChanges ||
+             !projectBotCleanup.parentThreadId.startsWith("tot-project-bot:") ||
+             thread.lineage.parentThreadId !== projectBotCleanup.parentThreadId ||
+             thread.lineage.relationshipToParent !== "subagent" ||
+             worktreeOwner(group)?.id !== thread.id ||
+             group.some(member => member.pinnedAt != null)))
+          return keep("project bot worktree ownership or retention changed");
         if (!target && group.length > 1 && worktreeOwner(group) === undefined)
           return keep(`shared by ${group.length} threads`);
         if (project === undefined) return keep("project is unavailable");
@@ -921,6 +930,7 @@ const make = Effect.gen(function* () {
         if (changes !== null) return keep(changes);
         if (
           !deleted &&
+          (!projectBotCleanup || ("scripts" in project && project.scripts.some((script) => script.runOnSettle))) &&
           group.some(
             (member) =>
               member.settledAt !== null &&
@@ -930,8 +940,9 @@ const make = Effect.gen(function* () {
         )
           return keep("settled moments ago");
         const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
-        if (target) {
-          if (head.commitSha !== target.expectedHead) return keep("checkout tip changed after delivery inspection");
+        if (target && head.commitSha !== target.expectedHead)
+          return keep("checkout tip changed after delivery inspection");
+        if (target && !projectBotCleanup) {
           const remote = yield* git.resolvePrimaryRemoteName(project.workspaceRoot);
           const main = yield* git.resolveDefaultBranchName(project.workspaceRoot, remote);
           if (!main) return keep("default branch is unavailable");
@@ -978,6 +989,25 @@ const make = Effect.gen(function* () {
               if (!contained) return keep("no verified merged delivery contains this checkout tip");
             }
           }
+        }
+        const checkProjectBotDelivery = Effect.fnUntraced(function* () {
+          if (!projectBotCleanup || !target) return true;
+          const integration = projectBotCleanup.integrationThreadId
+            ? yield* projections.getThreadShell(projectBotCleanup.integrationThreadId)
+            : null;
+          if (projectBotCleanup.integrationThreadId && integration?.projectId !== thread.projectId)
+            return false;
+          const cwd = integration?.worktreePath ?? project.workspaceRoot;
+          if (pathKey(cwd) === pathKey(worktreePath)) return false;
+          const expected = yield* git.execute({ operation: "StorageCleanup.verifyProjectBotDelivery", cwd,
+            args: ["merge-base", "--is-ancestor", target.deliveredCommit, "HEAD"], allowNonZeroExit: true });
+          const source = yield* git.execute({ operation: "StorageCleanup.verifyProjectBotSource", cwd,
+            args: ["merge-base", "--is-ancestor", head.commitSha, target.deliveredCommit], allowNonZeroExit: true });
+          return expected.exitCode === 0 && source.exitCode === 0;
+        });
+        if (projectBotCleanup && !(yield* checkProjectBotDelivery()))
+          return keep("verified integration checkpoint is no longer present");
+        if (target) {
           // Inactive turns can retain idle sessions. Release only these exact owners after
           // delivery/file checks; a shared session stays alive for its other attachments.
           for (const owner of group) {
@@ -1131,7 +1161,7 @@ const make = Effect.gen(function* () {
                   previous === undefined ||
                   shell.branch !== thread.branch ||
                   !Equal.equals(shell.settledAt, previous.settledAt) ||
-                  (botWorktree && shell.pinnedAt != null) ||
+                  ((botWorktree || projectBotCleanup) && shell.pinnedAt != null) ||
                   (shell.settledAt !== null &&
                     !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
                   !storageCleanupThreadIdle(shell, now) ||
@@ -1178,6 +1208,8 @@ const make = Effect.gen(function* () {
         if (finalChanges !== null) return keep(finalChanges);
         if (locallyIntegrated && (yield* checkLocalIntegration()).exitCode !== 0)
           return keep("project integration checkout changed since check");
+        if (projectBotCleanup && !(yield* checkProjectBotDelivery()))
+          return keep("verified integration checkpoint changed since check");
         const currentRules = resolveWorktreeCleanup(
           yield* settingsService.getSettings,
           thread.projectId,
@@ -1192,6 +1224,7 @@ const make = Effect.gen(function* () {
           return keep("settings changed since check");
         if (settings.worktreeKeepWhen === "tracked-changes")
           yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
+        if (projectBotCleanup) removalReason = "integrated project bot worktree removed";
         if (target && journalPath) {
           const repository = yield* git.execute({
             operation: "StorageCleanup.recordRepository",

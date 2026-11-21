@@ -9,7 +9,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotOutcomeRun } from "./project-bots.ts";
+import { projectBotOriginRun, projectBotOutcomeRun, projectBotRuns } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 
 /**
@@ -149,6 +149,7 @@ export class PersonaThreads {
   private titles = new Map<string, string>();
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
+  private projectWorkers = new Map<string, { threadId: string; title: string; status: string }[]>();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
     this.main = main;
@@ -165,6 +166,7 @@ export class PersonaThreads {
     if (this.soon) clearTimeout(this.soon);
     this.soon = null;
     this.imageGenerations.clear();
+    this.projectWorkers.clear();
   }
 
   // Several messages can wait on one persona (a reply to it and a routine, say); each is relayed.
@@ -229,6 +231,15 @@ export class PersonaThreads {
       imageGenerations: pending.flatMap(
         (item) => this.imageGenerations.get(`${id}:${item.messageId}`) ?? [],
       ),
+      workers: [
+        ...new Map(
+          pending.flatMap((item) =>
+            (this.projectWorkers.get(item.messageId) ?? []).map(
+              (worker) => [worker.threadId, worker] as const,
+            ),
+          ),
+        ).values(),
+      ],
       threads,
       threadIds: threads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
@@ -858,6 +869,31 @@ export class PersonaThreads {
               [...relayRuns, run.id].slice(-8),
             );
           const observedRunId = run.id;
+          if (pending.threadId.startsWith("tot-project-bot:")) {
+            const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
+            const family = new Set(projectBotRuns(projection, originId).map((member) => member.id));
+            const workers = projection.subagents.flatMap((child) =>
+              child.origin === "app_owned" &&
+              child.childThreadId &&
+              child.runId &&
+              family.has(child.runId)
+                ? [
+                    {
+                      threadId: child.childThreadId,
+                      title: child.title || "Worker thread",
+                      status: child.status,
+                    },
+                  ]
+                : [],
+            );
+            if (
+              JSON.stringify(workers) !==
+              JSON.stringify(this.projectWorkers.get(pending.messageId) ?? [])
+            ) {
+              this.projectWorkers.set(pending.messageId, workers);
+              this.actAs.changed();
+            }
+          }
           const items = itemsOf(projection).filter((item) => item.runId === observedRunId);
           const imageKey = `${id}:${pending.messageId}`;
           const images = ACTIVE.includes(run.status)
@@ -1013,6 +1049,17 @@ export class PersonaThreads {
                   })
                   .catch(() => null);
           if (!relayed) continue;
+          const session = this.main.session();
+          if (session && pending.threadId.startsWith("tot-project-bot:")) {
+            const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
+            this.main.nativeMcp.worktreeCleanup.attach(
+              session.id,
+              pending.threadId,
+              new Set(projectBotRuns(projection, originId).map((member) => member.id)),
+              result.messageId,
+            );
+          }
+          this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
             this.main.store.set(`act-as-result:${pending.messageId}`, {
               ...result,

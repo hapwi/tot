@@ -57,6 +57,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   const childResults = { subagents: [] as object[] };
   const main = {
     store,
+    session: () => ({ id: "session" }),
     requireSession: () => ({
       environmentId: "host",
       threadId: "thread",
@@ -73,7 +74,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
         },
       ],
     }),
-    nativeMcp: { bindPersonaBrowser() {} },
+    nativeMcp: { bindPersonaBrowser() {}, worktreeCleanup: { attach() {} } },
     rpc: {
       request: async (_: string, { threadId }: { threadId?: string }) => ({
         ...projection,
@@ -171,7 +172,7 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.match(first.threadId!, /^tot-project-bot:/);
   assert.match(f.messages[0]?.text ?? "", /persistent project bot for "Calendar"/);
   assert.match(f.messages[0]?.text ?? "", /checkout the preview actually serves/);
-  assert.match(f.messages[0]?.text ?? "", /Clean up this worktree\? Yes \/ No/);
+  assert.match(f.messages[0]?.text ?? "", /tot_worktree_cleanup to offer the user a Yes\/No card/);
   assert.match(f.messages[0]?.text ?? "", /Code Reviewer/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
   assert.equal(f.actAs.threadOwner(first.threadId!)?.id, calendar.id);
@@ -219,6 +220,8 @@ test("a project bot remains responsible for detached work and relays its final r
   });
   const child = {
     id: "child",
+    childThreadId: "calendar-worker",
+    title: "Update the calendar",
     origin: "app_owned",
     runId: run.id,
     status: "running",
@@ -229,10 +232,14 @@ test("a project bot remains responsible for detached work and relays its final r
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
   await check();
   assert.equal(f.threads.working(bot.id), true);
+  assert.deepEqual(f.threads.activity(bot.id).workers, [
+    { threadId: "calendar-worker", title: "Update the calendar", status: "running" },
+  ]);
   assert.equal(f.replies.size, 0);
   child.status = "completed";
   await check();
   assert.equal(f.replies.size, 0, "wait for the native result turn to consume the result");
+  assert.equal(f.threads.activity(bot.id).workers[0]?.status, "completed");
   f.restart();
   const result = nativeRun("result", threadId, "completed", { userMessageId: "wake", ordinal: 2 });
   const wake = nativeMessage("wake", {
@@ -256,6 +263,7 @@ test("a project bot remains responsible for detached work and relays its final r
   assert.equal(projectBotBinding(f.store, "host", projection, result.id)?.originId, "request");
   await check();
   assert.equal(f.threads.working(bot.id), false);
+  assert.deepEqual(f.threads.activity(bot.id).workers, []);
   assert.deepEqual(
     [...f.replies.values()],
     [`[[act-as:${bot.id}]]\n\nThe calendar changes passed verification.`],
