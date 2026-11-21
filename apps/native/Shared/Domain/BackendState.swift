@@ -119,6 +119,7 @@ struct BackendState: Decodable, Sendable {
         let backend: String?
         let nativeClient: Bool?
         let composerCatalog: ComposerConfiguration.Catalog?
+        let providerAccess: [ComposerConfiguration.ProviderAccess]?
         let resultPreviews: [Preview]?
         struct Preview: Decodable, Identifiable, Sendable { let id, displayWorkId, title: String }
         let resultCardDisplays: [Display]?

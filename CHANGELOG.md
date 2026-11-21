@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Browser screenshots published in chat load from Tot’s own capture folder. iPhone shows published images in wider previews and displays a readable message when they can’t load.
-- The iPhone model picker opens fully, shows the active model above the provider list, and opens each provider’s models on a separate screen.
+## 0.48.1 - pending publication
+
+- Browser screenshots published in chat load from Tot’s own capture folder after the host updates. iPhone displays them in wider previews.
+- The iPhone model picker opens at full height with the active model at the top. Provider rows open their model lists, and search only returns models from connected providers.
 
 ## 0.48.0 - 2026-11-21
 
