@@ -31,7 +31,7 @@ final class ViewportTests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(bubble.frame.width, short.width, accuracy: 1)
-        dismissKeyboard(app, composer)
+        dismissKeyboard(app)
         XCTAssertEqual(bubble.frame.width, short.width, accuracy: 1)
         app.buttons["Long"].tap()
         Thread.sleep(forTimeInterval: 0.5)
@@ -103,7 +103,7 @@ final class ViewportTests: XCTestCase {
         assertLatest(latest, above: composer)
         XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2)
         XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
-        dismissKeyboard(app, composer)
+        dismissKeyboard(app)
         assertLatest(latest, above: composer)
         XCTAssertEqual(latest.frame.maxY, restingY, accuracy: 2)
 
@@ -119,14 +119,15 @@ final class ViewportTests: XCTestCase {
         app.buttons["Activity"].tap()
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertEqual(reading.frame.minY, position, accuracy: 2)
-        dismissKeyboard(app, composer)
-        XCTAssertEqual(reading.frame.minY, position, accuracy: 2)
+        dismissKeyboard(app, towardHistory: true)
+        let afterDismissal = visibleRow(app, above: composer)
+        let afterDismissalY = afterDismissal.frame.minY
         app.buttons["Cards"].tap()
         Thread.sleep(forTimeInterval: 0.5)
-        XCTAssertEqual(reading.frame.minY, position, accuracy: 2, "A result card must not pull a reader to the latest message")
+        XCTAssertEqual(afterDismissal.frame.minY, afterDismissalY, accuracy: 2, "A result card must not pull a reader to the latest message")
         app.buttons["Cards"].tap()
         Thread.sleep(forTimeInterval: 0.5)
-        XCTAssertEqual(reading.frame.minY, position, accuracy: 2)
+        XCTAssertEqual(afterDismissal.frame.minY, afterDismissalY, accuracy: 2)
         XCTAssertEqual(composer.value as? String, original)
         capture("reading-position-preserved")
         let jump = app.buttons["tot.jump-to-latest"]
@@ -190,7 +191,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(app.buttons["Cancel reply"].exists)
         XCTAssertEqual(composer.value as? String, draft)
         app.buttons["Cancel reply"].tap(); app.buttons["Remove task reference"].tap()
-        dismissKeyboard(app, composer)
+        dismissKeyboard(app)
         card.buttons["Details"].tap()
         XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
         card.buttons["Work details"].tap()
@@ -445,7 +446,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 3))
         XCTAssertTrue(narrow.isSelected, "Expanding restores the chosen option")
         XCTAssertEqual(notes.value as? String, "Keep it small", "Expanding restores the typed answer")
-        if keyboard.exists { dismissKeyboard(app, composer) }
+        if keyboard.exists { dismissKeyboard(app) }
         // The header chevron collapses the same way as the title.
         let chevron = card.buttons["Collapse request"]
         settle(chevron)
@@ -704,10 +705,32 @@ final class ViewportTests: XCTestCase {
         }
     }
 
-    private func dismissKeyboard(_ app: XCUIApplication, _ composer: XCUIElement) {
-        let start = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97))
-        start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+    func testDraftScrollKeepsKeyboardUntilTranscriptScroll() {
+        continueAfterFailure = false
+        let app = launch()
+        let editor = app.textViews["tot.composer"]
+        let state = app.descendants(matching: .any)["tot.composer.state"]
+        let keyboard = app.keyboards.firstMatch
+        let draft = (1...24).map { "Draft line \($0)" }.joined(separator: "\n")
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        editor.typeText(draft)
+        restoreSoftwareKeyboard(app, field: editor, settling: editor)
+        let offset = editorState(state).offset
+        XCTAssertGreaterThan(offset, 0)
+        editor.swipeDown(velocity: .slow)
+        XCTAssertTrue(keyboard.exists, "Scrolling the draft must keep the keyboard open")
+        XCTAssertTrue(editorState(state).focused)
+        XCTAssertLessThan(editorState(state).offset, offset, "The editor scrolls to earlier draft lines")
+        XCTAssertEqual(editor.value as? String, draft)
+        dismissKeyboard(app, towardHistory: true)
+        XCTAssertEqual(editor.value as? String, draft, "Scrolling the transcript preserves the draft")
+    }
+
+    private func dismissKeyboard(_ app: XCUIApplication, towardHistory: Bool = false) {
+        let transcript = app.scrollViews["tot.transcript"]
+        if towardHistory { transcript.swipeDown(velocity: .slow) }
+        else { transcript.swipeUp(velocity: .slow) }
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
     }

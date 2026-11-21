@@ -1352,7 +1352,8 @@ const server = createServer(async (req, res) => {
           messageId,
           text: `${text}\n\n<tot-act-as>${note}</tot-act-as>`,
           attachments,
-          attempt: 1,
+          // Retry context facts without reusing a rejection from the old pre-verification decoder.
+          attempt: context ? 2 : 1,
           role: "user",
           ...(context ? { context } : {}),
         });

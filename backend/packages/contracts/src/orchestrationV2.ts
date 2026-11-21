@@ -1,4 +1,4 @@
-import { OrchestrationMessageContext } from "./composerContext.ts";
+import { OrchestrationMessageContext, OrchestrationMessageContextInput } from "./composerContext.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
@@ -2816,7 +2816,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: TrimmedNonEmptyString,
-    context: Schema.optional(OrchestrationMessageContext),
+    context: Schema.optional(OrchestrationMessageContextInput),
     // A user-role fact records the user's message to an Act As persona without starting a run.
     role: Schema.optional(Schema.Literals(["assistant", "user"])),
     attachments: Schema.optional(Schema.Array(ChatAttachment).check(Schema.isMaxLength(4))),

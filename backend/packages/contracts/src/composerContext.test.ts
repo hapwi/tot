@@ -272,6 +272,28 @@ describe("OrchestrationMessageContext", () => {
     ).toThrow();
   });
 
+  it("preserves the signed annotation on receipt before normalizing it for the transcript", () => {
+    const annotation = {
+      ...knownRecords["preview-annotation"],
+      contextId: " ctx_1 ",
+      clientHint: "editor only",
+    };
+    const context = { version: 1, records: [annotation] };
+    const decoded = decodeCommand({
+      type: "tot.fact.record",
+      commandId: "c1",
+      threadId: "t1",
+      messageId: "m1",
+      role: "user",
+      text: "Refine this element",
+      proof: "fixture",
+      context,
+    });
+    if (decoded.type !== "tot.fact.record") throw new Error("Expected a Tot fact");
+    expect(JSON.stringify(decoded.context)).toBe(JSON.stringify(context));
+    expect(decodeContext(decoded.context).records).toEqual([knownRecords["preview-annotation"]]);
+  });
+
   it("is optional on messages and message dispatch commands", () => {
     const message = {
       createdBy: "user",

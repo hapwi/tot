@@ -376,12 +376,10 @@ final class ReviewBuildTests: XCTestCase {
 
     private func dismissKeyboard(in app: XCUIApplication, composer: XCUIElement) {
         let originalDraft = composer.value as? String
-        let start = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 40))
-        start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+        app.scrollViews["tot.transcript"].swipeUp(velocity: .slow)
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
-        XCTAssertEqual(composer.value as? String, originalDraft, "Interactive dismissal must preserve the draft")
+        XCTAssertEqual(composer.value as? String, originalDraft, "Scrolling the transcript preserves the draft")
     }
 
     private func capture(_ name: String) {
