@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+## 0.47.0 - pending publication
+
+This release improves pull request linking, worktree cleanup, and the iPhone browser and keyboard.
+
 - Project bots and workers can attach one or more pull requests to a Tot thread through native tools without reconnecting an external T3 app.
 - Project activity keeps delegated threads visible while their project bot integrates the result.
-- Project bots offer a Yes or No worktree cleanup card in chat. An integrated one-off can clean up automatically, and approving cleanup uses the existing integration checkpoint.
+- Project bots offer a Yes or No worktree cleanup card in chat. Small changes can clean up automatically once they’re integrated and the worktree is safe to remove. Approving cleanup reuses the integration check.
 - The iPhone browser has a wider bottom address field that stays readable on light and dark pages. It shows the site’s name until you tap to edit the full address.
 - On iPhone, the keyboard follows the transcript drag, and the conversation pauses its bottom anchor while you scroll into history.
 
