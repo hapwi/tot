@@ -500,12 +500,14 @@ export async function projectOwner(
     ordinaryOnly = true,
     manualContinuation = null,
     peerInspection,
+    continueRetainedRequest,
   }: {
     reopen?: boolean;
     shipment?: boolean;
     ordinaryOnly?: boolean;
     manualContinuation?: RouteInput["manualContinuation"];
     peerInspection?: PeerHandoffInspection;
+    continueRetainedRequest?: () => boolean;
   } = {},
 ) {
   const savedWork = workById(store, workId),
@@ -598,7 +600,14 @@ export async function projectOwner(
     const linked = await t3.call("list_thread_pull_requests", { threadId });
     openShipment = linked.pullRequests?.some((pr) => pr.state === "open") === true;
   }
-  if (!reopen && (thread.settled || (!unfinished.has(work.status) && !openShipment)))
+  // A told worker result can complete its work row before Tot evaluates the user's whole request.
+  // Only the live caller focused on that exact retained request can continue the accepted thread.
+  const retained =
+    ["completed", "awaiting_request_review"].includes(work.status) &&
+    !store.get(`closed-worker:${owner.environmentId}:${threadId}`) &&
+    !store.get(`merged-worker-closeout:${owner.environmentId}:${threadId}`) &&
+    continueRetainedRequest?.();
+  if (!reopen && (thread.settled || (!unfinished.has(work.status) && !openShipment && !retained)))
     throw new Error(
       "This assignment is historical. New independent work requires a fresh ordinary project thread.",
     );

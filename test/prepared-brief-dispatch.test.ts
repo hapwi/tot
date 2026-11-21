@@ -960,6 +960,77 @@ for (const status of ["running", "completed"] as const) {
   });
 }
 
+test("a request check can continue an idle worker after its partial result was delivered", async (t) => {
+  const f = fixture(t, true);
+  await f.dispatch();
+  f.chat.receiveRun(nativeRun("run", "thread", "completed", { userMessageId: "A" }));
+  f.store.set(
+    "workers:A",
+    f.store.get("workers:A", []).map((worker) => ({
+      ...worker, status: "completed", completedAt: "2026-10-20T01:00:00Z",
+    })),
+  );
+  f.chat.update("A", { status: "completed" });
+  const row = f.store.get("chat-retained-request:A")!;
+  assert.equal(row.status, "pending");
+  const time = "2026-10-20T02:00:00Z";
+  f.store.put("work", {
+    ...f.chat.work("A"), id: "review", request: "", prompt: "", status: "queued",
+    run_id: null, message_id: null, created_at: time, updated_at: time,
+  });
+  f.store.set("work-kind:review", "request-control");
+  f.store.set("chat-request-control:review", "check");
+  f.store.set("chat-request-review:session:check", {
+    sessionId: "session", epoch: "epoch", runId: "check", workIds: ["A"], phase: "sent",
+  });
+  f.store.set("work-source:review", {
+    backend: "tot-t3", sessionId: "session", epoch: "epoch", environmentId: "tot", threadId: "thread",
+  });
+  f.store.set("provider-input:review-input", {
+    id: "review-input", workId: "review", sessionId: "session", messageId: "review-message",
+    phase: "accepted", kind: "tool-result", createdAt: time,
+  });
+  f.store.set("chat-message-work:session:review-message", "review");
+  f.store.set("chat-message-input:session:review-message", "review-input");
+  const run = nativeRun("review-run", "thread", "running", { userMessageId: "review-message" });
+  const projection = nativeProjection({ runs: [run] });
+  t.mock.method(f.chat.rpc, "request", async () => projection);
+  f.chat.receiveRun(run);
+  await f.chat.requestToolCall("session", { action: "focus", workId: "A", revision: row.revision });
+
+  let settled = true;
+  t.mock.method(f.chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : { thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run",
+          status: "completed", parentThreadId: null, settled } },
+  );
+  t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+  const binding = { workId: "A", sourceWorkId: "review", coordinatorRunId: run.id };
+  const send = () => f.bridge.call(binding, "t3_thread_send", {
+    threadId: "worker-A", message: "Finish the remaining work.", mode: "auto",
+  }, projection);
+  await assert.rejects(send(), /assignment is historical/);
+  settled = false;
+  f.store.set("stop:A", { requestedAt: time });
+  await assert.rejects(send(), /stopped|no longer/);
+  f.store.delete("stop:A");
+  t.mock.method(f.chat.worker, "rpc", async (_method: string, args: unknown) => {
+    f.calls.push(args);
+    return {
+      structuredContent: {
+        threadId: "worker-A", runId: "continued-run", projectId: "project", status: "running",
+      },
+    };
+  });
+  await send();
+  await send();
+  assert.equal(f.calls.length, 2, "one initial launch and one follow-up");
+  assert.equal(f.chat.work("A").status, "waiting_for_workers");
+  assert.equal(f.store.get("workers:A")?.[0]?.runId, "continued-run");
+  assert.equal(f.store.get("workers:review"), null);
+});
+
 test("an unregistered settled thread is history and cannot receive new project changes", async (t) => {
   const f = fixture(t, true);
   t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
