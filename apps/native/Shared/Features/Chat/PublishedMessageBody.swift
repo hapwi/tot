@@ -52,7 +52,7 @@ struct PublishedMessageBody: View, Equatable {
         ForEach(content.indices, id: \.self) { index in
             switch content[index] {
             case .text(let text): MarkdownView(text: text, lead: lead)
-            case .media(let photo): MessageAttachments(photos: [photo])
+            case .media(let photo): MessageAttachments(photos: [photo], published: true)
             case .card(let card): ResultCardView(card: card)
             }
         }

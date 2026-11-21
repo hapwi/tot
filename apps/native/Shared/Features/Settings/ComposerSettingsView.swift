@@ -5,56 +5,54 @@ struct ComposerSettingsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var expandedProvider: String?
+    @State private var providerRoute: ProviderRoute?
     @State private var query = ""
     @State private var saving = false
     @State private var pendingBoolean: [String: Bool] = [:]
     @State private var error: String?
 
+    private struct ProviderRoute: Hashable { let id: String }
+    private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var blocked: Bool { saving || store.modelSettingsBlocker != nil }
+
     var body: some View {
         Form {
-            if let error { Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card) }
-            if let reason = store.modelSettingsBlocker { Section { Text(reason).font(.callout).foregroundStyle(.secondary) }.listRowBackground(theme.card) }
-            Section("Conversation model") {
-                ForEach(store.composerProviders) { provider in
-                    let name = provider.displayName ?? provider.id
-                    let models = query.isEmpty || name.localizedStandardContains(query) ? provider.models :
-                        provider.models.filter { ($0.label ?? $0.id).localizedStandardContains(query) }
-                    if !models.isEmpty {
-                        DisclosureGroup(isExpanded: Binding(get: { expandedProvider == provider.id || !query.isEmpty },
-                                                            set: { expandedProvider = $0 ? provider.id : nil })) {
-                            ForEach(models) { model in
-                                let selected = provider.id == store.state?.selection?.providerId && model.id == store.state?.selection?.modelId
-                                Button { change(provider: provider.id, model: model.id) } label: {
-                                    HStack {
-                                        Text(model.label ?? model.id).multilineTextAlignment(.leading)
-                                        Spacer()
-                                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
-                                    }.foregroundStyle(theme.foreground).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                                }
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                                .disabled(saving || store.modelSettingsBlocker != nil)
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                ProviderMark(driver: provider.driverKind ?? provider.id, size: 22)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(name)
-                                    if provider.id == store.state?.selection?.providerId {
-                                        Text(store.modelLabel).font(.footnote).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }.foregroundStyle(theme.foreground)
+            Section("Selected model") {
+                if let selection = store.state?.selection {
+                    let provider = store.composerProviders.first { $0.id == selection.providerId }
+                    HStack(spacing: 12) {
+                        ProviderMark(driver: store.selectedDriver ?? selection.providerId, size: 24)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(store.modelLabel).font(.tot(.body, weight: .medium))
+                            Text(provider?.displayName ?? selection.providerId).font(.tot(.footnote)).foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.foreground).accessibilityHidden(true)
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("tot.models.selected")
+                } else {
+                    Text("No model selected").foregroundStyle(.secondary)
                 }
-                if store.composerProviders.isEmpty { Text("No models available from this host.").foregroundStyle(.secondary) }
-                else if !query.isEmpty && !store.composerProviders.contains(where: { provider in
-                    (provider.displayName ?? provider.id).localizedStandardContains(query) ||
-                    provider.models.contains { ($0.label ?? $0.id).localizedStandardContains(query) }
-                }) { Text("No matching models").foregroundStyle(.secondary) }
             }.listRowBackground(theme.card)
-            if query.isEmpty, let selected = store.state?.selection, let model = store.composerModel,
+            notices
+            if !store.composerProviders.isEmpty {
+                Section {
+                    Label {
+                        TextField("Search models", text: $query)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("tot.models.search")
+                    } icon: {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    }
+                }.listRowBackground(theme.card)
+            }
+            if search.isEmpty {
+                providers
+            } else {
+                searchResults
+            }
+            if search.isEmpty, let selected = store.state?.selection, let model = store.composerModel,
                !(model.options ?? []).isEmpty || selected.runtimeMode != nil {
                 Section("Model settings") {
                     ForEach(model.options ?? []) { option in
@@ -80,10 +78,88 @@ struct ComposerSettingsView: View {
                     if let access = selected.runtimeMode { LabeledContent("Execution access", value: access) }
                 }.listRowBackground(theme.card)
             }
-        }.phoneListSurface()
-        .searchable(text: $query, prompt: "Search models")
+        }
+        .phoneListSurface()
+        .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Model & options").inlineNavigationTitle()
         .toolbar { if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
+        .navigationDestination(item: $providerRoute) { route in providerModels(route) }
+    }
+
+    @ViewBuilder
+    private var notices: some View {
+        if let error { Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card) }
+        if let reason = store.modelSettingsBlocker {
+            Section { Text(reason).font(.callout).foregroundStyle(.secondary) }.listRowBackground(theme.card)
+        }
+    }
+
+    private var providers: some View {
+        Section("Providers") {
+            if store.composerProviders.isEmpty {
+                Text("No models available from this host.").foregroundStyle(.secondary)
+            }
+            ForEach(store.composerProviders) { provider in
+                NavigationLink(value: ProviderRoute(id: provider.id)) {
+                    HStack(spacing: 12) {
+                        ProviderMark(driver: provider.driverKind ?? provider.id, size: 22)
+                        Text(provider.displayName ?? provider.id)
+                    }.foregroundStyle(theme.foreground)
+                }
+                .accessibilityIdentifier("tot.models.provider." + provider.id)
+            }
+        }.listRowBackground(theme.card)
+    }
+
+    @ViewBuilder
+    private var searchResults: some View {
+        let matches = store.composerProviders.compactMap { provider in
+            let name = provider.displayName ?? provider.id
+            let models = name.localizedStandardContains(search) ? provider.models :
+                provider.models.filter { ($0.label ?? $0.id).localizedStandardContains(search) }
+            return models.isEmpty ? nil : (provider: provider, name: name, models: models)
+        }
+        if matches.isEmpty {
+            Section { Text("No matching models").foregroundStyle(.secondary) }.listRowBackground(theme.card)
+        }
+        ForEach(matches, id: \.provider.id) { match in
+            Section(match.name) {
+                ForEach(match.models) { model in modelRow(model, provider: match.provider.id) }
+            }.listRowBackground(theme.card)
+        }
+    }
+
+    private func providerModels(_ route: ProviderRoute) -> some View {
+        let provider = store.composerProviders.first { $0.id == route.id }
+        return Form {
+            notices
+            Section("Models") {
+                if let provider, !provider.models.isEmpty {
+                    ForEach(provider.models) { model in modelRow(model, provider: route.id) }
+                } else {
+                    Text("No models available for this provider.").foregroundStyle(.secondary)
+                }
+            }.listRowBackground(theme.card)
+        }
+        .phoneListSurface()
+        .navigationTitle(provider?.displayName ?? route.id).inlineNavigationTitle()
+    }
+
+    private func modelRow(_ model: ComposerConfiguration.Model, provider: String) -> some View {
+        let selected = provider == store.state?.selection?.providerId && model.id == store.state?.selection?.modelId
+        return Button { change(provider: provider, model: model.id) } label: {
+            HStack {
+                Text(model.label ?? model.id).multilineTextAlignment(.leading)
+                Spacer()
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .foregroundStyle(theme.foreground)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(blocked)
     }
 
     private func valueLabel(_ option: ComposerConfiguration.Option) -> String {
@@ -96,7 +172,11 @@ struct ComposerSettingsView: View {
         if let (id, value) = option, case .flag(let enabled) = value { pendingBoolean[id] = enabled }
         Task {
             defer { saving = false; if let (id, _) = option { pendingBoolean[id] = nil } }
-            do { try await store.selectModel(providerID: provider, modelID: model, option: option); error = nil }
+            do {
+                try await store.selectModel(providerID: provider, modelID: model, option: option)
+                error = nil
+                if option == nil { providerRoute = nil; query = "" }
+            }
             catch { self.error = error.localizedDescription }
         }
     }

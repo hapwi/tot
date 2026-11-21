@@ -11,7 +11,16 @@ struct AttachmentImage: View {
     var body: some View {
         Group {
             if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
-            else if let error { ContentUnavailableView(error, systemImage: "photo.badge.exclamationmark").font(.tot(.caption)) }
+            else if let error {
+                VStack(spacing: 5) {
+                    Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
+                        .font(.tot(.caption, weight: .medium))
+                    Text(error).font(.tot(.caption2)).foregroundStyle(.secondary).lineLimit(3)
+                }
+                .multilineTextAlignment(.center)
+                .padding(8)
+                .accessibilityElement(children: .combine)
+            }
             else { ProgressView().accessibilityLabel("Loading image") }
         }
         .task(id: photo.id) {

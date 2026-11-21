@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { T3 } from "../src/t3.ts";
 import type { ChatMessage } from "../web/src/lib/api.ts";
@@ -33,6 +33,39 @@ const message = (value: Pick<ChatMessage, "text"> & Partial<ChatMessage>): ChatM
   role: "assistant",
   created_at: at,
   ...value,
+});
+
+test("published bundled browser screenshots use the owned screenshot directory", (t) => {
+  // The system temporary directory is already an allowed root and would mask this regression.
+  const dir = mkdtempSync(join(homedir(), ".tot-browser-media-test-"));
+  const store = new Store(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const userdata = join(dir, "chat", "backend-data", "userdata");
+  const captures = join(userdata, "browser-artifacts");
+  mkdirSync(captures, { recursive: true });
+  const screenshot = join(captures, "browser-screenshot-example-mwqh7urg-f4784533.png");
+  const siblingFile = join(userdata, "not-a-browser-capture.png");
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  writeFileSync(screenshot, image);
+  writeFileSync(siblingFile, image);
+  store.set("work-source:work", { backend: "tot-t3" });
+  store.put("messages", {
+    id: "reply",
+    role: "assistant",
+    work_id: "work",
+    project_id: "project",
+    created_at: at,
+    text: `![Dashboard](${screenshot})\n![Unrelated](${siblingFile})`,
+  });
+  assert.deepEqual(readMedia(store, "reply", screenshot), { bytes: image, mimeType: "image/png" });
+  assert.throws(
+    () => readMedia(store, "reply", siblingFile),
+    /outside the connected local workspaces/,
+  );
+  assert.throws(() => readMedia(store, "another", screenshot), /not published/);
 });
 
 test("published images are scoped and HTML visualizations persist without reading T3 storage", async (t) => {
