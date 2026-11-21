@@ -1746,9 +1746,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!session.activeRunId || session.activeRunId === run.id) return false;
     const active = this.store.get(`chat-run:${session.id}:${session.activeRunId}`);
     if (!active || terminalRunStatuses.has(active.status)) return false;
+    // A background check queued behind a live turn has not started. It takes the source only
+    // when V2 starts it, so the live turn's tools stay bound to its own accepted request.
+    if (run.status === "queued" && active.status !== "queued") return true;
     if (typeof active.ordinal === "number" && typeof run.ordinal === "number")
       return active.ordinal > run.ordinal;
     return run.status === "waiting" && active.status !== "waiting";
+  }
+  /** The accepted Tot input V2 queued behind `run`, not yet started. A held queue waits on the user. */
+  private queuedSuccessor(session: ChatProviderSession, run: ChatRun) {
+    const next = this.store.db
+      .prepare(
+        "SELECT value FROM settings WHERE key GLOB ? AND json_extract(value,'$.status')='queued' AND json_extract(value,'$.queueHeld') IS NULL AND json_extract(value,'$.ordinal')>? ORDER BY json_extract(value,'$.ordinal') LIMIT 1",
+      )
+      .get(`chat-run:${session.id}:*`, run.ordinal ?? 0);
+    if (!next) return null;
+    const queued = JSON.parse(String(next.value)) as { id: string; userMessageId: string };
+    const inputId = this.store.get(`chat-message-input:${session.id}:${queued.userMessageId}`);
+    const input = inputId && this.store.get(`provider-input:${inputId}`);
+    return input && input.sessionId === session.id && input.runId === queued.id ? input.id : null;
   }
   receiveRun(run: ChatRun) {
     const current = this.requireSession();
@@ -1778,6 +1794,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       userMessageId: run.userMessageId,
       status: run.status,
       ordinal: run.ordinal,
+      ...(run.queueHeld ? { queueHeld: true } : {}),
       delegatedCompletion: run.delegatedCompletion,
     });
     if (!work) return;
@@ -2007,15 +2024,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         );
         if (outcome && run.status === "completed") this.update(workId, { status: outcome.status });
       }
+      // A Tot input V2 queued behind this run is next; idling first would invite another dispatch.
+      const queued = this.queuedSuccessor(session, run);
       if (session.activeInputId === input.id || session.activeRunId === run.id)
         this.saveSession({
           ...session,
           state: session.nativeChildGate
             ? "unverified"
-            : this.blockingPending().length
-              ? "waiting"
-              : "idle",
-          activeInputId: null,
+            : queued
+              ? "sending"
+              : this.blockingPending().length
+                ? "waiting"
+                : "idle",
+          activeInputId: queued ?? null,
           activeRunId: null,
         });
       if (this.requireSession().state === "idle" && typeof this.rpc?.runtime === "function")

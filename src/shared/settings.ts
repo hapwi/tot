@@ -689,6 +689,7 @@ export interface Settings {
     userMessageId: string;
     status: string;
     ordinal?: number;
+    queueHeld?: boolean | null;
     delegatedCompletion?: import("../chat/contracts.ts").ChatRun["delegatedCompletion"];
   };
   /** Fingerprint of the last dispatched unfinished-request check in one conversation epoch. */
