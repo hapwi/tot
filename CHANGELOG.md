@@ -4,7 +4,9 @@
 
 - On iPhone, the Terminals count is shown from the moment the three-dot menu opens, so the menu stays the same size.
 
-## 0.48.2 - pending publication
+## 0.48.2 - 2026-11-21
+
+Published as [`v0.48.2`](https://github.com/hapwi/tot/releases/tag/v0.48.2) from `6ca59ef8563157ffec6c01123897981f8eb09b23`. GitHub release `453763969` was marked Latest stable with twelve verified assets.
 
 This update fixes checkout waits and improves how iPhone shows updates, dictation, and images.
 
