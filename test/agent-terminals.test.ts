@@ -29,16 +29,18 @@ test("a named dev server starts once in the worker checkout and can be stopped b
       if (name === "subscribeTerminalMetadata")
         opts.onItem?.({ type: "snapshot", terminals: rows });
       if (name === "terminal.open") rows.push({ ...arg, status: "running" });
-      if (name === "terminal.close")
-        rows.splice(
-          rows.findIndex((r) => r.terminalId === arg.terminalId),
-          1,
+      if (name === "terminal.close" || name === "terminal.observe") {
+        const index = rows.findIndex(
+          (r) => r.terminalId === arg.terminalId && r.threadId === arg.threadId,
         );
-      if (name === "terminal.observe")
-        opts.onItem?.({
-          type: "snapshot",
-          snapshot: { history: "ready", status: "running", exitCode: null },
-        });
+        if (index === -1) throw new Error("Terminal not found on this thread.");
+        if (name === "terminal.close") rows.splice(index, 1);
+        else
+          opts.onItem?.({
+            type: "snapshot",
+            snapshot: { history: "ready", status: "running", exitCode: null },
+          });
+      }
     },
   };
   const service = new AgentTerminals(rpc as unknown as T3ChatClient);
@@ -76,6 +78,18 @@ test("a named dev server starts once in the worker checkout and can be stopped b
     output: "ready",
     exitCode: null,
   });
+  const byId = { terminalId: target.terminalId };
+  const read = { ...byId, action: "read" };
+  assert.deepEqual(await invoke(read, "Tot", true), {
+    status: "running",
+    output: "ready",
+    exitCode: null,
+  });
+  assert.deepEqual(calls.at(-1)?.arg, target);
+  await assert.rejects(invoke(read, "persona"), /Terminal not found on this thread/);
+  rows.push({ ...rows[0], threadId: "other" });
+  await assert.rejects(invoke(read, "Tot", true), /matches more than one thread/);
+  rows.pop();
   await assert.rejects(invoke({ ...target, action: "stop" }, "persona"), /owned by this thread/);
   const restart = { ...target, action: "restart", command: "dev-preview", interactiveShell: true };
   await assert.rejects(invoke(restart, "persona"), /owned by this thread/);
@@ -84,14 +98,19 @@ test("a named dev server starts once in the worker checkout and can be stopped b
     /full-access/,
   );
   await assert.rejects(invoke({ ...restart, threadId: "other" }, "Tot", true), /no longer exists/);
-  const restarting = invoke(restart, "Tot", true);
+  const restarting = invoke({ ...restart, threadId: undefined }, "Tot", true);
   await assert.rejects(invoke(restart, "Tot", true), /restarting/);
   assert.deepEqual(await restarting, { ...target, status: "restarted" });
   assert.equal(calls.filter((call) => call.name === "terminal.restart").length, 1);
   assert.equal(calls.find((call) => call.name === "terminal.restart")?.arg.cwd, "/checkout");
   assert.deepEqual(calls.at(-1)?.arg, { ...target, data: `exec "$SHELL" -ic 'dev-preview'\r` });
-  await invoke({ ...target, action: "stop" }, "Tot", true);
+  await assert.rejects(
+    service.call(session("Tot", "approval-required"), { ...byId, action: "stop" }, true, () => {}),
+    /full-access/,
+  );
+  assert.deepEqual(await invoke({ ...byId, action: "stop" }, "Tot", true), { closed: true });
   assert.equal(rows.length, 0);
+  await assert.rejects(invoke(read, "Tot", true), /no longer exists/);
   await assert.rejects(
     invoke({ ...start, threadId: "preview" }, "persona"),
     /owned by this thread/,

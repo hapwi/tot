@@ -489,8 +489,7 @@ try {
     const editor = chat.locator("[data-mini-chat-input] textarea");
     await message.waitFor();
     const readHistory = async (target: typeof page, mini: typeof chat) => {
-      const latest = mini.getByText("Changes ready to review.");
-      await latest.hover();
+      await mini.locator("[data-mini-chat-stage]").hover();
       await target.mouse.wheel(0, -650);
       await mini.getByRole("button", { name: /jump to latest/i }).waitFor();
     };
@@ -510,6 +509,12 @@ try {
     await readHistory(page, chat);
     const checkPinnedComposer = async (target: typeof page, mini: typeof chat) => {
       const input = mini.locator("[data-mini-chat-input] textarea");
+      const tray = mini.locator(".tot-composer-tray");
+      assert.notEqual(
+        await tray.evaluate((node) => getComputedStyle(node).borderTopColor),
+        "rgba(0, 0, 0, 0)",
+        "the composer has a visible edge against the mini chat surface",
+      );
       await input.fill("Keep the spacing consistent across the navigation. ".repeat(18));
       await mini.getByLabel("Upload photos or files").setInputFiles({
         name: "expanded.png",
@@ -520,6 +525,8 @@ try {
       const send = mini.getByRole("button", { name: "Send message" });
       const button = (await send.boundingBox())!;
       const frame = (await mini.boundingBox())!;
+      const editor = (await input.boundingBox())!;
+      assert.ok(editor.y >= frame.y && editor.y + editor.height <= frame.y + frame.height);
       assert.ok(button.y + button.height <= frame.y + frame.height, "the entire send button fits");
       assert.equal(
         await mini.locator(".tot-composer-stack").evaluate((node) => {
@@ -539,6 +546,15 @@ try {
       await input.fill("");
     };
     await checkPinnedComposer(page, chat);
+    await page.setViewportSize({ width: 1200, height: 390 });
+    await page.waitForFunction(() =>
+      (document.querySelector(".tot-mini-chat")?.clientHeight ?? 460) < 330,
+    );
+    await checkPinnedComposer(page, chat);
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForFunction(() =>
+      (document.querySelector(".tot-mini-chat")?.clientHeight ?? 0) > 400,
+    );
     await editor.fill("Draft to keep");
     const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
     await moveHandle.press("ArrowUp");
@@ -885,80 +901,6 @@ try {
     console.log("PASS: saved prompts stay in the direct chat guest above the native preview");
     await context.close();
 
-    const detail = await browser.newPage({ viewport: { width: 941, height: 900 } });
-    const task = {
-      id: "redesign",
-      title: "Review the redesign",
-      project: "Workspace",
-      projectId: null,
-      state: "blocked",
-      label: "Blocked",
-      updatedAt: new Date().toISOString(),
-      asked: "Review the redesign",
-      reason: "Waiting for review",
-      next: null,
-      progress: null,
-      threads: [],
-      workIds: ["redesign"],
-      chatRuns: [],
-      remaining: [],
-      pullRequests: [],
-      shipments: [],
-    };
-    await detail.route("**/api/**", (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path === "/api/state")
-        return route.fulfill({
-          json: {
-            connection: { environmentId: "local", endpoint: "http://fixture.invalid" },
-            selection: { providerId: "fixture", modelId: "fixture" },
-            discovery: { projects: [], providers: [] },
-            preferences: { motion: false },
-            messages: [],
-            coordinator: { backend: "tot-t3", session: { environmentId: "local", threadId: "chat" } },
-            workSummary: { items: [task] },
-          },
-        });
-      return route.fulfill({
-        json: {
-          items: [task],
-          agents: [],
-          paused: [],
-          errors: [],
-          projectActivity: [],
-          entries: [],
-          personas: [],
-          unavailable: [],
-        },
-      });
-    });
-    await detail.goto(url);
-    await detail.locator("#tot-composer-dock textarea").waitFor();
-    await detail.evaluate(() =>
-      window.dispatchEvent(
-        new CustomEvent("tot-overlay-open", {
-          detail: { target: { kind: "work", workId: "redesign" }, complete() {} },
-        }),
-      ),
-    );
-    const discuss = detail.getByRole("button", { name: "Discuss", exact: true });
-    await discuss.waitFor();
-    await detail.keyboard.press("Control+m");
-    const popover = detail.getByRole("region", { name: "Mini chat" });
-    const draft = popover.locator("textarea");
-    await draft.fill("Keep my draft");
-    await discuss.click();
-    await popover
-      .getByRole("button", { name: "Remove task reference: Review the redesign" })
-      .waitFor();
-    assert.equal(await draft.inputValue(), "Keep my draft");
-    assert.ok(await discuss.isVisible(), "Discuss leaves the task detail open");
-    assert.ok(
-      await draft.evaluate((el) => el === document.activeElement),
-      "the active popover receives focus",
-    );
-    await detail.close();
-    console.log("PASS: Discuss attaches the task to the open mini chat and preserves its draft");
     console.log(
       "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
     );

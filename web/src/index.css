@@ -1311,7 +1311,7 @@ html[data-tot-overlay-pending]
   position: relative;
   flex: 0 0 auto;
   min-height: 0;
-  max-height: calc(100% - 6rem);
+  max-height: calc(100% - clamp(2.5rem, 22cqh, 6rem));
   padding: 0 8px 8px;
 }
 .tot-mini-chat .tot-composer-shell.tot-composer-stack {
@@ -1331,7 +1331,13 @@ html[data-tot-overlay-pending]
   max-height: 6rem;
 }
 .tot-mini-chat .tot-composer-tray {
+  --tot-composer-surface: color-mix(in srgb, var(--card) 90%, var(--foreground));
+  --tot-composer-edge: color-mix(in srgb, var(--foreground) 20%, var(--tot-composer-surface));
   box-shadow: none;
+}
+.tot-mini-chat .tot-composer-main textarea::placeholder {
+  color: color-mix(in srgb, var(--foreground) 68%, var(--tot-composer-surface));
+  opacity: 1;
 }
 .tot-mini-chat .tot-conversation-start {
   height: auto;

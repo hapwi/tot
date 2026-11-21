@@ -13,7 +13,7 @@ const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned terminals. Prefer start for a foreground dev server in your checkout, with a short stable name. Do not daemonize it. List sessions and their working directories, read output, stop, or restart an exact session with its foreground command. Tot can start a server in a project worker’s checkout by passing its threadId, or restart an existing managed terminal there. Use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
+    "Manage host-owned terminals. List sessions and their working directories. Use the returned terminalId to read output, stop (close), or restart a session with its foreground command. Tot can manage project worker terminals by terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
   inputSchema: {
     type: "object",
     properties: {
@@ -109,6 +109,16 @@ export class AgentTerminals {
     );
     return { closed: true };
   }
+  private async resolveTerminal(terminalId: string, threadId?: string) {
+    const matches = (await this.metadata()).filter(
+      (row) => row.terminalId === terminalId && (threadId === undefined || row.threadId === threadId),
+    );
+    if (!matches.length)
+      throw new Error("The selected terminal no longer exists. List the active terminals.");
+    if (matches.length > 1)
+      throw new Error("This terminal ID matches more than one thread. Specify its threadId.");
+    return matches[0]!;
+  }
   async call(
     projection: Projection,
     args: Record<string, unknown>,
@@ -122,19 +132,20 @@ export class AgentTerminals {
     if (typeof target !== "string" || (target !== thread.id && !coordinator))
       throw new Error("Select a terminal owned by this thread.");
     if (args.action === "list") return this.list(coordinator ? undefined : thread.id);
+    const terminalThread = coordinator && args.threadId == null ? undefined : target;
     if (args.action === "read" || args.action === "stop") {
       const terminalId = args.terminalId;
       if (typeof terminalId !== "string" || !managed.test(terminalId))
         throw new Error("Select a managed terminal.");
-      if (args.action === "stop") {
-        if (!writable)
-          throw new Error("Stopping a terminal requires a full-access execution thread.");
-        return this.stop(target, terminalId);
-      }
+      if (args.action === "stop" && !writable)
+        throw new Error("Stopping a terminal requires a full-access execution thread.");
+      const threadId = terminalThread ?? (await this.resolveTerminal(terminalId)).threadId;
+      guard();
+      if (args.action === "stop") return this.stop(threadId, terminalId);
       const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
         this.rpc.request(
           "terminal.observe",
-          { threadId: target, terminalId },
+          { threadId, terminalId },
           {
             signal,
             onItem(event) {
@@ -168,17 +179,13 @@ export class AgentTerminals {
       const { terminalId } = args;
       if (typeof terminalId !== "string" || !managed.test(terminalId))
         throw new Error("Select a managed terminal.");
-      const key = JSON.stringify([target, terminalId]);
+      const key = terminalId;
       if (this.starting.has(key))
         throw new Error("This terminal is restarting. Read its output before retrying.");
       this.starting.add(key);
       try {
-        const row = (await this.metadata()).find(
-          (item) => item.threadId === target && item.terminalId === terminalId,
-        );
-        if (!row)
-          throw new Error("The selected terminal no longer exists. List the active terminals.");
-        const id = { threadId: target, terminalId };
+        const row = await this.resolveTerminal(terminalId, terminalThread);
+        const id = { threadId: row.threadId, terminalId };
         guard();
         await this.rpc.request(
           "terminal.restart",
