@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.46.0 - pending publication
+## 0.46.0 - 2026-11-21
+
+Published as [`v0.46.0`](https://github.com/hapwi/tot/releases/tag/v0.46.0) from `70fa6ba7378bca6857d1485828853658c4410b62`. GitHub release `453615786` was marked Latest stable with twelve verified assets.
 
 - Local projects have a persistent project bot. Use `/` to talk to it directly, attach personas, and see the bot’s results in chat as it coordinates its own worker threads. Project bots follow Tot’s model by default, with an override in Providers settings.
 - Project bots manage terminals and keep one checkout serving the live preview as independent workers use separate worktrees.
