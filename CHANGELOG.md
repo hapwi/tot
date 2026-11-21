@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Attached projects and personas stand out more clearly in the composer. Project bots use their project favicon in chat and activity, with a folder icon when no favicon is available.
+
 ## 0.46.0 - 2026-11-21
 
 Published as [`v0.46.0`](https://github.com/hapwi/tot/releases/tag/v0.46.0) from `70fa6ba7378bca6857d1485828853658c4410b62`. GitHub release `453615786` was marked Latest stable with twelve verified assets.

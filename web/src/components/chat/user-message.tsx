@@ -33,7 +33,11 @@ function ActAsMarker({ text }: { text: string }) {
   const personas = usePersonas();
   if (!note) return null;
   if ("create" in note) return <PersonaSetupStart />;
-  const persona = personas.find((item) => item.id === note.invoke);
+  const persona =
+    personas.find((item) => item.id === note.invoke) ??
+    (note.invoke.startsWith("project:")
+      ? { id: note.invoke, name: note.name, icon: null, updatedAt: "" }
+      : null);
   return (
     <span className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
       {persona ? (

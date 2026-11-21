@@ -1,6 +1,8 @@
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PersonaGlyph } from "@/components/persona-glyph";
+import { ProjectFavicon } from "@/components/agent-task";
+import { useKnownProjects } from "@/state/selectors";
 // Act As personas: Tot-only skills invoked with /<command>. Chat can create and edit them; so can this page.
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -40,6 +42,7 @@ export type Persona = {
   description: string;
   instructions: string;
   projectBot?: true;
+  projectId?: string;
   icon: string | null;
   color: PersonaColor;
   routineIds: string[];
@@ -79,14 +82,24 @@ const commandFor = (name: string) =>
 const compose = (text: string) =>
   window.dispatchEvent(new CustomEvent("tot-compose", { detail: text }));
 
-/** An uploaded picture, or its Hugeicons icon on a colored tile. */
+/** A project's favicon, an uploaded picture, or a persona glyph. */
 export function PersonaIcon({
   persona,
   className,
 }: {
-  persona: Pick<Persona, "id" | "icon" | "updatedAt"> & { color?: PersonaColor };
+  persona: Pick<Persona, "id" | "icon" | "updatedAt" | "projectBot" | "projectId"> & {
+    color?: PersonaColor;
+  };
   className?: string;
 }) {
+  if (persona.projectBot || persona.id.startsWith("project:")) {
+    return (
+      <ProjectBotIcon
+        projectId={persona.projectBot ? persona.projectId : persona.id.slice("project:".length)}
+        className={className}
+      />
+    );
+  }
   const photo = persona.icon?.startsWith("file:");
   return (
     <span
@@ -108,6 +121,11 @@ export function PersonaIcon({
       )}
     </span>
   );
+}
+
+function ProjectBotIcon({ projectId, className }: { projectId?: string; className?: string }) {
+  const project = useKnownProjects().find((item) => item.id === projectId);
+  return <ProjectFavicon project={project} className={cn("size-10", className)} />;
 }
 
 type Draft = {

@@ -5,6 +5,7 @@ import ImageIO
 struct ProjectIconView: View {
     @Environment(TotStore.self) private var store
     let projectId: String?
+    var size: CGFloat = 14
     @State private var image: CGImage?
     @State private var missing = false
 
@@ -20,7 +21,7 @@ struct ProjectIconView: View {
                 Image(systemName: "folder").resizable().scaledToFit().foregroundStyle(.secondary)
             }
         }
-        .frame(width: 14, height: 14)
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
         .task(id: "\(store.connection?.instanceId ?? ""):\(projectId ?? ""):\(version ?? "")") {
             image = nil; missing = false
