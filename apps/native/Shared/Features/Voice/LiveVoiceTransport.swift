@@ -220,6 +220,7 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
         case "audio":
             if state == .open, let active = body["active"] as? Bool {
                 var event: [String: Any] = ["type": "transport.audio", "active": active]
+                if let inputActive = body["inputActive"] as? Bool { event["inputActive"] = inputActive }
                 if let outputActive = body["outputActive"] as? Bool { event["outputActive"] = outputActive }
                 receive(event)
             }
@@ -296,7 +297,7 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
         let closed = false;
         let muted = false, playbackMuted = false;
         let connectTimeout, disconnectTimeout, sampleTimer, cancelICE;
-        let quietSince, lastActive, lastOutputActive, lastAudioReport = 0, outputUntil = 0;
+        let quietSince, lastActive, lastInputActive, lastOutputActive, lastAudioReport = 0, outputUntil = 0;
         let previousStats = new Map();
 
         function post(kind, fields) {
@@ -360,12 +361,13 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
             if (Number.isFinite(stat.audioLevel)) return stat.audioLevel;
         }
 
-        function reportAudio(active, outputActive, now = performance.now()) {
-            if (active === lastActive && outputActive === lastOutputActive && now - lastAudioReport < 2_000) return;
+        function reportAudio(active, outputActive, inputActive = false, now = performance.now()) {
+            if (active === lastActive && outputActive === lastOutputActive && inputActive === lastInputActive && now - lastAudioReport < 2_000) return;
             lastActive = active;
+            lastInputActive = inputActive;
             lastOutputActive = outputActive;
             lastAudioReport = now;
-            post("audio", { active, outputActive });
+            post("audio", { active, inputActive, outputActive });
         }
 
         async function sampleAudio() {
@@ -398,12 +400,13 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
                 const now = performance.now();
                 if (outputLevel > 0.006) outputUntil = now + 450;
                 const outputActive = !playbackMuted && now < outputUntil;
-                const active = inputLevel > 0.012 || outputActive;
+                const inputActive = inputLevel > 0.012;
+                const active = inputActive || outputActive;
                 if (active || inputLevel === undefined || outputLevel === undefined) quietSince = undefined;
                 else quietSince ??= now;
 
                 // Require a measured quiet interval in both directions before allowing idle close.
-                reportAudio(quietSince === undefined || now - quietSince < 750, outputActive, now);
+                reportAudio(quietSince === undefined || now - quietSince < 750, outputActive, inputActive, now);
             } catch {
                 quietSince = undefined;
                 reportAudio(true, false);

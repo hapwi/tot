@@ -2428,6 +2428,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const session = this.requireSession();
     if (message.threadId !== session.threadId || typeof message.text !== "string") return;
     if (message.role === "user") {
+      if (
+        !message.runId &&
+        message.creationSource === "server" &&
+        message.id.startsWith("live-voice:")
+      ) {
+        this.mirrorFact(message, session);
+        return;
+      }
       this.adoptNativeMessage(message);
       const workId = this.store.get(`chat-message-work:${session.id}:${message.id}`),
         input = workId ? this.store.get(`provider-input:${workId}`) : null;
@@ -3059,28 +3067,34 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
   mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
+    const voiceUser =
+      message.role === "user" &&
+      message.creationSource === "server" &&
+      message.id.startsWith("live-voice:");
     if (
       message.threadId !== session.threadId ||
-      message.role !== "assistant" ||
+      (message.role !== "assistant" && !voiceUser) ||
       message.runId ||
       message.streaming ||
       !message.text.trim()
     )
       return;
-    const row = this.store.db
-      .prepare(
-        "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.messageId')=?",
-      )
-      .get(message.id);
+    const row =
+      !voiceUser &&
+      this.store.db
+        .prepare(
+          "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.messageId')=?",
+        )
+        .get(message.id);
     // This row is JSON-encoded by the private store; malformed saved data must fail through the caller boundary.
     // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
     const workId = row ? (JSON.parse(String(row.value)).event?.workId ?? null) : null,
       work = workId ? this.work(workId) : null;
-    const id = `tot-chat-message:${session.environmentId}:${message.id}`;
+    const id = voiceUser ? message.id : `tot-chat-message:${session.environmentId}:${message.id}`;
     this.store.put("messages", {
       id,
       project_id: work?.project_id ?? "__workspace__",
-      role: "assistant",
+      role: voiceUser ? "user" : "assistant",
       text: message.text,
       work_id: work?.id ?? null,
       created_at: this.store.all("messages", "id=?", id)[0]?.created_at ?? message.createdAt,
@@ -3101,7 +3115,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
       this.store.transaction(() => {
         for (const message of projection.messages) {
-          if (message.role === "assistant" && !message.runId) this.mirrorFact(message, session);
+          if (!message.runId) this.mirrorFact(message, session);
         }
       });
     })();

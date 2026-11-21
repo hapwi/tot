@@ -842,7 +842,7 @@ const server = createServer(async (req, res) => {
         !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
         (role !== "user" && role !== "assistant") ||
         typeof text !== "string" ||
-        text.length > 16000 ||
+        text.length > 100_000 ||
         !text.trim() ||
         !isRecord(conversation) ||
         typeof conversation.environmentId !== "string" ||

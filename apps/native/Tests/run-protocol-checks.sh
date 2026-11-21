@@ -4,6 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
+if [[ "${1:-}" == "--live-voice" ]]; then
+  swiftc -swift-version 6 -parse-as-library -o "$out/tot-voice-checks" \
+    Shared/Features/Voice/VoiceTranscript.swift Tests/VoiceTranscriptChecks.swift
+  "$out/tot-voice-checks"
+  exit
+fi
 checks=(Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift)
 if [[ "${1:-}" == "--chat-readiness" ]]; then
   checks=(Tests/ChatReadinessChecks.swift)
@@ -13,6 +19,7 @@ swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
   Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \
   Shared/Domain/SendAvailability.swift Shared/Domain/ComposerDraft.swift Shared/Domain/MarkdownDocument.swift \
+  Shared/Features/Voice/VoiceTranscript.swift \
   Shared/Domain/ComposerState.swift Shared/Domain/DraftWriter.swift Shared/Domain/BrowserAddress.swift Shared/Domain/DroppedAttachment.swift \
   Shared/Domain/ComposerConfiguration.swift \
   Shared/Domain/Agent.swift Shared/Domain/ProjectFolders.swift Shared/Domain/ProjectActivity.swift Shared/Domain/Lossy.swift Shared/Domain/Photo.swift Shared/Domain/ChatMessage.swift \

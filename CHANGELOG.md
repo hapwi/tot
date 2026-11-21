@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tap the Tot orb on iPhone for Live Voice with GPT-Live-1.1. Speak naturally while Tot works on your requests in the conversation thread. Quiet calls enter standby and disconnect after sustained inactivity. Tap to resume with recent context while any submitted work continues in the thread.
+- Tap the Tot orb on iPhone for Live Voice with GPT-Live-1.1. Casual exchanges and full replies are saved in chat. Spoken replies are usually brief and can go into more detail when needed. Quiet calls enter standby and disconnect after sustained inactivity. Tap to resume with recent context while submitted work continues in the thread.
 - On iPhone, the Terminals count is shown from the moment the three-dot menu opens, so the menu stays the same size.
 
 ## 0.48.2 - 2026-11-21

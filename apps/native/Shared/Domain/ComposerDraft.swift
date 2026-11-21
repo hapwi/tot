@@ -14,6 +14,13 @@ struct ComposerDraft: Codable, Sendable {
     var pending: Submission?
     var pendingSeparated: Bool?
     var outbox: [Submission]?
+    var voiceOutbox: [VoiceDelivery]?
+
+    struct VoiceDelivery: Codable, Sendable {
+        let turn: VoiceTurn
+        let target: ConversationTarget
+        let delegated: Bool
+    }
 
     struct ReplyReference: Codable, Equatable, Sendable {
         let messageId: String

@@ -12,11 +12,10 @@ final class VoiceMode {
         let id: String
     }
 
-    private struct Transcript {
-        let role: String
-        let start: Int
-        var end: Int
-        var text: String
+    private struct Request {
+        let delegation: Delegation
+        let offset: Int
+        let received: ContinuousClock.Instant
     }
 
     private(set) var presentation: Presentation = .closed
@@ -31,15 +30,19 @@ final class VoiceMode {
     private var quietSince: ContinuousClock.Instant?
     private var lastAudioReportAt: ContinuousClock.Instant?
     private var lastTranscriptAt: ContinuousClock.Instant?
+    private var inputActive = false
     private var reopenOnClose = false
-    private var transcript: [Transcript] = []
-    private var history: [[String: String]] = []
+    private var transcript = VoiceTranscript()
+    private var requests: [Request] = []
     private var delegationIDs: Set<String> = []
-    private var delegatedThrough = 0
-    private var deferredResults: [(Delegation, String)] = []
+    private var deferredResults: [(Delegation, String, Bool)] = []
+    private var commentary: [String: String] = [:]
+    private var recentTurns: [VoiceTurn] = []
+    private var reportedWaiting: Set<String> = []
+    @ObservationIgnored private var client: BackendClient?
+    private var target: ConversationTarget?
     @ObservationIgnored private weak var store: TotStore?
     @ObservationIgnored private var timer: Task<Void, Never>?
-    @ObservationIgnored private var dispatches: [String: Task<Void, Never>] = [:]
     private let log = Logger(subsystem: "com.tot.ios", category: "Live Voice")
 
     #if DEBUG
@@ -86,8 +89,9 @@ final class VoiceMode {
         reopenOnClose = false
         if resetContext {
             finishCall()
-            history = []
             pending = [:]
+            reportedWaiting = []
+            recentTurns = []
             store = nil
         } else {
             closeCall()
@@ -118,21 +122,33 @@ final class VoiceMode {
     }
 
     func receive(_ replies: [String: VoiceReply]) {
+        reportedWaiting = reportedWaiting.filter { replies[$0] == .waiting }
         for (messageID, reply) in replies {
-            guard let delegation = pending.removeValue(forKey: messageID) else { continue }
+            guard let delegation = pending[messageID] else { continue }
             let spoken: String
+            let canonical: Bool
             switch reply {
-            case let .message(text, awaitInput):
-                spoken = awaitInput ? "Tot needs your input. Open the thread to respond." : VoiceReply.excerpt(text)
+            case let .message(text):
+                spoken = VoiceReply.speakable(text)
+                canonical = true
+            case .waiting:
+                guard reportedWaiting.insert(messageID).inserted else { continue }
+                spoken = "Tot needs your input. Open the thread to respond."
+                canonical = false
             case .notice(let text):
                 spoken = text
+                canonical = false
+            }
+            if reply != .waiting {
+                pending.removeValue(forKey: messageID)
+                reportedWaiting.remove(messageID)
             }
             guard delegation.callID == callID, call != .closing else { continue }
             if call == .standby {
-                deferredResults.append((delegation, spoken))
+                deferredResults.append((delegation, spoken, canonical))
                 caption = spoken
             } else if call == .active {
-                append(spoken, delegation: delegation)
+                append(spoken, delegation: delegation, canonical: canonical)
             }
         }
     }
@@ -141,14 +157,16 @@ final class VoiceMode {
         #if DEBUG
         if previewAudio { call = .active; return }
         #endif
-        guard let store, let api = store.api, api.record.canChat else {
-            caption = "Connect to your Tot host to use Live Voice."
+        guard let store, let api = store.api, api.record.canChat, let target = store.voiceConversationTarget else {
+            caption = "Connect to your Tot conversation to use Live Voice."
             return
         }
         do {
             guard let page = try api.request("/api/voice/media").url else { return }
-            let seed = Array((store.liveVoiceHistory + history.suffix(8)).suffix(16))
+            let seed = store.liveVoiceHistory(including: recentTurns)
             let id = UUID()
+            self.target = target
+            client = api
             callID = id
             call = .connecting
             transport = LiveVoiceTransport(pageURL: page, exchange: { sdp in
@@ -189,6 +207,15 @@ final class VoiceMode {
             fail(event["message"] as? String ?? "The voice connection ended. Try again.")
             return
         }
+        switch type {
+        case "session.input_transcript.delta", "session.output_transcript.delta":
+            recordTranscript(event, role: type == "session.input_transcript.delta" ? .user : .assistant)
+            return
+        case "session.delegation.created":
+            prepareDelegation(event)
+            return
+        default: break
+        }
         guard call != .closing else { return }
         switch type {
         case "session.started":
@@ -200,7 +227,9 @@ final class VoiceMode {
             standbySince = nil
             let results = deferredResults
             deferredResults = []
-            for (delegation, spoken) in results { append(spoken, delegation: delegation) }
+            for (delegation, spoken, canonical) in results {
+                append(spoken, delegation: delegation, canonical: canonical)
+            }
         case "session.paused":
             call = .standby
             standbySince = .now
@@ -209,71 +238,78 @@ final class VoiceMode {
             lastAudioReportAt = .now
             quietSince = active ? nil : quietSince ?? .now
             speaking = event["outputActive"] as? Bool ?? false
-        case "session.input_transcript.delta", "session.output_transcript.delta":
-            recordTranscript(event, role: type == "session.input_transcript.delta" ? "user" : "assistant")
-        case "session.delegation.created":
-            prepareDelegation(event)
+            inputActive = event["inputActive"] as? Bool ?? false
         case "error":
             caption = "Live Voice couldn’t complete an update. You can continue in the thread."
         default: break
         }
     }
 
-    private func recordTranscript(_ event: [String: Any], role: String) {
-        guard let delta = event["delta"] as? String, !delta.isEmpty,
-              let start = event["start_ms"] as? Int, let end = event["end_ms"] as? Int,
-              start >= 0, end >= start else { return }
+    private func recordTranscript(_ event: [String: Any], role: VoiceTurn.Role) {
+        guard let id = event["event_id"] as? String, let delta = event["delta"] as? String,
+              let start = event["start_ms"] as? Int, let end = event["end_ms"] as? Int else { return }
+        let linked = role == .assistant && (event["client_event_id"] as? String).flatMap { commentary[$0] } != nil
+        guard let text = transcript.append(id: id, role: role, text: delta, start: start, end: end,
+                                           commentary: linked) else { return }
         lastTranscriptAt = .now
-        if let last = transcript.last, last.role == role, start - last.end < 1_500,
-           !(role == "user" && last.end <= delegatedThrough) {
-            transcript[transcript.count - 1].end = max(last.end, end)
-            transcript[transcript.count - 1].text = String((last.text + delta).suffix(12_000))
-        } else {
-            transcript.append(.init(role: role, start: start, end: end, text: String(delta.suffix(12_000))))
-            if transcript.count > 64 { transcript.removeFirst() }
-        }
-        caption = String((transcript.last?.text ?? delta).suffix(400))
+        if presentation != .closed { caption = String(text.suffix(400)) }
     }
 
     private func prepareDelegation(_ event: [String: Any]) {
         guard let callID, let offset = event["offset_ms"] as? Int, (0...86_400_000).contains(offset),
               let item = event["delegation"] as? [String: Any], item["target"] as? String == "client",
               let id = item["id"] as? String, !id.isEmpty, delegationIDs.insert(id).inserted else { return }
-        let delegation = Delegation(callID: callID, id: id)
-        // Live sends transcript fragments independently of delegation. Give the last words time to arrive.
-        dispatches[id] = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled, let self, self.callID == callID else { return }
-            self.dispatches[id] = nil
-            self.dispatch(delegation, offset: offset)
-        }
+        requests.append(.init(delegation: .init(callID: callID, id: id), offset: offset, received: .now))
     }
 
-    private func dispatch(_ delegation: Delegation, offset: Int) {
-        let heard = transcript.filter {
-            $0.role == "user" && $0.end > delegatedThrough && $0.end >= offset - 6_000 &&
-                $0.start <= offset && $0.end <= offset + 1_500
+    private func settleTurns(force: Bool = false) {
+        guard let store, let client, let target else { return }
+        let now = ContinuousClock.now
+        var deliveries: [(Int, ComposerDraft.VoiceDelivery)] = []
+        func archive(_ utterance: VoiceTranscript.Utterance) {
+            var turn = utterance.turn
+            turn.text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !turn.text.isEmpty, !utterance.commentary else { return }
+            if turn.role == .assistant, let echo = commentary.first(where: { $0.value == turn.text }) {
+                commentary.removeValue(forKey: echo.key)
+                return
+            }
+            deliveries.append((utterance.start, .init(turn: turn, target: target, delegated: false)))
         }
-        guard let last = heard.last else {
-            append("Ask the caller to repeat the request. Tot has not received it.", delegation: delegation)
-            return
+        requests.sort { $0.offset < $1.offset }
+        while let request = requests.first {
+            let candidate = transcript.candidate(at: request.offset)
+            if !force {
+                guard request.received.duration(to: now) >= .milliseconds(900) else { break }
+                if let candidate, candidate.updated.duration(to: now) < .milliseconds(900) { break }
+                if candidate == nil, request.received.duration(to: now) < .seconds(4) { break }
+            }
+            requests.removeFirst()
+            guard let candidate, var turn = transcript.take(candidate.turn.id)?.turn else {
+                if call != .closing && !force {
+                    append("Ask the caller to repeat the request. Tot has not received it.", delegation: request.delegation)
+                }
+                continue
+            }
+            for utterance in transcript.takePreceding(candidate) { archive(utterance) }
+            turn.text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !turn.text.isEmpty else { continue }
+            pending[turn.id.uuidString] = request.delegation
+            deliveries.append((candidate.start, .init(turn: turn, target: target, delegated: true)))
         }
-        let text = heard.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        delegatedThrough = last.end
-        do {
-            guard let store else { return }
-            let messageID = try store.sendVoiceMessage(text)
-            pending[messageID] = delegation
-        } catch {
-            caption = error.localizedDescription
-            append("Tot could not send that request. \(caption)", delegation: delegation)
-        }
+        let ready = transcript.takeReady(now: now, force: force, listening: inputActive,
+                                         speaking: speaking, awaitingDelegation: !requests.isEmpty)
+        for utterance in ready { archive(utterance) }
+        let ordered = deliveries.sorted { $0.0 < $1.0 }.map(\.1)
+        recentTurns = Array((recentTurns + ordered.map(\.turn)).suffix(16))
+        store.saveVoiceTurns(ordered, from: client)
     }
 
-    private func append(_ text: String, delegation: Delegation) {
+    private func append(_ text: String, delegation: Delegation, canonical: Bool = false) {
+        let id = UUID().uuidString
+        if canonical { commentary[id] = text }
         transport?.send([
-            "type": "session.commentary.append", "event_id": UUID().uuidString,
+            "type": "session.commentary.append", "event_id": id,
             "delegation_id": delegation.id, "content": text,
         ])
     }
@@ -284,11 +320,12 @@ final class VoiceMode {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
+                self.settleTurns()
                 guard self.call == .standby, let standby = self.standbySince, let quiet = self.quietSince,
                       let audioReport = self.lastAudioReportAt, audioReport.duration(to: .now) < .seconds(4),
                       standby.duration(to: .now) >= .seconds(90), quiet.duration(to: .now) >= .seconds(90),
                       (self.lastTranscriptAt ?? standby).duration(to: .now) >= .seconds(90),
-                      self.dispatches.isEmpty else { continue }
+                      self.requests.isEmpty else { continue }
                 self.minimize()
                 return
             }
@@ -300,8 +337,7 @@ final class VoiceMode {
         guard call != .connecting, let transport else { finishCall(); return }
         call = .closing
         timer?.cancel()
-        for task in dispatches.values { task.cancel() }
-        dispatches = [:]
+        settleTurns()
         transport.setMuted(true)
         transport.setPlaybackMuted(true)
         transport.send(["type": "session.close"])
@@ -324,25 +360,24 @@ final class VoiceMode {
         reopenOnClose = false
         timer?.cancel()
         timer = nil
-        for task in dispatches.values { task.cancel() }
-        dispatches = [:]
+        settleTurns(force: true)
         callID = nil
         transport?.close()
         transport = nil
         call = .closed
         speaking = false
+        inputActive = false
         standbySince = nil
         quietSince = nil
         lastAudioReportAt = nil
         lastTranscriptAt = nil
         deferredResults = []
         delegationIDs = []
-        delegatedThrough = 0
-        history = Array((history + transcript.compactMap { fragment in
-            let text = String(fragment.text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(500))
-            return text.isEmpty ? nil : ["role": fragment.role, "text": text]
-        }).suffix(8))
-        transcript = []
+        requests = []
+        commentary = [:]
+        transcript = VoiceTranscript()
+        target = nil
+        client = nil
         if reconnect { connect() }
     }
 }

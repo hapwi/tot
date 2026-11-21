@@ -12,9 +12,11 @@ final class ComposerState {
     private(set) var pending: ComposerDraft.Submission?
 
     private(set) var outbox: [ComposerDraft.Submission]
+    var voiceOutbox: [ComposerDraft.VoiceDelivery]
 
     init(_ saved: ComposerDraft = ComposerDraft()) {
         outbox = saved.outbox ?? []
+        voiceOutbox = saved.voiceOutbox ?? []
         extraTasks = saved.extraTasks ?? []; contextRecords = saved.contextRecords
         text = saved.text; photos = saved.photos; reply = saved.reply; task = saved.task; pending = saved.pending
         // Older builds left the outgoing message in the editor until its receipt arrived.
@@ -22,7 +24,7 @@ final class ComposerState {
     }
 
     var snapshot: ComposerDraft {
-        ComposerDraft(text: text, photos: photos, reply: reply, task: task, extraTasks: extraTasks, contextRecords: contextRecords, pending: pending, pendingSeparated: true, outbox: outbox)
+        ComposerDraft(text: text, photos: photos, reply: reply, task: task, extraTasks: extraTasks, contextRecords: contextRecords, pending: pending, pendingSeparated: true, outbox: outbox, voiceOutbox: voiceOutbox.isEmpty ? nil : voiceOutbox)
     }
 
     func beginSubmission(id: String, personaID: String? = nil, personaText: String? = nil, wireText: String? = nil,
@@ -35,9 +37,9 @@ final class ComposerState {
     }
 
     /// Voice uses the same outbox without consuming the text, attachments or reply in the editor.
-    func stageVoiceMessage(_ text: String, conversation: ConversationTarget?) -> ComposerDraft.Submission? {
+    func stageVoiceMessage(_ text: String, id: UUID, conversation: ConversationTarget?) -> ComposerDraft.Submission? {
         guard pending == nil else { return nil }
-        let submission = ComposerDraft.Submission(id: UUID().uuidString, text: text, photos: [], replyTo: nil,
+        let submission = ComposerDraft.Submission(id: id.uuidString, text: text, photos: [], replyTo: nil,
             createdAt: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now),
             conversation: conversation, queueAfterActive: true, editorText: text)
         pending = submission

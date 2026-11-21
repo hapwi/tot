@@ -231,7 +231,7 @@ test("isolated HTTP actions validate requests and guard Live Voice transcripts",
     { ...transcript, id: "other-command" },
     { ...transcript, role: "system" },
     { ...transcript, text: " " },
-    { ...transcript, text: "x".repeat(16001) },
+    { ...transcript, text: "x".repeat(100_001) },
   ]) {
     assert.equal((await archive(invalid, tokens.writer)).status, 400);
   }
@@ -327,6 +327,10 @@ test("Live Voice facts use replayable signed receipts and stay bound during reco
       creationSource: "server",
       runId: null,
     }),
+  );
+  assert.deepEqual(
+    store.all("messages").map(({ id, role, text, work_id }) => ({ id, role, text, work_id })),
+    [{ id: fact.messageId, role: "user", text: fact.text, work_id: null }],
   );
   assert.deepEqual(store.all("work"), []);
   assert.equal(store.get(`provider-input:${fact.messageId}`), null);

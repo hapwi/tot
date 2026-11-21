@@ -12,6 +12,7 @@ final class TotStore {
     private(set) var limits: ProviderLimits?
     private(set) var api: BackendClient? {
         didSet {
+            voiceDeliveryTask?.cancel(); voiceDeliveryTask = nil
             userText.clear()
             replyLayout.clear()
             retireConversationSocket()
@@ -74,6 +75,7 @@ final class TotStore {
     private(set) var activityStarts: [String: Date] = [:]
     private var workByID: [String: BackendState.Work] = [:]
     private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var voiceDeliveryTask: Task<Void, Never>?
     @ObservationIgnored private var transcriptGeneration: UInt64 = 0
     @ObservationIgnored private var saveAfterProjection = false
     @ObservationIgnored private var projectionNeeded = false
@@ -522,6 +524,7 @@ final class TotStore {
             if connection == nil { loadSavedConnection() } else if phase != "Pairing required" { restoreCachedConversation() }
             guard phase != "Pairing required" else { return }
             prepareConversationSocket()
+            deliverVoiceTurns()
             if connectionTask == nil || streamBackingOff { reconnect() }
         } else {
             // The app may be suspended right after this; write the reading copy before returning.
@@ -707,6 +710,7 @@ final class TotStore {
                     if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
                         self.connectionIssue = nil
                         self.phase = "Connected"; self.limits?.load(); self.prepareConversationSocket()
+                        self.deliverVoiceTurns()
                     }
                     delay = 1
                 }
@@ -814,6 +818,7 @@ final class TotStore {
         }
         restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
         prepareConversationSocket()
+        deliverVoiceTurns()
         snapshotPayload = payload
         workByID = Dictionary(next.work.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         if threadWindow == nil { startingTurns = startingTurns.filter { id in
@@ -1041,33 +1046,77 @@ final class TotStore {
         submit(pending, from: outgoingDraft)
     }
 
-    func sendVoiceMessage(_ text: String) throws -> String {
-        let target = conversationTarget
-        let verified = connection.map { state?.instanceId == $0.instanceId } == true &&
-            (!restoredSnapshot || (target != nil && chatWriteReady))
-        let availability = SendAvailability.evaluate(connection: connection, verifiedHost: verified,
-            pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
-            pending: draft.pending != nil, text: text, photos: 0)
-        guard availability == .ready else {
-            throw TotError.message(availability.reason ?? "Tot didn’t hear a message to send.")
-        }
-        let wireText = try DesktopDraftRules.actAs(text, personas: personaSummaries, selected: nil)
-        guard wireText.utf16.count <= 30000,
-              let pending = draft.stageVoiceMessage(wireText, conversation: target) else {
-            throw TotError.message("The voice message could not be saved for delivery.")
-        }
-        deliveryStarted = .now
-        submit(pending, from: draft)
-        return pending.id
+    func saveVoiceTurns(_ turns: [ComposerDraft.VoiceDelivery], from client: BackendClient) {
+        guard api === client, !turns.isEmpty else { return }
+        draft.voiceOutbox.append(contentsOf: turns)
+        persist(immediately: true)
+        deliverVoiceTurns()
     }
 
-    var liveVoiceHistory: [[String: String]] {
-        Array(messages.reversed().lazy.compactMap { message -> [String: String]? in
-            guard message.streaming != true, message.localEcho != true,
+    private func deliverVoiceTurns() {
+        guard voiceDeliveryTask == nil, foreground, let api, api.record.canChat,
+              !draft.voiceOutbox.isEmpty else { return }
+        let editor = draft
+        voiceDeliveryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.api === api { voiceDeliveryTask = nil } }
+            var delay = 1
+            while !Task.isCancelled, self.api === api, foreground, phase != "Pairing required",
+                  let delivery = editor.voiceOutbox.first(where: { $0.target == voiceConversationTarget }) {
+                let turn = delivery.turn
+                do {
+                    if delivery.delegated {
+                        guard !restoredSnapshot, phase == "Connected", !sending, editor.pending == nil else {
+                            try await Task.sleep(for: .milliseconds(500))
+                            continue
+                        }
+                        let wireText = try DesktopDraftRules.actAs(turn.text, personas: personaSummaries, selected: nil)
+                        guard let pending = editor.stageVoiceMessage(wireText, id: turn.id, conversation: conversationTarget) else { return }
+                        editor.voiceOutbox.removeAll { $0.turn.id == turn.id }
+                        deliveryStarted = .now
+                        submit(pending, from: editor)
+                        persist(immediately: true)
+                    } else {
+                        try await saveRecovery()
+                        guard self.api === api, delivery.target == voiceConversationTarget else { return }
+                        try await api.post("/api/voice/transcript", ["id": turn.id.uuidString, "role": turn.role.rawValue,
+                            "text": turn.text, "conversation": ["environmentId": delivery.target.environmentId,
+                                                               "threadId": delivery.target.threadId]])
+                        guard self.api === api else { return }
+                        editor.voiceOutbox.removeAll { $0.turn.id == turn.id }
+                        persist(immediately: true)
+                        if threadWindow == nil { scheduleRefresh() }
+                    }
+                    delay = 1
+                } catch {
+                    guard !Task.isCancelled, self.api === api else { return }
+                    if let error = error as? TotError, case let .http(status, _) = error,
+                       [400, 401, 403, 404, 409].contains(status) {
+                        self.error = "A voice turn is saved on this iPhone but couldn’t be added to this conversation. \(error.localizedDescription)"
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(delay))
+                    delay = min(30, delay * 2)
+                }
+            }
+        }
+    }
+
+    func liveVoiceHistory(including buffered: [VoiceTurn]) -> [[String: String]] {
+        let visible = messages.suffix(32)
+        let known = Set(visible.map(\.sourceID))
+        let history = visible.compactMap { message -> [String: String]? in
+            guard message.streaming != true,
                   message.role == "user" || message.role == "assistant" else { return nil }
             let text = String(message.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
             return text.isEmpty ? nil : ["role": message.role, "text": text]
-        }.prefix(8).reversed())
+        }
+        var seen: Set<UUID> = []
+        let unsent = (draft.voiceOutbox.filter { $0.target == voiceConversationTarget }.map(\.turn) + buffered)
+            .filter { seen.insert($0.id).inserted && !known.contains($0.id.uuidString)
+                && !known.contains("live-voice:" + $0.id.uuidString.lowercased()) }
+            .map { ["role": $0.role.rawValue, "text": String($0.text.prefix(500))] }
+        return Array((history + unsent).suffix(16))
     }
 
     func voiceReply(to id: String) -> VoiceReply? {
@@ -1077,15 +1126,15 @@ final class TotStore {
         if conversationTarget != nil, !threadCurrent { return nil }
         let status = run?.status ?? work?.status
         let isWaiting = status == "waiting"
-        if let status, LiveThread.terminal.contains(status) || isWaiting {
+        if isWaiting { return .waiting }
+        if let status, LiveThread.terminal.contains(status) {
             // The native feed delivers the reply and its run in one projection.
             let history = run == nil ? messages : (threadWindow?.messages ?? [])
             let reply = history.last {
                 $0.role == "assistant" && $0.streaming != true && $0.personaReply == nil &&
                     $0.work_id == id && (run == nil || $0.run_id == run?.id) && !$0.visibleText.isEmpty
             }
-            if let reply { return .message(reply.visibleText, awaitInput: isWaiting) }
-            if isWaiting { return .notice("I’m waiting for your input. You can respond in the thread.") }
+            if let reply { return .message(reply.visibleText) }
             if status != "completed" { return .notice("This turn ended early. You can check what happened in the thread.") }
             if run != nil { return .notice("This turn finished. You can review it in the thread.") }
         }
@@ -1152,7 +1201,12 @@ final class TotStore {
     }
 
     private var conversationTarget: ConversationTarget? {
-        guard connection?.fullControl == true, state?.coordinator?.backend == "tot-t3", state?.coordinator?.nativeClient == true,
+        guard connection?.fullControl == true, state?.coordinator?.nativeClient == true else { return nil }
+        return voiceConversationTarget
+    }
+
+    var voiceConversationTarget: ConversationTarget? {
+        guard state?.coordinator?.backend == "tot-t3",
               let session = state?.coordinator?.session, let environment = session.environmentId,
               let thread = session.threadId, !thread.isEmpty, !environment.isEmpty else { return nil }
         return ConversationTarget(environmentId: environment, threadId: thread)
