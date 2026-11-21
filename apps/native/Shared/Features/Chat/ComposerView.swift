@@ -410,23 +410,18 @@ struct ComposerView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 if let project = store.selectedComposerProject {
-                    HStack(spacing: 2) {
-                        Label {
+                    recipientChip {
+                        HStack(spacing: 6) {
+                            ProjectIconView(projectId: project.id, size: 16)
                             Text(project.title).lineLimit(1)
-                        } icon: {
-                            ProjectIconView(projectId: project.id)
                         }
-                        .padding(.leading, 8)
+                        .padding(.vertical, 7)
                         clearButton("Remove project") { store.selectedComposerProject = nil }
                     }
-                    .font(.tot(.caption))
-                    .foregroundStyle(theme.foreground)
-                    .background(theme.foreground.opacity(0.10), in: .rect(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.foreground.opacity(0.20)) }
                 }
                 ForEach(store.selectedPersonas, id: \.self) { personaChip($0) }
             }
-            .padding(.horizontal, 12).padding(.top, 8)
+            .padding(.horizontal, 12).padding(.top, 2)
         }
         .scrollIndicators(.hidden)
     }
@@ -434,12 +429,12 @@ struct ComposerView: View {
     private func personaChip(_ id: String) -> some View {
         let known = id == "actas" || store.personaSummaries.contains { $0.id == id }
         let name = id == "actas" ? "Create a persona" : known ? store.personaName(id) : "/" + id
-        return HStack(spacing: 2) {
-            HStack(spacing: 8) {
-                commandTile(id, size: 22)
-                Text(name).fontWeight(.medium).lineLimit(1).foregroundStyle(theme.foreground)
+        return recipientChip {
+            HStack(spacing: 6) {
+                commandTile(id, size: 16)
+                Text(name).fontWeight(.medium).lineLimit(1)
             }
-            .padding(.leading, 6)
+            .padding(.vertical, 7)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(id == "actas" ? "Creating a persona" : "Sending to \(name)")
             .accessibilityIdentifier("tot.persona.selected")
@@ -448,9 +443,21 @@ struct ComposerView: View {
             }
                 .accessibilityIdentifier("tot.persona.remove")
         }
-        .font(.tot(.caption))
-        .background(theme.foreground.opacity(0.10), in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.foreground.opacity(0.20)) }
+    }
+
+    private func recipientChip<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 0, content: content)
+            .padding(.leading, 10)
+            .font(.tot(.caption))
+            .foregroundStyle(theme.foreground)
+            .background {
+                // Draw a shorter pill inside the row while retaining the remove button’s 44-point target.
+                Capsule()
+                    .fill(theme.foreground.opacity(0.08))
+                    .strokeBorder(theme.foreground.opacity(0.12), lineWidth: 0.5)
+                    .padding(.vertical, 7)
+                    .allowsHitTesting(false)
+            }
     }
 
     /// Web `composer-reply`: the quoted response, which scrolls the transcript to it, and a clear button.
