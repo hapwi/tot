@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tot can read, close or restart a worker’s managed terminal using its terminal ID alone.
+- The picture-in-picture composer has a clearer surface and more room in short windows.
+
 ## 0.43.1 - 2026-11-21
 
 Published as [`v0.43.1`](https://github.com/hapwi/tot/releases/tag/v0.43.1) from `f5e2051243457219f56e2c8deb595d4ebe48595a`. GitHub release `453405245` was marked Latest stable with twelve verified assets.
