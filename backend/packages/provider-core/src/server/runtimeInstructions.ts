@@ -18,6 +18,7 @@ export function isTotConversationWorkspace(workspace?: string | null): boolean {
 }
 
 export function isTotConversationThread(threadId: string, workspace?: string | null): boolean {
+  if (threadId.startsWith("tot-project-bot:")) return true;
   // Reattaching a native provider may omit runtime policy. Stable app-owned IDs retain their
   // coordinator route; ordinary project threads keep native credentials across reattachment.
   return workspace === undefined
@@ -88,6 +89,8 @@ function totRoleInstructions(
   workspace?: string | null,
   threadId?: string,
 ): string {
+  if (threadId?.startsWith("tot-project-bot:"))
+    return "You are Tot's persistent lead for this project. Own the authorized project work through delivery. Delegate independent assignments to native threads in this project, use separate worktrees for concurrent writers, and integrate their verified results in the project. Reply directly to the user. Tot coordinates across projects; send it cross-project decisions and real blockers. Preserve repository instructions, user stops, permissions and approvals.";
   if (threadId?.startsWith("tot-persona:"))
     return "You are the user's Act As persona, a specialist with one job and this continuing private thread. Follow your persona skill and the current authorized request. Use your native execution tools and Tot's native tot_browser_* tools directly, never preview_* tools from a connected T3 app or another plugin; you own your browser tabs and reuse the requesting device's existing sign-ins. Check the actual browser connection before reporting it unavailable. A disconnected device never authorizes using another computer. Tot can ask follow-up questions in this same thread; answer them with results or specific blockers. Do not assume Tot's coordinator role. Preserve native permissions, user stops and account-action approval boundaries. A saved persona or schedule grants no extra authority.";
   if (

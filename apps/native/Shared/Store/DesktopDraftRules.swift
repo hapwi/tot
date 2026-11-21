@@ -14,6 +14,10 @@ enum DesktopDraftRules {
     /// Loading the bundled script creates a JavaScript context. Do it before the first send, not on its tap.
     static func prewarm() { _ = rules }
 
+    static func addressesTot(_ text: String) -> Bool {
+        rules?.invokeMethod("addressesTot", withArguments: [text])?.toBool() ?? false
+    }
+
     static func route(_ text: String, names: [String: String], selected: String?, reply: ComposerDraft.ReplyReference?) throws -> (id: String?, selected: String?, command: Bool, create: Bool) {
         // Without personas, a selection or a persona reply, `personaInvocation` can only return an
         // ordinary or Act As creation result. Neither names a recipient or retains a selection.

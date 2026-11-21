@@ -1,7 +1,7 @@
 import type { PendingMessage } from "./session.ts";
 
 export type PersonaSend = PendingMessage & {
-  recipient: { id: string; name: string; text: string; replyTo?: string };
+  recipient: { id: string; name: string; text: string; replyTo?: string; participants?: string[] };
 };
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -32,6 +32,9 @@ export class PersonaOutbox {
               typeof item.recipient?.id === "string" &&
               typeof item.recipient.name === "string" &&
               typeof item.recipient.text === "string" &&
+              (item.recipient.participants === undefined ||
+                (Array.isArray(item.recipient.participants) &&
+                  item.recipient.participants.every((id: unknown) => typeof id === "string"))) &&
               (item.recipient.replyTo === undefined || typeof item.recipient.replyTo === "string"),
           )
           .map((item) => ({ ...item, phase: "unconfirmed" }));

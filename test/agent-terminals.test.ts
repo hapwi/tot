@@ -8,7 +8,13 @@ test("a named dev server starts once in the worker checkout and can be stopped b
   const rows: Record<string, unknown>[] = [];
   const calls: { name: string; arg: Record<string, unknown> }[] = [];
   const rpc = {
-    shellSnapshot: async () => ({ threads: [], projects: [] }),
+    shellSnapshot: async () => ({
+      threads: [
+        { id: "worker", projectId: "project" },
+        { id: "other", projectId: "other-project" },
+      ],
+      projects: [],
+    }),
     projectSnapshot: async () => [{ id: "project", workspaceRoot: "/project" }],
     request: async (
       name: string,
@@ -89,6 +95,11 @@ test("a named dev server starts once in the worker checkout and can be stopped b
   await assert.rejects(invoke(read, "persona"), /Terminal not found on this thread/);
   rows.push({ ...rows[0], threadId: "other" });
   await assert.rejects(invoke(read, "Tot", true), /matches more than one thread/);
+  const fromBot = (args: Record<string, unknown>) =>
+    service.call(session("project-bot"), args, false, () => {}, "project");
+  assert.equal(((await fromBot({ action: "list" })) as unknown[]).length, 1);
+  assert.deepEqual(await fromBot(read), { status: "running", output: "ready", exitCode: null });
+  await assert.rejects(fromBot({ ...read, threadId: "other" }), /owned by this thread/);
   rows.pop();
   await assert.rejects(invoke({ ...target, action: "stop" }, "persona"), /owned by this thread/);
   const restart = { ...target, action: "restart", command: "dev-preview", interactiveShell: true };

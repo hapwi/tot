@@ -33,6 +33,10 @@ import {
 import { browserTiming } from "./browser-performance.ts";
 import { INPUT_LINK_WINDOW_MS } from "./web-client.ts";
 import { privateWorkflowGuidance, requestWorkflow } from "../hapstack-context.ts";
+import { projectBotBinding } from "./project-bots.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
+import { canIsolateProject } from "./project-history.ts";
+import { terminalRunStatuses } from "../shared/live-thread.ts";
 
 type Invocation = {
   claims: unknown;
@@ -163,7 +167,25 @@ export class NativeMcp {
       );
       this.catalogViews.set(tools, catalog);
     }
-    return catalog;
+    return isRecord(claims) &&
+      typeof claims.threadId === "string" &&
+      claims.threadId.startsWith("tot-project-bot:") &&
+      tools.some((tool) => tool.name === "t3_thread_organize")
+      ? [
+          ...catalog,
+          {
+            name: "t3_thread_organize",
+            description:
+              "Settle a finished worker you delegated, or pin it when the user says to keep its worktree. Pass the exact child threadId.",
+            inputSchema: {
+              type: "object",
+              properties: { action: { enum: ["settle", "pin"] }, threadId: { type: "string" } },
+              required: ["action", "threadId"],
+              additionalProperties: false,
+            },
+          },
+        ]
+      : catalog;
   }
   /** Children keep the plain catalog. Coordinator-only schemas never enter that view. */
   async advertised(claims: unknown) {
@@ -425,6 +447,17 @@ export class NativeMcp {
         provider?.providerSessionId === claims.runtimeProviderSessionId
       );
     });
+    if (projection.thread.id.startsWith("tot-project-bot:") && run) {
+      const binding = projectBotBinding(
+        this.chat.store,
+        this.chat.requireSession().environmentId,
+        projection,
+        run.id,
+      );
+      return binding && !binding.stopped
+        ? this.browserRoute(binding.originId)
+        : { binding: "unresolved" };
+    }
     const messageId =
       run &&
       projection.messages.findLast(
@@ -585,7 +618,12 @@ export class NativeMcp {
     args: Record<string, unknown>,
     invocation?: Invocation,
   ) {
-    if (!nativeToolAllowed(name)) throw new Error(toolBoundaryMessage);
+    const settle =
+      name === "t3_thread_organize" &&
+      isRecord(claims) &&
+      typeof claims.threadId === "string" &&
+      claims.threadId.startsWith("tot-project-bot:");
+    if (!nativeToolAllowed(name) && !settle) throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
@@ -611,6 +649,23 @@ export class NativeMcp {
         throw new Error("The child provider session is no longer active.");
     };
     assertCurrent();
+    if (settle) {
+      const child = projection.subagents.find(
+        (item) =>
+          item.childThreadId === args.threadId &&
+          item.origin === "app_owned" &&
+          terminalRunStatuses.has(item.status),
+      );
+      if (!["settle", "pin"].includes(String(args.action)) || !child)
+        throw new Error("Choose a finished worker thread delegated by this project bot.");
+      if (!(await this.tools(claims)).some((tool) => tool.name === name))
+        throw new Error("This provider session does not advertise thread settlement.");
+      assertCurrent();
+      return this.client(claims).rpc("tools/call", {
+        name,
+        arguments: { action: args.action, threadId: child.childThreadId },
+      });
+    }
     if (
       name === "t3_thread_send" &&
       !projection.subagents.some((child) => child.childThreadId === args.threadId)
@@ -619,12 +674,78 @@ export class NativeMcp {
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
-    if (!browserOperation(operation) && operation !== BROWSER_ACT)
-      return this.client(claims).rpc(
+    if (!browserOperation(operation) && operation !== BROWSER_ACT) {
+      const isProjectBot = projection.thread.id.startsWith("tot-project-bot:") && isRecord(claims);
+      const delegate = isProjectBot && name === "delegate_task";
+      const followup = isProjectBot && name === "t3_thread_send";
+      const bot =
+        (delegate || followup) && isRecord(claims)
+          ? this.chat.personaCollaboration.owner(claims, projection)
+          : null;
+      if (followup) {
+        const { thread } = await this.chat.rpc.request("orchestration.getThreadProjection", {
+          threadId: String(args.threadId),
+        });
+        if (
+          thread.id !== args.threadId ||
+          thread.projectId !== projection.thread.projectId ||
+          thread.archivedAt ||
+          thread.deletedAt ||
+          thread.settledAt ||
+          thread.settledOverride === "settled"
+        )
+          throw new Error(
+            "This worker is settled or unavailable. Use a fresh thread for new work.",
+          );
+      }
+      let isolation = args.isolation;
+      if (
+        delegate &&
+        isolation === undefined &&
+        !["research", "review"].includes(String(args.role))
+      ) {
+        const project = (await this.chat.rpc.projectSnapshot()).find(
+          (candidate) => candidate.id === projection.thread.projectId,
+        );
+        if (!project) throw new Error("The project bot's workspace is unavailable.");
+        const root = projection.thread.worktreePath ?? project.workspaceRoot;
+        isolation = (await canIsolateProject(root)) ? "worktree" : "shared";
+      }
+      assertCurrent();
+      const forwarded =
+        delegate && typeof args.task === "string"
+          ? {
+              ...args,
+              ...(isolation !== undefined ? { isolation } : {}),
+              task: `${args.task}\n\nYou work for this project's bot. Own this exact assignment in your bound project checkout. Follow its repository instructions, honor the user's scope and stops, avoid other writers' files, verify your part, and report the outcome and remaining work to the project bot. The project bot owns integration and the user's final result.`,
+            }
+          : args;
+      const result = await this.client(claims).rpc(
         "tools/call",
-        { name: operation, arguments: args },
-        nativeTimeout(args),
+        { name: operation, arguments: forwarded },
+        nativeTimeout(forwarded),
       );
+      if (bot && !result.isError && isRecord(result.structuredContent)) {
+        const value = result.structuredContent;
+        const threadId = delegate ? value.childThreadId : args.threadId;
+        const environmentId = this.chat.requireSession().environmentId;
+        if (
+          bot.sourceWorkId &&
+          typeof threadId === "string" &&
+          (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
+        )
+          bindActingFor(this.chat.store, {
+            originId: bot.sourceWorkId,
+            route: "child",
+            environmentId,
+            threadId,
+            ...(followup ? { runId: String(value.runId) } : {}),
+            projectId: projection.thread.projectId,
+            dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
+          });
+      }
+      return result;
+    }
     const retained =
       typeof args.tabId === "string"
         ? this.browsers?.workerTabClient?.(projection.thread.id, args.tabId)
@@ -673,6 +794,13 @@ export class NativeMcp {
         runId: acceptedRunId,
       });
       if (binding) return binding;
+      const delegated = actingFor(store, { environmentId, threadId: thread.id });
+      if (delegated?.route === "child" && delegated.projectId === projectId) return delegated;
+      if (
+        thread.id.startsWith("tot-project-bot:") &&
+        this.chat.actAs?.threadOwner(thread.id)?.projectBot
+      )
+        return projectBotBinding(store, environmentId, current, acceptedRunId);
       const parentId = thread.lineage.parentThreadId;
       if (!parentId || thread.lineage.relationshipToParent !== "subagent") return null;
       seen.add(thread.id);
@@ -708,8 +836,12 @@ export class NativeMcp {
       runId && environmentId
         ? await this.projectBrowserOrigin(projection, environmentId, runId)
         : null;
-    if (bound?.route === "worker") {
-      if (bound.stopped || (bound.projectId && bound.projectId !== projection.thread.projectId))
+    if (bound?.route === "worker" || bound?.projectId) {
+      if (
+        bound.stopped ||
+        (bound.route !== "worker" && continuationGate(this.chat.store, bound.originId)) ||
+        (bound.projectId && bound.projectId !== projection.thread.projectId)
+      )
         throw new Error(
           "This worker run's accepted request stopped or changed project. No other computer was used.",
         );

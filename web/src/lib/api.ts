@@ -95,6 +95,7 @@ export type Preferences = {
   /** Offer the predicted next message in an empty composer after Tot replies. */
   promptSuggestions: boolean;
   favoriteModels: { providerId: string; modelId: string }[];
+  projectBotModel?: { providerId: string; modelId: string } | null;
   /** Shared custom style from the host. */
   themeCss?: string;
   themeCssCanUndo?: boolean;

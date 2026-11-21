@@ -357,11 +357,15 @@ function useDirectComposerController({
           ...(slashToken && !draft.slice(0, slashToken.index).trim()
             ? [{ id: "customize", name: "Customize Tot's look", persona: null, project: null }]
             : []),
-          ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona, project: null })),
-        ].filter(
-          (option) =>
-            option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
-        ).concat(projectCommands);
+          ...personas
+            .filter((persona) => !persona.projectBot)
+            .map((persona) => ({ id: persona.id, name: persona.name, persona, project: null })),
+        ]
+          .filter(
+            (option) =>
+              option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
+          )
+          .concat(projectCommands);
   const [slashIndex, setSlashIndex] = useState(0);
   const slashPick = slashOptions[Math.min(slashIndex, slashOptions.length - 1)];
   const appPickerId = useId();
@@ -758,6 +762,9 @@ function useDirectComposerController({
         messageId: item.command.messageId,
         attachments: item.command.attachments,
         ...(item.recipient.replyTo ? { replyTo: item.recipient.replyTo } : {}),
+        ...(item.recipient.participants?.length
+          ? { participants: item.recipient.participants }
+          : {}),
         ...(item.command.context ? { context: item.command.context } : {}),
         clientToken: await totClientToken(),
       },
@@ -811,6 +818,11 @@ function useDirectComposerController({
       styleRequest === null &&
       invocation.type !== "create" &&
       (selectedProject || selectedIds.length > 1);
+    const projectRecipient =
+      scoped && selectedProject?.location !== "remote" && selectedProject && !addressesTot(draft)
+        ? { id: `project:${selectedProject.id}`, name: selectedProject.title }
+        : null;
+    const recipient = projectRecipient ?? (!scoped ? target : null);
     if (invocation.type === "invoke" && !target) {
       sendStarted.current = false;
       onError("This persona is no longer available. Your draft is retained.");
@@ -821,7 +833,7 @@ function useDirectComposerController({
         withAppMentionLinks(withRoutineLinks(withAnnotationLinks(body, records), records), records),
         records,
       );
-    if (target && !scoped) {
+    if (recipient) {
       const text = referencedText(
         (invocation.type === "invoke" && invocation.command
           ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
@@ -837,7 +849,7 @@ function useDirectComposerController({
         const uploaded = await Promise.all(prepared.map(nativeAttachment));
         assertIntake();
         const personaText = text || draft.trim() || "Review these attachments.";
-        const note = JSON.stringify({ invoke: target.id, name: target.name }).replaceAll(
+        const note = JSON.stringify({ invoke: recipient.id, name: recipient.name }).replaceAll(
           "<",
           "\\u003c",
         );
@@ -853,10 +865,23 @@ function useDirectComposerController({
           command,
           phase: "sending",
           recipient: {
-            id: target.id,
-            name: target.name,
+            id: recipient.id,
+            name: recipient.name,
             text: personaText,
-            ...(reply?.payload.personaId === target.id ? { replyTo: reply.payload.messageId } : {}),
+            ...(reply?.payload.personaId === recipient.id
+              ? { replyTo: reply.payload.messageId }
+              : {}),
+            ...(projectRecipient
+              ? {
+                  participants: personas
+                    .filter(
+                      (persona) =>
+                        !persona.projectBot &&
+                        (selectedIds.includes(persona.id) || persona.id === target?.id),
+                    )
+                    .map((persona) => persona.id),
+                }
+              : {}),
           },
         });
         staged = true;

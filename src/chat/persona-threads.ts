@@ -9,6 +9,8 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
+import { projectBotOutcomeRun } from "./project-bots.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
 
 /**
  * A persona's reply is noticed from the backend's live thread stream the moment its thread
@@ -42,6 +44,7 @@ type ThreadOptions = {
   jobKey?: string;
   continuation?: boolean;
   context?: NonNullable<ChatMessage["context"]>;
+  participants?: Persona[];
 };
 type Pending = {
   threadId: string;
@@ -321,6 +324,21 @@ export class PersonaThreads {
 
   /** A persona's configured provider and model, or Tot's current selection when none is set. */
   private personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
+    if (persona.projectBot) {
+      const saved = this.main.store.get("preferences")?.projectBotModel;
+      if (saved) {
+        const provider = this.main
+          .composerCatalog()
+          ?.providers.find(
+            (item) => item.providerInstanceId === saved.providerId && item.canRunChildTask,
+          );
+        if (!provider?.models.some((model) => model.id === saved.modelId))
+          throw new Error(
+            "The saved project bot model is unavailable. Choose another model in Settings → Providers.",
+          );
+        return { instanceId: saved.providerId, model: saved.modelId, options: [] };
+      }
+    }
     return persona.provider
       ? {
           instanceId: persona.provider.instanceId,
@@ -331,12 +349,12 @@ export class PersonaThreads {
   }
 
   private async createThread(id: string, creationKey?: string, projectOverride?: string) {
-    const persona = this.actAs.get(id);
+    const persona = this.actAs.recipient(id);
     const session = this.main.requireSession();
     const key = creationKey ? `act-as-thread-create:${id}:${creationKey}` : null;
     const threadId =
       (key ? this.main.store.get<string>(key) : null) ??
-      `tot-persona:${randomBytes(16).toString("hex")}`;
+      `${persona.projectBot ? "tot-project-bot" : "tot-persona"}:${randomBytes(16).toString("hex")}`;
     if (key) this.main.store.set(key, threadId);
     const mode = session.selection.runtimeMode ?? "approval-required";
     // A configured project must still be registered and authorized on this host.
@@ -355,7 +373,7 @@ export class PersonaThreads {
       commandId: `create:${threadId}`,
       threadId,
       projectId,
-      title: `Act As · ${persona.name}`,
+      title: persona.projectBot ? `${persona.name} · Project bot` : `Act As · ${persona.name}`,
       modelSelection: this.personaModel(persona, session),
       runtimeMode: mode as Extract<ChatCommand, { type: "thread.create" }>["runtimeMode"],
       interactionMode: "default",
@@ -364,7 +382,7 @@ export class PersonaThreads {
       createdBy: "system",
       creationSource: "server",
     } as ChatCommand);
-    this.actAs.bindThread(id, threadId, creationKey === "main");
+    this.actAs.bindThread(id, threadId, persona.projectBot || creationKey === "main");
     return threadId;
   }
 
@@ -484,8 +502,15 @@ export class PersonaThreads {
           ...(typeof delivered === "object" ? delivered : {}),
         });
     }
-    const persona = this.actAs.get(id);
+    const persona = this.actAs.recipient(id);
     const session = this.main.requireSession();
+    if (
+      persona.projectBot &&
+      (!sourceWorkId ||
+        this.main.store.get(`stop:${sourceWorkId}`) ||
+        continuationGate(this.main.store, sourceWorkId))
+    )
+      throw new Error("The project bot needs an authorized request that is still active.");
     this.starting.set(id, (this.starting.get(id) ?? 0) + 1);
     this.actAs.changed();
     try {
@@ -495,13 +520,49 @@ export class PersonaThreads {
             .digest("hex")}`
         : randomUUID();
       const previous = this.pending(id).find((item) => item.messageId === messageId);
-      const projectId = sourceWorkId
+      const attachedProject = sourceWorkId
         ? (this.main.store.get(`chat-selected-project:${sourceWorkId}`) ?? undefined)
         : undefined;
+      if (persona.projectBot && attachedProject && attachedProject !== persona.projectId)
+        throw new Error("This request is attached to a different project.");
+      const projectId = persona.projectBot ? persona.projectId : attachedProject;
       if (projectId && !projectAuthorized(this.main.store, projectId, session.environmentId))
         throw new Error("The attached project is not authorized on this host.");
       const threadId =
         previous?.threadId ?? (await this.thread(id, options, sourceMessageId, projectId));
+      if (persona.projectBot) {
+        const [{ thread }, { thread: lead }] = await Promise.all([
+          this.main.rpc.request("orchestration.getThreadProjection", { threadId }),
+          this.main.rpc.request("orchestration.getThreadProjection", {
+            threadId: session.threadId,
+          }),
+        ]);
+        if (
+          thread.id !== threadId ||
+          thread.projectId !== projectId ||
+          thread.archivedAt ||
+          thread.deletedAt
+        )
+          throw new Error(
+            "The project bot's saved conversation is no longer available in this project.",
+          );
+        if (lead.id !== session.threadId)
+          throw new Error("Tot's lead conversation changed before project bot dispatch.");
+        if (thread.runtimeMode !== lead.runtimeMode)
+          await this.main.command({
+            type: "thread.runtime-mode.set",
+            commandId: `project-bot-access:${messageId}`,
+            threadId,
+            runtimeMode: lead.runtimeMode,
+          });
+        if (thread.interactionMode !== lead.interactionMode)
+          await this.main.command({
+            type: "thread.interaction-mode.set",
+            commandId: `project-bot-interaction:${messageId}`,
+            threadId,
+            interactionMode: lead.interactionMode,
+          });
+      }
       const skillKey = `act-as-thread-skill:${id}:${threadId}`;
       const briefed =
         this.main.store.get<string>(skillKey) ??
@@ -522,6 +583,9 @@ export class PersonaThreads {
           : briefed
             ? this.actAs.briefUpdate(persona)
             : this.actAs.brief(persona);
+      const peers = options.participants?.length
+        ? `\n\nThe user attached these personas to this request: ${JSON.stringify(options.participants.map(({ id, name, description }) => ({ id, name, description })))}. Use tot_personas to bring them into the work while keeping this project's result in your thread.`
+        : "";
       const command =
         previous?.dispatch?.command ??
         ({
@@ -529,7 +593,11 @@ export class PersonaThreads {
           commandId: `act-as:${messageId}`,
           messageId,
           threadId,
-          text: brief + (workflowChanged ? `${privateWorkflowGuidance(workflow)}\n\n` : "") + text,
+          text:
+            brief +
+            (workflowChanged ? `${privateWorkflowGuidance(workflow)}\n\n` : "") +
+            text +
+            peers,
           ...(options.context ? { context: options.context } : {}),
           attachments,
           createdBy: "user",
@@ -561,6 +629,7 @@ export class PersonaThreads {
               threadId,
               messageId,
               dispatch: `act-as-pending:${id}`,
+              ...(persona.projectBot && projectId ? { projectId } : {}),
             });
           this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
           this.main.store.set(
@@ -592,7 +661,7 @@ export class PersonaThreads {
 
   /** Tot owns every persona: it can read any persona's thread at any time. */
   async read(id: string, limit = 20, selectedThreadId?: string) {
-    const persona = this.actAs.get(id);
+    const persona = this.actAs.recipient(id);
     const threadId = selectedThreadId ?? this.actAs.threadOf(id) ?? this.actAs.threadIdsOf(id)[0];
     if (threadId && !this.actAs.threadIdsOf(id).includes(threadId))
       throw new Error("That thread does not belong to this persona.");
@@ -710,7 +779,12 @@ export class PersonaThreads {
         this.timer = null;
         this.stopListening();
       }
-      const names = new Map(this.actAs.list().map((persona) => [persona.id, persona.name]));
+      const names = new Map(
+        [...this.actAs.list(), ...this.actAs.projectBots()].map((persona) => [
+          persona.id,
+          persona.name,
+        ]),
+      );
       for (const id of ids) {
         for (const pending of this.pending(id)) {
           if (scope && !scope.has(pending.threadId)) continue;
@@ -783,7 +857,8 @@ export class PersonaThreads {
               `act-as-runs:${pending.messageId}`,
               [...relayRuns, run.id].slice(-8),
             );
-          const items = itemsOf(projection).filter((item) => item.runId === run.id);
+          const observedRunId = run.id;
+          const items = itemsOf(projection).filter((item) => item.runId === observedRunId);
           const imageKey = `${id}:${pending.messageId}`;
           const images = ACTIVE.includes(run.status)
             ? activeImageGenerations(items, pending.threadId, pending.sourceMessageId)
@@ -803,16 +878,29 @@ export class PersonaThreads {
           )
             continue;
           if (run.startedAt && run.startedAt !== pending.startedAt) {
+            const startedAt = run.startedAt;
             this.main.store.set(
               `act-as-pending:${id}`,
               this.pending(id).map((item) =>
-                item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item,
+                item.messageId === pending.messageId ? { ...item, startedAt } : item,
               ),
             );
             this.actAs.changed();
           }
+          if (
+            pending.threadId.startsWith("tot-project-bot:") &&
+            terminalRunStatuses.has(run.status)
+          ) {
+            const outcome = projectBotOutcomeRun(projection, run.id);
+            if (!outcome) continue;
+            run = outcome;
+          }
+          const outcomeItems =
+            run.id === observedRunId
+              ? items
+              : itemsOf(projection).filter((item) => item.runId === run!.id);
           const replies =
-            run.status === "rolled_back" ? [] : publicReplies(projection, items, run.id);
+            run.status === "rolled_back" ? [] : publicReplies(projection, outcomeItems, run.id);
           if (!terminalRunStatuses.has(run.status)) {
             // Relay settled progress once another item follows it. The last message may be
             // the final answer whose run-completed event has not arrived yet. Already-public

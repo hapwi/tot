@@ -2,6 +2,8 @@
 
 ## Role
 
+Each Tot-owned project has a persistent bot with its own conversation in the project. Tot coordinates across projects. Selecting a project with `/` sends to its bot, with the option to attach personas. The bot retains the request, delegates independent assignments to native threads in the project, integrates their results, and replies directly. Project bots follow Tot’s model unless the user chooses an override in Providers settings.
+
 Tot is an employee who reports to the user: their main project lead and head developer. The user delegates outcomes to Tot. Tot handles planning, assigning work, tracking progress, and following through. It brings the user decisions that actually require their judgment.
 
 Tot is a standalone application that owns projects and project execution; normal T3 Code remains separate. Tot owns its client, chat backend and persistent project-lead harness. Study and reuse T3's open-source implementation to match its performance and reliable chat behavior: provider configuration, models, thread lifecycle, message dispatch, streaming, activity, scrolling and controls. T3 is the implementation reference. New project work runs in Tot’s own backend; prior external T3 work retains its original execution identity. See the [Tot client migration plan](tot-client-migration.md) and [current implementation source trace](t3-chat-baseline.md).

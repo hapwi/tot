@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local projects have a persistent project bot. Use `/` to talk to it directly, attach personas, and see the bot’s results in chat as it coordinates its own worker threads. Project bots follow Tot’s model by default, with an override in Providers settings.
+
 ## 0.45.0 - 2026-11-21
 
 Published as [`v0.45.0`](https://github.com/hapwi/tot/releases/tag/v0.45.0) from `9238c106ad77fa0ef9d21631d422635d86296096`. GitHub release `453591095` was marked Latest stable with twelve verified assets.

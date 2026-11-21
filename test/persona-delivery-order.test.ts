@@ -6,6 +6,13 @@ import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { projectBotBinding } from "../src/chat/project-bots.ts";
+import {
+  nativeMessage,
+  nativeProjection,
+  nativeRun,
+  nativeThread,
+} from "./fixtures/native-projection.ts";
 import { personaInvocation, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false) {
@@ -22,6 +29,8 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     preserveActiveModel?: boolean;
     dispatchMode?: unknown;
     modelSelection?: unknown;
+    threadId?: string;
+    text?: string;
   }[] = [];
   const projection: {
     runs: { id: string; userMessageId: string; status: string }[];
@@ -30,17 +39,73 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
   let loseAcceptance = false;
+  let leadModel = "main-chat-model";
+  const projectThreads = new Map<
+    string,
+    { id: string; projectId: string; runtimeMode: string; interactionMode: string }
+  >([
+    [
+      "thread",
+      {
+        id: "thread",
+        projectId: "scratch",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+      },
+    ],
+  ]);
+  const childResults = { subagents: [] as object[] };
   const main = {
     store,
-    requireSession: () => ({ environmentId: "host", projectId: "scratch", selection: {} }),
-    modelSelection: () => ({ instanceId: "codex", model: "main-chat-model" }),
+    requireSession: () => ({
+      environmentId: "host",
+      threadId: "thread",
+      projectId: "scratch",
+      selection: {},
+    }),
+    modelSelection: () => ({ instanceId: "codex", model: leadModel }),
+    composerCatalog: () => ({
+      providers: [
+        {
+          providerInstanceId: "codex",
+          canRunChildTask: true,
+          models: [{ id: "sol" }],
+        },
+      ],
+    }),
     nativeMcp: { bindPersonaBrowser() {} },
-    rpc: { request: async () => projection },
+    rpc: {
+      request: async (_: string, { threadId }: { threadId?: string }) => ({
+        ...projection,
+        ...childResults,
+        thread: threadId ? projectThreads.get(threadId) : undefined,
+      }),
+    },
     recordFact: async (fact: { messageId: string; text: string }) => {
       replies.set(fact.messageId, fact.text);
       return fact;
     },
-    command: async (command: { type: string; messageId?: string; context?: unknown }) => {
+    command: async (command: {
+      type: string;
+      messageId?: string;
+      context?: unknown;
+      threadId?: string;
+      projectId?: string;
+      runtimeMode?: string;
+      interactionMode?: string;
+    }) => {
+      if (
+        command.type === "thread.create" &&
+        command.threadId &&
+        command.projectId &&
+        command.runtimeMode
+      )
+        projectThreads.set(command.threadId, {
+          id: command.threadId,
+          projectId: command.projectId,
+          runtimeMode: command.runtimeMode,
+          interactionMode: command.interactionMode ?? "default",
+        });
       if (command.type !== "message.dispatch") return;
       messages.push(command);
       dispatches++;
@@ -71,6 +136,11 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     messages,
     projection,
     replies,
+    childResults,
+    projectThreads,
+    changeLeadModel: (model: string) => {
+      leadModel = model;
+    },
     dispatches: () => dispatches,
     loseAcceptance: (value = true) => (loseAcceptance = value),
     restart: () => {
@@ -79,6 +149,118 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     },
   };
 }
+
+function ownedProjects(f: ReturnType<typeof fixture>) {
+  f.store.set("chat-t3-runtime", { environmentId: "host" });
+  f.store.set("connection", { owner: "tot", environmentId: "host" });
+  f.store.set("discovery", {
+    projects: [
+      { id: "calendar", title: "Calendar", workspaceRoot: "/calendar" },
+      { id: "shop", title: "Shop", workspaceRoot: "/shop" },
+    ],
+  });
+  return f.actAs.recipient("project:calendar");
+}
+
+test("project bot delivery stays in one project across retries, restart, and model changes", async (t) => {
+  const f = fixture(t);
+  const calendar = ownedProjects(f);
+  const first = await f.threads.send(calendar.id, "Update the calendar.", "msg1", "msg1", [], {
+    participants: [f.actAs.get("reviewer")],
+  });
+  assert.match(first.threadId!, /^tot-project-bot:/);
+  assert.match(f.messages[0]?.text ?? "", /persistent project bot for "Calendar"/);
+  assert.match(f.messages[0]?.text ?? "", /checkout the preview actually serves/);
+  assert.match(f.messages[0]?.text ?? "", /Clean up this worktree\? Yes \/ No/);
+  assert.match(f.messages[0]?.text ?? "", /Code Reviewer/);
+  assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
+  assert.equal(f.actAs.threadOwner(first.threadId!)?.id, calendar.id);
+  assert.equal(f.actAs.recipient(calendar.id).projectId, "calendar");
+  assert.throws(() => f.actAs.recipient("project:unregistered"), /unavailable/);
+  f.restart();
+  const retry = await f.threads.send(calendar.id, "Update the calendar.", "msg1", "msg1");
+  assert.equal(retry.threadId, first.threadId);
+  assert.equal(f.dispatches(), 1);
+  f.changeLeadModel("terra");
+  const followup = await f.threads.send(calendar.id, "Also check mobile.", "msg2", "msg2");
+  assert.equal(followup.threadId, first.threadId);
+  assert.deepEqual(f.messages[1]?.modelSelection, { instanceId: "codex", model: "terra" });
+  f.store.set("preferences", { projectBotModel: { providerId: "codex", modelId: "sol" } });
+  const shop = await f.threads.send(
+    f.actAs.recipient("project:shop").id,
+    "Update the shop.",
+    "msg3",
+    "msg3",
+  );
+  assert.notEqual(shop.threadId, first.threadId);
+  assert.equal(f.projectThreads.get(shop.threadId!)?.projectId, "shop");
+  assert.deepEqual(f.messages[2]?.modelSelection, {
+    instanceId: "codex",
+    model: "sol",
+    options: [],
+  });
+});
+
+test("a project bot remains responsible for detached work and relays its final result after restart", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await f.threads.send(bot.id, "Finish the calendar changes.", "request", "request");
+  const threadId = first.threadId!;
+  const run = nativeRun("start", threadId, "completed", {
+    userMessageId: first.messageId!,
+    ordinal: 1,
+  });
+  f.projection.runs.push({ ...run, userMessageId: first.messageId! });
+  f.projection.turnItems.push({
+    id: "initial",
+    type: "assistant_message",
+    runId: run.id,
+    text: "I've started the calendar work.",
+  });
+  const child = {
+    id: "child",
+    origin: "app_owned",
+    runId: run.id,
+    status: "running",
+    completionWake: "always",
+    completionDelivery: { state: "pending" },
+  };
+  f.childResults.subagents.push(child);
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.threads.working(bot.id), true);
+  assert.equal(f.replies.size, 0);
+  child.status = "completed";
+  await check();
+  assert.equal(f.replies.size, 0, "wait for the native result turn to consume the result");
+  f.restart();
+  const result = nativeRun("result", threadId, "completed", { userMessageId: "wake", ordinal: 2 });
+  const wake = nativeMessage("wake", {
+    runId: result.id,
+    delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: ["child"] },
+  });
+  f.projection.runs.push({ ...result, userMessageId: "wake" });
+  f.projection.messages.push(wake);
+  child.completionDelivery.state = "delivered";
+  f.projection.turnItems.push({
+    id: "final",
+    type: "assistant_message",
+    runId: result.id,
+    text: "The calendar changes passed verification.",
+  });
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "calendar" }),
+    runs: [run, result],
+    messages: [wake],
+  });
+  assert.equal(projectBotBinding(f.store, "host", projection, result.id)?.originId, "request");
+  await check();
+  assert.equal(f.threads.working(bot.id), false);
+  assert.deepEqual(
+    [...f.replies.values()],
+    [`[[act-as:${bot.id}]]\n\nThe calendar changes passed verification.`],
+  );
+});
 
 test("selected personas reuse their own threads inside the attached project", async (t) => {
   const f = fixture(t);

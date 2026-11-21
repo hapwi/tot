@@ -33,6 +33,7 @@ struct ComposerDraft: Codable, Sendable {
         var personaID: String? = nil
         var personaText: String? = nil
         var personaReplyID: String? = nil
+        var participants: [String]? = nil
         var contextRecords: Data? = nil
         var conversation: ConversationTarget? = nil
         var steerRunId: String? = nil
@@ -63,6 +64,7 @@ struct ComposerDraft: Codable, Sendable {
                 if let context { value["context"] = ["version": 1, "records": context] }
                 if !photos.isEmpty { value["photos"] = photos }
                 if let personaReplyID { value["replyTo"] = personaReplyID }
+                if let participants, !participants.isEmpty { value["participants"] = participants }
                 return value
             }
             var value: [String: Any] = ["id": id, "text": text, "photos": photos, "clientBrowser": "none"]

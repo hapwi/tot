@@ -39,6 +39,7 @@ export type Persona = {
   name: string;
   description: string;
   instructions: string;
+  projectBot?: true;
   icon: string | null;
   color: PersonaColor;
   routineIds: string[];
@@ -628,7 +629,8 @@ function PersonaRow({
 }
 
 export function ActAsSettings() {
-  const { items: personas, loaded, loading, error } = usePersonaSettings();
+  const { items, loaded, loading, error } = usePersonaSettings();
+  const personas = items.filter((item) => !item.projectBot);
   const [editing, setEditing] = useState<{ draft: Draft; persona: Persona | null } | null>(null);
   const load = refreshPersonas;
 
