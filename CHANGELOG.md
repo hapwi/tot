@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Use `@` to select a project in chat and add multiple personas with `/`. Attached personas can work in the selected project.
+## 0.44.0 - pending publication
+
+- Use `/` to select a project and add multiple personas in chat. Attached personas can work in the selected project. Use `@` to attach apps and plugins.
 - Worker threads show live activity near the title and expand their latest activity group while the run is active.
 - Tot settles idle project threads when their requests are fully addressed. Later work opens a fresh thread.
 - Project subagents can use their parent assignment’s browser computer in their own tabs.

@@ -62,6 +62,17 @@ try {
           ],
         },
       });
+    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/provider-plugins") {
+      await route.fulfill({
+        json: {
+          instanceId: "fixture-provider",
+          profileKey: "fixture-profile",
+          entries: [
+            { kind: "app", id: "google-drive", name: "Google Drive", state: "configured" },
+            { kind: "plugin", id: "review-notes", name: "Review Notes", state: "installed" },
+          ],
+        },
+      });
     } else if (new URL(route.request().url()).pathname === "/api/fixture-image.png")
       await route.fulfill({
         contentType: "image/png",
@@ -76,7 +87,14 @@ try {
     await page.goto("http://127.0.0.1:5199/__ui-redesign?recipients");
     const editor = page.getByTestId("composer-editor");
     await editor.fill("@cal");
-    await page.getByRole("option", { name: "Calendar Studio" }).click();
+    await page.getByText("No matching installed apps or plugins.").waitFor();
+    assert.equal(await page.getByRole("option", { name: /Calendar Studio/ }).count(), 0);
+    await editor.fill("@drive");
+    await page.getByRole("option", { name: /Google Drive/ }).click();
+    await editor.fill("@review");
+    await page.getByRole("option", { name: /Review Notes/ }).click();
+    await editor.fill("/cal");
+    await page.getByRole("option", { name: /Calendar Studio/ }).click();
     await editor.fill("/reviewer");
     await page.getByRole("option", { name: /Code Reviewer/ }).click();
     await editor.fill("/designer");
@@ -87,6 +105,8 @@ try {
     await editor.press("Enter");
     const message = await page.waitForFunction(() => (window as any).sent?.text);
     const wire = (await message.jsonValue()) as string;
+    assert.match(wire, /Google Drive/);
+    assert.match(wire, /Review Notes/);
     assert.deepEqual(JSON.parse(/<tot-act-as>(.+)<\/tot-act-as>$/.exec(wire)?.[1] ?? ""), {
       project: { id: "calendar", title: "Calendar Studio" },
       participants: [
@@ -95,7 +115,7 @@ try {
       ],
     });
     assert.deepEqual(errors, []);
-    console.log("PASS project and multiple personas send in one message");
+    console.log("PASS slash recipients and app mentions send in one message");
   }
   for (const [platform, shortcut] of (recipientsOnly ? [] : [
     ["MacIntel", "Meta+s"],
