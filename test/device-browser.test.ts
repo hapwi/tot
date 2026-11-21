@@ -1226,9 +1226,11 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
     tab.localTabId = `local-${tab.tabId}`;
     return tab;
   });
-  const invoke = async (_name: string, args: Record<string, unknown>) => ({
-    structuredContent: { tabId: args.tabId, tabs: [] },
-  });
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const invoke = async (name: string, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    return { structuredContent: { tabId: args.tabId, tabs: [] } };
+  };
   for (const thread of ["persona", "worker"]) {
     const first = (
       await browsers.call(
@@ -1239,6 +1241,7 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
         invoke,
       )
     ).structuredContent as any;
+    const before = calls.length;
     const second = (
       await browsers.call(
         device.clientId,
@@ -1249,6 +1252,10 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
       )
     ).structuredContent as any;
     assert.equal(first.tabId, second.tabId);
+    assert.deepEqual(calls.slice(before), [{
+      name: "preview_navigate",
+      args: { tabId: first.tabId, url: "https://example.com/b", readiness: "domContentLoaded" },
+    }]);
     const parallel = (
       await browsers.call(
         device.clientId,

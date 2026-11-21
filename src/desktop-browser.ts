@@ -1168,13 +1168,17 @@ export class DesktopBrowsers {
         }
       }
     }
-    if (name !== "preview_status" && name !== "preview_snapshot") {
+    if (!tab.claimed && name !== "preview_status" && name !== "preview_snapshot") {
       tab.claimed = true;
       this.save();
     }
     if (reused && !alreadyOnPage && typeof args.url === "string") {
-      const navigated = await invoke("preview_navigate", { tabId: tab.tabId, url: args.url });
-      if (navigated.isError) return navigated;
+      const navigated = await invoke("preview_navigate", {
+        tabId: tab.tabId,
+        url: args.url,
+        readiness: "domContentLoaded",
+      });
+      return this.filtered(navigated, owned, label);
     }
     let value = await invoke(
       name === "preview_open" ? "preview_status" : name,
@@ -1457,9 +1461,12 @@ export class DesktopBrowsers {
         "No matching Tot browser tab exists on the requesting computer. Open it first.",
       );
     if (clientId) {
-      await this.ensureAttached(tab as Tab, true);
-      (tab as Tab).claimed = true;
-      this.save();
+      const deviceTab = tab as Tab;
+      await this.ensureAttached(deviceTab, true);
+      if (!deviceTab.claimed) {
+        deviceTab.claimed = true;
+        this.save();
+      }
     }
     const assertCurrent = () => {
       if (!clientId) return;

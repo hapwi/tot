@@ -8,6 +8,7 @@
 - Project subagents can use their parent assignment’s browser computer in their own tabs.
 - Tot and workers can resize their browser tabs using the same dimensions as the desktop controls.
 - Browser tools guide agents through visible controls and full-size image viewers, and report when a requested image capture is missing.
+- Browser actions avoid repeated configuration lookups and tab writes. Reused desktop tabs are ready for inspection as soon as the page DOM loads.
 
 ## 0.43.2 - 2026-11-21
 
