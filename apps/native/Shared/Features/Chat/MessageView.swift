@@ -180,7 +180,7 @@ struct ResponseView: View {
                     let text = message.visibleText
                     if heads.contains(message.id), message.personaSetup == nil { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
-                        MessageAttachments(photos: message.photos ?? [])
+                        MessageAttachments(photos: message.photos ?? [], published: true)
                         ForEach(message.artifacts ?? []) { artifact in
                             PublishedResultButton(id: artifact.id, title: artifact.title, artifact: true)
                         }

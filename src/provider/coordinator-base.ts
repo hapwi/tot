@@ -628,6 +628,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         post,
         join(this.dataDir, "chat", "workspace"),
         join(this.workspace, "images"),
+        this.dataDir,
       );
     }
     if (name === "tot_task_pr") {

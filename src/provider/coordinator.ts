@@ -149,7 +149,7 @@ const tools = [
   {
     name: "tot_attach_image",
     description:
-      "Show self-created PNG/JPEG/WebP/GIF images as native assistant attachments: 1–4 absolute paths in Tot's neutral workspace, ≤10 MiB each. No task or worker proof; use tot_attach_proof for worker results. Never HTML-wrap or upload as a user message. Identical bytes/caption dedupe.",
+      "Show images directly in chat, including on iPhone. Use the screenshotPath from tot_browser_snapshot save=true, or a PNG/JPEG/WebP/GIF you made in Tot's workspace. Send 1–4 paths per call, ≤10 MiB each; use additional batches for more. Confirm only attachments successfully posted. For worker proof use tot_attach_proof. Identical bytes/caption dedupe.",
     inputSchema: schema(
       { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
       ["paths"],

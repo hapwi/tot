@@ -14,11 +14,13 @@ import {
 } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
+import { StateProjector } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
@@ -2566,6 +2568,68 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     persona.text,
   );
   assert.equal(f.store.all("work").length, 1);
+});
+
+test("assistant images survive the iPhone feed and are fetched only for their published message", async (t) => {
+  const f = fixture(t);
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const attachment = {
+    type: "image" as const,
+    id: "image-id",
+    name: "Dashboard.png",
+    mimeType: "image/png" as const,
+    sizeBytes: png.length,
+  };
+  const fact = nativeMessage("published-image", {
+    threadId: "thread", runId: null, role: "assistant", text: "",
+    attachments: [attachment],
+  });
+  const live = nativeMessage("live-image", {
+    threadId: "thread", runId: "run", role: "assistant", text: "A screenshot",
+    attachments: [attachment],
+  });
+  const relativeUrl = "/api/assets/signed/dashboard.png";
+  const server = createServer((req, res) => {
+    assert.equal(req.url, relativeUrl);
+    res.writeHead(200, { "Content-Type": "image/png" }).end(png);
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoint = `http://127.0.0.1:${address.port}`;
+  t.mock.method(f.chat.rpc, "runtime", () => ({ endpoint, environmentId: "native" }));
+  let grants = 0;
+  t.mock.method(f.chat.rpc, "request", async (method, input) => {
+    if (method === "orchestration.getThreadProjection") return nativeProjection({ messages: [fact] });
+    assert.equal(method, "assets.createUrl");
+    assert.deepEqual(input.resource, {
+      _tag: "attachment", attachmentId: attachment.id, fileName: attachment.name,
+      mimeType: attachment.mimeType, disposition: "inline",
+    });
+    grants++;
+    return { relativeUrl };
+  });
+  await f.chat.syncPublicFacts();
+  f.chat.receiveMessage(live);
+  const projector = new StateProjector({ store: f.store } as never);
+  const id = "tot-chat-message:native:published-image";
+  for (const messageId of [id, "tot-chat-message:native:live-image"]) {
+    const row = f.store.all("messages", "id=?", messageId)[0]!;
+    const image = projector.message(row).photos[0]!;
+    assert.deepEqual({ ...image, url: undefined }, { ...attachment, url: undefined });
+    const loc = new URL(image.url, endpoint);
+    assert.equal(loc.pathname, "/api/media");
+    assert.equal(loc.searchParams.get("messageId"), messageId);
+    assert.equal(loc.searchParams.get("attachmentId"), attachment.id);
+  }
+  await assert.rejects(f.chat.readThreadImage("other-message", attachment.id), /not published/);
+  await assert.rejects(f.chat.readThreadImage(id, "other-image"), /not published/);
+  assert.equal(grants, 0);
+  assert.deepEqual(await f.chat.readThreadImage(id, attachment.id), {
+    bytes: png, mimeType: "image/png",
+  });
+  assert.equal(grants, 1);
 });
 
 test("an accepted browser request never follows a window that reconnects as another device instance", async (t) => {

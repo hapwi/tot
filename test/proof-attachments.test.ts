@@ -312,6 +312,7 @@ test("local image retry reuses durable upload identity and posts natively withou
       f.coordinator.proofPost()!,
       f.directory,
       join(f.directory, "copies"),
+      f.directory,
     );
   const first = await attach();
   await attach();

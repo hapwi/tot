@@ -33,6 +33,7 @@ function fixture(t: test.TestContext) {
       post,
       workspace,
       join(directory, "copies"),
+      directory,
     );
   return { directory, workspace, posts, attach };
 }
@@ -67,4 +68,26 @@ test("only images inside the neutral workspace are accepted", async (t) => {
   await assert.rejects(attach([join(workspace, "output", "fake.png")]), /do not match/);
   await assert.rejects(attach([]), /between 1 and 4/);
   assert.equal(posts.length, 0);
+});
+
+test("the image tool accepts saved browser captures from the bundled host", async (t) => {
+  const { directory, posts, attach } = fixture(t);
+  const userdata = join(directory, "chat", "backend-data", "userdata");
+  const captures = join(userdata, "browser-artifacts");
+  const name = "browser-screenshot-example-mwqm5k3n-6f748647.png";
+  const screenshot = join(captures, name);
+  const unrelated = join(captures, "private.png");
+  const sibling = join(userdata, name);
+  mkdirSync(captures, { recursive: true });
+  for (const path of [screenshot, unrelated, sibling]) writeFileSync(path, PNG);
+  symlinkSync(sibling, join(captures, "browser-screenshot-other-mwqm5k3n-6f748647.png"));
+
+  await assert.rejects(attach([unrelated]), /outside Tot's workspace/);
+  await assert.rejects(attach([sibling]), /outside Tot's workspace/);
+  await assert.rejects(
+    attach([join(captures, "browser-screenshot-other-mwqm5k3n-6f748647.png")]),
+    /outside Tot's workspace/,
+  );
+  assert.equal((await attach([screenshot])).files, 1);
+  assert.equal(posts[0]!.files[0]!.name, name);
 });
