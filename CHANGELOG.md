@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.43.0 - pending publication
+## 0.43.0 - 2026-11-21
+
+Published as [`v0.43.0`](https://github.com/hapwi/tot/releases/tag/v0.43.0) from `d383110149b26b587cd0174a084bf8340e37d241`. GitHub release `453334893` was marked Latest stable with twelve verified assets.
 
 Project threads now carry Tot’s work from the first request through the result.
 
