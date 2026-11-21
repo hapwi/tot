@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.47.0 - pending publication
+## 0.47.0 - 2026-11-21
+
+Published as [`v0.47.0`](https://github.com/hapwi/tot/releases/tag/v0.47.0) from `5a78d4226b5e2bdc75170d20b41c4abac2853d73`. GitHub release `453683827` was marked Latest stable with twelve verified assets.
 
 This release improves pull request linking, worktree cleanup, and the iPhone browser and keyboard.
 
