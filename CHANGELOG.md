@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.45.0 - pending publication
+
 - Tot can continue the original worker when its result was reported but the user’s request is still pending.
 - Tot and its agents can request private browser sign-in details in chat for supported forms.
 - The `/` picker and selected project chips show project favicons when available.
