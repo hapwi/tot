@@ -34,7 +34,7 @@ Act As personas are user-created specialists with one clear job, each keeping it
 
 Tot is an installed desktop coding workbench built around one ongoing conversation across sessions and connected projects. The composer remains available while inspecting project files, changes, agent activity and native desktop previews. Phone and web connect to the same local service; embedded browsing is desktop-only. This is the user's continuing relationship with their head developer, rather than a new chat for every assignment. A user can discuss a project, assign a goal, change priorities, ask for progress, or redirect work without managing each worker conversation.
 
-Use `@` in the composer to choose a project. Add personas with `/`. Multiple personas can share a request and use their own threads inside the selected project.
+Use `/` in the composer to choose a project or add personas. Use `@` to attach apps and plugins. Multiple personas can share a request and use their own threads inside the selected project.
 
 The shared visual system uses Inter with -0.15px tracking, regular (400) body text and medium (500) headings and emphasis. Use Tailwind neutral surfaces: #1C1C1C dark background, #E5E5E5 primary text and #A1A1A1 subtle text. Controls and containers use 8–12px corners; circles remain for avatars, status dots and native selection affordances. Use the existing free Hugeicons set for app icons; solid styles wait for licensed assets. Preserve platform-owned controls and recognizable provider logos. Keep semantic error, warning and success colors distinct, keyboard focus visible, and native Dynamic Type scaling intact.
 

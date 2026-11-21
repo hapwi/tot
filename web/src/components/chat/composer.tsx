@@ -97,9 +97,8 @@ import {
 import {
   AppMentionChips,
   AppMentionPicker,
-  mentionKey,
   useMentionApps,
-  type MentionOption,
+  type MentionApp,
 } from "./app-mentions";
 import { withChatRecipients } from "../../../../src/shared/chat-recipients.ts";
 import { appReferenceKey } from "../../../../src/shared/app-references.ts";
@@ -338,6 +337,13 @@ function useDirectComposerController({
   useEffect(() => {
     if (slashOpen) void refreshPersonas();
   }, [slashOpen]);
+  const projectCommands = slashQuery !== null && !reply && styleRequest === null
+    ? projects
+        .filter((project) =>
+          project.title.toLowerCase().replaceAll(" ", "").includes(slashQuery),
+        )
+        .map((project) => ({ id: `project:${project.id}`, name: project.title, persona: null }))
+    : [];
   const slashOptions =
     slashQuery === null
       ? []
@@ -354,7 +360,7 @@ function useDirectComposerController({
         ].filter(
           (option) =>
             option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
-        );
+        ).concat(projectCommands);
   const [slashIndex, setSlashIndex] = useState(0);
   const slashPick = slashOptions[Math.min(slashIndex, slashOptions.length - 1)];
   const appPickerId = useId();
@@ -372,9 +378,6 @@ function useDirectComposerController({
       : configuredProvider;
   const mentionApps = useMentionApps(providerInstance, appOpen);
   const appQuery = appToken?.[2]?.toLowerCase() ?? "";
-  const projectOptions = projects.filter((project) =>
-    project.title.toLowerCase().replaceAll(" ", "").includes(appQuery.replaceAll(" ", "")),
-  );
   const appOptions = mentionApps.options
     .filter(
       (option) =>
@@ -385,25 +388,18 @@ function useDirectComposerController({
     )
     .slice(0, 30);
   const [appIndex, setAppIndex] = useState(0);
-  const mentionOptions: MentionOption[] = [...projectOptions, ...appOptions];
-  const appPick = mentionOptions[Math.min(appIndex, mentionOptions.length - 1)];
+  const appPick = appOptions[Math.min(appIndex, appOptions.length - 1)];
   const dismissApps = () => appToken && setDismissedApp(`${appToken.index}:${appToken[2]}`);
-  const chooseApp = (option: MentionOption) => {
+  const chooseApp = (option: MentionApp) => {
     if (!appToken) return;
-    if ("reference" in option && selectedApps.length >= 12) {
+    if (selectedApps.length >= 12) {
       onError("Choose up to 12 app references.");
       return;
     }
     const start = appToken.index + appToken[1]!.length;
     const after = draft.slice(caret ?? draft.length);
     update(draft.slice(0, start) + after);
-    if ("reference" in option)
-      changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
-    else
-      saveRecipients(
-        selectedIds.filter((id) => id !== "actas"),
-        option.id,
-      );
+    changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
     setAppIndex(0);
     setCaret(start);
     requestAnimationFrame(() => {
@@ -441,9 +437,13 @@ function useDirectComposerController({
       after.trim() ? "" : " ",
     );
     update(next.trim() ? next : "");
-    saveRecipients(
-      id === "actas" ? [id] : [...new Set([...selectedIds.filter((item) => item !== "actas"), id])],
-    );
+    if (id.startsWith("project:")) {
+      saveRecipients(selectedIds.filter((item) => item !== "actas"), id.slice("project:".length));
+    } else {
+      saveRecipients(
+        id === "actas" ? [id] : [...new Set([...selectedIds.filter((item) => item !== "actas"), id])],
+      );
+    }
     setSlashIndex(0);
     setCaret(start);
     requestAnimationFrame(() => {
@@ -1174,10 +1174,8 @@ function useDirectComposerController({
     fileInput,
     flushDraft,
     invoked,
-    mentionOptions,
     personas,
     projectId,
-    projectOptions,
     selectedProject,
     selectedIds,
     removePersona,
@@ -1239,8 +1237,6 @@ function DirectComposerContent(
     appOptions,
     appPick,
     appPickerId,
-    mentionOptions,
-    projectOptions,
     attach,
     blockedNotice,
     chooseApp,
@@ -1351,8 +1347,7 @@ function DirectComposerContent(
           open={appOpen}
           id={appPickerId}
           options={appOptions}
-          projects={projectOptions}
-          selected={appPick ? mentionKey(appPick) : ""}
+          selected={appPick ? appReferenceKey(appPick.reference) : ""}
           loading={mentionApps.loading}
           error={mentionApps.error}
           onSelect={chooseApp}
@@ -1360,7 +1355,7 @@ function DirectComposerContent(
             setAppIndex(
               Math.max(
                 0,
-                mentionOptions.findIndex((option) => mentionKey(option) === key),
+                appOptions.findIndex((option) => appReferenceKey(option.reference) === key),
               ),
             )
           }
@@ -1374,7 +1369,7 @@ function DirectComposerContent(
             side="top"
             align="start"
             sideOffset={8}
-            className="w-72 p-1"
+            className="max-h-[min(22rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1"
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onEscapeKeyDown={() =>
@@ -1404,7 +1399,9 @@ function DirectComposerContent(
                       <PersonaIcon persona={option.persona} className="size-7 rounded-lg" />
                     ) : (
                       <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                        {option.id === "customize" ? (
+                        {option.id.startsWith("project:") ? (
+                          <FolderIcon className="size-4" />
+                        ) : option.id === "customize" ? (
                           <PaletteIcon className="size-4" />
                         ) : (
                           <MaskTheaterIcon className="size-4" />
@@ -1413,7 +1410,9 @@ function DirectComposerContent(
                     )}
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate text-sm font-medium">{option.name}</span>
-                      <span className="truncate text-xs text-muted-foreground">/{option.id}</span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {option.id.startsWith("project:") ? "Project" : `/${option.id}`}
+                      </span>
                     </span>
                   </button>
                 </li>
@@ -1905,7 +1904,7 @@ function ComposerEditor({
     dismissSuggestion,
     suggestion,
     appOpen,
-    mentionOptions,
+    appOptions,
     appPick,
     attach,
     attachments,
@@ -1942,10 +1941,10 @@ function ComposerEditor({
     if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
       event.preventDefault();
       setAppIndex(
-        (mentionOptions.indexOf(appPick) +
+        (appOptions.indexOf(appPick) +
           (event.key === "ArrowDown" ? 1 : -1) +
-          mentionOptions.length) %
-          mentionOptions.length,
+          appOptions.length) %
+          appOptions.length,
       );
       return;
     }
