@@ -1,6 +1,11 @@
 import { ownerRequestId, recordRequestOwner, requestNextStep, requestProgress, saveRequestNextStep } from "../request-owner.ts";
 import { isDeepStrictEqual } from "node:util";
-import { retainWorkerDelivery, acceptWorkerDelivery, continuedUserRequest } from "./requests.ts";
+import {
+  retainWorkerDelivery,
+  acceptWorkerDelivery,
+  continuedUserRequest,
+  requestGate,
+} from "./requests.ts";
 import { finishedWriterResult } from "./control-scope.ts";
 import { bindActingFor } from "../acting-for.ts";
 import { controlAgent } from "../job-control.ts";
@@ -822,21 +827,31 @@ export class WorkerMcp {
         sharedCheckout = await otherWriter(store, owner.id, threadId!, worker);
         const selection = selectedBrief?.peerHandoff;
         const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
-        const inspected = await projectOwner(
-          store,
-          worker,
-          owner.id,
-          threadId!,
-          selection
-            ? {
-                peerInspection: {
-                  selection,
-                  callerRuntimeMode: verified.thread.runtimeMode ?? "",
-                  workerRuntimeMode: catalog?.runtimeMode ?? "",
-                },
-              }
-            : {},
-        );
+        const ownerId = owner.id;
+        const inspected = await projectOwner(store, worker, ownerId, threadId!, {
+          ...(selection && {
+            peerInspection: {
+              selection,
+              callerRuntimeMode: verified.thread.runtimeMode ?? "",
+              workerRuntimeMode: catalog?.runtimeMode ?? "",
+            },
+          }),
+          continueRetainedRequest: () => {
+            if (ownerId !== requestWorkId || binding.workId !== ownerId) return false;
+            const focus = store.get(`chat-request-focus:${sourceWorkId}`);
+            const row = store.get(`chat-retained-request:${ownerId}`);
+            return (
+              focus?.workId === ownerId &&
+              row?.retained === true &&
+              row.status === "pending" &&
+              focus.revision === row.revision &&
+              !["done", "shipped", "superseded"].includes(
+                taskLifecycle(store, ownerId)?.status ?? "",
+              ) &&
+              !requestGate(store, chat.requireSession(), row)
+            );
+          },
+        });
         const reconciledGate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
         if (reconciledGate) throw new Error(reconciledGate);
         target = inspected.thread;
@@ -1466,7 +1481,10 @@ export class WorkerMcp {
           store.set(`work-worker-environment:${workId}`, environmentId);
           store.set(`waiting-workers:${workId}:${binding.coordinatorRunId}`, true);
           // An earlier message whose own run already ended now has a worker again.
-          if (launch && workId !== sourceWorkId && chat.work(workId)?.status === "completed")
+          if (
+            workId !== sourceWorkId &&
+            ["completed", "awaiting_request_review"].includes(chat.work(workId)?.status ?? "")
+          )
             chat.update(workId, { status: "waiting_for_workers" });
           // The accepted run records which request owns this work. Progress stays on the owner's
           // goal record for its remaining readers; no request-to-task mapping row is written.
