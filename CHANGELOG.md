@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone Host Updates uses fewer labels and an easy-to-read update button.
+
 ## 0.48.1 - pending publication
 
 - Browser screenshots published in chat load from Tot’s own capture folder after the host updates. iPhone displays them in wider previews.
