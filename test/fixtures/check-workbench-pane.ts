@@ -42,7 +42,8 @@ const output = resolve(process.env.TOT_PANE_OUTPUT ?? ".tot/handoffs/workbench-p
 await mkdir(output, { recursive: true });
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
-const miniChatOnly = process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const composerStyleOnly = process.argv.includes("--composer-style");
+const miniChatOnly = composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 try {
   for (const mode of miniChatOnly ? [] : [
     "linux",
@@ -364,7 +365,7 @@ try {
     assert.deepEqual(errors, [], "no page errors");
     await page.close();
   }
-  if (process.env.TOT_PANE_BASELINE !== "1") {
+  miniChatChecks: if (process.env.TOT_PANE_BASELINE !== "1") {
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -481,8 +482,39 @@ try {
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
     await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
+    const composerStyle = (node: Element) => {
+      const style = getComputedStyle(node);
+      const editor = node.querySelector('textarea[data-slot="input-group-control"]')!;
+      return {
+        background: style.backgroundColor,
+        border: style.borderTopColor,
+        radius: style.borderRadius,
+        shadow: style.boxShadow,
+        placeholder: getComputedStyle(editor, "::placeholder").color,
+      };
+    };
+    const mainTray = page.locator(".tot-composer-tray");
+    await mainTray.locator('textarea[data-slot="input-group-control"]').waitFor();
+    const mainComposerStyle = await mainTray.evaluate(composerStyle);
     await openFullscreen();
     const chat = page.getByRole("region", { name: "Mini chat" });
+    const assertComposerStyle = async (mini: typeof chat) => {
+      const tray = mini.locator(".tot-composer-tray");
+      await tray.waitFor();
+      assert.deepEqual(
+        await tray.evaluate(composerStyle),
+        mainComposerStyle,
+        "the mini chat and main composer share the same styling",
+      );
+    };
+    await assertComposerStyle(chat);
+    if (composerStyleOnly) {
+      await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+      await assertComposerStyle(chat);
+      console.log("PASS: main, expanded PiP and compact PiP composer styles match");
+      await context.close();
+      break miniChatChecks;
+    }
     const message = chat.getByText("Changes ready to review.");
     const request = chat.locator("[data-question-card]");
     await request.waitFor();
@@ -509,12 +541,7 @@ try {
     await readHistory(page, chat);
     const checkPinnedComposer = async (target: typeof page, mini: typeof chat) => {
       const input = mini.locator("[data-mini-chat-input] textarea");
-      const tray = mini.locator(".tot-composer-tray");
-      assert.notEqual(
-        await tray.evaluate((node) => getComputedStyle(node).borderTopColor),
-        "rgba(0, 0, 0, 0)",
-        "the composer has a visible edge against the mini chat surface",
-      );
+      await assertComposerStyle(mini);
       await input.fill("Keep the spacing consistent across the navigation. ".repeat(18));
       await mini.getByLabel("Upload photos or files").setInputFiles({
         name: "expanded.png",

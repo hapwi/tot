@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.46.2 - pending publication
+
+- Picture-in-Picture uses the same chat and composer styling as the main window.
+- Project bots delegate implementation to worker threads and default to separate worktrees for independent changes. Their active workers appear in project activity even while the bot is idle.
+
 ## 0.46.1 - 2026-11-21
 
 Published as [`v0.46.1`](https://github.com/hapwi/tot/releases/tag/v0.46.1) from `96398ca1952188529761c773032a6dce996163ca`. GitHub release `453639523` was marked Latest stable with twelve verified assets.

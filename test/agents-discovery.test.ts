@@ -39,6 +39,8 @@ test("one shared inventory refresh covers many projects with exact run metadata 
   store.set("chat-session:main", { environmentId: "env", threadId: "main" } as never);
   store.set("chat-background-session", "background");
   store.set("chat-session:background", { environmentId: "env", threadId: "background" } as never);
+  store.set("chat-t3-runtime", { environmentId: "env" } as never);
+  store.set("act-as-thread-project:tot-project-bot:p0", "p0");
   store.set("paused-agents", [
     { environmentId: "env", threadId: "other", projectId: "p43", runId: "run" },
   ] as never);
@@ -82,6 +84,10 @@ test("one shared inventory refresh covers many projects with exact run metadata 
         { ...thread, id: "main" },
         { ...thread, id: "background" },
         { ...thread, id: "research", lineage: { parentThreadId: "main" } },
+        { ...thread, id: "tot-project-bot:p0", status: "completed", activeRunId: null },
+        { ...thread, id: "project-bot-worker", lineage: { parentThreadId: "tot-project-bot:p0" } },
+        { ...thread, id: "tot-project-bot:unbound" },
+        { ...thread, id: "unbound-child", lineage: { parentThreadId: "tot-project-bot:unbound" } },
         { ...thread, id: "unrelated" },
         { ...thread, id: "other", projectId: "p43" },
         { ...thread, id: "foreign", projectId: "unregistered" },
@@ -94,6 +100,7 @@ test("one shared inventory refresh covers many projects with exact run metadata 
   assert.deepEqual(result.agents.map((row) => row.threadId).sort(), [
     "child",
     "grandchild",
+    "project-bot-worker",
     "research",
     "worker",
   ]);

@@ -547,6 +547,7 @@ test("a project bot delegates in its project and keeps authority when the native
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
   assert.equal(isTotConversationThread(threadId, root), true);
   assert.match(totChatApplicationInstructions(root, threadId), /persistent lead for this project/);
+  assert.match(totChatApplicationInstructions(root, threadId), /Delegate implementation, including small fixes/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
@@ -563,9 +564,16 @@ test("a project bot delegates in its project and keeps authority when the native
     "calendar-request",
   );
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
+  const independent = await f.invoke(
+    "delegate_task",
+    { task: "Make an independent change on committed source." },
+    claims,
+  );
+  assert.equal(independent.result.structuredContent.isolation, "worktree");
+  assert.match(independent.result.structuredContent.task, /needs unpublished changes/);
   const shared = await f.invoke(
     "delegate_task",
-    { task: "Work with the uncommitted preview." },
+    { task: "Work with the uncommitted preview.", isolation: "shared" },
     claims,
   );
   assert.equal(shared.result.structuredContent.isolation, "shared");

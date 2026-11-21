@@ -171,6 +171,15 @@ export async function agents(
         }),
       );
     }
+  if (store.get("chat-t3-runtime")?.environmentId === environmentId) {
+    for (const row of rows) {
+      if (
+        row.threadId.startsWith("tot-project-bot:") &&
+        store.get(`act-as-thread-project:${row.threadId}`) === row.projectId
+      )
+        coordinators.add(row.threadId);
+    }
+  }
   const owned = new Set(coordinators),
     targets = new Map<string, NonNullable<ReturnType<typeof taskTarget>>>();
   for (const work of store.statement("SELECT id FROM work").all() as { id: string }[])
