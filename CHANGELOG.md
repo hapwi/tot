@@ -4,7 +4,9 @@
 
 - iPhone Host Updates uses fewer labels and an easy-to-read update button.
 
-## 0.48.1 - pending publication
+## 0.48.1 - 2026-11-21
+
+Published as [`v0.48.1`](https://github.com/hapwi/tot/releases/tag/v0.48.1) from `e152775699205af3eeed92bfe15494f3cebc35ba`. GitHub release `453750825` was marked Latest stable with twelve verified assets.
 
 - Browser screenshots published in chat load from Tot’s own capture folder after the host updates. iPhone displays them in wider previews.
 - The iPhone model picker opens at full height with the active model at the top. Provider rows open their model lists, and search only returns models from connected providers. Reasoning and Service Tier show their current values and a menu indicator.
