@@ -7,6 +7,7 @@ struct ComposerSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var providerRoute: ProviderRoute?
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var saving = false
     @State private var pendingBoolean: [String: Bool] = [:]
     @State private var error: String?
@@ -14,6 +15,9 @@ struct ComposerSettingsView: View {
     private struct ProviderRoute: Hashable { let id: String }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var blocked: Bool { saving || store.modelSettingsBlocker != nil }
+    private var connectedProviders: [ComposerConfiguration.Provider] {
+        ComposerConfiguration.connectedProviders(store.composerProviders, access: store.state?.coordinator?.providerAccess)
+    }
 
     var body: some View {
         Form {
@@ -36,14 +40,20 @@ struct ComposerSettingsView: View {
                 }
             }.listRowBackground(theme.card)
             notices
-            if !store.composerProviders.isEmpty {
+            if !connectedProviders.isEmpty {
                 Section {
-                    Label {
+                    HStack(spacing: 12) {
+                        Button { searchFocused = true } label: {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHidden(true)
                         TextField("Search models", text: $query)
+                            .focused($searchFocused)
                             .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier("tot.models.search")
-                    } icon: {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     }
                 }.listRowBackground(theme.card)
             }
@@ -64,15 +74,29 @@ struct ComposerSettingsView: View {
                         } else {
                             Menu {
                                 ForEach(option.options ?? []) { choice in
-                                    Button(choice.label) { change(provider: selected.providerId, model: selected.modelId, option: (option.id, .text(choice.id))) }
+                                    Button {
+                                        change(provider: selected.providerId, model: selected.modelId, option: (option.id, .text(choice.id)))
+                                    } label: {
+                                        if (selected.options?[option.id] ?? option.currentValue) == .text(choice.id) {
+                                            Label(choice.label, systemImage: "checkmark")
+                                        } else { Text(choice.label) }
+                                    }
                                 }
                             } label: {
-                                HStack {
+                                HStack(spacing: 8) {
                                     Text(option.label)
-                                    Spacer()
-                                    Text(valueLabel(option)).foregroundStyle(.secondary)
+                                    Spacer(minLength: 12)
+                                    Text(valueLabel(option))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.footnote.weight(.semibold)).accessibilityHidden(true)
                                 }
-                            }.disabled(saving || store.modelSettingsBlocker != nil)
+                                .foregroundStyle(theme.foreground)
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .contentShape(.rect)
+                            }
+                            .accessibilityLabel(Text(option.label))
+                            .accessibilityValue(Text(valueLabel(option)))
+                            .disabled(blocked)
                         }
                     }
                     if let access = selected.runtimeMode { LabeledContent("Execution access", value: access) }
@@ -96,16 +120,26 @@ struct ComposerSettingsView: View {
 
     private var providers: some View {
         Section("Providers") {
-            if store.composerProviders.isEmpty {
-                Text("No models available from this host.").foregroundStyle(.secondary)
+            if connectedProviders.isEmpty {
+                Text("No connected providers have models available.").foregroundStyle(.secondary)
             }
-            ForEach(store.composerProviders) { provider in
-                NavigationLink(value: ProviderRoute(id: provider.id)) {
+            ForEach(connectedProviders) { provider in
+                Button {
+                    searchFocused = false
+                    providerRoute = ProviderRoute(id: provider.id)
+                } label: {
                     HStack(spacing: 12) {
                         ProviderMark(driver: provider.driverKind ?? provider.id, size: 22)
                         Text(provider.displayName ?? provider.id)
-                    }.foregroundStyle(theme.foreground)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+                    }
+                    .foregroundStyle(theme.foreground)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("tot.models.provider." + provider.id)
             }
         }.listRowBackground(theme.card)
@@ -113,7 +147,7 @@ struct ComposerSettingsView: View {
 
     @ViewBuilder
     private var searchResults: some View {
-        let matches = store.composerProviders.compactMap { provider in
+        let matches = connectedProviders.compactMap { provider in
             let name = provider.displayName ?? provider.id
             let models = name.localizedStandardContains(search) ? provider.models :
                 provider.models.filter { ($0.label ?? $0.id).localizedStandardContains(search) }
@@ -130,7 +164,7 @@ struct ComposerSettingsView: View {
     }
 
     private func providerModels(_ route: ProviderRoute) -> some View {
-        let provider = store.composerProviders.first { $0.id == route.id }
+        let provider = connectedProviders.first { $0.id == route.id }
         return Form {
             notices
             Section("Models") {
@@ -175,7 +209,7 @@ struct ComposerSettingsView: View {
             do {
                 try await store.selectModel(providerID: provider, modelID: model, option: option)
                 error = nil
-                if option == nil { providerRoute = nil; query = "" }
+                if option == nil { searchFocused = false; providerRoute = nil; query = "" }
             }
             catch { self.error = error.localizedDescription }
         }
