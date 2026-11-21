@@ -1048,12 +1048,26 @@ final class TotStore {
         let availability = SendAvailability.evaluate(connection: connection, verifiedHost: verified,
             pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
             pending: draft.pending != nil, text: text, photos: 0)
-        guard availability == .ready, let pending = draft.stageVoiceMessage(text, conversation: target) else {
+        guard availability == .ready else {
             throw TotError.message(availability.reason ?? "Tot didn’t hear a message to send.")
+        }
+        let wireText = try DesktopDraftRules.actAs(text, personas: personaSummaries, selected: nil)
+        guard wireText.utf16.count <= 30000,
+              let pending = draft.stageVoiceMessage(wireText, conversation: target) else {
+            throw TotError.message("The voice message could not be saved for delivery.")
         }
         deliveryStarted = .now
         submit(pending, from: draft)
         return pending.id
+    }
+
+    var liveVoiceHistory: [[String: String]] {
+        Array(messages.reversed().lazy.compactMap { message -> [String: String]? in
+            guard message.streaming != true, message.localEcho != true,
+                  message.role == "user" || message.role == "assistant" else { return nil }
+            let text = String(message.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+            return text.isEmpty ? nil : ["role": message.role, "text": text]
+        }.prefix(8).reversed())
     }
 
     func voiceReply(to id: String) -> VoiceReply? {

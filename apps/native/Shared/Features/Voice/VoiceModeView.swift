@@ -68,7 +68,7 @@ struct VoiceModeView: View {
                     Text(voice.status).contentTransition(.opacity)
                 } icon: {
                     Circle()
-                        .fill(voice.muted && !voice.speaking && voice.messageID == nil ? Color.secondary : accent)
+                        .fill(voice.muted && !voice.orbWorking ? Color.secondary : accent)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
                 }
@@ -94,8 +94,11 @@ struct VoiceModeView: View {
             GlassEffectContainer(spacing: 16) {
                 HStack(alignment: .center, spacing: 24) {
                     control("Minimize voice mode", caption: "Thread", icon: "chevron.down", id: "minimize") { voice.minimize() }
-                    control(voice.muted ? "Unmute microphone" : "Mute microphone", caption: voice.muted ? "Unmute" : "Mute",
-                            icon: voice.muted ? "mic.slash.fill" : "mic.fill", id: "microphone", primary: true) { voice.toggleMute() }
+                    control(voice.canReconnect ? "Resume voice conversation" : voice.muted ? "Unmute microphone" : "Mute microphone",
+                            caption: voice.canReconnect ? "Resume" : voice.muted ? "Unmute" : "Mute",
+                            icon: voice.canReconnect ? "phone.fill" : voice.muted ? "mic.slash.fill" : "mic.fill",
+                            id: "microphone", primary: true) { voice.toggleMute() }
+                        .disabled(voice.isClosing)
                     control("End voice mode", caption: "End", icon: "phone.down.fill", id: "end", tint: .red) { voice.end() }
                 }
             }

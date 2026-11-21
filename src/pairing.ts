@@ -111,6 +111,7 @@ const writes: Record<string, string> = {
   "/api/workbench/action/check": "chat:write",
   "/api/workbench/action/ack": "chat:write",
   "/api/message": "chat:write",
+  "/api/voice/session": "chat:write",
   "/api/message/context": "chat:write",
   "/api/steer": "chat:write",
   "/api/photos": "chat:write",

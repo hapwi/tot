@@ -52,6 +52,7 @@ import {
   optionalBoolean,
 } from "./http-input.ts";
 import { errorMessage, isRecord, objectJson } from "./shared/json.ts";
+import { startLiveVoice } from "./live-voice.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { ThreadFrame } from "./shared/live-thread.ts";
 import { runtimeSource } from "./runtime-source.ts";
@@ -802,11 +803,34 @@ const server = createServer(async (req, res) => {
         requiresPairing: pairing.remoteRequest(req),
         paired: Boolean(pairing.cookieDevice(req)),
       });
+    if (req.method === "GET" && url.pathname === "/api/voice/media") {
+      res.setHeader(
+        "content-security-policy",
+        "default-src 'none'; media-src blob:; frame-ancestors 'none'; base-uri 'none'",
+      );
+      res.setHeader("permissions-policy", "microphone=(self), camera=()");
+      return sendResponse(
+        req,
+        res,
+        200,
+        "<!doctype html><meta charset=utf-8><title>Tot Live Voice</title>",
+        "text/html; charset=utf-8",
+      );
+    }
     const access =
       url.pathname.startsWith("/api/") || url.pathname.startsWith("/pairing/")
         ? await pairing.guard(req, res, url)
         : { device: null };
     if (!access) return;
+    if (req.method === "POST" && url.pathname === "/api/voice/session") {
+      if (
+        !access.device?.scopes.includes("chat:write") ||
+        !req.headers.authorization ||
+        req.headers["x-tot-request"] !== "1"
+      )
+        return json(res, 403, { error: "Live Voice requires a paired Tot app with chat access." });
+      return json(res, 201, await startLiveVoice(await body(req), pairing.instanceId));
+    }
     if (req.method === "GET" && url.pathname === "/api/desktop-updates")
       return json(
         res,

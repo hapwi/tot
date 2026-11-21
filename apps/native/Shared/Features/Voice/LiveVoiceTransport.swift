@@ -180,7 +180,7 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
                 state = .connecting
                 run("await totLiveVoice.answer(sdp)", arguments: ["sdp": answer])
             } catch {
-                self?.fail("Couldn’t connect live voice through the host.")
+                self?.fail((error as? TotError)?.localizedDescription ?? "Couldn’t connect live voice through the host.")
             }
         }
     }
@@ -296,7 +296,7 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
         let closed = false;
         let muted = false, playbackMuted = false;
         let connectTimeout, disconnectTimeout, sampleTimer, cancelICE;
-        let quietSince, lastActive, lastOutputActive, outputUntil = 0;
+        let quietSince, lastActive, lastOutputActive, lastAudioReport = 0, outputUntil = 0;
         let previousStats = new Map();
 
         function post(kind, fields) {
@@ -360,11 +360,20 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
             if (Number.isFinite(stat.audioLevel)) return stat.audioLevel;
         }
 
+        function reportAudio(active, outputActive, now = performance.now()) {
+            if (active === lastActive && outputActive === lastOutputActive && now - lastAudioReport < 2_000) return;
+            lastActive = active;
+            lastOutputActive = outputActive;
+            lastAudioReport = now;
+            post("audio", { active, outputActive });
+        }
+
         async function sampleAudio() {
             try {
                 const report = await connection.getStats();
                 if (closed || connection.connectionState !== "connected") {
                     quietSince = undefined;
+                    reportAudio(true, false);
                     return;
                 }
 
@@ -394,15 +403,10 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
                 else quietSince ??= now;
 
                 // Require a measured quiet interval in both directions before allowing idle close.
-                if (!active && (quietSince === undefined || now - quietSince < 750)) return;
-                const output = outputLevel !== undefined || outputActive ? outputActive : undefined;
-                if (active !== lastActive || output !== lastOutputActive) {
-                    lastActive = active;
-                    lastOutputActive = output;
-                    post("audio", output === undefined ? { active } : { active, outputActive: output });
-                }
+                reportAudio(quietSince === undefined || now - quietSince < 750, outputActive, now);
             } catch {
                 quietSince = undefined;
+                reportAudio(true, false);
             } finally {
                 if (!closed) sampleTimer = setTimeout(sampleAudio, 150);
             }

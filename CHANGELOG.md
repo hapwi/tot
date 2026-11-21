@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tap the Tot orb on iPhone for voice mode. The orb expands at screen resolution as Tot greets you by name, listens for a message and reads a short reply. The full conversation stays in the thread, which you can return to by minimizing voice mode.
+- Tap the Tot orb on iPhone for Live Voice with GPT-Live-1.1. Speak naturally while Tot works on your requests in the conversation thread. Quiet calls enter standby and disconnect after sustained inactivity. Tap to resume with recent context while any submitted work continues in the thread.
 
 ## 0.48.0 - 2026-11-21
 

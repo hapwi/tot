@@ -27,7 +27,7 @@ struct RootView: View {
 
     var body: some View { content.modifier(CompanionActivity()) }
 
-    private var voiceReply: VoiceReply? { voice.messageID.flatMap(store.voiceReply(to:)) }
+    private var voiceReplies: [String: VoiceReply] { voice.replies(in: store) }
 
     private var content: some View {
         NavigationStack {
@@ -76,6 +76,14 @@ struct RootView: View {
         .environment(\.voiceModeExpanded, voice.presentation == .expanded)
         .accessibilityHidden(voice.presentation == .expanded)
         .allowsHitTesting(voice.presentation != .expanded)
+        .background {
+            if let transport = voice.transport {
+                LiveVoiceMediaView(transport: transport)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .overlay {
             if store.state != nil, store.connection != nil, !showPairing, store.phase != "Pairing required" {
                 VoiceModeView(voice: voice, headerOrb: headerOrb)
@@ -90,11 +98,9 @@ struct RootView: View {
             .disabled(setupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Tot will use this name to greet you in voice mode on this iPhone.")
+            Text("Your greeting name stays on this iPhone. During a Live Voice call, OpenAI processes microphone audio and recent conversation context.")
         }
-        .onChange(of: voiceReply) { _, reply in
-            if let reply { voice.receive(reply) }
-        }
+        .onChange(of: voiceReplies) { _, replies in voice.receive(replies) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification,
                                                         object: AVAudioSession.sharedInstance())) { event in
             let context = event.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
@@ -155,14 +161,14 @@ struct RootView: View {
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
         }
         .onChange(of: store.phase) { _, phase in
-            if phase == "Pairing required" { voice.end() }
+            if phase == "Pairing required" { voice.end(resetContext: true) }
             if phase == "Connected" {
                 openNotification(); openLiveActivity()
                 Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
             }
         }
         .onChange(of: store.connection?.deviceId) { _, _ in
-            voice.end()
+            voice.end(resetContext: true)
             showPairing = false; section = nil; questionTarget = nil; notificationWorker = nil
         }
     }
