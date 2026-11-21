@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.44.0 - pending publication
+## 0.44.0 - 2026-11-21
+
+Published as [`v0.44.0`](https://github.com/hapwi/tot/releases/tag/v0.44.0) from `4ca860534351ecf08bc5182f434d8144b36fb38c`. GitHub release `453441554` was marked Latest stable with twelve verified assets.
 
 - Use `/` to select a project and add multiple personas in chat. Attached personas can work in the selected project. Use `@` to attach apps and plugins.
 - Worker threads show live activity near the title and expand their latest activity group while the run is active.
