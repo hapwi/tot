@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The iPhone browser displays pages behind the glass controls all the way to the bottom of the screen.
+- The browser’s camera button lets you attach screenshots to the composer or copy them as images.
+
 - The iPhone browser uses Liquid Glass controls and shrinks to a compact address pill as you scroll. Scroll back up or tap the pill to bring back the toolbar.
 
 - Attached projects and personas use slimmer, rounded chips in the iPhone composer.

@@ -122,7 +122,7 @@ final class BrowserOverlayTests: XCTestCase {
         capture("normal-safe-area-before-assertion")
         print("TOT_BROWSER_FRAME normal=\(page.frame) app=\(app.frame)")
 
-        XCTAssertLessThanOrEqual(page.frame.maxY, address.frame.minY + 1)
+        XCTAssertGreaterThan(page.frame.maxY, address.frame.maxY, "The page must extend behind the address bar.")
         XCTAssertGreaterThan(address.frame.minY, page.frame.minY)
         XCTAssertGreaterThan(address.frame.minY, app.frame.midY)
         XCTAssertLessThan(address.frame.maxY, app.buttons["tot.browser-forward"].frame.midY)
@@ -132,8 +132,8 @@ final class BrowserOverlayTests: XCTestCase {
         app.buttons["Hide address bar"].tap()
         XCTAssertFalse(address.exists)
         XCTAssertGreaterThan(page.frame.minY, app.frame.minY)
-        XCTAssertLessThan(page.frame.maxY, app.frame.maxY)
-        XCTAssertGreaterThanOrEqual(page.frame.height, frame.height)
+        XCTAssertGreaterThan(page.frame.maxY, app.buttons["tot.browser-close"].frame.maxY)
+        XCTAssertEqual(page.frame.height, frame.height, accuracy: 1, "Compacting the toolbar must preserve the page viewport.")
 
         XCTAssertEqual(page.frame.width, frame.width)
         XCTAssertTrue(app.buttons["Show address bar"].isHittable)

@@ -1,0 +1,97 @@
+import { useState } from "react";
+import {
+  AlertCircleIcon,
+  CameraIcon,
+  CheckIcon,
+  CopyIcon,
+  PaperclipIcon,
+} from "@/components/icons";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+
+export function BrowserScreenshotMenu({
+  capture,
+  onAttach,
+  disabled,
+}: {
+  capture: () => Promise<File>;
+  onAttach: (file: File) => void;
+  disabled?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  const canCopy = typeof ClipboardItem !== "undefined" && Boolean(navigator.clipboard?.write);
+
+  const takeScreenshot = async (destination: "composer" | "clipboard") => {
+    setBusy(true);
+    setCopied(false);
+    setError("");
+    try {
+      if (destination === "clipboard") {
+        // Start the clipboard write inside the selection gesture. The capture can finish later.
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": capture() })]);
+        setCopied(true);
+      } else {
+        onAttach(await capture());
+      }
+    } catch (reason) {
+      const fallback =
+        destination === "clipboard"
+          ? "Couldn't copy the screenshot."
+          : "Couldn't capture the screenshot.";
+      setError(reason instanceof Error && reason.message ? reason.message : fallback);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Screenshot options"
+            title={error || (copied ? "Screenshot copied" : "Screenshot options")}
+            disabled={disabled || busy}
+          >
+            {error ? (
+              <AlertCircleIcon className="text-destructive" />
+            ) : copied ? (
+              <CheckIcon />
+            ) : (
+              <CameraIcon />
+            )}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-44">
+          <DropdownMenuGroup>
+            <DropdownMenuItem onSelect={() => void takeScreenshot("composer")}>
+              <PaperclipIcon />
+              Attach to composer
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!canCopy}
+              onSelect={() => void takeScreenshot("clipboard")}
+              title={canCopy ? undefined : "This browser can't write images to the clipboard."}
+            >
+              <CopyIcon />
+              Copy image
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span role="status" className="sr-only">
+        {copied ? "Screenshot copied" : error}
+      </span>
+    </>
+  );
+}
