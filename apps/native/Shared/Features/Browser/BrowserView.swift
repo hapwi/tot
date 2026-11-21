@@ -21,7 +21,7 @@ struct BrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Keep WebKit inside the page viewport, including when the site uses viewport-fit=cover.
+            // Keep the page below the status bar, including with viewport-fit=cover.
             Color.clear.frame(height: 1).accessibilityHidden(true)
             if model.started {
                 GeometryReader { bounds in
@@ -46,18 +46,21 @@ struct BrowserView: View {
                         #endif
                         .accessibilityIdentifier("tot.browser-page")
                 }
+                .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 ContentUnavailableView {
                     Label("Browse with Tot", systemImage: "globe")
                 } description: {
                     Text("Search with Brave or enter a website address. Public sites and reachable private sites use their own sign-in session.")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+        .overlay(alignment: .bottom) {
             browserControls
                 .environment(\.colorScheme, chromeScheme ?? colorScheme)
         }
-        // Only the page color extends behind the system indicators. Web content stays
-        // within the safe viewport, including sites with viewport-fit=cover.
+        // Use the page's color behind the status bar while the page extends behind the bottom controls.
         .background((model.page.themeColor ?? pageBackground ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
         .preferredColorScheme(chromeScheme)
         .task(id: model.page.isLoading) {
@@ -154,8 +157,6 @@ struct BrowserView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 4)
-        // Reserve the bar's height in the WebView so a site's own bottom controls stay tappable.
-        .background { chrome.background.ignoresSafeArea(edges: .bottom) }
         .foregroundStyle(chrome.foreground)
         .tint(chrome.foreground)
     }
@@ -193,18 +194,28 @@ struct BrowserView: View {
                 .transition(.opacity)
             }
             if let url = model.page.url, BrowserAddress.isLoopback(url) {
-                Text("Localhost is this iPhone").font(.tot(.caption)).foregroundStyle(.orange).padding(.horizontal, 14)
+                browserNotice("Localhost is this iPhone", color: .orange)
             } else if model.page.url?.scheme == "http" {
-                Text("HTTP · Not encrypted").font(.tot(.caption)).foregroundStyle(.orange).padding(.horizontal, 14)
+                browserNotice("HTTP · Not encrypted", color: .orange)
             }
             if let error = model.error {
-                Text(error).font(.tot(.footnote)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                browserNotice(error, color: .red)
                     .accessibilityIdentifier("tot.browser-error")
             }
             if model.page.isLoading {
                 ProgressView(value: model.page.estimatedProgress).controlSize(.mini).padding(.horizontal, 14)
             }
         }
+    }
+
+    private func browserNotice(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.tot(.caption))
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(chrome.background, in: .capsule)
     }
 
     private var addressBar: some View {
@@ -368,6 +379,7 @@ private struct BrowserGlassSurface: ViewModifier {
         if reduceTransparency {
             content
                 .background(palette.field, in: .capsule)
+                .background(palette.background, in: .capsule)
                 .overlay { Capsule().strokeBorder(palette.separator, lineWidth: 0.5).allowsHitTesting(false) }
         } else {
             content.glassEffect(.regular.tint(palette.background.opacity(0.55)).interactive(interactive), in: .capsule)

@@ -12,7 +12,6 @@ import {
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  CameraIcon,
   MousePointer2Icon,
   CheckIcon,
   ExternalLinkIcon,
@@ -62,6 +61,7 @@ import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./brow
 import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-context";
 import { SharedBrowserView } from "./shared-browser-surface";
 import { DeviceToolbar } from "./device-toolbar";
+import { BrowserScreenshotMenu } from "./browser-screenshot-menu";
 import { ViewportResizeHandles } from "./viewport-resize-handles";
 import { fitViewport, MAX_VIEWPORT, MAX_VIEWPORT_AREA } from "../../../../desktop/browser-viewport";
 
@@ -695,7 +695,6 @@ function BrowserToolbar({
   onCapture: (file: File) => void;
   onToggleDeviceToolbar: () => void;
 }) {
-  const [capturing, setCapturing] = useState(false);
   const [picking, setPicking] = useState(false);
   const cancelPicking = () =>
     run(async (api) => {
@@ -781,22 +780,16 @@ function BrowserToolbar({
       >
         <MousePointer2Icon />
       </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Attach screenshot to message"
-        title={canCapture(snapshot) ? "Attach screenshot" : unadvertised}
-        disabled={capturing || !canCapture(snapshot) || !web}
-        onClick={() => {
-          setCapturing(true);
-          void run(async (api) => {
-            const shot = await api.capturePreview({ tabId: tab.id });
-            onCapture(screenshotFile(shot.dataUrl, shot.url));
-          }).finally(() => setCapturing(false));
+      <BrowserScreenshotMenu
+        disabled={!canCapture(snapshot) || !web}
+        capture={async () => {
+          const api = desktopBridge();
+          if (!api) throw new Error("The desktop browser is unavailable.");
+          const shot = await api.capturePreview({ tabId: tab.id });
+          return screenshotFile(shot.dataUrl, shot.url);
         }}
-      >
-        <CameraIcon />
-      </Button>
+        onAttach={onCapture}
+      />
       <Button
         variant="ghost"
         size="icon-sm"

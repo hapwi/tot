@@ -1546,7 +1546,9 @@ async function start() {
         const tab = current(request.input.tabId);
         return {
           dataUrl: (
-            await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab)
+            await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
+              stayHidden: true,
+            })
           ).toDataURL(),
           url: tab.state.url,
           title: tab.state.title,

@@ -9,7 +9,6 @@ import {
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  CameraIcon,
   ExternalLinkIcon,
   RotateCwIcon,
   MousePointer2Icon,
@@ -18,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { SurfaceState } from "./surface-state";
 import { Address, BrowserMenu } from "./browser-surface";
 import { DeviceToolbar } from "./device-toolbar";
+import { BrowserScreenshotMenu } from "./browser-screenshot-menu";
 import { validViewport, type BrowserViewport } from "../../../../desktop/browser-viewport";
 import { useSharedBrowsers, useSharedBrowserState } from "./shared-browser-context";
 import { useMediaQuery } from "@/hooks/use-media-query";
@@ -578,19 +578,23 @@ function SharedPageContent({ model }: { model: ReturnType<typeof useSharedPageCo
               setError("Take control before navigating this tab.");
           }}
         />
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Attach screenshot to message"
+        <BrowserScreenshotMenu
           disabled={!painted}
-          onClick={() =>
-            canvas.current?.toBlob((blob) => {
-              if (blob) onCapture(new File([blob], "browser.png", { type: "image/png" }));
+          capture={() =>
+            new Promise<File>((resolve, reject) => {
+              const frame = canvas.current;
+              if (!frame) {
+                reject(new Error("The browser page is unavailable."));
+                return;
+              }
+              frame.toBlob((blob) => {
+                if (blob) resolve(new File([blob], "browser.png", { type: "image/png" }));
+                else reject(new Error("Couldn't capture the browser page."));
+              }, "image/png");
             })
           }
-        >
-          <CameraIcon />
-        </Button>
+          onAttach={onCapture}
+        />
         <Button
           variant="ghost"
           size="icon-sm"
