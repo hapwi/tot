@@ -359,23 +359,46 @@ test("a completed worker run reaches chat, its thread link and catch-up with no 
   const legacy = "key GLOB 'goal:*' OR key GLOB 'work-goal:*' OR key GLOB 'task-*'";
   const rows = () => f.store.db.prepare(`SELECT key FROM settings WHERE ${legacy}`).all();
   assert.deepEqual(rows(), [], "the request starts with no task rows");
+  const [worker] = f.store.get("workers:owner", []);
+  f.store.set("workers:owner", [{ ...worker, title: "Update the README" }]);
   f.setMessages([workerMessage("The README is ready.")]);
   await f.receive("completed", 10);
   // The result is posted to Tot's conversation once, as a signed fact.
   assert.equal(f.facts.length, 1);
+  assert.match(f.facts[0].text, /Run completed .*Update the README/);
   assert.match(f.facts[0].text, /The README is ready/);
   // Clients open the exact thread run that produced it, from the saved worker report.
   assert.deepEqual(workerResultLinks(f.store), [
-    { messageId: f.facts[0].messageId, environmentId: "regular", threadId: "worker", runId: "run1" },
+    {
+      messageId: f.facts[0].messageId,
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "run1",
+      title: "Update the README",
+    },
   ]);
   // The finished native run is catch-up news, keyed by its exact thread.
   const news = threadNews(
-    [{ threadId: "worker", environmentId: "regular", title: "README", projectTitle: "Project",
-       status: "completed", runId: "run1", completedAt: "2026-10-19T00:01:00Z", ownedByTot: true,
-       parentThreadId: null, attention: null }],
+    [
+      {
+        threadId: "worker",
+        environmentId: "regular",
+        title: "README",
+        projectTitle: "Project",
+        status: "completed",
+        runId: "run1",
+        completedAt: "2026-10-19T00:01:00Z",
+        ownedByTot: true,
+        parentThreadId: null,
+        attention: null,
+      },
+    ],
     [],
   );
-  assert.deepEqual(catchUpEntries(news, { acked: {} }).map((entry) => entry.id), ["regular:worker"]);
+  assert.deepEqual(
+    catchUpEntries(news, { acked: {} }).map((entry) => entry.id),
+    ["regular:worker"],
+  );
   assert.deepEqual(rows(), [], "the result path writes no task rows");
 });
 

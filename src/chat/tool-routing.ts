@@ -28,6 +28,11 @@ export function coordinatorTool(tool: McpTool): McpTool {
       description:
         "Start a private Tot child for authorized research, browser investigation or host/SSH checks. It has native execution tools; no project needed. Use mode:'async' and stable clientRequestId, then end the turn; completion wakes Tot. Omit target/runtimeMode to inherit; no catalog lookup needed for inherited settings. Do not substitute spawn_agent or worker_delegate_task. Pass only the bounded task and missing context. Project changes use worker_*.",
     };
+  if (tool.name === "task_status")
+    return {
+      ...tool,
+      description: `${tool.description ?? ""} On a usage limit, report usageLimitResetAt when available. Read tot_usage for the account's limiting window if needed. Keep an authorized reset routine tied to the limiting window.`,
+    };
   if (tool.name === "task_cancel")
     return {
       ...tool,

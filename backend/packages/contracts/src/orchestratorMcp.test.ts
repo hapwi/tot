@@ -65,6 +65,16 @@ describe("orchestrator MCP contracts", () => {
     expect(request.target?.providerInstanceId).toBe("claudeAgent");
     expect(result.status).toBe("completed");
     expect(result.summary).toBe("Workspace inspected.");
+    expect(result.usageLimitResetAt).toBeUndefined();
+    const usageLimitResetAt = "2026-11-24T23:00:00.000Z";
+    expect(
+      decodeDelegateTaskResult({
+        ...result,
+        status: "failed",
+        latestTerminalStatus: "failed",
+        usageLimitResetAt,
+      }).usageLimitResetAt,
+    ).toBe(usageLimitResetAt);
   });
 
   it("decodes target model options in canonical and shorthand shapes", () => {

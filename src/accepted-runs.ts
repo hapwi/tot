@@ -38,6 +38,7 @@ export function acceptedRun(
   store: ReadStore,
   workIds: string | string[],
   ref: RunReference,
+  { allowReportFallback = true } = {},
 ): WorkerRecord | null {
   for (const workId of [workIds].flat()) {
     const current = store.get<WorkerRecord[]>(`workers:${workId}`, []) ?? [];
@@ -47,6 +48,7 @@ export function acceptedRun(
       (worker) => same(worker, ref) && worker.runId === ref.runId,
     );
     if (retained) return retained;
+    if (!allowReportFallback) continue;
     const tracked = current.find((worker) => same(worker, ref));
     const report = store.db
       .prepare(

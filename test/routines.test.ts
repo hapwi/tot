@@ -930,6 +930,73 @@ test("a provider-reset routine follows verified account windows, deduplicates ac
   );
 });
 
+test("a Claude session reset waits for a verified exhausted weekly allowance", async (t) => {
+  const f = fixture(t);
+  const job = f.scheduler.command(
+    {
+      ...f.input,
+      clientRequestId: "claude-reset",
+      schedule: {
+        type: "provider_reset",
+        instanceId: "claude",
+        windowId: "five_hour",
+        delayMinutes: 0,
+      },
+    },
+    "user-source",
+  ) as Routine;
+  let checkedAt = "2026-10-21T16:00:00Z";
+  const sessionReset = "2026-10-21T16:05:00.000Z";
+  const weeklyReset = "2026-10-23T16:00:00.000Z";
+  let weeklyUsed = 95;
+  f.scheduler.readResetLimits = async () => [
+    {
+      instanceId: "claude",
+      provider: "claudeAgent",
+      label: "Claude",
+      limits: {
+        checkedAt,
+        windows: [
+          {
+            id: "five_hour",
+            kind: "session",
+            label: "Session",
+            usedPercent: 100,
+            resetsAt: sessionReset,
+          },
+          {
+            id: "seven_day",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: weeklyUsed,
+            resetsAt: weeklyReset,
+          },
+          {
+            id: "seven_day_opus",
+            kind: "weekly",
+            label: "Opus",
+            usedPercent: 100,
+            resetsAt: "2026-10-25T16:00:00Z",
+          },
+        ],
+      },
+    },
+  ];
+  f.now(checkedAt);
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.get(job.id).nextRunAt, sessionReset);
+  checkedAt = sessionReset;
+  f.now(checkedAt);
+  weeklyUsed = 100;
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.get(job.id).nextRunAt, weeklyReset);
+  assert.equal(f.calls.length, 0);
+  checkedAt = weeklyReset;
+  f.now(checkedAt);
+  await f.scheduler.tick();
+  assert.equal(f.calls.filter((run) => run.routineId === job.id).length, 1);
+});
+
 function webhookRoutine(
   f: ReturnType<typeof fixture>,
   maxRunsPerDay = 50,

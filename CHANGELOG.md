@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 0.48.3
+
+This update makes finished work easier to read on iPhone and helps Tot wait for the right usage reset.
+
+- On iPhone, completed project work has a short request title and a summary visible in the thread. The card keeps Thread and Reply together and hides internal proof-log text.
+- Tot reports a provider’s known reset time when a delegated run reaches its usage limit. Claude reset routines wait for an exhausted weekly allowance before running.
 - On iPhone, the Terminals count is shown from the moment the three-dot menu opens, so the menu stays the same size.
 
 ## 0.48.2 - 2026-11-21

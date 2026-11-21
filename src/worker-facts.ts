@@ -1,6 +1,7 @@
 import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { acceptedRun } from "./accepted-runs.ts";
 import { createHash, createHmac } from "node:crypto";
+import { conciseTaskTitle } from "./shared/task-title.ts";
 import { taskTitle } from "./goal-progress.ts";
 import { workById } from "./coordinator-source.ts";
 import { plain, withoutProject } from "./work-labels.ts";
@@ -110,10 +111,21 @@ export function taskSubject(
 }
 function subject(store: Store, report: WorkerReport) {
   const { workId, environmentId, threadId, runId } = report.event;
-  const worker = store
-    .get(`workers:${workId}`, [])
-    .find((w) => w.environmentId === environmentId && w.threadId === threadId && w.runId === runId);
-  return taskSubject(store, workId, worker?.projectId, environmentId);
+  const worker = acceptedRun(
+    store,
+    workId,
+    { environmentId, threadId, runId },
+    { allowReportFallback: false },
+  );
+  const original = taskSubject(store, workId, worker?.projectId, environmentId);
+  const title = reportTitle(store, workId, worker?.title, original.project);
+  return { ...original, title: title ?? original.title };
+}
+
+function reportTitle(store: Store, workId: string, workerTitle?: string, project = "") {
+  const named = store.get(`task-title:${ownerRequestId(store, workId)}`)?.title;
+  const title = withoutProject(plain(named ?? workerTitle), project);
+  return title ? conciseTaskTitle(title, 68) : undefined;
 }
 
 /**
@@ -180,29 +192,28 @@ export interface WorkerResultLink {
   environmentId: string;
   threadId: string;
   runId: string;
+  title?: string;
 }
-export function workerResultLinks(store: Pick<Store, "db">, limit = 100): WorkerResultLink[] {
+export function workerResultLinks(store: Store, limit = 100): WorkerResultLink[] {
   return (
     store.db
       .prepare(
         `SELECT json_extract(value,'$.fact.messageId') AS messageId,
           json_extract(value,'$.event.environmentId') AS environmentId,
           json_extract(value,'$.event.threadId') AS threadId,
-          json_extract(value,'$.event.runId') AS runId
+          json_extract(value,'$.event.runId') AS runId,
+          json_extract(value,'$.event.workId') AS workId
         FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='visible'
         ORDER BY rowid DESC LIMIT ?`,
       )
-      .all(limit) as Partial<WorkerResultLink>[]
-  ).flatMap((row) =>
-    row.messageId && row.environmentId && row.threadId && row.runId
-      ? [
-          {
-            messageId: row.messageId,
-            environmentId: row.environmentId,
-            threadId: row.threadId,
-            runId: row.runId,
-          },
-        ]
-      : [],
-  );
+      .all(limit) as Array<Partial<WorkerResultLink> & { workId?: string }>
+  ).flatMap(({ messageId, environmentId, threadId, runId, workId }) => {
+    if (!messageId || !environmentId || !threadId || !runId) return [];
+    const ref = { environmentId, threadId, runId };
+    const worker = workId ? acceptedRun(store, workId, ref, { allowReportFallback: false }) : null;
+    const title = workId
+      ? reportTitle(store, workId, worker?.title, worker?.projectTitle)
+      : undefined;
+    return [{ messageId, ...ref, ...(title ? { title } : {}) }];
+  });
 }

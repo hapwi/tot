@@ -1005,13 +1005,17 @@ export class RoutineScheduler {
     )
       return;
     this.nextResetCheck = this.clock() + 60_000;
-    const reports = await this.readResetLimits();
+    return this.readResetLimits();
+  }
+
+  private applyResetSchedules(reports: ReturnType<typeof usageLimits>) {
     const now = this.clock();
     // Re-read after I/O so a pause, delete or edit always wins.
     for (const routine of this.list()) {
       const schedule = routine.schedule;
       if (!routine.enabled || schedule.type !== "provider_reset") continue;
-      const report = reports.find((entry) => entry.instanceId === schedule.instanceId)?.limits;
+      const account = reports.find((entry) => entry.instanceId === schedule.instanceId);
+      const report = account?.limits;
       if (!report || report.unavailable) continue;
       const checked = Date.parse(report.checkedAt);
       if (!Number.isFinite(checked) || checked > now || now - checked > 15 * 60_000) continue;
@@ -1019,7 +1023,22 @@ export class RoutineScheduler {
         report.windows.find((w) => w?.id === schedule.windowId)?.resetsAt ?? "",
       );
       const delay = schedule.delayMinutes * 60_000;
-      const at = reset + delay;
+      const blockers =
+        account?.provider === "claudeAgent"
+          ? report.windows.flatMap((window) => {
+              if (
+                !window ||
+                (window.id !== "five_hour" && window.id !== "seven_day") ||
+                typeof window.usedPercent !== "number" ||
+                window.usedPercent < 100
+              )
+                return [];
+              const until = Date.parse(window.resetsAt ?? "");
+              return until > now ? [until] : [];
+            })
+          : [];
+      const blockedUntil = Math.max(...blockers);
+      const at = Math.max(Number.isFinite(reset) ? reset : -Infinity, blockedUntil) + delay;
       if (
         !Number.isFinite(at) ||
         at <= now ||
@@ -1027,7 +1046,12 @@ export class RoutineScheduler {
       )
         continue;
       // Once the confirmed reset has arrived, keep its pending occurrence through the delay.
-      if (routine.nextRunAt && Date.parse(routine.nextRunAt) - delay <= now) continue;
+      if (routine.nextRunAt) {
+        const confirmedReset = Date.parse(routine.nextRunAt) - delay;
+        if (confirmedReset <= now && blockedUntil <= now) continue;
+        if (blockedUntil > now && confirmedReset > now && at < Date.parse(routine.nextRunAt))
+          continue;
+      }
       const next = new Date(at).toISOString();
       if (next !== routine.nextRunAt) this.save({ ...routine, nextRunAt: next });
     }
@@ -1046,6 +1070,8 @@ export class RoutineScheduler {
         const run: RoutineRun = JSON.parse(String(row.value));
         this.saveRun({ ...run, ...this.runnerOf(run).inspect(run) });
       }
+      const resetLimits = await this.refreshResetSchedules().catch(() => undefined);
+      if (resetLimits) this.applyResetSchedules(resetLimits);
       for (let routine of this.list()) {
         let run = this.unfinishedRun(routine.id);
         if (run) {
@@ -1131,7 +1157,7 @@ export class RoutineScheduler {
         if (terminal(settled.status) && isWebhook(routine) && this.queueDepth(routine.id))
           this.eventDuringTick = true;
       }
-      await this.refreshResetSchedules();
+      if (resetLimits) this.applyResetSchedules(resetLimits);
     } finally {
       this.ticking = false;
       if (this.eventDuringTick) {

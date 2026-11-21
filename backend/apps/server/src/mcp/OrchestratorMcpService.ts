@@ -59,7 +59,7 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -1389,6 +1389,11 @@ const make = Effect.gen(function* () {
             : taskStatusForRun(taskResultRun ?? childRun) === "queued"
               ? "queued"
               : "running";
+      const failure =
+        status === "failed"
+          ? latestRootProviderFailure(taskResultRun ?? childRun ?? null, childProjection.turnItems)
+          : null;
+      const usageLimitResetAt = failure?.class === "usage_limit" ? failure.resetAt : null;
       const derivedResult =
         task.result !== null
           ? task.result
@@ -1422,6 +1427,7 @@ const make = Effect.gen(function* () {
         providerInstanceId: task.providerInstanceId,
         model: task.model,
         summary: derivedResult,
+        ...(usageLimitResetAt ? { usageLimitResetAt } : {}),
         resultContextTransferId: resultTransfer?.id ?? null,
         latestTerminalRunId: terminalRun?.id ?? null,
         latestTerminalStatus:
