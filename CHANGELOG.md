@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- A new request sent while an unfinished-request check is waiting keeps its own tools. Before this fix, the queued check could take over the conversation, and the request's launches were refused with a prompt to focus an unfinished request. The check now starts after that turn and covers only its own earlier requests.
+## 0.43.1 - pending publication
+
+- New requests keep their tools when Tot queues a background check on older work. Project launches can proceed during the new request, and the background check runs afterward.
 
 ## 0.43.0 - 2026-11-21
 
