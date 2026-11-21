@@ -29,15 +29,15 @@ Tot is your project lead across your repository folders. It keeps project knowle
 
 > Make the empty notes screen clearer in Juniper Notes. Keep the change local for review.
 
-Discuss the problem, set the scope and say what needs your approval. Ordinary conversation stays conversation. Tot tracks accepted work as tasks and records exact identities for its project workers.
+Discuss the problem, set the scope and say what needs your approval. Ordinary conversation stays conversation. Tot records the thread and run that own each accepted request.
 
-Your chat with Tot is the continuing conversation. **The coding worker is a separate Tot project thread.** Private task-update coordination also runs separately, so housekeeping does not occupy the conversation.
+Your chat with Tot is the continuing conversation. **The coding worker is a separate Tot project thread.** Private coordination also runs in its own threads.
 
 ### 2. Follow the work without losing the conversation
 
 Tot records the accepted worker identity and dispatch receipt, keeps progress tied to the request, and brings back useful results or blocking questions. Related corrections continue with the accepted owner.
 
-> Keep the new copy, but make the action keyboard-accessible. Continue this task. Do not ship it.
+> Keep the new copy, but make the action keyboard-accessible. Continue this work. Do not ship it.
 
 The worker thread remains inspectable. Tot's saved references and acceptance checks help reconcile uncertain sends instead of treating a missing response as permission to launch the work again.
 
@@ -77,10 +77,10 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
-The latest published stable release is [0.42.2](https://github.com/hapwi/tot/releases/tag/v0.42.2). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
+The latest published stable release is [0.43.0](https://github.com/hapwi/tot/releases/tag/v0.43.0). It supports an ongoing conversation, durable project knowledge, project threads, local file and Git views, and pull request and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation before in-app updates can select official stable releases. iPhone uses independent development builds.
 
 - Optional built-in Tailscale hosting gives the Tot host its own private HTTPS address. Connecting devices keep using Tailscale and pair with the same host. See [private connections](docs/private-network.md).
-- Tasks opens immediately from the live work summary and shows current unfinished work and schedules. Completed tasks leave automatically; results and ownership receipts remain available from the conversation. Unfinished follow-ups retain their next step, and finishing one worker does not complete the whole request.
+- Threads shows project work and its current activity. Result cards open the exact worker run. Follow-ups retain their next step, and routines are available in Settings.
 - Tot owns recurring routines in its database and scheduler. Ask for an interval or a timezone-aware daily or weekday schedule. Routines have run history and pause/resume controls; occurrences run in Tot chat rather than creating T3 scheduled tasks.
 - Tot owns its provider configuration in **Providers** settings. Existing settings and sign-ins are retained; ongoing mirroring from regular T3 is stopped. A listed model still needs usable authentication on the selected Tot host.
 - Desktop clients offer app update checks and release notes. Linux and Mac support in-app updates, including controller-requested host updates and eligible working-thread recovery. Mac releases are signed and notarized. Provider updates are separate, explicit actions.
@@ -100,7 +100,7 @@ Long conversations load in bounded pages and restore compact snapshots while kee
 
 Tot has versioned desktop downloads. On supported desktop platforms, choose whether this computer hosts Tot or connects to an existing Tot. The host keeps the conversation and private state and runs Tot's configured provider. A published package does not prove setup on your device.
 
-1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from the [0.42.2 release](https://github.com/hapwi/tot/releases/tag/v0.42.2). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
+1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from the [0.43.0 release](https://github.com/hapwi/tot/releases/tag/v0.43.0). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
 2. Choose **Host on this computer** or **Connect to existing Tot** during desktop onboarding. Linux and Apple Silicon Mac can host locally or connect to an existing Tot. Web and phone connect to the chosen host's conversation and private state; they do not need another backend or their own provider installation.
 3. Configure a usable provider on the Tot host and select Tot's model. Provider configuration and authentication are distinct. A remote regular-T3 connection does not supply remote provider execution or transferable logins.
 4. Open **Settings → Projects** to add repository folders on the Tot host. The desktop folder picker is available on the host computer; remote clients enter a host-folder path. Existing connected local T3 repositories import automatically on activation, with retry and per-folder errors in Projects settings.
