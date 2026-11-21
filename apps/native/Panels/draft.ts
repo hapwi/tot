@@ -1,4 +1,8 @@
-export { personaInvocation, retainedPersonaSelection } from "../../../web/src/lib/persona-routing";
+export {
+  addressesTot,
+  personaInvocation,
+  retainedPersonaSelection,
+} from "../../../web/src/lib/persona-routing";
 export { replyRecord } from "../../../web/src/lib/chat/reply-context";
 import { withReplyLink } from "../../../web/src/lib/chat/reply-context";
 import { withAppMentionLinks } from "../../../web/src/lib/chat/app-mentions";

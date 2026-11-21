@@ -1189,7 +1189,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/act-as/message" || url.pathname === "/api/act-as/photo-message") {
         // A message to a persona: recorded in the conversation for Tot to see, then delivered
         // straight to the persona's thread. Tot takes no turn for it.
-        const persona = actAs.get(input.id);
+        const persona = actAs.recipient(input.id);
         const text = typeof input.text === "string" ? input.text.trim() : "";
         const messageId =
           typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId)
@@ -1197,6 +1197,14 @@ const server = createServer(async (req, res) => {
             : null;
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
+        const participantIds = input.participants ?? [];
+        if (
+          !Array.isArray(participantIds) ||
+          participantIds.some((id) => typeof id !== "string") ||
+          (participantIds.length && !persona.projectBot)
+        )
+          return json(res, 400, { error: "Choose saved personas for this project message." });
+        const participants = [...new Set(participantIds)].map((id) => actAs.get(id));
         if (
           input.replyTo !== undefined &&
           (typeof input.replyTo !== "string" || !input.replyTo || input.replyTo.length > 512)
@@ -1304,7 +1312,38 @@ const server = createServer(async (req, res) => {
           }
           checkSession();
         }
-        workArea.bindRequest(messageId, input, access);
+        if (persona.projectBot) {
+          const session = chatProvider.requireSession();
+          const key = `project-bot-input:${messageId}`;
+          // Preserve the original recipient, participants and device on outbox retry.
+          const identity = JSON.stringify([
+            session.id,
+            session.epoch,
+            session.environmentId,
+            access.device?.deviceId,
+            persona.id,
+            text,
+            input.replyTo,
+            participantIds,
+            attachments,
+            context,
+          ]);
+          store.transaction(() => {
+            const saved = store.get<string>(key);
+            if (saved !== null && saved !== identity)
+              throw new Error("This message already has a different project bot delivery receipt.");
+            if (saved === null) {
+              if (store.get(`act-as-delivered:${messageId}`))
+                throw new Error("This message already has a different recipient.");
+              workArea.bindRequest(messageId, input, access);
+              store.set(key, identity);
+            }
+          });
+        } else {
+          if (store.get(`project-bot-input:${messageId}`))
+            throw new Error("This message already belongs to a project bot.");
+          workArea.bindRequest(messageId, input, access);
+        }
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
           "<",
           "\\u003c",
@@ -1324,6 +1363,7 @@ const server = createServer(async (req, res) => {
           await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
             context,
             threadId,
+            participants,
           }),
         );
       }
@@ -1729,6 +1769,20 @@ const server = createServer(async (req, res) => {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
+        const projectBotModel = p.projectBotModel ?? null;
+        if (
+          input.projectBotModel != null &&
+          (!isRecord(projectBotModel) ||
+            !chatProvider
+              .composerCatalog()
+              ?.providers.some(
+                (provider) =>
+                  provider.canRunChildTask &&
+                  provider.providerInstanceId === projectBotModel.providerId &&
+                  provider.models.some((model) => model.id === projectBotModel.modelId),
+              ))
+        )
+          throw new Error("Choose an available project bot model or Follow Tot.");
         if (
           !Array.isArray(favoriteModels) ||
           favoriteModels.length > 100 ||
@@ -1774,6 +1828,7 @@ const server = createServer(async (req, res) => {
           progressUpdates,
           promptSuggestions,
           favoriteModels: uniqueFavorites,
+          projectBotModel,
         });
         if (chatProvider.active() && chatProvider.session()?.state === "idle")
           await chatProvider.refreshInstructions();
@@ -2628,6 +2683,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/act-as")
       return json(res, 200, {
+        projectBots: actAs.projectBots().map((bot) => ({
+          ...bot,
+          threadId: actAs.threadOf(bot.id),
+          ...personaThreads.activity(bot.id),
+        })),
         personas: actAs.list().map((persona) => ({
           ...persona,
           threadId: actAs.threadOf(persona.id),

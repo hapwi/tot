@@ -526,6 +526,31 @@ const runCleanupTest = <A, E>(
 ) => effect.pipe(Effect.provide(cleanupTestLayer), Effect.scoped);
 
 describe("subagent worktree ownership", () => {
+  it.effect.each(["recent", "pinned", "dirty", "unmerged", "integrated"] as const)(
+    "retains project bot worktrees until settled and integrated (%s)",
+    (scenario) => Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup);
+      const bot = ThreadId.make("tot-project-bot:calendar");
+      const settledAt = at(-(scenario === "recent" ? 2 : 10) * DAY_MS);
+      fixture.setThreads([shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        settledAt,
+        ...(scenario === "pinned" ? { pinnedAt: at(-DAY_MS) } : {}),
+        lineage: { parentThreadId: bot, rootThreadId: bot, relationshipToParent: "subagent" },
+      })]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "worker result\n");
+      yield* fixture.command(fixture.worktree, ["commit", "-am", "Calendar update"]);
+      if (scenario !== "unmerged") yield* fixture.command(fixture.repo, ["merge", "--ff-only", "feature"]);
+      if (scenario === "dirty") yield* fixture.fs.writeFileString(`${fixture.worktree}/draft.txt`, "Keep me.\n");
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]?.outcome).toBe(scenario === "integrated" ? "removed" : "kept");
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(scenario !== "integrated");
+      expect(yield* fixture.fs.exists(`${fixture.repo}/tracked.txt`)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
   it.effect.each([
     "idle",
     "grandchild",

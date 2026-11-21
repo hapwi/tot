@@ -1,11 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { ActAs } from "../src/act-as.ts";
+import { actingFor, bindActingFor } from "../src/acting-for.ts";
+import {
+  isTotConversationThread,
+  totChatApplicationInstructions,
+} from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -463,6 +469,134 @@ test("private setup children register projects without a browser session, retain
   f.store.set("stopped-run:child-run", { requestedAt: "2026-10-27" });
   assert.equal((await f.invoke("t3_project_create", f.args, claims)).result.isError, true);
   assert.equal(f.nativeCalls.length, 2);
+});
+
+test("a project bot delegates in its project and keeps authority when the native result wakes it", async (t) => {
+  const f = fixture(t);
+  const root = join(f.directory, "project");
+  mkdirSync(root);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  git("init", "-q");
+  writeFileSync(join(root, "index.html"), "<h1>Calendar</h1>");
+  git("add", "index.html");
+  git(
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "user.name=Fixture",
+    "commit",
+    "-qm",
+    "Initial",
+  );
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", {
+    projects: [{ id: "project", title: "Calendar", workspaceRoot: root }],
+  });
+  t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
+    { id: "project", workspaceRoot: root },
+  ]);
+  const threadId = "tot-project-bot:calendar";
+  const actAs = new ActAs(f.directory, f.store);
+  f.chat.actAs = actAs;
+  actAs.bindThread(actAs.recipient("project:project").id, threadId);
+  f.store.set(`act-as-thread-project:${threadId}`, "project");
+  bindActingFor(f.store, {
+    environmentId: "native",
+    originId: "calendar-request",
+    dispatch: "project-message",
+    threadId,
+    messageId: "project-message",
+    route: "persona",
+    projectId: "project",
+  });
+  const project = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project", creationSource: "server" }),
+    runs: [
+      nativeRun("start", threadId, "completed", { userMessageId: "project-message", ordinal: 1 }),
+      nativeRun("wake", threadId, "running", {
+        userMessageId: "wake-message",
+        providerThreadId: "bot-provider",
+        ordinal: 2,
+      }),
+    ],
+    messages: [
+      nativeMessage("wake-message", {
+        runId: "wake",
+        delegatedCompletion: { parentRunId: "start", generation: 1, taskIds: ["prior-task"] },
+      }),
+    ],
+    providerThreads: [
+      {
+        id: "bot-provider",
+        providerSessionId: "bot-session",
+        providerInstanceId: "fixture-provider",
+      },
+    ] as ChatProjection["providerThreads"],
+    subagents: [
+      {
+        id: "prior-task",
+        origin: "app_owned",
+        childThreadId: "prior-thread",
+        runId: "start",
+        status: "completed",
+      },
+    ] as ChatSubagent[],
+  });
+  f.projections.set(threadId, project);
+  const claims = { threadId, runtimeProviderSessionId: "bot-session" };
+  assert.equal(isTotConversationThread(threadId, root), true);
+  assert.match(totChatApplicationInstructions(root, threadId), /persistent lead for this project/);
+  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
+  const delegated = await f.invoke(
+    "delegate_task",
+    { task: "Fix the remaining layout issue." },
+    claims,
+  );
+  assert.ok(!delegated.result.isError, JSON.stringify(delegated.result));
+  assert.equal(delegated.result.structuredContent.isolation, "worktree");
+  assert.match(delegated.result.structuredContent.task, /project bot owns integration/);
+  assert.equal(
+    actingFor(f.store, { environmentId: "native", threadId: "child" })?.originId,
+    "calendar-request",
+  );
+  writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
+  const shared = await f.invoke(
+    "delegate_task",
+    { task: "Work with the uncommitted preview." },
+    claims,
+  );
+  assert.equal(shared.result.structuredContent.isolation, "shared");
+  const review = await f.invoke(
+    "delegate_task",
+    { task: "Review the preview.", role: "review" },
+    claims,
+  );
+  assert.equal(review.result.structuredContent.isolation, undefined);
+  assert.ok(
+    !(await f.invoke("t3_thread_organize", { action: "settle", threadId: "prior-thread" }, claims))
+      .result.isError,
+  );
+  assert.equal(
+    (await f.invoke("t3_thread_organize", { action: "settle", threadId: "thread" }, claims)).result
+      .isError,
+    true,
+  );
+  const report = (
+    await f.invoke("tot_message_tot", { kind: "update", message: "Calendar is verified." }, claims)
+  ).result;
+  assert.equal(report.structuredContent.queued, true);
+  const queued = f.store.get(`persona-tot-message:${report.structuredContent.id}`);
+  assert.ok(isRecord(queued));
+  assert.equal(queued.threadId, threadId);
+  assert.equal(queued.sourceWorkId, "calendar-request");
+  f.store.set("stop:calendar-request", true);
+  assert.equal(
+    (await f.invoke("delegate_task", { task: "Try another fix." }, claims)).result.isError,
+    true,
+  );
 });
 
 test("shared connections use the exact main conversation gateway and preserve native tools", async (t) => {

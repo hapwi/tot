@@ -28,12 +28,15 @@ export type PersonaSummary = Persona & {
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
 const catalog = createPersonaCatalog(async () => {
   try {
-    const result = await getJson<{ personas: PersonaSummary[] }>("/api/act-as", {
-      signal: AbortSignal.timeout(10_000),
-    });
+    const result = await getJson<{ personas: PersonaSummary[]; projectBots?: PersonaSummary[] }>(
+      "/api/act-as",
+      {
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
     if (!Array.isArray(result.personas))
       throw new Error("The host returned an unreadable persona list. Retry to reconnect.");
-    return result.personas;
+    return [...result.personas, ...(result.projectBots ?? [])];
   } catch (error) {
     if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
       throw new Error("Personas did not load in time. Retry to reconnect.");
@@ -98,16 +101,17 @@ export function withActAs(
   if (customizeRequest(text) !== null) return text;
   const json = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const tag = (value: unknown) => `${text}\n\n<tot-act-as>${json(value)}</tot-act-as>`;
-  const invocation = personaInvocation(text, list, invoked);
+  const personas = list.filter((item) => !item.projectBot);
+  const invocation = personaInvocation(text, personas, invoked);
   if (invocation.type === "create") return tag({ create: true });
   const persona =
-    invocation.type === "invoke" ? list.find((item) => item.id === invocation.id) : undefined;
+    invocation.type === "invoke" ? personas.find((item) => item.id === invocation.id) : undefined;
   if (persona) return tag({ invoke: persona.id, name: persona.name });
   // Otherwise Tot sees which personas exist, so a request that fits one can go to it.
-  if (!list.length) return text;
+  if (!personas.length) return text;
   return tag({
     ...(addressesTot(text) ? { answerAs: "tot" } : {}),
-    available: list.slice(0, 20).map((item) => ({
+    available: personas.slice(0, 20).map((item) => ({
       id: item.id,
       name: item.name,
       does: item.description.slice(0, 140),

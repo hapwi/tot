@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "./chat/contracts.ts";
 import type { Store } from "./store.ts";
+import { projectBots } from "./chat/project-bots.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
 import {
   appReferenceGuidance,
@@ -29,6 +30,7 @@ export interface Persona {
   name: string;
   description: string;
   instructions: string;
+  projectBot?: true;
   /** `hi:<key>` for a Hugeicons icon, or `file:icon.png` for an uploaded picture. */
   icon: string | null;
   color: (typeof PERSONA_COLORS)[number];
@@ -227,16 +229,36 @@ export class ActAs {
       ),
     ];
   }
-  ownsThread(threadId: string) {
+  threadOwner(threadId: string) {
+    const botId = this.store.get<string>(`project-bot-thread:${threadId}`);
+    if (botId) return projectBots(this.store).find((bot) => bot.id === botId);
     // Each persona supplies a different thread list; there is no shared array to index.
     // react-doctor-disable-next-line react-doctor/js-set-map-lookups
-    return this.list().some((persona) => this.threadIdsOf(persona.id).includes(threadId));
+    return this.list().find((persona) => this.threadIdsOf(persona.id).includes(threadId));
+  }
+  ownsThread(threadId: string) {
+    return Boolean(this.threadOwner(threadId));
+  }
+  projectBots() {
+    return projectBots(this.store);
+  }
+  recipient(id: unknown) {
+    if (typeof id === "string" && (id.startsWith("project:") || id.startsWith("project-bot-"))) {
+      const bot = this.projectBots().find(
+        (candidate) => id === candidate.id || id === `project:${candidate.projectId}`,
+      );
+      if (bot) return bot;
+      if (id.startsWith("project:") || /^project-bot-[a-f0-9]{24}$/.test(id))
+        throw new Error("This project bot is unavailable on Tot’s host.");
+    }
+    return this.get(id);
   }
   bindThread(id: string, threadId: string, primary = true) {
-    this.get(id);
+    const recipient = this.recipient(id);
     const threads = this.threadIdsOf(id);
     if (primary && !this.threadOf(id)) this.store.set(`act-as-thread:${id}`, threadId);
     this.store.set(`act-as-threads:${id}`, [...new Set([...threads, threadId])]);
+    if (recipient.projectBot) this.store.set(`project-bot-thread:${threadId}`, id);
     this.changed();
   }
 
@@ -321,7 +343,8 @@ export class ActAs {
 
   save(input: Record<string, unknown>) {
     const id = text(input.id, "The /command", 40).toLowerCase();
-    if (RESERVED.has(id)) throw new Error(`/${id} is reserved. Choose another /command.`);
+    if (RESERVED.has(id) || /^project-bot-[a-f0-9]{24}$/.test(id))
+      throw new Error(`/${id} is reserved. Choose another /command.`);
     const folder = this.folder(id);
     // Renaming the /command moves the folder, picture included.
     if (typeof input.previousId === "string" && input.previousId !== id) {
@@ -458,6 +481,12 @@ export class ActAs {
   command(args: Record<string, unknown>, sourceWorkId?: string, continuationId?: string) {
     if (args.action === "list")
       return {
+        projectBots: this.projectBots().map(({ id, name, projectId }) => ({
+          id,
+          name,
+          projectId,
+          threadId: this.threadOf(id),
+        })),
         personas: this.list().map(({ instructions: _instructions, ...rest }) => ({
           ...rest,
           threadId: this.threadOf(rest.id),
@@ -468,7 +497,7 @@ export class ActAs {
     if (args.action === "send" || args.action === "read") {
       if (!this.delivery)
         throw new Error("Persona threads are unavailable until Tot Chat is connected.");
-      const persona = this.get(args.id);
+      const persona = this.recipient(args.id);
       const threadId =
         args.threadId === undefined ? undefined : text(args.threadId, "The thread", 200);
       if (threadId && !this.threadIdsOf(persona.id).includes(threadId))
@@ -477,6 +506,10 @@ export class ActAs {
         throw new Error("newThread must be a boolean.");
       if (args.newThread && threadId)
         throw new Error("Choose an existing thread or start a new one.");
+      if (persona.projectBot && args.newThread)
+        throw new Error(
+          "Send to the project's persistent bot. It starts independent worker threads as needed.",
+        );
       if (args.action === "read")
         return this.delivery.read(
           persona.id,
@@ -486,7 +519,11 @@ export class ActAs {
       return this.delivery.send(
         persona.id,
         text(args.message, "The message", 20000),
-        continuationId ? `persona-continuation:${continuationId}` : undefined,
+        continuationId
+          ? `persona-continuation:${continuationId}`
+          : persona.projectBot && sourceWorkId
+            ? `project-bot:${sourceWorkId}:${persona.id}`
+            : undefined,
         sourceWorkId,
         [],
         { threadId, newThread: args.newThread === true, continuation: Boolean(continuationId) },
@@ -533,17 +570,20 @@ export class ActAs {
    * SKILL.md and the rules file; the thread reads them instead of receiving them pasted inline.
    */
   brief(persona: Persona) {
+    if (persona.projectBot) return `${persona.instructions}\n\nRequest:\n`;
     const rules = this.writeRules(persona);
     const folder = this.folderOf(persona.id);
     return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Tot is the project lead; send it cross-project decisions and blockers through tot_message_tot. Your skill is ${join(folder, "SKILL.md")} and Tot's rules for personas are ${rules}. Read both files before your first reply and follow them for everything in this thread. Re-read them whenever Tot says they changed. Your notes live in ${folder}.\n\nRequest:\n`;
   }
   /** A one-line notice when the skill or rules change; the thread re-reads instead of a re-paste. */
   briefUpdate(persona: Persona) {
+    if (persona.projectBot) return this.brief(persona);
     const rules = this.writeRules(persona);
     return `Your skill or Tot's rules for personas changed. Re-read ${join(this.folderOf(persona.id), "SKILL.md")} and ${rules} before continuing.\n\nRequest:\n`;
   }
   /** Changes when the persona's saved skill or Tot's rules for it change. */
   briefVersion(persona: Persona) {
+    if (persona.projectBot) return createHash("sha256").update(persona.instructions).digest("hex");
     return createHash("sha256")
       .update(JSON.stringify([this.brief(persona), persona.instructions, this.rules(persona)]))
       .digest("hex");

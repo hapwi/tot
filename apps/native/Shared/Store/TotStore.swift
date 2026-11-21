@@ -839,6 +839,7 @@ final class TotStore {
                 let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [PersonaActivity.Thread]?
                 let icon: String?; let color: String?; let updatedAt: String?
                 let description: String?; let threadId: String?
+                let projectId: String?
                 let startedAt: String?
                 let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
                 var activeThreads: [PersonaActivity.Thread] {
@@ -850,23 +851,27 @@ final class TotStore {
                     return candidates.filter { $0.isWorking || $0.needsInput }
                 }
             }
-            struct Catalog: Decodable, Sendable { let personas: [Persona] }
+            struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }
             if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
                 if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-                activePersonas = catalog.personas.compactMap { persona in
+                let recipients = catalog.personas + (catalog.projectBots ?? [])
+                activePersonas = recipients.compactMap { persona in
                     let threads = persona.activeThreads
                     return threads.isEmpty ? nil : PersonaActivity(id: persona.id, name: persona.name, threads: threads)
                 }
                 personaWaiting = activePersonas.contains(where: \.needsInput)
                 personaWorking = activePersonas.contains { $0.threads.contains(where: \.isWorking) } ||
-                    catalog.personas.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
+                    recipients.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
                 personaRevision = next.personasRevision
                 loadedPersonas = true
-                personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
+                let projectAliases = (catalog.projectBots ?? []).compactMap { bot in
+                    bot.projectId.map { ("project:" + $0, bot.name) }
+                }
+                personaNames = Dictionary(recipients.map { ($0.id, $0.name) } + projectAliases, uniquingKeysWith: { _, new in new })
                 personaSummaries = catalog.personas.map {
                     PersonaSummary(id: $0.id, name: $0.name, description: $0.description ?? "", threadId: $0.threadId)
                 }
-                let profiles = Dictionary(catalog.personas.map {
+                let profiles = Dictionary(recipients.map {
                     ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
                                            color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? ""))
                 }, uniquingKeysWith: { _, new in new })
@@ -874,7 +879,7 @@ final class TotStore {
                     personaProfiles = profiles
                     threadProjection?.receivePersonas(Array(profiles.values))
                 }
-                let images = catalog.personas.flatMap { persona in
+                let images = recipients.flatMap { persona in
                     guard persona.working == true else { return [PersonaImageRow]() }
                     return (persona.imageGenerations ?? []).compactMap(\.value)
                         .filter { $0.status.active }.map { PersonaImageRow(image: $0, personaName: persona.name) }
@@ -983,17 +988,21 @@ final class TotStore {
         let command = trimmed.firstMatch(of: /^\/([a-zA-Z0-9-]+)\b/)
         let recipient: String?, wireText: String
         var body: String?
+        var participants: [String]?
         do {
             let route = try DesktopDraftRules.route(trimmed, names: personaNames, selected: selectedPersona, reply: draft.reply)
             let grouped = recipientSelectionApplies && !route.create && (selectedComposerProject != nil || selectedPersonas.count > 1)
-            recipient = grouped ? nil : route.id
+            let attachedProject = grouped && !DesktopDraftRules.addressesTot(trimmed) && selectedComposerProject?.remote == false
+                ? selectedComposerProject : nil
+            recipient = attachedProject.map { "project:" + $0.id } ?? (grouped ? nil : route.id)
             let plain = route.command ? command.map { String(trimmed[$0.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? trimmed : trimmed
             let decorated = try DesktopDraftRules.text(draft.text, context: draft.contextRecords)
             let referenced = TaskReference.attach(decorated.isEmpty && draft.contextRecords != nil ? "Review the attached context." : decorated, draft.task, draft.extraTasks)
             // A quoted Tot reply answers Tot; a hidden selection must not tell Tot to stay silent.
             if grouped {
-                let participants = personaSummaries.filter { selectedPersonas.contains($0.id) || $0.id == route.id }
-                wireText = try DesktopDraftRules.recipients(referenced, project: selectedComposerProject, personas: participants, direct: route.id != nil)
+                let selected = personaSummaries.filter { selectedPersonas.contains($0.id) || $0.id == route.id }
+                wireText = try DesktopDraftRules.recipients(referenced, project: selectedComposerProject, personas: selected, direct: route.id != nil)
+                if attachedProject != nil { participants = selected.map(\.id) }
             } else {
                 wireText = recipient != nil ? referenced
                     : try DesktopDraftRules.actAs(referenced, personas: personaSummaries, selected: draft.reply == nil ? selectedPersona : nil)
@@ -1015,7 +1024,8 @@ final class TotStore {
         // Files, quoted replies and Act As use the host's existing attachment and recipient bindings.
         let target = recipient == nil && draft.photos.isEmpty && draft.reply == nil ? conversationTarget : nil
         outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText,
-                                      conversation: target, steerRunId: target == nil || trimmed.hasPrefix("/") ? nil : activeChatRunId)
+                                      conversation: target, steerRunId: target == nil || trimmed.hasPrefix("/") ? nil : activeChatRunId,
+                                      participants: participants)
         guard let pending = outgoingDraft.pending else { return }
         if target != nil, !trimmed.hasPrefix("/") {
             if let active = threadWindow?.active, threadCurrent {

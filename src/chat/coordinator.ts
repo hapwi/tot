@@ -104,6 +104,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
+import { projectBotBinding } from "./project-bots.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -3784,6 +3785,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           : null;
       let assertInvocation = this.nativeMcp.invocationGuard(claims);
       const registeredPersona = () => Boolean(child && this.actAs?.ownsThread(claims.threadId));
+      const projectBot = child && claims.threadId.startsWith("tot-project-bot:");
       // A registered persona may be resuming its provider while MCP initializes. Reading its
       // provider-backed projection here can wait on that same resume and exhaust MCP startup.
       // Signed credentials + exact registration suffice for transport/catalog metadata; every
@@ -3794,6 +3796,28 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
           : undefined;
       assertInvocation();
+      if (projectBot && childProjection && body.method === "tools/call") {
+        const owner = this.personaCollaboration.owner(claims, childProjection);
+        const binding = projectBotBinding(
+          this.store,
+          session.environmentId,
+          childProjection,
+          owner.run.id,
+        );
+        const invocation = assertInvocation;
+        assertInvocation = () => {
+          invocation();
+          if (
+            !binding ||
+            !this.actAs?.ownsThread(claims.threadId) ||
+            this.store.get(`stopped-run:${owner.run.id}`) ||
+            this.store.get(`stop:${binding.originId}`) ||
+            continuationGate(this.store, binding.originId)
+          )
+            throw new Error("The project bot's original request is unavailable, stopped or held.");
+        };
+        assertInvocation();
+      }
       const consultation =
         childProjection && !registeredPersona()
           ? await this.personaCollaboration.childReceipt(childProjection)
@@ -3859,7 +3883,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
-                  (tool) => !consultation || consultationToolAllowed(tool.name),
+                  (tool) =>
+                    (!consultation || consultationToolAllowed(tool.name)) &&
+                    !(projectBot && tool.name === "t3_project_create"),
                 )
               : await this.nativeMcp.advertised(claims)),
             ...(registeredPersona() ? [personaCollaborationTool, personaTotTool] : []),
@@ -3886,6 +3912,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
+        if (projectBot && params.name === "t3_project_create")
+          throw new Error(
+            "Tot manages project registrations. This bot works in its assigned project.",
+          );
         if (params.name === usageTool.name) {
           if (child && !registeredPersona())
             throw new Error("Only Tot or a saved persona can read account usage.");
@@ -3904,6 +3934,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (params.arguments ?? {}) as Record<string, unknown>,
             false,
             assertInvocation,
+            projectBot ? childProjection.thread.projectId : undefined,
           );
           return reply(200, {
             jsonrpc: "2.0",

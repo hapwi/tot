@@ -848,12 +848,16 @@ const make = Effect.gen(function* () {
       if (target && (thread.projectId !== target.projectId || path.resolve(thread.worktreePath!) !== target.path)) continue;
       if (scopeProjectId !== undefined && thread.projectId !== scopeProjectId) continue;
       const originalSettings = resolveWorktreeCleanup(serverSettings, thread.projectId);
-      const settings = target ? managedWorktreeRules(originalSettings) : originalSettings;
-      if (!target && !worktreeCleanupEnabled(settings)) continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const group = groups.get(worktreePath) ?? [];
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
+      const botWorktree = !target && !deleted &&
+        thread.lineage.rootThreadId.startsWith("tot-project-bot:");
+      const settings = target || botWorktree
+        ? managedWorktreeRules(originalSettings)
+        : originalSettings;
+      if (!target && !worktreeCleanupEnabled(originalSettings)) continue;
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : projectsById.get(thread.projectId);
@@ -995,12 +999,26 @@ const make = Effect.gen(function* () {
             ? null
             : now - Math.max(DateTime.toEpochMillis(thread.settledAt), activityAt);
         const settledDays = settledFor === null ? null : Math.floor(settledFor / DAY_MS);
+        const botIdleDays = originalSettings.worktreeSettledAfterDays ?? originalSettings.worktreeAfterDays ?? 7;
+        if (botWorktree) {
+          if (group.some((member) => member.pinnedAt != null)) return keep("retained by the user");
+          if (settledDays === null || settledDays < botIdleDays)
+            return keep(`project bot worktree is within its ${botIdleDays}-day retention period`);
+        }
+        const checkLocalIntegration = () => git.execute({
+          operation: "StorageCleanup.verifyProjectBotIntegration",
+          cwd: project.workspaceRoot,
+          args: ["merge-base", "--is-ancestor", head.commitSha, "HEAD"],
+          allowNonZeroExit: true,
+        });
+        const locallyIntegrated = botWorktree && (yield* checkLocalIntegration()).exitCode === 0;
         const settled =
           settledFor !== null &&
           settings.worktreeSettledAfterDays !== null &&
           settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
-        let eligible = Boolean(target) || deleted || old || settled;
-        let removalReason = target ? "delivered checkout closed out" : deleted
+        let eligible = locallyIntegrated || (!botWorktree && (Boolean(target) || deleted || old || settled));
+        let removalReason = locallyIntegrated ? "integrated project bot worktree passed its retention period" :
+          target ? "delivered checkout closed out" : deleted
           ? "thread was deleted"
           : old
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`
@@ -1060,7 +1078,9 @@ const make = Effect.gen(function* () {
         }
         if (!eligible)
           return keep(
-            !deleted && settings.worktreeAfterDays !== null
+            botWorktree
+              ? "no verified integrated project bot work"
+              : !deleted && settings.worktreeAfterDays !== null
               ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${settings.worktreeAfterDays} days`
               : settings.worktreeSettledAfterDays !== null
                 ? settledFor === null
@@ -1111,6 +1131,7 @@ const make = Effect.gen(function* () {
                   previous === undefined ||
                   shell.branch !== thread.branch ||
                   !Equal.equals(shell.settledAt, previous.settledAt) ||
+                  (botWorktree && shell.pinnedAt != null) ||
                   (shell.settledAt !== null &&
                     !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
                   !storageCleanupThreadIdle(shell, now) ||
@@ -1155,11 +1176,13 @@ const make = Effect.gen(function* () {
           return keep("commit changed since check");
         const finalChanges = target?.discardLocalChanges ? null : yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (finalChanges !== null) return keep(finalChanges);
+        if (locallyIntegrated && (yield* checkLocalIntegration()).exitCode !== 0)
+          return keep("project integration checkout changed since check");
         const currentRules = resolveWorktreeCleanup(
           yield* settingsService.getSettings,
           thread.projectId,
         );
-        const current = target ? managedWorktreeRules(currentRules) : currentRules;
+        const current = target || botWorktree ? managedWorktreeRules(currentRules) : currentRules;
         if (
           Object.keys(settings).some(
             (key) =>

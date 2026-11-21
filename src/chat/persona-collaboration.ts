@@ -4,6 +4,7 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
+import { projectBotBinding } from "./project-bots.ts";
 import {
   effectiveWorkflow,
   privateWorkflowGuidance,
@@ -76,11 +77,7 @@ export class PersonaCollaboration {
 
   /** The registered persona, provider session and active run behind a persona tool call. */
   owner(claims: Record<string, unknown>, projection: ChatProjection) {
-    const persona = this.chat.actAs
-      ?.list()
-      // Each candidate supplies its own thread identities; this does not repeatedly scan one shared list.
-      // react-doctor-disable-next-line react-doctor/js-set-map-lookups
-      .find((peer) => this.chat.actAs!.threadIdsOf(peer.id).includes(projection.thread.id));
+    const persona = this.chat.actAs?.threadOwner(projection.thread.id);
     const provider = projection.providerThreads.find(
       (item) =>
         item.providerInstanceId === claims.providerInstanceId &&
@@ -106,6 +103,14 @@ export class PersonaCollaboration {
     );
     // A stopped binding still names its request, so the stop below refuses instead of falling back.
     const sourceWorkId =
+      (persona.projectBot
+        ? projectBotBinding(
+            this.chat.store,
+            this.chat.requireSession().environmentId,
+            projection,
+            run.id,
+          )?.originId
+        : undefined) ??
       actingFor(this.chat.store, {
         environmentId: this.chat.requireSession().environmentId,
         threadId: projection.thread.id,
@@ -146,6 +151,7 @@ export class PersonaCollaboration {
     )
       throw new Error("Choose a saved peer and one bounded task of 1–8000 characters.");
     if (
+      !owner.persona.projectBot &&
       projection.messages.find((message) => message.id === owner.run.userMessageId)
         ?.delegatedCompletion
     )

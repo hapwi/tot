@@ -331,6 +331,7 @@ export function SettingsDialog({
         "providers",
         <ProvidersPage
           state={state}
+          save={save}
           onError={onError}
           refresh={refresh}
           onOpenApps={(instanceId) => {
@@ -968,11 +969,13 @@ function AppearancePage({
 
 function ProvidersPage({
   state,
+  save,
   onError,
   refresh,
   onOpenApps,
 }: {
   state: Meta;
+  save: SavePreferences;
   onError: (message: string) => void;
   refresh: () => Promise<void>;
   onOpenApps: (instanceId: string) => void;
@@ -995,11 +998,66 @@ function ProvidersPage({
             />
           }
         />
+        <ProjectBotModelSetting state={state} save={save} />
       </SettingsSection>
       <ProviderCoordinatorSettings status={state.coordinator} onError={onError} refresh={refresh} />
       <TotChatSettings onError={onError} refresh={refresh} />
       <ProviderSettings onError={onError} onOpenApps={onOpenApps} />
     </>
+  );
+}
+
+function ProjectBotModelSetting({ state, save }: { state: Meta; save: SavePreferences }) {
+  const { prefs } = usePreferences();
+  const selected = prefs.projectBotModel;
+  const choices = (state.coordinator?.composerCatalog?.providers ?? [])
+    .filter((provider) => provider.canRunChildTask)
+    .flatMap((provider) =>
+      provider.models.map((model) => ({
+        providerId: provider.providerInstanceId,
+        modelId: model.id,
+        label: `${provider.displayName ?? provider.providerInstanceId} · ${model.label ?? model.id}`,
+      })),
+    );
+  const key = (choice: Pick<(typeof choices)[number], "providerId" | "modelId">) =>
+    JSON.stringify([choice.providerId, choice.modelId]);
+  const value = selected ? key(selected) : "follow-tot";
+  const unavailable = selected && !choices.some((choice) => key(choice) === value);
+  return (
+    <SettingsRow
+      title={<label htmlFor="project-bot-model">Project bot model</label>}
+      description="Applies to new project bot turns. Follow Tot uses the lead model."
+      control={
+        <Select
+          value={value}
+          onValueChange={(next) => {
+            const choice = choices.find((item) => key(item) === next);
+            if (next === "follow-tot") void save({ projectBotModel: null });
+            else if (choice)
+              void save({
+                projectBotModel: { providerId: choice.providerId, modelId: choice.modelId },
+              });
+          }}
+        >
+          <SelectTrigger id="project-bot-model" className="w-56">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="follow-tot">Follow Tot</SelectItem>
+            {unavailable && (
+              <SelectItem value={value} disabled>
+                {selected.modelId} (unavailable)
+              </SelectItem>
+            )}
+            {choices.map((choice) => (
+              <SelectItem key={key(choice)} value={key(choice)}>
+                {choice.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
   );
 }
 

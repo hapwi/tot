@@ -74,9 +74,12 @@ export class AgentTerminals {
         managed.test(row.terminalId) && (row.status === "running" || row.status === "starting"),
     ).length;
   }
-  async list(threadId?: string) {
+  async list(threadId?: string, projectThreads?: ReadonlySet<string>) {
     const rows = (await this.metadata()).filter(
-      (row) => managed.test(row.terminalId) && (!threadId || row.threadId === threadId),
+      (row) =>
+        managed.test(row.terminalId) &&
+        (!threadId || row.threadId === threadId) &&
+        (!projectThreads || projectThreads.has(row.threadId)),
     );
     if (!rows.length) return [];
     const shell = await this.rpc.shellSnapshot();
@@ -109,9 +112,16 @@ export class AgentTerminals {
     );
     return { closed: true };
   }
-  private async resolveTerminal(terminalId: string, threadId?: string) {
+  private async resolveTerminal(
+    terminalId: string,
+    threadId?: string,
+    projectThreads?: ReadonlySet<string>,
+  ) {
     const matches = (await this.metadata()).filter(
-      (row) => row.terminalId === terminalId && (threadId === undefined || row.threadId === threadId),
+      (row) =>
+        row.terminalId === terminalId &&
+        (threadId === undefined || row.threadId === threadId) &&
+        (!projectThreads || projectThreads.has(row.threadId)),
     );
     if (!matches.length)
       throw new Error("The selected terminal no longer exists. List the active terminals.");
@@ -124,22 +134,38 @@ export class AgentTerminals {
     args: Record<string, unknown>,
     coordinator: boolean,
     guard: () => void,
+    projectId?: string,
   ) {
     const thread = projection.thread;
     guard();
     const writable = thread.runtimeMode === "full-access" && thread.interactionMode !== "plan";
     const target = args.threadId ?? thread.id;
-    if (typeof target !== "string" || (target !== thread.id && !coordinator))
+    const projectThreads = projectId
+      ? new Set<string>(
+          (await this.rpc.shellSnapshot()).threads
+            .filter((owner) => owner.projectId === projectId && !owner.deletedAt)
+            .map((owner) => owner.id),
+        )
+      : undefined;
+    guard();
+    if (
+      typeof target !== "string" ||
+      (!coordinator && target !== thread.id && !projectThreads?.has(target))
+    )
       throw new Error("Select a terminal owned by this thread.");
-    if (args.action === "list") return this.list(coordinator ? undefined : thread.id);
-    const terminalThread = coordinator && args.threadId == null ? undefined : target;
+    const wide = coordinator || projectThreads;
+    const terminalThread = wide && args.threadId == null ? undefined : target;
+    if (args.action === "list")
+      return this.list(terminalThread, projectThreads);
     if (args.action === "read" || args.action === "stop") {
       const terminalId = args.terminalId;
       if (typeof terminalId !== "string" || !managed.test(terminalId))
         throw new Error("Select a managed terminal.");
       if (args.action === "stop" && !writable)
         throw new Error("Stopping a terminal requires a full-access execution thread.");
-      const threadId = terminalThread ?? (await this.resolveTerminal(terminalId)).threadId;
+      const threadId =
+        terminalThread ??
+        (await this.resolveTerminal(terminalId, undefined, projectThreads)).threadId;
       guard();
       if (args.action === "stop") return this.stop(threadId, terminalId);
       const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
@@ -184,7 +210,7 @@ export class AgentTerminals {
         throw new Error("This terminal is restarting. Read its output before retrying.");
       this.starting.add(key);
       try {
-        const row = await this.resolveTerminal(terminalId, terminalThread);
+        const row = await this.resolveTerminal(terminalId, terminalThread, projectThreads);
         const id = { threadId: row.threadId, terminalId };
         guard();
         await this.rpc.request(
@@ -225,6 +251,7 @@ export class AgentTerminals {
               .thread;
       if (
         owner.id !== target ||
+        (projectId && owner.projectId !== projectId) ||
         owner.runtimeMode !== "full-access" ||
         owner.interactionMode === "plan"
       )
