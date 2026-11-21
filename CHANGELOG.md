@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.46.1 - pending publication
+## 0.46.1 - 2026-11-21
+
+Published as [`v0.46.1`](https://github.com/hapwi/tot/releases/tag/v0.46.1) from `96398ca1952188529761c773032a6dce996163ca`. GitHub release `453639523` was marked Latest stable with twelve verified assets.
 
 - Attached projects and personas stand out more clearly in the composer. Project bots use their project favicon in chat and activity, with a folder icon when no favicon is available.
 - On iPhone, scroll the conversation to dismiss the keyboard. Scrolling within a long draft keeps the keyboard open and preserves your text.
