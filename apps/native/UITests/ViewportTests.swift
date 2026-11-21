@@ -581,6 +581,29 @@ final class ViewportTests: XCTestCase {
         }
     }
 
+    func testDictationUsesTheStopButtonSpaceWhileTotIsWorking() {
+        continueAfterFailure = false
+        let app = launch(voicePreview: true)
+        app.buttons["Working"].tap()
+        app.textViews["tot.composer"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+
+        let stop = app.buttons["tot.stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        let stopFrame = stop.frame
+        app.buttons["tot.dictate"].tap()
+
+        let finish = app.buttons["tot.dictation.finish"]
+        let waveform = app.descendants(matching: .any)["tot.dictation.waveform"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 2) && waveform.waitForExistence(timeout: 2))
+        XCTAssertFalse(stop.exists)
+        XCTAssertGreaterThan(waveform.frame.maxX, stopFrame.midX, "The waveform should extend into the vacated stop button space")
+        XCTAssertEqual(finish.frame.minX - waveform.frame.maxX, 8, accuracy: 1)
+
+        app.buttons["tot.dictation.cancel"].tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 2))
+    }
+
     /// Controls swapped into the same slot can report accessibility bounds that differ by a fraction
     /// of a point; the slot is the same when centers match and sizes agree within a pixel.
     private func assertSameSlot(_ actual: CGRect, _ slot: CGRect, _ message: String,

@@ -933,15 +933,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         for (const id of review.workIds) tracked.add(id);
       }
       for (const row of requests(this.store, session)) {
+        const wait = row.waitingForCheckout;
+        const queued = wait && this.store.get(`queued-launch:${wait.briefId}`);
+        const closedWriter =
+          wait &&
+          queued?.launch &&
+          queued.requestWorkId === row.workId &&
+          queued.blockingWorkId === wait.blockingWorkId
+            ? this.store.get(`task-closed:${wait.blockingWorkId}`)
+            : null;
         if (
           row.status !== "pending" ||
-          row.retention !== "explicit" ||
+          (row.retention !== "explicit" && !closedWriter) ||
           tracked.has(row.workId) ||
           this.work(row.workId)?.status !== "awaiting_request_review" ||
           requestGate(this.store, session, row)
         )
           continue;
-        const runId = `restored-request-${hash([session.epoch, row.workId, row.revision])}`;
+        const closedWait = closedWriter && wait ? [wait.briefId, closedWriter.recordedAt] : [];
+        const runId = `restored-request-${hash([session.epoch, row.workId, row.revision, ...closedWait])}`;
         const key = `chat-request-review:${session.id}:${runId}` as const;
         if (!this.store.get(key))
           this.store.set(key, {
@@ -1015,7 +1025,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const launches = ready.flatMap((row) => {
       const wait = row?.waitingForCheckout;
       const launch = wait && this.store.get(`queued-launch:${wait.briefId}`)?.launch;
-      return launch ? [{ workId: row!.workId, launch }] : [];
+      if (!launch || !wait) return [];
+      const previousWriterClosed = Boolean(this.store.get(`task-closed:${wait.blockingWorkId}`));
+      return [{ workId: row!.workId, launch, ...(previousWriterClosed ? { previousWriterClosed } : {}) }];
     });
     // A check over unchanged requests, children and launches can only repeat the last one. Skip it
     // so the conversation does not flash working for a no-op; any change to that state re-arms it.

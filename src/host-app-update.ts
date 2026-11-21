@@ -59,12 +59,19 @@ export class HostAppUpdates {
   }
   view() {
     const state = this.state();
+    // A separate successful installation can supersede a failed remote attempt. Keep
+    // its history, but do not present it as a failure of the verified installed version.
+    const outdatedError =
+      state.request?.phase === "error" &&
+      state.controller?.version === this.version &&
+      (state.request.version === this.version || newerVersion(this.version, state.request.version)) &&
+      this.completionReady();
     return {
       instanceId: this.store.get("pairing:instanceId") ?? "",
       backendVersion: this.version,
       appVersion: state.controller?.version ?? null,
       available: Boolean(state.controller && this.now() - state.controller.seenAt < 45000),
-      request: state.request ?? null,
+      request: outdatedError ? null : (state.request ?? null),
     };
   }
   async request(requested: unknown, latest = false): Promise<ReturnType<HostAppUpdates["view"]>> {

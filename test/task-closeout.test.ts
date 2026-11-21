@@ -99,10 +99,23 @@ test("explicit close-out deletes only selected task records and native threads, 
     blockingWorkId: "selected",
     recordedAt: "now",
   });
+  for (const [key, workId] of [["own", "selected"], ["other", "unrelated"]]) {
+    f.store.set(`focused-scope:${key}`, {
+      workId,
+      receiptKey: `native-mcp:${workId}:launch`,
+      projectId: "tot",
+      environmentId: "native",
+      workspace: { type: "root" },
+      scope: { key: workId, files: ["*"], dependsOn: [], integrationOwnerWorkId: workId },
+      recordedAt: "now",
+    });
+  }
   const result = await f.service.command(f.input);
   assert.equal(result.status, "closed-out");
   assert.equal(f.store.get("queued-launch:own"), null);
   assert.ok(f.store.get("queued-launch:other"));
+  assert.equal(f.store.get("focused-scope:own"), null);
+  assert.ok(f.store.get("focused-scope:other"));
   assert.deepEqual([...f.deleted].sort(), ["follow-up", "selected"]);
   assert.deepEqual(
     f.store.all("work").map((row) => row.id),
