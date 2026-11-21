@@ -14,6 +14,11 @@ struct BackendState: Decodable, Sendable {
     let work: [Work]
     let coordinator: Coordinator?
     let pendingInputs: [PendingRequest]
+    let browserSignIns: [BrowserSignIn]
+    struct BrowserSignIn: Decodable, Identifiable, Sendable {
+        let id, origin, title, kind: String
+        let username: Bool
+    }
     let pullRequests: [TaskSummary.PullRequest]
     let releases: [Release]
     struct Release: Decodable, Identifiable, Sendable {
@@ -27,7 +32,7 @@ struct BackendState: Decodable, Sendable {
     let routineRuns: [ConversationRoutineRun]
 
     private enum Key: String, CodingKey {
-        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, service, agents, hapstack, routineRuns
+        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, browserSignIns, service, agents, hapstack, routineRuns
     }
 
     init(from decoder: Decoder) throws {
@@ -44,6 +49,7 @@ struct BackendState: Decodable, Sendable {
         coordinator = try? container.decodeIfPresent(Coordinator.self, forKey: .coordinator)
         pendingInputs = ((try? container.decodeIfPresent([Lossy<PendingRequest>].self, forKey: .pendingInputs)) ?? [])
             .compactMap(\.value)
+        browserSignIns = ((try? container.decodeIfPresent([Lossy<BrowserSignIn>].self, forKey: .browserSignIns)) ?? []).compactMap(\.value)
         pullRequests = ((try? container.decodeIfPresent([Lossy<TaskSummary.PullRequest>].self, forKey: .pullRequests)) ?? []).compactMap(\.value)
         releases = ((try? container.decodeIfPresent([Lossy<Release>].self, forKey: .releases)) ?? []).compactMap(\.value)
         agents = try? container.decodeIfPresent(Agents.self, forKey: .agents)

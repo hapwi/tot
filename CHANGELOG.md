@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot and its agents can request private browser sign-in details in chat for supported forms.
 - The `/` picker and selected project chips show project favicons when available.
 
 ## 0.44.0 - 2026-11-21

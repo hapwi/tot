@@ -5,6 +5,7 @@ import { PendingInputPanel } from "@/components/pending-input";
 import type { PendingInput } from "@/lib/api";
 import { ChatApprovals } from "./requests";
 import { BackgroundRequests, NativeQuestions } from "./background-requests";
+import { BrowserSignInCards } from "./browser-sign-in";
 
 /** The shared dock keeps a visible count and a way to reach requests below the scroll boundary. */
 function RequestsBand({ children }: { children: ReactNode }) {
@@ -110,6 +111,7 @@ export function ConversationRequests({
 }) {
   return (
     <RequestsBand>
+      <BrowserSignInCards />
       {directChat && <ChatApprovals owner={name} />}
       {directChat && <NativeQuestions title={name} />}
       <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={onChanged} />
