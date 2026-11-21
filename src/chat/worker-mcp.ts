@@ -1,6 +1,7 @@
 import { ownerRequestId, recordRequestOwner, requestNextStep, requestProgress, saveRequestNextStep } from "../request-owner.ts";
 import { isDeepStrictEqual } from "node:util";
 import { retainWorkerDelivery, acceptWorkerDelivery, continuedUserRequest } from "./requests.ts";
+import { finishedWriterResult } from "./control-scope.ts";
 import { bindActingFor } from "../acting-for.ts";
 import { controlAgent } from "../job-control.ts";
 import {
@@ -479,13 +480,14 @@ export class WorkerMcp {
         ? (`queued-launch:${input.briefId}` as const)
         : null;
     const queuedLaunch = queuedLaunchKey ? store.get(queuedLaunchKey) : null;
-    // Only the blocking task's live control turn may replay this exact previously authorized call.
+    // A request check or the blocking writer's live result can replay the exact authorized call.
     // Its original brief remains pinned, even though the user's initial turn has ended.
     const review = store.get(`chat-request-control:${sourceWorkId}`);
     const queuedOwner = selectedBrief?.assignmentWorkId;
-    const fromRequestReview = Boolean(
+    const fromFocusedRequest = Boolean(
       queuedOwner &&
-      review &&
+      queuedLaunch &&
+      (review || finishedWriterResult(store, sourceWorkId, queuedLaunch.blockingWorkId)) &&
       store.get(`chat-request-focus:${sourceWorkId}`)?.workId === queuedOwner &&
       queuedLaunch?.requestWorkId === queuedOwner &&
       binding.workId === queuedOwner,
@@ -495,7 +497,7 @@ export class WorkerMcp {
       (queuedLaunch.launch
         ? isDeepStrictEqual(queuedLaunch.launch, input)
         : queuedLaunch.inputHash === hash(input)) &&
-      (fromRequestReview ||
+      (fromFocusedRequest ||
         (canonicalTaskId(store, queuedLaunch.blockingWorkId) ===
           canonicalTaskId(store, binding.workId) &&
           store.get(`work-kind:${sourceWorkId}`) === "provider-control")),
@@ -582,7 +584,9 @@ export class WorkerMcp {
       if (!accepted?.threadId || !accepted.runId) return;
       const project = projectId ?? accepted.projectId;
       bindActingFor(store, {
-        originId: continuedUserRequest(store, chat.session(), sourceWorkId) ?? sourceWorkId,
+        originId: queuedContinuation
+          ? requestWorkId
+          : (continuedUserRequest(store, chat.session(), sourceWorkId) ?? sourceWorkId),
         route: "worker",
         environmentId,
         threadId: accepted.threadId,

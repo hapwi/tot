@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { usageTool, readUsage } from "./usage.ts";
-import { controlScope } from "./control-scope.ts";
+import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
@@ -92,7 +92,7 @@ import {
   continuedUserRequest,
   coversAllTasks,
 } from "./requests.ts";
-import type { RequestReview } from "./requests.ts";
+import type { RequestReview, RetainedRequest } from "./requests.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { stopRun } from "../run-stop.ts";
 import { publicChatActivity } from "./activity.ts";
@@ -1181,15 +1181,31 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       workerEvent?.workId && workerEvent.workId === savedSource?.assignmentWorkId
         ? workerEvent.workId
         : null;
+    const waitingForThisWriter = (row: RetainedRequest) => {
+      const wait = row.waitingForCheckout;
+      if (!wait || !row.retained || row.status !== "pending") return false;
+      const queued = this.store.get(`queued-launch:${wait.briefId}`);
+      return (
+        queued?.requestWorkId === row.workId &&
+        queued.blockingWorkId === wait.blockingWorkId &&
+        finishedWriterResult(this.store, source.id, wait.blockingWorkId)
+      );
+    };
+    const canSelectCheckout = workerEvent && (args.action === "read" || args.action === "focus");
+    const reviewingCheckout =
+      canSelectCheckout && requests(this.store, session).some(waitingForThisWriter);
     if (
       (!input.nativeClient || input.kind !== "user") &&
       !controlRun &&
       !completionWorkIds.length &&
-      !workerWorkId
+      !workerWorkId &&
+      !reviewingCheckout
     )
       throw new Error("Only a genuine user turn or its own request check can reconcile intake.");
     const authority = this.source({
-      workId: workerWorkId ?? source.id,
+      // The finished writer's result can find a queued request and select it. The writer's
+      // own request may already be closed, so verify the live result turn for those two actions.
+      workId: reviewingCheckout ? source.id : (workerWorkId ?? source.id),
       sourceWorkId: source.id,
       coordinatorRunId: source.run_id,
       completedOutcome: true,
@@ -1198,6 +1214,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     authority.assertCurrent();
     const requestSession = session;
     const rows = requests(this.store, requestSession);
+    const checkoutWorkIds = new Set(
+      canSelectCheckout ? rows.filter(waitingForThisWriter).map((row) => row.workId) : [],
+    );
     // Background reviews can act only on the requests that woke them. Apply that scope
     // before paginating so unrelated history cannot bury the actionable requests.
     const reviewWorkIds = controlRun
@@ -1210,6 +1229,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const inScope = (workId: string) =>
       (input.nativeClient && input.kind === "user") ||
       reviewWorkIds.includes(workId) ||
+      checkoutWorkIds.has(workId) ||
       completionWorkIds.includes(workId) ||
       workId === workerWorkId ||
       workId === continued ||
