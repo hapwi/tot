@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.46.2 - pending publication
+
 - Picture-in-Picture uses the same chat and composer styling as the main window.
 - Project bots delegate implementation to worker threads and default to separate worktrees for independent changes. Their active workers appear in project activity even while the bot is idle.
 
