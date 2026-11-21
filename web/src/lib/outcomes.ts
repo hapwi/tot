@@ -1,7 +1,6 @@
-// What a finished task hands back, and what changed while the user was away. Everything here is
-// derived from the service's durable task summary and open pending inputs; nothing is inferred.
-import type { PendingInput, WorkSummaryItem, WorkSummaryState } from "./api.ts";
-import { taskWorking, taskRemaining } from "./task-presentation.ts";
+// What changed in Tot's threads while the user was away, from their native run state and open
+// pending inputs; nothing is inferred.
+import type { Agent, PendingInput, WorkSummaryState } from "./api.ts";
 
 export type OutcomeLink =
   | { kind: "pull-request"; url: string; label: string; detail: string; title: string }
@@ -46,52 +45,6 @@ export function catchUpStatus(outcome: Pick<TaskOutcome, "needsYou" | "state" | 
   return outcome.status;
 }
 
-export type RegisteredPreview = {
-  id: string;
-  displayWorkId: string;
-  workId?: string;
-  title: string;
-};
-
-/** A registered preview belongs to the task whose work produced or displayed it. */
-export function taskPreviews(item: WorkSummaryItem, previews: readonly RegisteredPreview[]) {
-  const works = new Set(item.workIds);
-  return previews.filter(
-    (preview) => (preview.workId && works.has(preview.workId)) || works.has(preview.displayWorkId),
-  );
-}
-
-const OUTPUT_STATES = new Set<WorkSummaryState>([
-  "ready-to-test",
-  "done",
-  "shipped",
-  "partial",
-  "needs-input",
-]);
-
-function taskOutput(
-  item: WorkSummaryItem,
-  previews: readonly RegisteredPreview[],
-): OutcomeOutput | null {
-  const preview = taskPreviews(item, previews).at(-1);
-  if (preview) return { kind: "preview", id: preview.id, title: preview.title };
-  // A worker's checkout is only offered as output when the task produced reviewable code.
-  const coded =
-    item.pullRequests.length > 0 || item.shipments.length > 0 || item.state === "ready-to-test";
-  const worker = item.threads.findLast((thread) => thread.projectId);
-  return coded && worker?.projectId && OUTPUT_STATES.has(item.state)
-    ? {
-        kind: "changes",
-        projectId: worker.projectId,
-        threadId: worker.threadId,
-        title: worker.title,
-      }
-    : null;
-}
-
-const QUIET = new Set<WorkSummaryState>(["working", "checking", "queued", "held", "budget-wait"]);
-const SETTLED = new Set<WorkSummaryState>(["ready-to-test", "done", "shipped"]);
-
 function summaryLinks(text: string) {
   let output = "",
     cursor = 0,
@@ -126,130 +79,7 @@ export function plainSummary(text: string | null | undefined, limit = 220) {
   return null;
 }
 
-function taskQuestions(item: WorkSummaryItem, pending: readonly PendingInput[]) {
-  const threads = new Set(item.threads.map((thread) => thread.threadId));
-  return pending.filter((input) => threads.has(input.threadId));
-}
-
-function prDetail(pr: WorkSummaryItem["pullRequests"][number]) {
-  const state = pr.isDraft
-    ? "Draft"
-    : pr.state
-      ? pr.state[0]!.toUpperCase() + pr.state.slice(1).toLowerCase()
-      : "Open";
-  const checks = pr.checks?.total
-    ? pr.checks.failed
-      ? `${pr.checks.failed} failing`
-      : pr.checks.pending
-        ? "checks running"
-        : "checks passed"
-    : null;
-  return [state, checks].filter(Boolean).join(" · ");
-}
-
-/**
- * The finished result of one task, or null while it is still in motion. A shipment is only named
- * from the service's verified receipts; review-ready work is never described as shipped.
- */
-export function taskOutcome(
-  item: WorkSummaryItem,
-  pending: readonly PendingInput[] = [],
-  previews: readonly RegisteredPreview[] = [],
-): TaskOutcome | null {
-  if (taskWorking(item) || QUIET.has(item.state)) return null;
-  const questions = taskQuestions(item, pending);
-  const review = item.state === "ready-to-test" ? (item.review?.needs ?? item.reason) : null;
-  const waiting = [
-    ...questions.map((input) => input.questions[0]?.question || input.title),
-    ...(review ? [review] : []),
-    ...(review && item.review?.recommendation
-      ? [`Tot recommends: ${item.review.recommendation}`]
-      : []),
-    ...taskRemaining(item)
-      .filter((entry) => entry.gate === "check")
-      .map((entry) => entry.title),
-  ].filter((text, index, all) => text && all.indexOf(text) === index);
-  // A verified shipment is already in the service's label and links; otherwise say plainly that
-  // reviewable or merged work has not shipped.
-  const shipment =
-    item.statusOverride || item.state === "shipped" || item.shipments.length
-      ? null
-      : item.state === "ready-to-test" || item.pullRequests.length
-        ? "Not shipped"
-        : null;
-  return {
-    taskId: item.id,
-    title: item.title,
-    project: item.project,
-    state: item.state,
-    status: item.statusOverride
-      ? item.label
-      : item.state === "ready-to-test"
-        ? "Ready for review"
-        : item.label,
-    shipment,
-    changed: plainSummary(
-      item.statusOverride
-        ? item.statusOverride.reason
-        : ["failed", "blocked"].includes(item.state)
-          ? (item.reason ?? item.result)
-          : (item.activity ?? item.result),
-    ),
-    waiting,
-    remaining: taskRemaining(item)
-      .filter((entry) => entry.gate !== "check")
-      .map((entry) => entry.title),
-    links: [
-      ...item.pullRequests.slice(0, 3).map((pr): OutcomeLink => ({
-        kind: "pull-request",
-        url: pr.url,
-        label: `#${pr.number}`,
-        detail: prDetail(pr),
-        title: pr.title || `${pr.repository} #${pr.number}`,
-      })),
-      ...item.shipments.flatMap((release): OutcomeLink[] =>
-        release.commitUrl
-          ? [
-              {
-                kind: "shipment",
-                url: release.commitUrl,
-                label: release.version ? `v${release.version.replace(/^v/, "")}` : "Release",
-              },
-            ]
-          : [],
-      ),
-    ],
-    needsYou:
-      item.state === "needs-input" ||
-      questions.length > 0 ||
-      (item.state === "ready-to-test" && item.review?.kind === "decision") ||
-      taskRemaining(item).some((entry) => entry.gate === "check"),
-    output: taskOutput(item, previews),
-  };
-}
-
-/** Inline in the conversation only once there is something to inspect. */
-export const inlineOutcome = (outcome: TaskOutcome | null) =>
-  Boolean(
-    outcome &&
-    (outcome.state !== "needs-input" || outcome.changed || outcome.links.length) &&
-    (outcome.changed || outcome.links.length || outcome.waiting.length || outcome.shipment),
-  );
-
-// ---- Returning ----------------------------------------------------------------------------------
-
-/** What makes a task newsworthy. A change of signature is news; anything else is bookkeeping. */
-export function catchUpSignature(item: WorkSummaryItem, pending: readonly PendingInput[] = []) {
-  const outcome = taskOutcome(item, pending);
-  if (!outcome || item.state === "partial" || item.state === "held") return null;
-  const questions = taskQuestions(item, pending)
-    .map((input) => input.key)
-    .sort()
-    .join(",");
-  return [item.state, item.finishedAt ?? "", questions, outcome.waiting.join("\u0000")].join("|");
-}
-
-export type CatchUpEntry = { taskId: string; signature: string; outcome: TaskOutcome };
+export type CatchUpEntry = { id: string; signature: string; outcome: TaskOutcome };
 /**
  * Persisted per host and conversation and shared by every Tot document on this device: what has
  * been seen, the catch-up still open, and when the user was last here.
@@ -258,29 +88,74 @@ export type ReturnRecord = { acked: Record<string, string>; shown?: string[]; se
 
 const RANK: Partial<Record<WorkSummaryState, number>> = {
   "needs-input": 0,
-  "ready-to-test": 1,
   failed: 2,
-  blocked: 2,
   done: 3,
-  shipped: 3,
 };
+const FAILED_RUNS = new Set(["failed", "interrupted", "cancelled"]);
 
-/** Unacknowledged news, decisions first. Each task appears once, with its current state. */
+/**
+ * News from Tot's own top-level threads, read from their native run state: a finished or failed
+ * run, or a thread waiting on the user's answer or approval. Running threads are not news.
+ */
+export function threadNews(
+  agents: readonly Pick<
+    Agent,
+    | "threadId"
+    | "environmentId"
+    | "title"
+    | "projectTitle"
+    | "status"
+    | "runId"
+    | "completedAt"
+    | "ownedByTot"
+    | "parentThreadId"
+    | "attention"
+  >[],
+  pending: readonly Pick<PendingInput, "threadId">[],
+): CatchUpEntry[] {
+  return agents.flatMap((agent) => {
+    if (!agent.ownedByTot || agent.parentThreadId) return [];
+    const asks = !!agent.attention || pending.some((input) => input.threadId === agent.threadId);
+    const state: WorkSummaryState | null = asks
+      ? "needs-input"
+      : agent.status === "completed"
+        ? "done"
+        : FAILED_RUNS.has(agent.status)
+          ? "failed"
+          : null;
+    if (!state) return [];
+    const id = `${agent.environmentId ?? ""}:${agent.threadId}`;
+    return [
+      {
+        id,
+        signature: [state, agent.runId ?? "", agent.completedAt ?? "", agent.attention ?? ""].join("|"),
+        outcome: {
+          taskId: id,
+          title: agent.title,
+          project: agent.projectTitle ?? "",
+          state,
+          status: asks ? "Needs you" : state === "done" ? "Finished" : "Needs attention",
+          shipment: null,
+          changed: null,
+          waiting: asks ? [agent.attention === "approval" ? "Approval needed" : "Question waiting"] : [],
+          remaining: [],
+          links: [],
+          needsYou: asks,
+          output: null,
+        },
+      },
+    ];
+  });
+}
+
+/** Unacknowledged news, decisions first. Each thread appears once, with its current state. */
 export function catchUpEntries(
-  items: readonly WorkSummaryItem[],
-  pending: readonly PendingInput[],
+  news: readonly CatchUpEntry[],
   record: ReturnRecord,
   only?: ReadonlySet<string>,
 ): CatchUpEntry[] {
-  return items
-    .flatMap((item) => {
-      if (only && !only.has(item.id)) return [];
-      const signature = catchUpSignature(item, pending);
-      const outcome = signature && taskOutcome(item, pending);
-      return signature && outcome && record.acked[item.id] !== signature
-        ? [{ taskId: item.id, signature, outcome }]
-        : [];
-    })
+  return news
+    .filter((entry) => (!only || only.has(entry.id)) && record.acked[entry.id] !== entry.signature)
     .sort(
       (a, b) =>
         Number(b.outcome.needsYou) - Number(a.outcome.needsYou) ||
@@ -288,43 +163,32 @@ export function catchUpEntries(
     );
 }
 
-/** Marks the current state of these tasks as seen. Their decisions stay open on the task itself. */
+/** Marks the current state of these threads as seen. Their questions stay open on the thread. */
 export function acknowledge(
   record: ReturnRecord,
-  entries: readonly Pick<CatchUpEntry, "taskId" | "signature">[],
+  entries: readonly Pick<CatchUpEntry, "id" | "signature">[],
 ): ReturnRecord {
   const acked = { ...record.acked };
   for (const entry of entries) {
-    delete acked[entry.taskId];
-    acked[entry.taskId] = entry.signature;
+    delete acked[entry.id];
+    acked[entry.id] = entry.signature;
   }
   const keys = Object.keys(acked);
   for (const key of keys.slice(0, Math.max(0, keys.length - 300))) delete acked[key];
-  const done = new Set(entries.map((entry) => entry.taskId));
+  const done = new Set(entries.map((entry) => entry.id));
   return { ...record, acked, shown: (record.shown ?? []).filter((id) => !done.has(id)) };
 }
 
 /** Everything newsworthy now, as already seen: the baseline for a host's first visit. */
-export function baseline(
-  items: readonly WorkSummaryItem[],
-  pending: readonly PendingInput[],
-  now = Date.now(),
-): ReturnRecord {
-  return {
-    ...acknowledge({ acked: {} }, catchUpEntries(items, pending, { acked: {} })),
-    seenAt: now,
-  };
+export function baseline(news: readonly CatchUpEntry[], now = Date.now()): ReturnRecord {
+  return { ...acknowledge({ acked: {} }, catchUpEntries(news, { acked: {} })), seenAt: now };
 }
 
 /** Adds unseen news to the open catch-up. */
-export function collect(
-  record: ReturnRecord,
-  items: readonly WorkSummaryItem[],
-  pending: readonly PendingInput[],
-): ReturnRecord {
-  const news = catchUpEntries(items, pending, record).map((entry) => entry.taskId);
-  return news.length
-    ? { ...record, shown: [...new Set([...(record.shown ?? []), ...news])] }
+export function collect(record: ReturnRecord, news: readonly CatchUpEntry[]): ReturnRecord {
+  const fresh = catchUpEntries(news, record).map((entry) => entry.id);
+  return fresh.length
+    ? { ...record, shown: [...new Set([...(record.shown ?? []), ...fresh])] }
     : record;
 }
 
@@ -335,23 +199,21 @@ export function collect(
  */
 export function resume(
   stored: ReturnRecord | null,
-  items: readonly WorkSummaryItem[],
-  pending: readonly PendingInput[],
+  news: readonly CatchUpEntry[],
   now = Date.now(),
 ): ReturnRecord {
-  if (!stored) return baseline(items, pending, now);
-  return now - (stored.seenAt ?? 0) < AWAY_MS ? stored : collect(stored, items, pending);
+  if (!stored) return baseline(news, now);
+  return now - (stored.seenAt ?? 0) < AWAY_MS ? stored : collect(stored, news);
 }
 
 /** While the user is here, news is seen as it happens; only the open catch-up stays unread. */
 export function observe(
   record: ReturnRecord,
-  items: readonly WorkSummaryItem[],
-  pending: readonly PendingInput[],
+  news: readonly CatchUpEntry[],
   now = Date.now(),
 ): ReturnRecord {
   const shown = new Set(record.shown ?? []);
-  const seen = catchUpEntries(items, pending, record).filter((entry) => !shown.has(entry.taskId));
+  const seen = catchUpEntries(news, record).filter((entry) => !shown.has(entry.id));
   return { ...(seen.length ? acknowledge(record, seen) : record), seenAt: now };
 }
 
@@ -397,10 +259,3 @@ export function writeReturnRecord(
 
 /** An absence shorter than this is a glance away; the conversation already shows what happened. */
 export const AWAY_MS = 60_000;
-
-/** Signatures of outcomes that just settled, for the companion's one-time exhale. */
-export function settledSignatures(items: readonly WorkSummaryItem[]) {
-  return items
-    .filter((item) => SETTLED.has(item.state) && !taskWorking(item))
-    .map((item) => `${item.id}|${item.state}|${item.finishedAt ?? ""}`);
-}

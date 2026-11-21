@@ -4,6 +4,7 @@ import {
   CircleDashedIcon,
   CircleXIcon,
   PaperclipIcon,
+  MessagesSquareIcon,
   ReplyIcon,
 } from "@/components/icons";
 import type { ReactNode } from "react";
@@ -47,28 +48,27 @@ export function WorkerFilesCard({
 /**
  * A completed run reads as a reply from its worker: a small attribution line, then the result
  * itself, with any rich result cards in place. Nothing the user came for sits behind a disclosure.
- * Current task gates live in Tasks, not below this historical result.
+ * It opens the exact thread run that produced it.
  */
 export function WorkerUpdateCard({
   update,
-  narrative,
   onReply,
-  actions,
+  onOpenThread,
   stack,
 }: {
   update: WorkerUpdate;
-  narrative?: string;
   onReply: () => void;
-  actions?: ReactNode;
+  /** Opens the worker thread that produced this result, when its exact run is known. */
+  onOpenThread?: () => void;
   /** Neighbouring results: the gap between back-to-back results closes so they read as one group. */
   stack?: { above: boolean; below: boolean };
 }) {
   const { project, task } = splitWorkerTitle(update.title);
   const projects = useKnownProjects();
   const projectRecord = project ? projects.find((item) => item.title === project) : undefined;
-  const unreported = !narrative && update.unreported;
+  const unreported = update.unreported;
   const Icon = deriveWorkerUpdateCardIcon(update, unreported);
-  const result = narrative || update.result;
+  const result = update.result;
   const tone = deriveWorkerUpdateCardTone(update, unreported);
   const status = update.failed ? "Needs attention" : unreported ? "No result" : "Finished";
   return (
@@ -124,7 +124,18 @@ export function WorkerUpdateCard({
         {!unreported && (
           <CopyButton text={result} label="Copy result" className="text-muted-foreground" />
         )}
-        {actions}
+        {onOpenThread && (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={`Open thread for ${task}`}
+            onClick={onOpenThread}
+          >
+            <MessagesSquareIcon aria-hidden />
+            Thread
+          </Button>
+        )}
       </div>
     </article>
   );

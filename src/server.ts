@@ -1,3 +1,4 @@
+import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
 import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
 import { sleeperAvatars } from "./sleeper-avatars.ts";
@@ -11,7 +12,6 @@ import { stashFile } from "./chat/stash-files.ts";
 import { readUsageConfig } from "./chat/usage.ts";
 import { usageLimits } from "./shared/usage.ts";
 import { keepIdleConnections } from "./http-keepalive.ts";
-import { TaskNamer } from "./task-names.ts";
 import { THEME_CSS_MAX } from "./shared/theme-css.ts";
 import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
@@ -39,7 +39,6 @@ import { hostUpdatePolicy } from "./host-update-policy.ts";
 import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
-import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
 import { streamUserMessages, writeEvent } from "./event-stream.ts";
 import {
   strings,
@@ -271,7 +270,6 @@ const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc,
 );
 const projects = new TotProjects(store, t3, chatProvider.rpc);
 nativeProvider.projects = chatProvider.projects = projects;
-const taskNamer = new TaskNamer(store, chatProvider.rpc, dataDir, () => notify(["workSummary"]));
 const privateSettlement = new PrivateThreadSettlement(chatProvider);
 const providerMaintenance = new ProviderMaintenance({
   store,
@@ -512,7 +510,6 @@ const readWorkerControls = (threadId: string, environmentId?: string) => {
 shipmentSettlement.readControls = readWorkerControls;
 const taskChecks = new TaskCheckVerifier(store, readWorkerControls);
 workerGateway.checkVerifier = taskChecks;
-workerGateway.reconcile = chatProvider.reconcileAsHelper.bind(chatProvider);
 engine.checkVerifier = taskChecks;
 nativeProvider.checkVerifier = taskChecks;
 chatProvider.checkVerifier = taskChecks;
@@ -2060,7 +2057,9 @@ const server = createServer(async (req, res) => {
         if (message.goalWorkId) {
           const goal = goalView(store, store.all("work", "id=?", message.goalWorkId)[0]);
           if (!goal) throw new Error("The original goal is unavailable.");
+          // The message continues that work; its progress stays on the owner request.
           ensureGoal(store, work.id, goal.projectId, message.goalWorkId);
+          associateRequest(store, work.id, ownerRequestId(store, message.goalWorkId));
         }
         return json(res, 202, work);
       }
@@ -2186,30 +2185,6 @@ const server = createServer(async (req, res) => {
         );
         notify();
         return json(res, 200, result);
-      }
-      if (url.pathname === "/api/tasks/activity") {
-        if (!hostControls)
-          return json(res, 403, { error: "Task reconciliation requires the Tot host owner." });
-        const activity = toolInput("tot_task_activity", input);
-        if (!input.binding && ["accept", "reopen"].includes(activity.action ?? ""))
-          return json(res, 200, acceptTaskFromHost(store, activity));
-        return json(
-          res,
-          200,
-          await updateTaskActivity(
-            store,
-            t3,
-            bindingInput(objectInput(input.binding)),
-            toolInput("tot_task_activity", input),
-          ),
-        );
-      }
-      if (url.pathname === "/api/tasks/lifecycle") {
-        if (!hostControls)
-          return json(res, 403, {
-            error: "Task lifecycle reconciliation requires the Tot host owner.",
-          });
-        return json(res, 200, await taskLifecycle.command(toolInput("tot_lifecycle", input)));
       }
       if (url.pathname === "/api/releases/coverage") {
         if (!hostControls)
@@ -3097,7 +3072,6 @@ const pullRequestRefresh = setInterval(async () => {
     store.set("pull-request-refresh-error", errorMessage(error));
   } finally {
     await mergedWorktreeCleanup.reconcile();
-    if (chatProvider.active()) void taskNamer.run();
     refreshingPullRequests = false;
   }
 }, 60000);

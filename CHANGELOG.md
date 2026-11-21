@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- Tot, project workers, personas and private reviewers can reconcile tasks within the original user request. Each card is checked independently, so one held task does not stop the rest.
-- Finished tasks stay out of routine reconciliation. Tot keeps their completion evidence and can find them by exact title or ID.
-- Reconciliation follow-ups use the browser attached to the original request and check it before reporting a sign-in blocker when it is available.
-- Tot skips repeated checks of unchanged pending requests, which reduces flicker in the working indicator.
-- The iPhone header shows a native orb image if its animated renderer has not drawn a frame.
+## 0.43.0 - pending publication
+
+Project threads now carry Tot’s work from the first request through the result.
+
+- The Tasks menu, cards and detail screens are removed across desktop, web and iPhone. Use Threads to follow work. Older task links open the original project threads when their owners are known. Routines stay in Settings.
+- Result cards, activity, catch-up, iPhone notifications and Live Activities open the thread that produced them. The companion orb reflects running threads and pending questions or approvals.
+- Follow-ups reach the thread that owns the request, even after a restart or a provider change. Tot can continue a private helper on a later request while retaining the earlier run’s context.
+- Project workers, private helpers and personas use the browser of the computer that sent the request, with its existing sign-ins. Each thread controls its own tabs and respects the request’s stop and approval settings.
+- Personas can use a chosen provider, model and authorized project.
+- Tot uses requests and threads to track ordered work, manage holds and bind results and pull requests to the work that produced them. Repeated checks of unchanged requests are skipped.
+- The iPhone header draws the live Tot orb even if its embedded renderer reports itself hidden during startup.
 
 
 ## 0.42.2 - 2026-11-20

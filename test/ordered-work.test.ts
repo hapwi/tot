@@ -1,3 +1,4 @@
+import { requestProgress } from "../src/request-owner.ts";
 import { isRecord } from "../src/shared/json.ts";
 import { T3 } from "../src/t3.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
@@ -604,7 +605,7 @@ test("readiness cannot launch a worker; authorized continuation keeps the accept
   });
   assert.equal(routed, 1);
   assert.equal(orderedWork(f.store).items[0].workId, control.id);
-  assert.equal(f.store.get(`goal:${control.id}`)!.ownerWorkId, control.id);
+  assert.equal(requestProgress(f.store, `${control.id}`)!.ownerWorkId, control.id);
   await f.service().pump();
   assert.equal(f.deliveries.length, 2);
 });
@@ -660,7 +661,7 @@ test("authoritative policy and generated compatibility files retain bounded orde
   assert.equal(readOrderedWork(f.store, 0).nextOffset, 4);
   assert.equal(readOrderedWork(f.store, 4).items.length, 4);
   const policy = providerInstructions(f.store);
-  assert.match(policy.guides.tasks, /Record direct\/deferred work and order in tot_followthrough/);
+  assert.match(policy.guides.tasks, /Record direct\/deferred work and order with tot_requests order/);
   assert.doesNotMatch(policy.text, /Ordered work v1/);
   assert.match(orderedWorkSummary(f.store), /Ordered work v1/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
@@ -677,7 +678,7 @@ test("a task absent from the ordered plan points to task controls without a glob
   const f = fixture(t);
   assert.throws(
     () => readOrderedWork(f.store, undefined, "ordinary-task"),
-    /not in the ordered plan.*tot_task_activity.*Do not page or replace/,
+    /not in the ordered plan.*tot_agent_control amend.*Do not page or replace/,
   );
 });
 
@@ -707,7 +708,7 @@ test("managed workflow startup fits task context without dropping saved approval
   assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
   assert.match(
     orderedWorkSummary(f.store, 128),
-    /Use tot_followthrough for scope and approval gates/,
+    /Use tot_requests order for scope and approval gates/,
   );
   for (const budget of [-1, 0, 1, 40, 80, 128])
     assert.ok(Buffer.byteLength(orderedWorkSummary(f.store, budget)) <= Math.max(0, budget));

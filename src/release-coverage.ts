@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import type { T3 } from "./t3.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -14,7 +15,7 @@ export interface ReleaseCoverageInput {
   reason: string;
 }
 const execute = promisify(execFile);
-const root = (store: Store, id: string) => store.get(`work-goal:${id}`) ?? id;
+const root = (store: Store, id: string) => ownerRequestId(store, id);
 
 // Inclusion requires exact native ownership and ancestry of the shipped commit, never a label.
 export async function recordReleaseCoverage(

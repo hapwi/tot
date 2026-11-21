@@ -1,3 +1,4 @@
+import { requestProgress } from "../src/request-owner.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
@@ -209,10 +210,10 @@ test("bookkeeping goal progress does not invalidate accepted task scope", async 
     input = f.input();
   f.during((operation) => {
     if (operation === "reserve_assignment")
-      f.store.set("goal:A", { ...f.store.get("goal:A"), version: 1, summary: "Progress changed" });
+      f.store.set("goal:A", { ...requestProgress(f.store, "A"), version: 1, summary: "Progress changed" });
   });
   assert.equal((await f.controller.prepare(f.binding, input)).state, "prepared");
-  assert.equal(f.store.get("goal:A")?.version, 1);
+  assert.equal(requestProgress(f.store, "A")?.version, 1);
 });
 
 test("changed accepted scope needs a fresh brief, while legacy brief IDs remain readable locally", async (t) => {

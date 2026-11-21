@@ -20,7 +20,6 @@ struct BackendState: Decodable, Sendable {
         let id, version, projectTitle, summary, commitUrl: String
         let changes, checks: [String]?
     }
-    let tasks: [TaskSummary]
     let hapstack: Hapstack?
     let service: Service?
     let agents: Agents?
@@ -28,7 +27,7 @@ struct BackendState: Decodable, Sendable {
     let routineRuns: [ConversationRoutineRun]
 
     private enum Key: String, CodingKey {
-        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents, hapstack, routineRuns
+        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, service, agents, hapstack, routineRuns
     }
 
     init(from decoder: Decoder) throws {
@@ -47,7 +46,6 @@ struct BackendState: Decodable, Sendable {
             .compactMap(\.value)
         pullRequests = ((try? container.decodeIfPresent([Lossy<TaskSummary.PullRequest>].self, forKey: .pullRequests)) ?? []).compactMap(\.value)
         releases = ((try? container.decodeIfPresent([Lossy<Release>].self, forKey: .releases)) ?? []).compactMap(\.value)
-        tasks = ((try? container.decodeIfPresent(WorkSummary.self, forKey: .workSummary))?.items ?? []).compactMap(\.value)
         agents = try? container.decodeIfPresent(Agents.self, forKey: .agents)
         hapstack = try? container.decodeIfPresent(Hapstack.self, forKey: .hapstack)
         service = try? container.decodeIfPresent(Service.self, forKey: .service)
@@ -94,8 +92,6 @@ struct BackendState: Decodable, Sendable {
 
     struct Service: Decodable, Sendable { let version: String? }
 
-    private struct WorkSummary: Decodable, Sendable { let items: [Lossy<TaskSummary>] }
-
     struct Work: Decodable, Identifiable, Sendable {
         let id: String
         let request: String?
@@ -121,6 +117,9 @@ struct BackendState: Decodable, Sendable {
         struct Preview: Decodable, Identifiable, Sendable { let id, displayWorkId, title: String }
         let resultCardDisplays: [Display]?
         struct Display: Decodable, Sendable { let workId: String; let pullRequests, releases: [String] }
+        /// Each visible worker result message and the exact thread run that produced it.
+        let workerResults: [WorkerResultLink]?
+        struct WorkerResultLink: Decodable, Sendable { let messageId, environmentId, threadId, runId: String }
         let promptSuggestion: Suggestion?
         struct Suggestion: Decodable, Sendable { let threadId, runId, text: String }
         let session: Session?

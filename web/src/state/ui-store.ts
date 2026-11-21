@@ -8,7 +8,6 @@ export type UiState = {
   /** The agent bar's open state. Only the user's own toggle changes it; data never does. */
   readonly agentBarOpen: boolean;
   /** The user's task list toggle; selecting a task also closes it. */
-  readonly workSummaryOpen: boolean;
   /** Asks the questions panel to select and focus one pending question. */
   readonly focusQuestion: { readonly key: string; readonly nonce: number } | null;
   /** Counts requests to open the work area's "+" menu (the Mod+Shift+T shortcut). */
@@ -17,7 +16,6 @@ export type UiState = {
 
 let state: UiState = {
   agentBarOpen: false,
-  workSummaryOpen: false,
   focusQuestion: null,
   addMenuRequest: 0,
 };
@@ -39,11 +37,6 @@ export const uiState = () => state;
 
 /** The user's toggle: click, or Enter/Space on the header button. */
 export const toggleAgentBar = () => set({ agentBarOpen: !state.agentBarOpen });
-export const toggleWorkSummary = () => set({ workSummaryOpen: !state.workSummaryOpen });
-export const setWorkSummaryOpen = (open: boolean) => {
-  if (state.workSummaryOpen !== open) set({ workSummaryOpen: open });
-};
-export const closeWorkSummary = () => setWorkSummaryOpen(false);
 
 export const requestQuestionFocus = (key: string) =>
   set({ focusQuestion: { key, nonce: (state.focusQuestion?.nonce ?? 0) + 1 } });

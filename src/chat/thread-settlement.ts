@@ -1,4 +1,5 @@
 // Uses T3's native automatic-settlement command and snapshot guard. No transcript or workspace deletion.
+import { ownerRequestId } from "../request-owner.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "../store.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -50,7 +51,7 @@ export class PrivateThreadSettlement {
         this.enqueue("background");
       if (key.startsWith("workers:"))
         this.enqueue(
-          `task-user-acceptance:${this.store.get(`work-goal:${key.slice(8)}`) ?? key.slice(8)}`,
+          `task-user-acceptance:${ownerRequestId(this.store, key.slice(8))}`,
         );
     });
     for (const row of this.store.db
@@ -138,7 +139,7 @@ export class PrivateThreadSettlement {
                     .some(
                       (w) =>
                         w.environmentId === worker.environmentId && w.threadId === worker.threadId,
-                    ) || this.taskClear(this.store.get(`work-goal:${other.id}`) ?? other.id),
+                    ) || this.taskClear(ownerRequestId(this.store, other.id)),
               );
           if (clear())
             // Settlements update the same task ownership and must not race another worker result.

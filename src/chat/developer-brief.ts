@@ -1,3 +1,4 @@
+import { ownerRequestId, recordedOwner, requestNextStep, requestProgress, saveRequestNextStep } from "../request-owner.ts";
 import { isRecord } from "../shared/json.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -247,7 +248,7 @@ export function prepareDeveloperBrief(
   const assignmentWorkId = ids[0];
   const projectId =
     input.projectId ??
-    store.get(`goal:${store.get(`work-goal:${assignmentWorkId}`) ?? assignmentWorkId}`)?.projectId;
+    requestProgress(store, ownerRequestId(store, assignmentWorkId))?.projectId;
   const catalogs = [
     { catalog: store.get("discovery"), connection: store.get("connection") },
     ...(store.get("environment-registry")?.remotes ?? []).map((entry) => ({
@@ -278,7 +279,7 @@ export function prepareDeveloperBrief(
     );
   if (projectId && !matches.length) throw new Error("Choose an authorized project for this brief.");
   for (const id of ids) {
-    const goal = store.get(`goal:${store.get(`work-goal:${id}`) ?? id}`);
+    const goal = requestProgress(store, ownerRequestId(store, id));
     if (goal && projectId && goal.projectId !== projectId && !input.coordination)
       throw new Error("This feedback already belongs to another project.");
   }
@@ -458,7 +459,7 @@ export function preparedBriefScope(
   assignmentWorkId: string,
   feedbackIds: readonly string[],
 ) {
-  const taskId = store.get(`work-goal:${assignmentWorkId}`) ?? assignmentWorkId;
+  const taskId = ownerRequestId(store, assignmentWorkId);
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -470,7 +471,7 @@ export function preparedBriefScope(
             work?.request,
             work?.run_id,
             store.get(`work-source:${id}`),
-            store.get(`work-goal:${id}`),
+            recordedOwner(store, id),
           ];
         }),
       ]),
@@ -544,10 +545,10 @@ export function pendingThen(store: Pick<Store, "get">, eventBatch: unknown[]) {
   for (const event of eventBatch)
     if (isWorkerResult(event)) {
       const workId = event.workId;
-      tasks.add(store.get(`work-goal:${workId}`) ?? workId);
+      tasks.add(ownerRequestId(store, workId));
     }
   return [...tasks].flatMap((id) => {
-    const step = store.get(`task-then:${id}`)?.then;
+    const step = requestNextStep(store, id)?.then;
     return step ? [{ taskId: id, step }] : [];
   });
 }
@@ -561,7 +562,7 @@ export function thenText(store: Pick<Store, "get">, eventBatch: unknown[]) {
 /** Acceptance of a coordinator turn is not execution of its promised follow-through. */
 export function capturePromisedSteps(store: Pick<Store, "get">, eventBatch: unknown[]) {
   return pendingThen(store, eventBatch).flatMap(({ taskId }) => {
-    const receipt = store.get(`task-then:${taskId}`);
+    const receipt = requestNextStep(store, taskId);
     return receipt ? [{ taskId, receipt: { ...receipt } }] : [];
   });
 }
@@ -570,14 +571,14 @@ export function capturePromisedSteps(store: Pick<Store, "get">, eventBatch: unkn
 export function completePromisedSteps(store: Store, input: InputReceipt, status: string) {
   if (status !== "completed") return;
   for (const { taskId, receipt } of input.promisedSteps ?? []) {
-    const current = store.get(`task-then:${taskId}`);
+    const current = requestNextStep(store, taskId);
     if (
       current?.then === receipt.then &&
       current.sourceWorkId === receipt.sourceWorkId &&
       current.recordedAt === receipt.recordedAt &&
       !continuationGate(store, taskId)
     )
-      store.set(`task-then:${taskId}`, null);
+      saveRequestNextStep(store, taskId, null);
   }
 }
 export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
@@ -589,7 +590,7 @@ export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unkno
       typeof (event as { workId?: unknown }).workId === "string"
     ) {
       const workId = (event as { workId: string }).workId;
-      tasks.add(store.get(`work-goal:${workId}`) ?? workId);
+      tasks.add(ownerRequestId(store, workId));
     }
   const questions = [...tasks].flatMap((id) => store.get(`task-questions:${id}`)?.questions ?? []);
   return questions.length

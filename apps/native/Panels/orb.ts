@@ -2,24 +2,14 @@ import { drawMarble, type MarbleMotion } from "../../../web/src/lib/astral-marbl
 import type { CompanionMood } from "../../../web/src/lib/companion-mood";
 
 const phase: { current: MarbleMotion | null } = { current: null };
-let mood: CompanionMood = "idle",
-  moving = false,
-  visible = true;
-let stop: (() => void) | undefined;
 const canvas = document.querySelector("canvas")!;
-function render() {
+let stop: (() => void) | undefined;
+
+export function update(mood: CompanionMood, moving: boolean) {
   stop?.();
-  stop = undefined;
-  if (visible && !document.hidden) stop = drawMarble(canvas, mood, moving, phase, 80);
+  // SwiftUI owns visibility and animation preferences. WebKit's document can be
+  // reported hidden while the toolbar still needs its initial frame.
+  stop = drawMarble(canvas, mood, moving, phase, 80);
 }
-export function update(next: CompanionMood, animate: boolean) {
-  mood = next;
-  moving = animate;
-  render();
-  return stop !== undefined;
-}
-document.addEventListener("visibilitychange", render);
-new IntersectionObserver(([entry]) => {
-  visible = !!entry?.isIntersecting;
-  render();
-}).observe(canvas);
+
+update("idle", false);

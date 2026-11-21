@@ -144,8 +144,7 @@ struct ComposerView: View {
         }
         .sheet(item: $openTask) { item in
             NavigationStack {
-                TaskDetailView(taskID: item.id)
-                    .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+                TaskOwnerThreadView(taskID: item.id)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { openTask = nil } } }
             }.sheetSizing()
         }

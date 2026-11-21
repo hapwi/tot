@@ -22,7 +22,8 @@ import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { PendingInputs } from "../src/pending-input.ts";
 import { acknowledgeVisibleResult, prepareTaskReport } from "../src/task-reports.ts";
-import { totFactProof } from "../src/worker-facts.ts";
+import { totFactProof, workerResultLinks } from "../src/worker-facts.ts";
+import { threadNews, catchUpEntries } from "../web/src/lib/outcomes.ts";
 import { taskControlActivity } from "../src/task-activity.ts";
 import { acceptedRun } from "../src/accepted-runs.ts";
 import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
@@ -352,6 +353,31 @@ function fixture(t: test.TestContext) {
     },
   };
 }
+
+test("a completed worker run reaches chat, its thread link and catch-up with no task rows", async (t) => {
+  const f = fixture(t);
+  const legacy = "key GLOB 'goal:*' OR key GLOB 'work-goal:*' OR key GLOB 'task-*'";
+  const rows = () => f.store.db.prepare(`SELECT key FROM settings WHERE ${legacy}`).all();
+  assert.deepEqual(rows(), [], "the request starts with no task rows");
+  f.setMessages([workerMessage("The README is ready.")]);
+  await f.receive("completed", 10);
+  // The result is posted to Tot's conversation once, as a signed fact.
+  assert.equal(f.facts.length, 1);
+  assert.match(f.facts[0].text, /The README is ready/);
+  // Clients open the exact thread run that produced it, from the saved worker report.
+  assert.deepEqual(workerResultLinks(f.store), [
+    { messageId: f.facts[0].messageId, environmentId: "regular", threadId: "worker", runId: "run1" },
+  ]);
+  // The finished native run is catch-up news, keyed by its exact thread.
+  const news = threadNews(
+    [{ threadId: "worker", environmentId: "regular", title: "README", projectTitle: "Project",
+       status: "completed", runId: "run1", completedAt: "2026-10-19T00:01:00Z", ownedByTot: true,
+       parentThreadId: null, attention: null }],
+    [],
+  );
+  assert.deepEqual(catchUpEntries(news, { acked: {} }).map((entry) => entry.id), ["regular:worker"]);
+  assert.deepEqual(rows(), [], "the result path writes no task rows");
+});
 
 test("worker bookkeeping retains its cursor without waking orchestration or rebuilding views", (t) => {
   const f = fixture(t);
@@ -1595,7 +1621,22 @@ test("the worker's exact final report is saved once, stays out of the prompt, an
     f.facts[0].text,
     "**Worker update** · Run completed · Tot: Prepare the README locally\n\n> Changed README.md.\n>\n> Checks: lint passed.\n> Limit: no browser run.\n\n_Reported by the worker._",
   );
-  const prepared = await f.chat.tool("chat", "tot_task_update", {
+  // The run-bound report addresses the exact worker thread run; another run is refused.
+  await assert.rejects(
+    f.chat.tool("chat", "tot_result", {
+      action: "report",
+      threadId: "worker",
+      runId: "another-run",
+      kind: "result",
+      status: "completed",
+      summary: "The local README change is ready.",
+    }),
+    /exact worker thread run/,
+  );
+  const prepared = await f.chat.tool("chat", "tot_result", {
+    action: "report",
+    threadId: "worker",
+    runId: "run1",
     kind: "result",
     status: "completed",
     summary: "The local README change is ready.",

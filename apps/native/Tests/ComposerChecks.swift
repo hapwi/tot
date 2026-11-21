@@ -37,7 +37,7 @@ extension ProtocolChecks {
         }
         func projected(_ recent: [ChatMessage], _ thread: [ChatMessage]) -> [ChatMessage] {
             ConversationInput(optimistic: local, older: [], recent: recent, replies: [], thread: thread,
-                              activity: [:], tasks: []).project().messages
+                              activity: [:]).project().messages
         }
         check(projected(remote, remote).map(\.text) == ["First", "Correction"])
         remote[0].text = "First"

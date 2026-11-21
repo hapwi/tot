@@ -2,19 +2,16 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 
 import { usePreferences } from "@/components/preferences";
 import { useDirectChat } from "@/components/chat/chat-context";
-import { useWorkSummary } from "@/components/work-summary";
 import {
   SETTLE_MS,
   SETTLE_WINDOW_MS,
-  backgroundWorking,
+  finishedRunSignatures,
   moodDelay,
-  needsUser,
   newlySettled,
   rawMood,
   type CompanionMood,
 } from "@/lib/companion-mood";
 import { usePersonas } from "@/lib/act-as";
-import { settledSignatures } from "@/lib/outcomes";
 import { usePendingInputs, useStoreSelector } from "@/state/selectors";
 import { isTotWorking } from "../../../src/work-execution";
 import { chatNeedsInput } from "../../../src/chat/request-state";
@@ -37,21 +34,18 @@ function useChatActivity() {
 }
 
 /**
- * The header companion's mood from evidence: Tot's own run, open decisions, background task work
- * and newly landed outcomes. Short blips never show, and an outcome settles once, after Tot's
+ * The header companion's mood from native evidence: Tot's own run, pending questions and
+ * approvals, its threads' runs and newly finished runs. Short blips never show, and an outcome settles once, after Tot's
  * report about it finishes, only while motion is allowed.
  */
 export function useCompanionMood(working: boolean): CompanionMood {
   const { animate } = usePreferences();
-  const items = useWorkSummary();
   const pending = usePendingInputs();
   const personas = usePersonas();
   const agents = useStoreSelector((state) =>
     state.agentsError ? undefined : state.agents?.agents,
   );
-  const ready = useStoreSelector(
-    (state) => state.loaded && !state.meta?.harnessPending && Boolean(state.meta?.workSummary),
-  );
+  const ready = useStoreSelector((state) => state.loaded && !state.meta?.harnessPending);
   const foreground = useStoreSelector(
     (state) =>
       state.meta?.coordinator?.backend === "tot-t3" &&
@@ -68,8 +62,8 @@ export function useCompanionMood(working: boolean): CompanionMood {
     personas,
     agents,
     foreground: ready && (foreground || local),
-    waiting: awaiting || needsUser(ready ? items : [], pending),
-    background: working || (ready && backgroundWorking(items)),
+    waiting: awaiting || pending.length > 0,
+    background: working,
   });
   const [shown, setShown] = useState<CompanionMood>(raw);
   useEffect(() => {
@@ -78,7 +72,7 @@ export function useCompanionMood(working: boolean): CompanionMood {
     return () => clearTimeout(timer);
   }, [raw, shown]);
 
-  const signatures = useMemo(() => settledSignatures(items).join("\n"), [items]);
+  const signatures = useMemo(() => finishedRunSignatures(agents).join("\n"), [agents]);
   const seen = useRef<Set<string> | null>(null);
   const [due, setDue] = useState<number | null>(null);
   useEffect(() => {

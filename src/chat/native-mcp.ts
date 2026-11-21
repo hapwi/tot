@@ -1,4 +1,5 @@
 import { retainDelegatedRequest } from "./requests.ts";
+import { actingFor, bindActingFor } from "../acting-for.ts";
 import { nativeToolAllowed, toolBoundaryMessage } from "../tool-boundaries.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -70,8 +71,8 @@ type ChildReceipt = {
   accepted?: boolean;
 };
 
-const DELEGATED_TASK_HANDOFF =
-  "For task reconciliation, use tot_tasks and tot_lifecycle complete to verify the assigned tasks. Report completed changes and concrete remaining blockers. For direct requests delivered in chat, use tot_requests addressed with the exact ID, revision and quote from the final reply that delivered the result. If a task needs signed-in verification, open its known preview in the requesting device's existing profile and check before carrying forward a sign-in blocker.";
+const DELEGATED_HANDOFF =
+  "Report completed changes and concrete remaining blockers. If the work needs signed-in verification, open its known preview in the requesting device's existing profile and check before carrying forward a sign-in blocker.";
 export class NativeMcp {
   chat: T3ChatCoordinator;
   browsers?: DesktopBrowsers;
@@ -261,7 +262,10 @@ export class NativeMcp {
       if (this.chat.actAs?.ownsThread(thread.id)) {
         // The backend records app-created threads as user-created at its public boundary.
         // Ownership comes from the host's exact persona registration, not that display field.
-        if (thread.projectId !== session.projectId || thread.creationSource !== "server")
+        // A persona thread keeps the project recorded when Tot created it.
+        const project =
+          this.chat.store.get<string>(`act-as-thread-project:${thread.id}`) ?? session.projectId;
+        if (thread.projectId !== project || thread.creationSource !== "server")
           throw new Error("The persona conversation identity changed.");
         break;
       }
@@ -379,6 +383,14 @@ export class NativeMcp {
   }
   /** One exact child receipt can supply a deliberate route. Several receipts are not a guess. */
   private receiptRoute(childThreadId: string): BrowserRoute | undefined {
+    // The child's accepted dispatch names its request; that request's device is the child's.
+    const environmentId = this.chat.rpc.runtime().environmentId;
+    const bound = environmentId
+      ? actingFor(this.chat.store, { environmentId, threadId: childThreadId })
+      : null;
+    if (bound?.route === "child")
+      return bound.stopped ? { binding: "unresolved" } : this.browserRoute(bound.originId);
+    // Receipts accepted before the shared record existed.
     const rows = this.chat.store.db
       .prepare(
         "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.childThreadId')=? LIMIT 2",
@@ -395,25 +407,6 @@ export class NativeMcp {
     if (typeof receipt.sourceWorkId !== "string" || !receipt.sourceWorkId) return undefined;
     const route = this.browserRoute(receipt.sourceWorkId);
     return route;
-  }
-  childTaskOrigin(projection: ChatProjection, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
-    // Accepted dispatch receipts and the exact active persona message identify the request.
-    const rows = this.chat.store.db.prepare(
-      "SELECT json_extract(value,'$.sourceWorkId') AS source FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.childThreadId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.threadId')=? AND json_extract(value,'$.accepted')=1 LIMIT 2",
-    ).all(projection.thread.id, session.id, session.environmentId, session.threadId);
-    if (rows.length) return rows.length === 1 && typeof rows[0]?.source === "string" ? rows[0].source : undefined;
-    if (!this.chat.actAs?.ownsThread(projection.thread.id)) return;
-    const run = projection.runs.findLast((item) =>
-      ["starting", "running", "waiting"].includes(item.status) &&
-      item.providerThreadId === projection.thread.activeProviderThreadId,
-    );
-    const message = run && projection.messages.findLast(item => item.runId === run.id &&
-      item.role === "user" && (this.chat.store.get(`persona-request-origin:${projection.thread.id}:${item.id}`) ||
-      this.chat.store.get(`persona-browser-input:${projection.thread.id}:${item.id}`)));
-    return message && (
-      this.chat.store.get<string>(`persona-request-origin:${projection.thread.id}:${message.id}`) ??
-      this.chat.store.get<{ sourceWorkId?: string }>(`persona-browser-input:${projection.thread.id}:${message.id}`)?.sourceWorkId
-    );
   }
   private childBrowserRoute(projection: ChatProjection, claims?: unknown): BrowserRoute {
     const run = projection.runs.find((item) => {
@@ -441,14 +434,24 @@ export class NativeMcp {
           `persona-browser-input:${projection.thread.id}:${inputId}`,
         )
       : undefined;
-    if (personaInput?.sourceWorkId) {
-      const source = personaInput.sourceWorkId;
+    const messageBound =
+      !personaInput?.sourceWorkId && inputId && this.chat.rpc.runtime().environmentId
+        ? actingFor(this.chat.store, {
+            environmentId: this.chat.rpc.runtime().environmentId!,
+            threadId: projection.thread.id,
+            messageId: inputId,
+          })
+        : null;
+    if (messageBound?.stopped) return { binding: "unresolved" };
+    const personaSource = personaInput?.sourceWorkId ?? messageBound?.originId;
+    if (personaSource) {
+      const source = personaSource;
       const hasClient =
         this.chat.store.get(`work-client:${source}`) ||
         this.chat.engine?.workArea?.clientFor(source);
       const route = hasClient
         ? this.browserRoute(source)
-        : (this.storedRoute(personaInput.route) ?? this.browserRoute(source));
+        : (this.storedRoute(personaInput?.route) ?? this.browserRoute(source));
       // Preserve exact provenance for future routine turns, even after request records expire.
       if (route.binding !== "unresolved") {
         this.chat.store.set(`persona-browser-input:${projection.thread.id}:${inputId}`, {
@@ -462,6 +465,17 @@ export class NativeMcp {
       }
       return route;
     }
+    const environmentId = this.chat.rpc.runtime().environmentId;
+    const runBound =
+      run && environmentId
+        ? actingFor(this.chat.store, {
+            environmentId,
+            threadId: projection.thread.id,
+            runId: run.id,
+          })
+        : null;
+    if (runBound?.route === "child")
+      return runBound.stopped ? { binding: "unresolved" } : this.browserRoute(runBound.originId);
     const key = `desktop-browser-thread:${projection.thread.id}`;
     const current = this.storedRoute(this.chat.store.get(key));
     if (current && current.binding !== "unresolved") return current;
@@ -642,11 +656,28 @@ export class NativeMcp {
     args: Record<string, unknown>,
     assertCurrent: () => void,
     verify: () => Promise<void>,
+    runId?: string,
   ) {
     const environmentId = this.chat.rpc.runtime().environmentId;
     const routes = new Map<string, BrowserRoute>();
     const sources: { workId: string; sourceId: string; route: BrowserRoute }[] = [];
-    for (const work of this.chat.store.all("work")) {
+    // The exact run's accepted dispatch names its request. A follow-up from another computer to
+    // an existing worker therefore uses that follow-up's device, not an ambiguous thread history.
+    const bound =
+      runId && environmentId
+        ? actingFor(this.chat.store, { environmentId, threadId: projection.thread.id, runId })
+        : null;
+    if (bound?.route === "worker") {
+      if (bound.stopped || (bound.projectId && bound.projectId !== projection.thread.projectId))
+        throw new Error(
+          "This worker run's accepted request stopped or changed project. No other computer was used.",
+        );
+      const workId = bound.taskId ?? bound.originId;
+      const route = this.browserRoute(bound.originId, workId);
+      routes.set(JSON.stringify(route), route);
+      sources.push({ workId, sourceId: bound.originId, route });
+    }
+    for (const work of sources.length ? [] : this.chat.store.all("work")) {
       if (this.chat.store.get(`stop:${work.id}`)) continue;
       for (const worker of this.chat.store.get(`workers:${work.id}`, [])) {
         if (
@@ -1011,20 +1042,22 @@ export class NativeMcp {
   ) {
     if (!nativeToolAllowed(name)) throw new Error(toolBoundaryMessage);
     if (name === "t3_thread_send") {
+      // Any accepted request of this conversation may continue its own private child, including
+      // after a provider switch. The send acts under the current request's own authority; earlier
+      // runs keep the request that started them.
       const session = this.chat.requireSession();
       const accepted = this.chat.store.db
         .prepare(
-          "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.childThreadId')=? AND json_extract(value,'$.sourceWorkId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? LIMIT 1",
+          "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.childThreadId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.threadId')=? AND json_extract(value,'$.accepted')=1 LIMIT 1",
         )
         .get(
           typeof args.threadId === "string" ? args.threadId : "",
-          binding.workId,
-          session.id,
           session.environmentId,
+          session.threadId,
         );
       if (!accepted)
         throw new Error(
-          "The follow-up was not sent: this request has no accepted receipt for that research child. No existing work was stopped. Use tot_requests read/focus to select the child's original request, then send to that exact child. Project work uses worker_t3_thread_send.",
+          "The follow-up was not sent: that thread is not an accepted private child of this conversation. No existing work was stopped. Project work uses worker_t3_thread_send.",
         );
     }
     if (name === "task_status") return this.retainedResult(claims, args, binding);
@@ -1065,7 +1098,7 @@ export class NativeMcp {
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
     if (name === "delegate_task" && typeof forwarded.task === "string")
-      forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_TASK_HANDOFF}`;
+      forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
@@ -1158,6 +1191,44 @@ export class NativeMcp {
         );
     if (["preview_open", "preview_navigate", "preview_snapshot"].includes(operation))
       noteBrowserCheck(result.isError ? JSON.stringify(result.content ?? "").slice(0, 500) : null);
+    if (name === "t3_thread_send" && !result.isError && isRecord(result.structuredContent)) {
+      const value = result.structuredContent;
+      if (value.threadId === args.threadId && typeof value.runId === "string") {
+        const session = this.chat.requireSession();
+        const childThreadId = value.threadId as string;
+        this.chat.store.transaction(() => {
+          const owner = {
+            originId: binding.workId,
+            route: "child" as const,
+            environmentId: session.environmentId,
+            threadId: childThreadId,
+          };
+          bindActingFor(this.chat.store, {
+            ...owner,
+            runId: value.runId as string,
+            dispatch: `chat-child-send:${value.runId}`,
+          });
+          // The thread slot names the latest accepted request, which later runs inherit.
+          bindActingFor(this.chat.store, { ...owner, dispatch: `chat-child-send:${value.runId}` });
+          if (typeof value.taskId === "string") {
+            const key = `chat-child-receipt:${value.taskId}` as const;
+            const prior = this.chat.store.get<ChildReceipt>(key);
+            if (!prior)
+              this.chat.store.set(key, {
+                taskId: value.taskId,
+                childThreadId,
+                sessionId: session.id,
+                environmentId: session.environmentId,
+                threadId: session.threadId,
+                sourceWorkId: binding.workId,
+                parentRunId: binding.coordinatorRunId,
+                accepted: true,
+              } satisfies ChildReceipt);
+          }
+          retainDelegatedRequest(this.chat.store, session, binding.workId);
+        });
+      }
+    }
     if (name === "delegate_task" && !result.isError && isRecord(result.structuredContent)) {
       const value = result.structuredContent;
       if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {
@@ -1187,6 +1258,14 @@ export class NativeMcp {
         this.chat.store.transaction(() => {
           // A projection can arrive before the call returns. The exact dispatch owner wins.
           this.chat.store.set(`chat-child-receipt:${value.taskId}`, { ...prior, ...receipt });
+          bindActingFor(this.chat.store, {
+            originId: binding.workId,
+            route: "child",
+            environmentId: session.environmentId,
+            threadId: receipt.childThreadId,
+            dispatch: `chat-child-receipt:${receipt.taskId}`,
+            taskId: receipt.taskId,
+          });
           retainDelegatedRequest(this.chat.store, session, binding.workId);
         });
         return { ...result, structuredContent: { ...value, sourceWorkId: binding.workId } };

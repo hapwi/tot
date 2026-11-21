@@ -144,7 +144,7 @@ test("a video and a file are accepted within bounds, and a pull request only whe
   writeFileSync(video, Buffer.from("fake video bytes"));
   writeFileSync(log, "all checks passed\n");
   const pr = "https://github.com/owner/repo/pull/12";
-  await assert.rejects(f.run({ paths: [video, log], prUrl: pr }), /tot_task_pr first/);
+  await assert.rejects(f.run({ paths: [video, log], prUrl: pr }), /tot_result link-pr first/);
   f.store.set("task-pr-links", [
     { prId: "github.com/owner/repo#12", taskId: "task", url: pr, linkedAt: "now" },
   ]);

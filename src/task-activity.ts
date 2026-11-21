@@ -1,3 +1,4 @@
+import { associateRequest, continuedOwner, ownerRequestId, requestProgress } from "./request-owner.ts";
 import { controlMembers } from "./chat/control-scope.ts";
 import {
   isCanonicalTask,
@@ -65,7 +66,7 @@ function taskProject(store: ReadStore, taskId: string): string | null {
   const ordered = store.get("ordered-work")?.items.find((item) => `ordered:${item.id}` === taskId);
   const ids = new Set<string>(ordered?.projectIds ?? []);
   if (!ordered) {
-    const goal = store.get(`goal:${store.get(`work-goal:${taskId}`) ?? taskId}`);
+    const goal = requestProgress(store, ownerRequestId(store, taskId));
     if (goal?.projectId) ids.add(goal.projectId);
     for (const row of taskRows(store, taskId))
       for (const worker of store.get(`workers:${row.id}`, []))
@@ -262,7 +263,7 @@ export async function updateTaskActivity(
     input.revision < 0
   )
     throw new Error(
-      'Read tot_task_activity with action:"read" and this taskId, then pass its revision.',
+      "Read this work's current revision, then retry with it.",
     );
   const authority = coordinatorSource(store, t3, {
     ...binding,
@@ -276,7 +277,7 @@ export async function updateTaskActivity(
     input.revision !== (store.get(`task-activity:${input.taskId}`)?.revision ?? 0)
   )
     throw new Error(
-      'The task changed. Read its current revision with tot_task_activity action:"read" before retrying.',
+      "This work changed. Read its current revision before retrying.",
     );
   if (input.action === "working" && (scope.held || scope.finished))
     throw new Error("Holds, stops and completed scope cannot become active.");
@@ -308,8 +309,8 @@ export async function updateTaskActivity(
       !pauseBasis ||
       input.taskId === sourceWorkId ||
       store.get(`workers:${sourceWorkId}`, []).length > 0 ||
-      (store.get(`work-goal:${sourceWorkId}`) != null &&
-        store.get(`work-goal:${sourceWorkId}`) !== input.taskId) ||
+      (continuedOwner(store, sourceWorkId) != null &&
+        continuedOwner(store, sourceWorkId) !== input.taskId) ||
       input.workerThreadId ||
       typeof input.changeScope !== "string" ||
       !input.changeScope.trim() ||
@@ -447,7 +448,7 @@ export async function updateTaskActivity(
         evidence: input.evidence!,
         recordedAt: receipt.recordedAt,
       });
-      store.set(`work-goal:${sourceWorkId}`, input.taskId);
+      associateRequest(store, sourceWorkId, input.taskId);
       if (!input.taskId.startsWith("ordered:"))
         store.set(`message-task:${sourceWorkId}`, {
           taskId: input.taskId,
@@ -517,7 +518,7 @@ export function taskControlActivity(store: ReadStore, taskId: string): boolean {
       !store.get(`stop:${work.id}`) &&
       controlMembers(proof).some(
         (member) =>
-          (store.get(`work-goal:${member.workId}`) ?? member.workId) === taskId &&
+          (ownerRequestId(store, member.workId)) === taskId &&
           !store.get(`stop:${member.workId}`),
       )
     );

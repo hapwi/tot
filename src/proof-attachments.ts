@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, sep } from "node:path";
@@ -127,7 +128,7 @@ export async function attachProof(
   post: ProofPost,
   directory: string,
 ) {
-  const canonical = store.get(`work-goal:${input.taskId}`) ?? input.taskId;
+  const canonical = ownerRequestId(store, input.taskId);
   if (!workById(store, canonical)) throw new Error("Choose an existing canonical task.");
   const paths = input.paths ?? [];
   if (!paths.length || paths.length > MAX_FILES || paths.some((path) => typeof path !== "string"))
@@ -178,7 +179,7 @@ export async function attachProof(
       number: Number(match[2]),
     });
     if (!isExplicitLink(store, pullRequest, canonical))
-      throw new Error("Link that pull request to this task with tot_task_pr first.");
+      throw new Error("Link that pull request to the request that owns this work with tot_result link-pr first.");
   }
   const roots = [project.workspaceRoot, read.thread.worktreePath]
     .filter((root): root is string => typeof root === "string" && isAbsolute(root))

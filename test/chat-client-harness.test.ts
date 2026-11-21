@@ -265,7 +265,7 @@ test("all provider compatibility artifacts are generated from one backend policy
   assert.ok(Buffer.byteLength(enabled.text) <= 12000);
   assert.match(
     [enabled.text, ...Object.values(enabled.guides)].join("\n"),
-    /Explicit full resumption uses resume, then working/,
+    /An explicit full resumption of held work uses tot_agent_control release-hold/,
   );
   await writeSessionInstructions(runtime, enabled);
   assert.equal(await readFile(runtime.instructionsFile, "utf8"), enabled.text);

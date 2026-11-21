@@ -2,8 +2,7 @@ import { AgentTerminalsMenu } from "@/components/agent-terminals";
 import { PanelLoadBoundary } from "@/components/panel-load-boundary";
 import { UsageDialog } from "@/components/usage";
 import { ChartLineIcon, CircleAlertIcon, RefreshCwIcon } from "@/components/icons";
-import { TaskDetail } from "@/components/task-detail";
-import { useWorkSummary, useTaskDetail } from "@/components/work-summary";
+import { useTaskDetail } from "@/components/work-summary";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
@@ -15,7 +14,7 @@ import {
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ConversationRequests } from "@/components/chat/requests-band";
-import { TasksMenu, WorkSummary } from "@/components/work-summary";
+import { WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
@@ -605,7 +604,6 @@ function useShellNavigation(
             environmentId,
             primary,
             state.agents?.agents ?? [],
-            state.meta?.workSummary?.items ?? [],
           );
           if (
             agent?.environmentId &&
@@ -1158,8 +1156,29 @@ function WorkSurface({
 }) {
   const work = useWork(workId);
   const { task, loading, error } = useTaskDetail(workId);
-  if (task) return <TaskDetail task={task} />;
-  if (loading) return <p className="px-4 py-4 text-ui text-muted-foreground">Loading task…</p>;
+  // Work lives in its project threads; an older link opens the thread that owned it.
+  if (task?.threads.length)
+    return (
+      <section className="flex flex-col gap-2 px-4 py-4" aria-label={task.title}>
+        <p className="text-ui text-muted-foreground">This work ran in its project thread.</p>
+        <ul className="flex flex-col gap-1">
+          {task.threads.map((thread) => (
+            <li key={`${thread.environmentId ?? ""}:${thread.threadId}`}>
+              <Button
+                variant="ghost"
+                className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left"
+                disabled={!thread.projectId}
+                onClick={() => thread.projectId && onOpenProject(thread.projectId, thread.threadId)}
+              >
+                <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+                <span className="text-xs text-muted-foreground">{thread.status}</span>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  if (loading) return <p className="px-4 py-4 text-ui text-muted-foreground">Loading…</p>;
   if (error)
     return (
       <p role="alert" className="px-4 py-4 text-ui text-destructive">
@@ -1169,7 +1188,7 @@ function WorkSurface({
   if (!work)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">
-        Open a task from Tasks to see its details.
+        Open a project thread to see its work.
       </p>
     );
   return (
@@ -1245,7 +1264,6 @@ function ShellHeader({
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
-        {!disconnected && <TasksMenu />}
         {!disconnected && <AgentTerminalsMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && (

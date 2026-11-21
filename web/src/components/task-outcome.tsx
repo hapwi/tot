@@ -25,43 +25,37 @@ import {
   XIcon,
 } from "@/components/icons";
 
-import type { PendingInput, Project, WorkSummaryItem, WorkSummaryState } from "@/lib/api";
+import type { Agent, PendingInput, Project, WorkSummaryState } from "@/lib/api";
 import {
   AWAY_MS,
   acknowledge,
   catchUpEntries,
   catchUpStatus,
   collect,
-  inlineOutcome,
   observe,
   plainSummary,
   readReturnRecord,
   resume,
   returnKey,
-  taskOutcome,
-  taskPreviews,
+  threadNews,
   writeReturnRecord,
   type CatchUpEntry,
   type OutcomeOutput,
-  type RegisteredPreview,
   type ReturnRecord,
   type TaskOutcome,
 } from "@/lib/outcomes";
 import { present, subscribePresence } from "@/lib/presence";
 import { LocalNavigationContext } from "@/lib/local-navigation";
-import { taskReference } from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { LocalBrowserLink } from "@/components/workbench/local-navigation";
-import { StateMark, useWorkSummary } from "@/components/work-summary";
+import { StateMark } from "@/components/work-summary";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
-  useDiscoveryProjects,
   useKnownProjects,
   usePendingInputs,
   useStoreSelector,
 } from "@/state/selectors";
-import { toggleWorkSummary } from "@/state/ui-store";
 import { cn } from "@/lib/utils";
 import { ProjectFavicon } from "@/components/agent-task";
 import type { TaskReport } from "@/lib/chat/worker-update";
@@ -75,29 +69,8 @@ const tone: Partial<Record<WorkSummaryState, string>> = {
   failed: "text-destructive",
 };
 
-/** The composer listening in this document, or the floating one the host forwards to, takes it. */
-function attachTask(item: WorkSummaryItem) {
-  window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: taskReference(item) }));
-}
-
 const NO_PENDING: PendingInput[] = [];
-const NO_PREVIEWS: RegisteredPreview[] = [];
-const useRegisteredPreviews = () =>
-  useStoreSelector((state) => state.meta?.coordinator?.resultPreviews ?? NO_PREVIEWS);
-
-/** Opens a task's recorded output in the work area. Null when the output cannot be opened here. */
-function useOpenOutput() {
-  const navigation = useContext(LocalNavigationContext);
-  return (output: OutcomeOutput): Promise<void> | null =>
-    !navigation
-      ? null
-      : output.kind === "preview"
-        ? navigation.preview(output.id)
-        : navigation.changes
-          ? Promise.resolve(navigation.changes(output.projectId, output.threadId))
-          : null;
-}
-
+const NO_AGENTS: Agent[] = [];
 const linkClass =
   "inline-flex h-6 max-w-full items-center gap-1 rounded-md border border-border px-2 text-xs text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/60";
 
@@ -335,58 +308,6 @@ export function OutcomeCard({
 }
 
 /** The outcome a conversation message hosts, while that task has one to show. */
-export function MessageOutcome({
-  taskId,
-  children,
-  actionsOnly = false,
-}: {
-  taskId: string;
-  children?: ReactNode;
-  actionsOnly?: boolean;
-}) {
-  const items = useWorkSummary();
-  const projects = useDiscoveryProjects();
-  const pending = usePendingInputs() ?? NO_PENDING;
-  const previews = useRegisteredPreviews();
-  const navigation = useContext(LocalNavigationContext);
-  const openOutput = useOpenOutput();
-  const item = items.find((entry) => entry.id === taskId);
-  const outcome = useMemo(
-    () => (item ? taskOutcome(item, pending, previews) : null),
-    [item, pending, previews],
-  );
-  if (!item || !outcome || !inlineOutcome(outcome)) return null;
-  if (actionsOnly)
-    return (
-      <>
-        {outcome.output && navigation && (
-          <OutputButton output={outcome.output} onOpen={openOutput} />
-        )}
-        {navigation && (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`Task details for ${outcome.title}`}
-            onClick={() => navigation.work(item.id)}
-          >
-            <ListTreeIcon aria-hidden />
-          </Button>
-        )}
-      </>
-    );
-  return (
-    <OutcomeCard
-      outcome={outcome}
-      project={projects.find((project) => project.id === item.projectId)}
-      onOpen={navigation ? () => navigation.work(item.id) : undefined}
-      onOpenOutput={navigation ? openOutput : undefined}
-      onReply={() => attachTask(item)}
-    >
-      {children}
-    </OutcomeCard>
-  );
-}
-
 /** An earlier report keeps the state it reported then, rather than repeating today's live result. */
 export function EarlierReport({
   report,
@@ -399,14 +320,10 @@ export function EarlierReport({
   onReply: () => void;
   children: ReactNode;
 }) {
-  const items = useWorkSummary();
-  const projects = useDiscoveryProjects();
-  const navigation = useContext(LocalNavigationContext);
-  const item = items.find((task) => runId && task.chatRuns?.includes(runId));
   const outcome: TaskOutcome = {
-    taskId: item?.id ?? "historical-report",
-    title: item?.title ?? plainSummary(report.request, 100) ?? "Task result",
-    project: item?.project ?? "",
+    taskId: runId ? `report:${runId}` : "historical-report",
+    title: plainSummary(report.request, 100) ?? "Result",
+    project: "",
     state: report.state,
     status: report.status,
     shipment: report.shipment,
@@ -418,48 +335,9 @@ export function EarlierReport({
     output: null,
   };
   return (
-    <OutcomeCard
-      outcome={outcome}
-      project={projects.find((project) => project.id === item?.projectId)}
-      onOpen={item && navigation ? () => navigation.work(item.id) : undefined}
-      onReply={item ? () => attachTask(item) : onReply}
-    >
+    <OutcomeCard outcome={outcome} onReply={onReply}>
       {children}
     </OutcomeCard>
-  );
-}
-
-/** Tasks whose outcome belongs in the conversation, for choosing the message that hosts each. */
-export function useInlineOutcomeTasks() {
-  const items = useWorkSummary();
-  const pending = usePendingInputs() ?? NO_PENDING;
-  return useMemo(
-    () =>
-      items.filter(
-        (item) =>
-          (item.chatRuns?.length || item.chatMessages?.length) &&
-          inlineOutcome(taskOutcome(item, pending)),
-      ),
-    [items, pending],
-  );
-}
-
-/**
- * Registered previews an inline outcome already offers. The older per-message result list skips
- * them, so one output never has two competing cards.
- */
-export function useOutcomePreviewIds() {
-  const tasks = useInlineOutcomeTasks();
-  const previews = useRegisteredPreviews();
-  return useMemo(
-    () =>
-      new Set(
-        tasks.flatMap((task) => {
-          const preview = taskPreviews(task, previews).at(-1);
-          return preview ? [preview.id] : [];
-        }),
-      ),
-    [tasks, previews],
   );
 }
 
@@ -467,7 +345,7 @@ export function useOutcomePreviewIds() {
 
 function useReturnScope() {
   return useStoreSelector((state) =>
-    state.loaded && !state.meta?.harnessPending && state.meta?.instanceId && state.meta.workSummary
+    state.loaded && !state.meta?.harnessPending && state.meta?.instanceId && state.agents
       ? returnKey(
           state.meta.instanceId,
           state.meta.coordinator?.session?.threadId ??
@@ -482,22 +360,24 @@ const usePresent = () => useSyncExternalStore(subscribePresence, present, () => 
 const HEARTBEAT_MS = 20_000;
 
 /**
- * What finished or started waiting while the user was away. One record per host and conversation
+ * Which of Tot's threads finished or started waiting while the user was away, from their native
+ * run state and open questions. One record per host and conversation
  * lives in local storage, so the main window and the floating composer overlay share the same
  * catch-up: whichever mounts the composer shows it, and a move between them is not an absence.
  * Changes seen while the user is in Tot are acknowledged as they happen. Acknowledgement never
- * closes the task's own decisions.
+ * closes a thread's own questions.
  */
 function useCatchUp() {
-  const items = useWorkSummary();
+  const agents = useStoreSelector((state) => state.agents?.agents ?? NO_AGENTS);
   const pending = usePendingInputs() ?? NO_PENDING;
+  const news = useMemo(() => threadNews(agents, pending), [agents, pending]);
   const scope = useReturnScope();
   const here = usePresent();
   const [state, setState] = useState<{ scope: string; record: ReturnRecord } | null>(null);
-  const latest = useRef({ items, pending, state });
+  const latest = useRef({ news, state });
   useEffect(() => {
-    latest.current = { items, pending, state };
-  }, [items, pending, state]);
+    latest.current = { news, state };
+  }, [news, state]);
   const commit = useRef((scope: string, record: ReturnRecord) => {
     writeReturnRecord(localStorage, scope, record);
     latest.current = { ...latest.current, state: { scope, record } };
@@ -507,8 +387,7 @@ function useCatchUp() {
   // Open the shared record for this host and conversation, and follow the other document's writes.
   useEffect(() => {
     if (!scope) return;
-    const { items, pending } = latest.current;
-    commit(scope, resume(readReturnRecord(localStorage, scope), items, pending));
+    commit(scope, resume(readReturnRecord(localStorage, scope), latest.current.news));
     const adopt = (event: StorageEvent) => {
       if (event.key !== scope) return;
       const record = readReturnRecord(localStorage, scope);
@@ -531,8 +410,7 @@ function useCatchUp() {
     awaySince.current = null;
     const current = latest.current.state;
     if (current && since !== null && Date.now() - since >= AWAY_MS) {
-      const { items, pending } = latest.current;
-      commit(current.scope, collect(current.record, items, pending));
+      commit(current.scope, collect(current.record, latest.current.news));
     }
   }, [here, commit]);
 
@@ -542,10 +420,10 @@ function useCatchUp() {
     // rather than the render's old one, so observing the return does not acknowledge it away.
     const current = latest.current.state;
     if (!current || !here) return;
-    const next = observe(current.record, items, pending);
+    const next = observe(current.record, news);
     if (JSON.stringify(next.acked) !== JSON.stringify(current.record.acked))
       commit(current.scope, next);
-  }, [state, items, pending, here, commit]);
+  }, [state, news, here, commit]);
   // ...and the record notes that they were here, so a later remount is not mistaken for a return.
   const scopeKey = state?.scope;
   useEffect(() => {
@@ -562,15 +440,15 @@ function useCatchUp() {
   const entries = useMemo(
     () =>
       state?.record.shown?.length
-        ? catchUpEntries(items, pending, state.record, new Set(state.record.shown))
+        ? catchUpEntries(news, state.record, new Set(state.record.shown))
         : [],
-    [state, items, pending],
+    [state, news],
   );
   const dismiss = (done: readonly CatchUpEntry[]) => {
     const current = latest.current.state;
     if (current) commit(current.scope, acknowledge(current.record, done));
   };
-  return { entries, dismiss, items };
+  return { entries, dismiss, agents };
 }
 
 function catchUpDetail(entry: CatchUpEntry, pending: boolean) {
@@ -580,32 +458,24 @@ function catchUpDetail(entry: CatchUpEntry, pending: boolean) {
   return outcome.waiting[0] ? `Needs you · ${outcome.waiting[0]}` : outcome.changed;
 }
 
-const CATCH_UP_LIMIT = 8;
-const openLabel = (output: OutcomeOutput | null) =>
-  output?.kind === "preview" ? "Preview" : output ? "Changes" : "Open";
 
 export function CatchUpPanel({
   entries,
   questionTasks,
   taskProjects,
   onOpen,
-  onReply,
   onDismiss,
-  onMore,
 }: {
   entries: CatchUpEntry[];
-  /** Each task's project, so a row can show that project's icon and name. */
+  /** Each thread's project, so a row can show that project's icon and name. */
   taskProjects?: ReadonlyMap<string, { id: string | null; title: string }>;
-  /** Tasks whose questions the pending-input panel already shows in full. */
+  /** Threads whose questions the pending-input panel already shows in full. */
   questionTasks: ReadonlySet<string>;
   onOpen?: (entry: CatchUpEntry) => void;
-  onReply: (entry: CatchUpEntry) => void;
   onDismiss: () => void;
-  onMore?: () => void;
 }) {
   const discovered = useKnownProjects();
   if (!entries.length) return null;
-  const visible = entries.slice(0, CATCH_UP_LIMIT);
   const waiting = entries.filter((entry) => entry.outcome.needsYou).length;
   const failed = entries.filter(
     (entry) => !entry.outcome.needsYou && ["failed", "blocked"].includes(entry.outcome.state),
@@ -634,7 +504,7 @@ export function CatchUpPanel({
           size="icon-xs"
           className="ml-auto text-muted-foreground"
           aria-label="Dismiss catch-up"
-          title="Dismiss. Open decisions stay on their tasks."
+          title="Dismiss. Open questions stay on their threads."
           onPointerDown={preserveEditorFocus}
           onClick={onDismiss}
         >
@@ -642,12 +512,12 @@ export function CatchUpPanel({
         </Button>
       </div>
       <ul className="flex max-h-[clamp(6rem,calc(var(--tot-viewport-height,100svh)*0.28),11rem)] min-h-0 flex-col gap-px overflow-y-auto overscroll-contain">
-        {visible.map((entry) => {
-          const detail = catchUpDetail(entry, questionTasks.has(entry.taskId));
+        {entries.map((entry) => {
+          const detail = catchUpDetail(entry, questionTasks.has(entry.id));
           const { outcome } = entry;
-          const project = taskProjects?.get(entry.taskId);
+          const project = taskProjects?.get(entry.id);
           return (
-            <li key={entry.taskId} className="min-w-0 shrink-0">
+            <li key={entry.id} className="min-w-0 shrink-0">
               <details className="group/catch-up">
                 <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2 py-2 outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                   {/* The project's icon names the work; the corner badge says how it stands. */}
@@ -726,21 +596,12 @@ export function CatchUpPanel({
                       <Button
                         variant="outline"
                         size="xs"
-                        aria-label={`${openLabel(outcome.output)} for ${outcome.title}`}
+                        aria-label={`Open thread for ${outcome.title}`}
                         onClick={() => onOpen(entry)}
                       >
-                        {openLabel(outcome.output)}
+                        Open thread
                       </Button>
                     )}
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      aria-label={`Reply about ${outcome.title}`}
-                      onPointerDown={preserveEditorFocus}
-                      onClick={() => onReply(entry)}
-                    >
-                      Reply
-                    </Button>
                   </div>
                 </div>
               </details>
@@ -748,16 +609,6 @@ export function CatchUpPanel({
           );
         })}
       </ul>
-      {entries.length > visible.length && onMore && (
-        <button
-          type="button"
-          onPointerDown={preserveEditorFocus}
-          onClick={onMore}
-          className="h-6 w-fit shrink-0 rounded-md px-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
-        >
-          {entries.length - visible.length} more in Tasks
-        </button>
-      )}
     </section>
   );
 }
@@ -768,58 +619,37 @@ export function CatchUpPanel({
  * overlay's navigation hands it to the main window.
  */
 export function CatchUp() {
-  const { entries, dismiss, items } = useCatchUp();
+  const { entries, dismiss, agents } = useCatchUp();
   const pending = usePendingInputs() ?? NO_PENDING;
-  const previews = useRegisteredPreviews();
   const navigation = useContext(LocalNavigationContext);
-  const openOutput = useOpenOutput();
-  const withOutput = useMemo(
-    () =>
-      entries.map((entry) => {
-        const task = items.find((item) => item.id === entry.taskId);
-        const output = task ? (taskOutcome(task, pending, previews)?.output ?? null) : null;
-        return { ...entry, outcome: { ...entry.outcome, output } };
-      }),
-    [entries, items, pending, previews],
-  );
+  const key = (agent: (typeof agents)[number]) => `${agent.environmentId ?? ""}:${agent.threadId}`;
   const questionTasks = useMemo(() => {
     const threads = new Set(pending.map((input) => input.threadId));
-    return new Set(
-      items
-        .filter((item) => item.threads.some((thread) => threads.has(thread.threadId)))
-        .map((item) => item.id),
-    );
-  }, [items, pending]);
+    return new Set(agents.filter((agent) => threads.has(agent.threadId)).map(key));
+  }, [agents, pending]);
   const taskProjects = useMemo(
-    () => new Map(items.map((item) => [item.id, { id: item.projectId, title: item.project }])),
-    [items],
+    () =>
+      new Map(
+        agents.map((agent) => [key(agent), { id: agent.projectId, title: agent.projectTitle ?? "" }]),
+      ),
+    [agents],
   );
   return (
     <CatchUpPanel
-      entries={withOutput}
+      entries={entries}
       questionTasks={questionTasks}
       taskProjects={taskProjects}
       onOpen={
         navigation
           ? (entry) => {
               dismiss([entry]);
-              const opening = entry.outcome.output ? openOutput(entry.outcome.output) : null;
-              // A recorded output that no longer opens falls back to the task's details.
-              if (opening) void opening.catch(() => navigation.work(entry.taskId));
-              else navigation.work(entry.taskId);
+              const agent = agents.find((item) => key(item) === entry.id);
+              if (agent)
+                navigation.thread(agent.threadId, agent.environmentId ?? undefined, agent);
             }
           : undefined
       }
-      onReply={(entry) => {
-        const task = items.find((item) => item.id === entry.taskId);
-        if (task) attachTask(task);
-        dismiss([entry]);
-      }}
       onDismiss={() => dismiss(entries)}
-      onMore={() => {
-        dismiss(entries);
-        toggleWorkSummary();
-      }}
     />
   );
 }

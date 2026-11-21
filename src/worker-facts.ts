@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { acceptedRun } from "./accepted-runs.ts";
 import { createHash, createHmac } from "node:crypto";
 import { taskTitle } from "./goal-progress.ts";
@@ -84,7 +85,7 @@ export function taskSubject(
   );
   projectId ??= worker?.projectId ?? work?.project_id;
   environmentId ??= worker?.environmentId;
-  const goalId = store.get(`work-goal:${workId}`) ?? workId;
+  const goalId = ownerRequestId(store, workId);
   const catalogs = [
     { connection: store.get("connection"), catalog: store.get("discovery") },
     ...(store.get("environment-registry")?.remotes ?? []).map((entry) => ({
@@ -103,7 +104,7 @@ export function taskSubject(
   const title = plain(
     store.get(`task-title:${goalId}`)?.title ??
       store.get(`task-identity:${goalId}`)?.title ??
-      taskTitle(store.get(`goal:${goalId}`), [], work?.request ?? ""),
+      taskTitle(requestProgress(store, goalId), [], work?.request ?? ""),
   );
   return { project, title: withoutProject(title, project) };
 }
@@ -171,4 +172,37 @@ function workerFactBody(store: Store, report: WorkerReport): string {
   }
   const note = ["Reported by the worker.", ...terminalNotes(terminal)];
   return `${head}\n\n${quote(text)}\n\n_${note.join(" ")}_`;
+}
+
+/** A visible worker result message and the exact thread run that produced it, newest first. */
+export interface WorkerResultLink {
+  messageId: string;
+  environmentId: string;
+  threadId: string;
+  runId: string;
+}
+export function workerResultLinks(store: Pick<Store, "db">, limit = 100): WorkerResultLink[] {
+  return (
+    store.db
+      .prepare(
+        `SELECT json_extract(value,'$.fact.messageId') AS messageId,
+          json_extract(value,'$.event.environmentId') AS environmentId,
+          json_extract(value,'$.event.threadId') AS threadId,
+          json_extract(value,'$.event.runId') AS runId
+        FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='visible'
+        ORDER BY rowid DESC LIMIT ?`,
+      )
+      .all(limit) as Partial<WorkerResultLink>[]
+  ).flatMap((row) =>
+    row.messageId && row.environmentId && row.threadId && row.runId
+      ? [
+          {
+            messageId: row.messageId,
+            environmentId: row.environmentId,
+            threadId: row.threadId,
+            runId: row.runId,
+          },
+        ]
+      : [],
+  );
 }

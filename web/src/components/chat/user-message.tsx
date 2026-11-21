@@ -96,7 +96,7 @@ export const UserMessageRow = memo(function UserMessageRow({
       data-chat-message={item?.id ?? messageId}
       data-user-message-id={messageId}
     >
-      <MessageTask item={item} text={text} />
+      <MessageTask text={text} />
       <ActAsMarker text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
         <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">

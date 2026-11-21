@@ -11,8 +11,8 @@ import { PersonaIcon, type Persona } from "@/components/act-as";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useState,
   useRef,
@@ -26,7 +26,6 @@ import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat
 import { activeChatRun } from "@/lib/chat/session";
 import { usePreferences } from "@/components/preferences";
 import { taskMessage } from "@/lib/task-context";
-import { groupTotTasks, rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
 import {
   REPLY_EVENT,
   REPLY_JUMP_EVENT,
@@ -34,19 +33,12 @@ import {
   replyRecord,
   stripReplyLink,
 } from "@/lib/chat/reply-context";
-import { useWorkSummary } from "@/components/work-summary";
 import { useStoreSelector } from "@/state/selectors";
-import { taskReference, taskListStatus, taskWorking } from "@/lib/task-presentation";
-import { MessageResults, MessageTask } from "./message-extras";
-import {
-  MessageOutcome,
-  EarlierReport,
-  useInlineOutcomeTasks,
-  useOutcomePreviewIds,
-} from "@/components/task-outcome";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import { MessageResults } from "./message-extras";
+import { EarlierReport } from "@/components/task-outcome";
 import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
 import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
-import { outcomeHosts } from "@/lib/chat/outcome-hosts";
 import { resultStacks, type Stack } from "@/lib/chat/result-stacks";
 import { Activity, ConversationNotices } from "./activity";
 import { ChatAttachment } from "./assets";
@@ -98,7 +90,6 @@ function PersonaByline({ id }: { id: string }) {
 /** Contentless assistant messages that still carry result cards, which must stay reachable. */
 function useResultOnlyMessages(
   items: Projection["visibleTurnItems"],
-  claimed: ReadonlySet<string>,
 ) {
   const joined = useStoreSelector(
     useCallback(
@@ -119,15 +110,13 @@ function useResultOnlyMessages(
           if (
             display?.pullRequests.length ||
             display?.releases.length ||
-            previews?.some(
-              (preview) => preview.displayWorkId === workId && !claimed.has(preview.id),
-            )
+            previews?.some((preview) => preview.displayWorkId === workId)
           )
             ids.push(id);
         }
         return ids.join("\n");
       },
-      [items, claimed],
+      [items],
     ),
   );
   return useMemo(() => new Set(joined ? joined.split("\n") : []), [joined]);
@@ -146,30 +135,23 @@ function rowType(row: Row) {
   return `message:${row.row.item.type}:${Math.max(0, Math.floor(Math.log2(Math.max(length, 1) / 500)))}`;
 }
 
-const NO_OUTCOMES: readonly string[] = [];
-
 const UNSTACKED: Stack = { above: false, below: false };
 
-/** Public message content and the exact task outcome it hosts. */
+/** Public message content, including a worker result card for its exact thread run. */
 const MessageItem = memo(function MessageItem({
   item,
   source,
   showResults,
-  outcomes,
   setup,
   setupPersona,
   stack = UNSTACKED,
-  taskInHeader = false,
   inTurn = false,
 }: {
-  /** The turn header already shows this message's task. */
-  taskInHeader?: boolean;
   /** The message sits under a turn header that already names its speaker. */
   inTurn?: boolean;
   item: Exclude<TurnItem, { type: "user_message" }>;
   source?: Projection["messages"][number];
   showResults: boolean;
-  outcomes: readonly string[];
   setup?: PersonaSetup;
   setupPersona?: Persona;
   stack?: Stack;
@@ -179,20 +161,15 @@ const MessageItem = memo(function MessageItem({
   const { text, visibleText, attachments, personaId } = messageContent(item, source);
   const streaming = item.type === "assistant_message" && item.streaming;
   const update = item.type === "assistant_message" ? workerUpdate(item.messageId, text) : null;
-  const resultTask = useStoreSelector((state) =>
+  // A worker result opens the exact thread run that produced it.
+  const resultRun = useStoreSelector((state) =>
     update && item.type === "assistant_message"
-      ? state.meta?.workSummary?.items.find((task) => task.chatMessages?.includes(item.messageId))
+      ? state.meta?.coordinator?.workerResults?.find((link) => link.messageId === item.messageId)
       : undefined,
   );
-  const narrative = resultTask?.resultSummaries?.find(
-    (result) => result.messageId === (item.type === "assistant_message" ? item.messageId : null),
-  )?.summary;
+  const navigation = useContext(LocalNavigationContext);
   const replyToItem = () => {
     if (item.type !== "assistant_message") return;
-    if (resultTask)
-      window.dispatchEvent(
-        new CustomEvent("tot-task-reference", { detail: taskReference(resultTask) }),
-      );
     window.dispatchEvent(
       new CustomEvent(REPLY_EVENT, {
         detail: replyRecord({
@@ -201,7 +178,7 @@ const MessageItem = memo(function MessageItem({
           messageId: item.messageId,
           runId: item.runId,
           ...(personaId ? { personaId } : {}),
-          text: narrative ?? update?.result ?? visibleText,
+          text: update?.result ?? visibleText,
         }),
       }),
     );
@@ -211,12 +188,13 @@ const MessageItem = memo(function MessageItem({
       <div data-chat-message={item.id}>
         <WorkerUpdateCard
           update={update}
-          narrative={narrative}
           onReply={replyToItem}
+          onOpenThread={
+            resultRun && navigation
+              ? () => navigation.thread(resultRun.threadId, resultRun.environmentId)
+              : undefined
+          }
           stack={stack}
-          actions={outcomes.map((taskId) => (
-            <MessageOutcome key={taskId} taskId={taskId} actionsOnly />
-          ))}
         />
         <div className="flex flex-wrap gap-2">
           {attachments.map((attachment) => (
@@ -224,8 +202,6 @@ const MessageItem = memo(function MessageItem({
           ))}
         </div>
         {showResults && <MessageResults item={item} />}
-        {/* This historical run result is not today's task state. Current task gates stay in
-            Tasks and on Tot's own assessed reply, rather than contradicting a finished run. */}
       </div>
     );
   const fileCaption =
@@ -239,9 +215,6 @@ const MessageItem = memo(function MessageItem({
           ))}
         </WorkerFilesCard>
         {showResults && <MessageResults item={item} />}
-        {outcomes.map((taskId) => (
-          <MessageOutcome key={taskId} taskId={taskId} />
-        ))}
       </div>
     );
   const report = !streaming ? parseTaskReport(text) : null;
@@ -256,9 +229,7 @@ const MessageItem = memo(function MessageItem({
       sectionState={{
         personaId,
         item,
-        outcomes,
         report,
-        text,
         foldedReport,
         setup,
         setupPersona,
@@ -269,7 +240,6 @@ const MessageItem = memo(function MessageItem({
         visibleText,
         pending,
         session,
-        taskInHeader,
         inTurn,
       }}
     />
@@ -282,7 +252,6 @@ const TimelineRow = memo(
   function TimelineRow({
     row,
     showResults,
-    outcomes,
     fullActivity = false,
     stack,
     mark,
@@ -290,7 +259,6 @@ const TimelineRow = memo(
   }: {
     row: Row;
     showResults: boolean;
-    outcomes: readonly string[];
     fullActivity?: boolean;
     stack?: Stack;
     mark?: TurnMark;
@@ -298,7 +266,7 @@ const TimelineRow = memo(
   }) {
     return (
       <TimelineRowContent
-        sectionState={{ row, showResults, outcomes, stack, fullActivity, mark, work }}
+        sectionState={{ row, showResults, stack, fullActivity, mark, work }}
       />
     );
   },
@@ -312,7 +280,6 @@ const TimelineRow = memo(
       previous.mark?.persona !== next.mark?.persona
     )
       return false;
-    if (previous.outcomes.join("\n") !== next.outcomes.join("\n")) return false;
     const a = previous.row,
       b = next.row;
     if (a.kind !== b.kind || a.key !== b.key) return false;
@@ -391,7 +358,7 @@ export function DirectTimeline({
       openAtLatest,
     );
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
-  const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
+  const resultOnly = useResultOnlyMessages(items);
   const personas = usePersonas();
   const routineRuns = useStoreSelector((shell) =>
     surface === "chat" ? shell.meta?.routineRuns : undefined,
@@ -449,12 +416,6 @@ export function DirectTimeline({
     for (const version of unseen) refreshedSaves.current.add(version);
     void refreshPersonas();
   }, [savedSetups]);
-  const tasks = useWorkSummary();
-  // Resolve task labels before painting the measured rows. Adding them in a passive effect
-  // changes message heights immediately after the initial scroll position has been shown.
-  useLayoutEffect(() => {
-    syncTimelineTaskContext(items, tasks);
-  }, [items, tasks]);
   const lastAssistant = useMemo(
     () =>
       new Map(
@@ -542,9 +503,7 @@ export function DirectTimeline({
       setLoading(false);
     }
   }
-  const outcomeTasks = useInlineOutcomeTasks();
   const showStart = deriveDirectTimelineShowStart(emptyState, state, rows);
-  const hosts = useMemo(() => outcomeHosts(rows, outcomeTasks), [rows, outcomeTasks]);
   const stacks = useMemo(() => resultStacks(rows), [rows]);
   const projectionRuns = state.projection?.runs;
   // Tot's own conversation reads as turns; project threads in the work area keep their full log.
@@ -565,13 +524,12 @@ export function DirectTimeline({
         row={item}
         fullActivity={surface === "work-area"}
         showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
-        outcomes={hosts.get(item.key) ?? NO_OUTCOMES}
         stack={stacks.get(item.key)}
         mark={turns?.marks.get(item.key)}
         work={turns?.marks.get(item.key)?.head ? works.get(item.key) : undefined}
       />
     ),
-    [lastAssistant, hosts, stacks, surface, turns, works],
+    [lastAssistant, stacks, surface, turns, works],
   );
   return (
     // Delegated observation also receives keyboard-generated clicks from the actual buttons.
@@ -831,18 +789,7 @@ function MessageItemFragment({
 }
 
 function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof TimelineRow>[0] }) {
-  const { row, showResults, outcomes, stack, fullActivity, mark, work } = sectionState;
-  const headTask =
-    mark?.head &&
-    row.kind === "message" && !row.routine &&
-    row.row.item.type === "assistant_message" &&
-    !outcomes.length ? (
-      <MessageTask
-        item={row.row.item}
-        text={messageContent(row.row.item, row.source).text}
-        className="mb-0 min-w-0"
-      />
-    ) : undefined;
+  const { row, showResults, stack, fullActivity, mark, work } = sectionState;
   let content: ReactNode;
   switch (row.kind) {
     case "optimistic":
@@ -872,11 +819,9 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
             item={row.row.item}
             source={row.source}
             showResults={showResults}
-            outcomes={outcomes}
             setup={row.setup}
             setupPersona={row.setupPersona}
             stack={stack}
-            taskInHeader={Boolean(headTask || row.routine)}
             inTurn={Boolean(mark)}
           />
         );
@@ -907,7 +852,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
   return (
     <div className="tot-thread-content-lane">
       {mark ? (
-        <TotTurn mark={mark} work={work} task={headTask}>
+        <TotTurn mark={mark} work={work}>
           {/* A short "I'll look into it" before the real reply reads as a quiet first line. */}
           <div
             className={cn(
@@ -949,40 +894,6 @@ function MessageItemPersonaSetupReply({
   );
 }
 
-function syncTimelineTaskContext(
-  items: Projection["visibleTurnItems"],
-  tasks: ReturnType<typeof useWorkSummary>,
-) {
-  setTotTaskContext(
-    tasks
-      .filter((task) => task.chatRuns?.length)
-      .map((task) => ({
-        reference: taskReference(task),
-        runs: task.chatRuns!,
-        status: taskListStatus(task).state,
-        working: taskWorking(task),
-        label: taskListStatus(task).label,
-      })),
-  );
-  // Read every message, including ones the timeline hides: a task reference can arrive on a
-  // message with no visible text and still name the task its run's replies belong to.
-  for (const { item } of items)
-    if (item.type === "user_message" || item.type === "assistant_message")
-      rememberTotTask({
-        id: item.messageId,
-        runId: item.runId,
-        role: item.type === "user_message" ? "user" : "assistant",
-        text: item.text,
-      });
-  groupTotTasks(
-    items.flatMap(({ item }) =>
-      item.type === "user_message" || item.type === "assistant_message"
-        ? [{ id: item.messageId, runId: item.runId, text: item.text }]
-        : [],
-    ),
-  );
-}
-
 function timelineFollowOptions(following: boolean, optimisticCount: number, smooth: boolean) {
   if (!following || optimisticCount !== 0) return false;
   return smooth ? MAINTAIN_SCROLL_AT_END_SMOOTH : MAINTAIN_SCROLL_AT_END;
@@ -994,9 +905,7 @@ function MessageItemDetails2({
   sectionState: {
     personaId: ReturnType<typeof messageContent>["personaId"];
     item: Parameters<typeof MessageItem>[0]["item"];
-    outcomes: Parameters<typeof MessageItem>[0]["outcomes"];
     report: ReturnType<typeof parseTaskReport>;
-    text: ReturnType<typeof messageContent>["text"];
     foldedReport: boolean;
     setup: Parameters<typeof MessageItem>[0]["setup"];
     setupPersona: Parameters<typeof MessageItem>[0]["setupPersona"];
@@ -1007,18 +916,14 @@ function MessageItemDetails2({
     visibleText: ReturnType<typeof messageContent>["visibleText"];
     pending: boolean;
     session: NonNullable<ReturnType<typeof useDirectChat>>;
-    taskInHeader: boolean;
     inTurn: boolean;
   };
 }) {
   const {
-    taskInHeader,
     inTurn,
     personaId,
     item,
-    outcomes,
     report,
-    text,
     foldedReport,
     setup,
     setupPersona,
@@ -1035,25 +940,18 @@ function MessageItemDetails2({
       className={cn("group/message pt-3", personaId && !inTurn && "border-l border-border pl-4")}
       data-chat-message={item.id}
     >
-      {!taskInHeader && !outcomes.length && !report && <MessageTask item={item} text={text} />}
       {personaId && !inTurn && <PersonaByline id={personaId} />}
       {
         <MessageItemPersonaSetupReply
           sectionState={{ foldedReport, setup, personaId, setupPersona, body }}
         />
       }
-      {report && !outcomes.length && (
+      {report && (
         <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
           {body}
         </EarlierReport>
       )}
       {showResults && !streaming && <MessageResults item={item} />}
-      {!streaming &&
-        outcomes.map((taskId, index) => (
-          <MessageOutcome key={taskId} taskId={taskId}>
-            {foldedReport && index === 0 ? body : undefined}
-          </MessageOutcome>
-        ))}
       {/* Copy and Reply sit once under a reply; an earlier message in the same run (its
           acknowledgement) would otherwise reserve an empty row between the two. */}
       {visibleText && (item.type !== "assistant_message" || showResults) && (

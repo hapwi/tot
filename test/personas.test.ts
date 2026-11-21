@@ -361,6 +361,72 @@ test("independent creations and unrelated later updates cannot collapse together
   assert.equal(setup.has("ordinary-edit"), false);
 });
 
+test("a persona's saved provider and project select its thread, its turns and its acting-for request", async (t) => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const { actingFor } = await import("../src/acting-for.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-config-"));
+  const store = new Store(directory);
+  const actAs = new ActAs(directory, store);
+  store.set("connection", { environmentId: "env", credentialId: "grant" } as never);
+  store.set("discovery", { projects: [{ id: "client-site", workspaceRoot: "/client" }] } as never);
+  actAs.save({
+    ...persona,
+    provider: { instanceId: "claude", model: "opus" },
+    projectId: "client-site",
+  });
+  // The settings survive a reload of the saved skill.
+  assert.deepEqual(new ActAs(directory, store).get("fantasy").provider, {
+    instanceId: "claude",
+    model: "opus",
+  });
+  assert.equal(new ActAs(directory, store).get("fantasy").projectId, "client-site");
+  assert.throws(() => actAs.save({ ...persona, provider: { instanceId: "claude" } }), /model/);
+  const commands: Record<string, unknown>[] = [];
+  const session = {
+    projectId: "scratch",
+    environmentId: "env",
+    selection: { runtimeMode: "approval-required" },
+  };
+  const main = {
+    store,
+    requireSession: () => session,
+    modelSelection: () => ({ instanceId: "tot-provider", model: "tot-model" }),
+    nativeMcp: { bindPersonaBrowser: () => {} },
+    rpc: { request: async () => ({ turnItems: [], runs: [] }) },
+    command: async (command: Record<string, unknown>) => void commands.push(command),
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  actAs.delivery = threads;
+  t.after(() => {
+    threads.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await threads.send("fantasy", "Review my roster", "message-one", "request-one");
+  const created = commands.find((command) => command.type === "thread.create")!;
+  const dispatched = commands.find((command) => command.type === "message.dispatch")!;
+  const model = { instanceId: "claude", model: "opus", options: [] };
+  assert.equal(created.projectId, "client-site");
+  assert.deepEqual(created.modelSelection, model);
+  assert.deepEqual(dispatched.modelSelection, model);
+  assert.equal(store.get(`act-as-thread-project:${created.threadId}`), "client-site");
+  assert.equal(
+    actingFor(store, {
+      environmentId: "env",
+      threadId: String(created.threadId),
+      messageId: String(dispatched.messageId),
+    })?.originId,
+    "request-one",
+  );
+  // A project that is no longer authorized on this host is refused before any thread exists.
+  store.set("discovery", { projects: [] } as never);
+  await assert.rejects(
+    threads.send("fantasy", "Separate job", "message-two", "request-two", [], { newThread: true }),
+    /not an authorized project/,
+  );
+  assert.equal(commands.filter((command) => command.type === "thread.create").length, 1);
+});
+
 test("Tot and the user continue the same persona thread with separate request browser bindings", async (t) => {
   const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-thread-"));

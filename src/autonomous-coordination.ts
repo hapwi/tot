@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { observeTaskEvents, type TaskEventKind } from "./task-events.ts";
 import type { RoutineEvent } from "./routine-events.ts";
 import { pendingUpdateRun } from "./chat/restart-ownership.ts";
@@ -50,7 +51,7 @@ export const lifecycleStatus = (store: ReadStore, id: string): string | null => 
 };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export const canonicalTaskId = (store: Pick<ReadStore, "get">, id: string): string =>
-  store.get<string>(`work-goal:${id}`) ?? id;
+  ownerRequestId(store, id);
 export interface AcceptedOwner {
   threadId: string;
   runId: string;
@@ -64,7 +65,10 @@ export interface AcceptedOwner {
 }
 
 /** A worker whose accepted contract is read-only holds no checkout, so it never blocks a writer. */
-export function readOnlyWorker(store: Pick<ReadStore, "get">, worker: AcceptedOwner): boolean {
+export function readOnlyWorker(
+  store: Pick<ReadStore, "get">,
+  worker: Pick<AcceptedOwner, "routingReceipt">,
+): boolean {
   if (!worker.routingReceipt?.startsWith("native-mcp:")) return false;
   const receipt = store.get(worker.routingReceipt as `native-mcp:${string}`) as
     | { contract?: { readOnly?: boolean } }

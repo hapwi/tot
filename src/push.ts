@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { projectRoutineScope } from "./chat/project-routines.ts";
 import { NativePush } from "./native-push.ts";
 import type { T3 } from "./t3.ts";
@@ -328,7 +329,7 @@ export class PushNotifications {
       )
       .all()) {
       const wake = JSON.parse(String(row.value)) as { workId?: string; error?: string };
-      if (wake.workId && !done(this.store.get(`work-goal:${wake.workId}`) ?? wake.workId))
+      if (wake.workId && !done(ownerRequestId(this.store, wake.workId)))
         events.push({
           ...base,
           id: hash(["blocked", row.key, wake.error]),
@@ -357,7 +358,7 @@ export class PushNotifications {
           update: { receiptId?: string; text?: string };
         };
       };
-      const taskId = this.store.get(`work-goal:${event.workId}`) ?? event.workId;
+      const taskId = ownerRequestId(this.store, event.workId);
       const target = targets.find(
         (item) =>
           item.workId === event.workId &&
@@ -407,7 +408,7 @@ export class PushNotifications {
       const owned = links.find(
         (link) =>
           link.workId &&
-          !done(this.store.get(`work-goal:${link.workId}`) ?? link.workId) &&
+          !done(ownerRequestId(this.store, link.workId)) &&
           (this.store
             .get(`workers:${link.workId}`, [])
             .some((worker) => worker.threadId === link.threadId) ||
@@ -667,7 +668,7 @@ export class PushNotifications {
       .prepare("SELECT observed_at FROM push_events WHERE id=?")
       .get(event.id);
     if (!saved || typeof saved.observed_at !== "number") return;
-    const taskId = event.workId && (this.store.get(`work-goal:${event.workId}`) ?? event.workId);
+    const taskId = event.workId && (ownerRequestId(this.store, event.workId));
     const name = event.routineRunId
       ? event.title
       : (taskId &&

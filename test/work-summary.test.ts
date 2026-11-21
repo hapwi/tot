@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { workSummary } from "../src/work-summary.ts";
-import { taskVisible } from "../web/src/lib/task-presentation.ts";
+import { taskVisible } from "../src/shared/task-presentation.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
 test("verified full shipment stays delivered while stale verification and closeout remain separate", (t) => {

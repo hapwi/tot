@@ -1,3 +1,4 @@
+import { ownerRequestId } from "../request-owner.ts";
 import type { Store } from "../store.ts";
 import type { ChatRun } from "./contracts.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
@@ -48,14 +49,14 @@ export function adoptRestartedRun(
   });
   for (const work of store.all("work")) {
     if (store.get(`stop:${work.id}`)) continue;
-    const goal = store.get(`work-goal:${work.id}`) ?? work.id;
+    const goal = ownerRequestId(store, work.id);
     if (
       store
         .get("ordered-work")
         ?.items.some(
           (item) =>
             item.workId &&
-            (store.get(`work-goal:${item.workId}`) ?? item.workId) === goal &&
+            (ownerRequestId(store, item.workId)) === goal &&
             item.gate !== "continue",
         )
     )

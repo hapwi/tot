@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import type { Store } from "./store.ts";
 import { T3ChatClient } from "./chat/t3-client.ts";
 import type { ManagedWorktreeCleanup } from "./shared/managed-worktree-cleanup.ts";
@@ -59,7 +60,7 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
       if (gate) throw new Error(gate);
       if (
         !target.discardLocalChanges &&
-        (store.get(`task-review:${store.get(`work-goal:${work.id}`) ?? work.id}`)?.status ===
+        (store.get(`task-review:${ownerRequestId(store, work.id)}`)?.status ===
           "required" ||
           taskReview(store, work.id))
       )

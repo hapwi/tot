@@ -6,24 +6,15 @@ import {
   nativeThreadStatus,
   personaThreadAgent,
 } from "../web/src/lib/native-thread-agent.ts";
-import type { WorkSummaryItem } from "../web/src/lib/api.ts";
+import type { Agent } from "../web/src/lib/api.ts";
 import { nativeProviderThread, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
-const task = {
-  title: "Demo",
-  projectId: "project",
-  project: "Local demo",
-  updatedAt: "now",
-  threads: [
-    {
-      threadId: "worker",
-      environmentId: "native",
-      title: "Review demo",
-      status: "completed",
-      provider: { instanceId: "codex", driverKind: "codex" },
-      model: "test-model",
-    },
-  ],
-} as WorkSummaryItem;
+test("a known live thread opens from shell metadata; an unknown one is left to the host", () => {
+  const agent = { threadId: "worker", environmentId: null, title: "Review demo" } as Agent;
+  assert.equal(knownThreadAgent("worker", undefined, "native", [agent])?.environmentId, "native");
+  assert.equal(knownThreadAgent("worker", "other", "native", [agent]), undefined);
+  assert.equal(knownThreadAgent("settled", "native", "native", [agent]), undefined);
+});
+
 test("registered personas open their native conversation without granting repository access", () => {
   const agent = personaThreadAgent(
     { threadId: "tot-persona:day-planner", name: "Day Planner", attention: "approval" },
@@ -35,17 +26,6 @@ test("registered personas open their native conversation without granting reposi
   assert.equal(agent?.status, "waiting");
   assert.equal(personaThreadAgent({ name: "Not started" }, "native"), undefined);
 });
-test("settled task metadata opens its exact native thread without needing an active agent", () => {
-  const agent = knownThreadAgent("worker", undefined, "native", [], [task]);
-  assert.equal(agent?.threadId, "worker");
-  assert.equal(agent?.environmentId, "native");
-  assert.equal(agent?.projectId, "project");
-  assert.equal(agent?.model, "test-model");
-  assert.equal(agent?.status, "completed");
-  assert.equal(knownThreadAgent("worker", "other", "native", [], [task]), undefined);
-  assert.equal(knownThreadAgent("unknown", "native", "native", [], [task]), undefined);
-});
-
 test("a persona uses its active run model even when reused provider metadata names an older model", () => {
   const agent = personaThreadAgent({ threadId: "persona", name: "Planner" }, "native")!;
   const thread = nativeThread("persona", {

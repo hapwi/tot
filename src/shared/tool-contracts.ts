@@ -168,18 +168,6 @@ type ChatRecord7 = {
   prUrl?: string;
   caption?: string;
 };
-type ChatRecord8 = {
-  checks: "react" | "context" | "ignore";
-  review: "react" | "context" | "ignore";
-  conflict: "react" | "context" | "ignore";
-  state: "react" | "context" | "ignore";
-};
-type ChatRecord9 = {
-  action: "read" | "configure";
-  taskId: string;
-  evidence?: string;
-  policy?: { responses: ChatRecord8; maxReactionsPerDay: number };
-};
 type ChatRecord10 = {
   action:
     | "complete"
@@ -416,13 +404,12 @@ export type TotToolArguments = {
   };
   tot_process: { action: "list" | "read" | "stop"; id?: string };
   tot_agent_control: ChatRecord4;
-  tot_tasks: { query?: string; projectId?: string; offset?: number; includeHistory?: boolean };
+  tot_work: { threadId?: string; requestId?: string; query?: string; offset?: number };
   tot_task_activity: ChatRecord5;
   tot_wake: ChatRecord6;
   tot_attach_proof: ChatRecord7;
   tot_attach_image: { paths: Array<string>; caption?: string };
   tot_task_pr: { action: "link" | "unlink" | "read"; taskId?: string; url?: string };
-  tot_task_events: ChatRecord9;
   tot_lifecycle: ChatRecord10;
   tot_task_update: ChatRecord11;
   tot_followthrough: ChatRecord13;

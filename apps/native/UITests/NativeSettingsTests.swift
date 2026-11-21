@@ -152,8 +152,8 @@ extension XCUIApplication {
         totMenuItem("tot.settings", title: "Settings", file: file, line: line).tap()
     }
 
-    func openTotTasks(file: StaticString = #filePath, line: UInt = #line) {
-        totMenuItem("tot.tasks", title: "Tasks", file: file, line: line).tap()
+    func openTotThreads(file: StaticString = #filePath, line: UInt = #line) {
+        totMenuItem("tot.threads", title: "Threads", file: file, line: line).tap()
     }
 
     func openTotLimits(file: StaticString = #filePath, line: UInt = #line) {

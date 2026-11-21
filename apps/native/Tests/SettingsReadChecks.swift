@@ -67,7 +67,7 @@ extension ProtocolChecks {
         accepted.localEcho = nil
         for hostMessages in [[], [accepted]] {
             let input = ConversationInput(optimistic: echo, older: [], recent: [], replies: [],
-                                          thread: hostMessages, activity: [:], tasks: [])
+                                          thread: hostMessages, activity: [:])
             let result = await Task.detached { input.project() }.value
             check(result.messages.map(\.id) == ["start", "steer"])
             check(result.rows.map(\.id).suffix(2) == ["message:start", "message:steer"])

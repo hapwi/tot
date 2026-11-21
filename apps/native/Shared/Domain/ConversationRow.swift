@@ -7,7 +7,6 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     case user(ChatMessage)
     case response(workId: String?, messages: [ChatMessage])
     case workLog(workId: String)
-    case task(String)
     case workerResult(ChatMessage)
     case visual(id: String, card: ConversationVisual)
     /// One routine execution's card, with exactly the replies it produced directly beneath it.
@@ -19,7 +18,6 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         case .user(let message), .workerResult(let message): "message:\(message.id)"
         case .response(let workId, let messages): workId.map { "response:\($0)" } ?? "message:\(messages[0].id)"
         case .workLog(let workId): "response:\(workId)"
-        case .task(let id): "task:\(id)"
         case .visual(let id, _): id
         case .routine(let run, _): "routine:\(run.id)"
         }
@@ -30,7 +28,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     var speakers: SpeakerSpan {
         switch self {
         case .day, .user: .reset
-        case .task, .visual: .unchanged
+        case .visual: .unchanged
         case .workLog, .workerResult: .span(.tot, .tot)
         case .routine(let run, _): .span(.routine(run.id), .routine(run.id))
         case .response(_, let messages): .span(messages.first?.speaker ?? .tot, messages.last?.speaker ?? .tot)
@@ -56,12 +54,12 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         switch self {
         case .user(let message), .workerResult(let message): message.id == id
         case .response(_, let messages), .routine(_, let messages): messages.contains { $0.id == id }
-        case .day, .workLog, .task, .visual: false
+        case .day, .workLog, .visual: false
         }
     }
 
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
-    static func build(messages: [ChatMessage], activityStarts: [String: Date], tasks: [TaskSummary] = [],
+    static func build(messages: [ChatMessage], activityStarts: [String: Date],
                       routines: [ConversationRoutineRun] = [],
                       personaImages: [PersonaImageRow] = []) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
@@ -130,7 +128,6 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         let images = personaImages.filter { !existingVisuals.contains($0.id) }
         let imagesBySource = Dictionary(grouping: images, by: \.sourceMessageId)
         var placedImages: Set<String> = []
-        let hosts = tasks.compactMap { task in task.conversationHost(in: messages).map { (task.id, $0) } }
         var previousDay: Date?
         for entry in entries {
             let day = Calendar.current.startOfDay(for: entry.at)
@@ -138,9 +135,6 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
             previousDay = day
             rows.append(entry.row)
             if case .workerResult = entry.row { continue }
-            for (taskID, messageID) in hosts where entry.row.contains(message: messageID) {
-                rows.append(.task(taskID))
-            }
             if case .user(let message) = entry.row {
                 for image in imagesBySource[message.sourceID] ?? [] where placedImages.insert(image.id).inserted {
                     rows.append(image.row)
@@ -166,7 +160,6 @@ struct ConversationInput: Sendable {
     let optimistic: [String: ChatMessage]
     let older, recent, replies, thread: [ChatMessage]
     let activity: [String: Date]
-    let tasks: [TaskSummary]
     var routines: [ConversationRoutineRun] = []
     var personaImages: [PersonaImageRow] = []
     /// Turn order this host's live window showed earlier, oldest first. It outlives the window
@@ -200,7 +193,7 @@ struct ConversationInput: Sendable {
         Self.arrange(&next, by: thread.map(\.id))
         let evidence = Set(known).union(thread.map(\.id))
         let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
-        return (next, ConversationRow.build(messages: next, activityStarts: activity, tasks: tasks,
+        return (next, ConversationRow.build(messages: next, activityStarts: activity,
                                              routines: routines, personaImages: personaImages), Array(order))
     }
 

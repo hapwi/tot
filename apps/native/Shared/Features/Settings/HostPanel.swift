@@ -3,14 +3,12 @@ import Foundation
 /// Native destinations backed by the paired Tot host.
 enum HostPanel: String, CaseIterable, Identifiable {
     case projects = "workers", routines, personas = "actas", hapstack
-    case review
     case providers, apps, devices = "connection", updates, themes = "tot"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .review: "Review & follow-through"
         case .projects: "Projects"
         case .routines: "Routines"
         case .personas: "Personas"
@@ -25,7 +23,6 @@ enum HostPanel: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .review: "checklist"
         case .projects: "folder"
         case .routines: "calendar.badge.clock"
         case .personas: "theatermasks"

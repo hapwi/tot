@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { taskChangeCurrent } from "./task-change.ts";
 import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
@@ -87,7 +88,7 @@ async function verifyDormantOwners(
   const rows = store
     .all("work")
     .filter(
-      (row) => row.id !== sourceWorkId && (store.get(`work-goal:${row.id}`) ?? row.id) === taskId,
+      (row) => row.id !== sourceWorkId && (ownerRequestId(store, row.id)) === taskId,
     );
   if (rows.some((row) => store.get(`stop:${row.id}`)))
     throw new Error("Explicit task stops still require their own resumption control.");

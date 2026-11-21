@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { T3ChatClient } from "./chat/t3-client.ts";
 import type { ChatProjection } from "./chat/contracts.ts";
 import type { Store } from "./store.ts";
@@ -66,8 +67,8 @@ export async function nativeWorkerContinuation(
       ?.items.some(
         (item) =>
           item.workId &&
-          (store.get(`work-goal:${item.workId}`) ?? item.workId) ===
-            (store.get(`work-goal:${work.id}`) ?? work.id) &&
+          (ownerRequestId(store, item.workId)) ===
+            (ownerRequestId(store, work.id)) &&
           item.gate !== "continue",
       );
   if (!current()) return null;

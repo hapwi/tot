@@ -1,3 +1,4 @@
+import { ownerRequestId } from "../request-owner.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
@@ -69,7 +70,7 @@ export function updatePauseRuns(
               worker.threadId === thread.id,
           );
       if (!belongs) continue;
-      const goal = store.get(`work-goal:${work.id}`) ?? work.id;
+      const goal = ownerRequestId(store, work.id);
       if (
         store.get(`stop:${work.id}`) ||
         store
@@ -77,7 +78,7 @@ export function updatePauseRuns(
           ?.items.some(
             (item) =>
               item.workId &&
-              (store.get(`work-goal:${item.workId}`) ?? item.workId) === goal &&
+              (ownerRequestId(store, item.workId)) === goal &&
               item.gate !== "continue",
           )
       )

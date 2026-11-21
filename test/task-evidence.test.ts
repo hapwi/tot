@@ -1,3 +1,4 @@
+import { requestProgress } from "../src/request-owner.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
@@ -256,7 +257,7 @@ test("goal review refuses unchecked reports, then preserves versioned progress w
     next: [],
   };
   await assert.rejects(updateGoal(f.store, f.t3, input), /Task evidence/);
-  assert.equal(f.store.get("goal:task")?.version, 0);
+  assert.equal(requestProgress(f.store, "task")?.version, 0);
   f.handoff(passed);
   const receipt = await updateGoal(f.store, f.t3, input);
   assert.equal(receipt.version, 1);

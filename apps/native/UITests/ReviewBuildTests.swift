@@ -343,11 +343,10 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
 
-        app.openTotTasks(); app.buttons["Worker threads"].tap()
+        app.openTotThreads()
         XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
         capture("workers-area")
-        app.navigationBars["Workers"].buttons["BackButton"].tap()
-        app.navigationBars["Tasks"].buttons["Done"].tap()
+        app.navigationBars["Workers"].buttons["Done"].tap()
         try app.performAccessibilityAudit(for: [.sufficientElementDescription]) { issue in
             // The diagnostic response contains an intentional machine-readable sentinel.
             issue.element?.label.hasPrefix("TOT_IOS_FOCUS_") == true

@@ -310,6 +310,7 @@ export async function appConnectionGateway(
           args,
           current,
           verify,
+          run.id,
         );
       } else if (name.startsWith("app_")) {
         const { projection, source, compatible } = await currentSession();

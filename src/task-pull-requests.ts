@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { forgetPullRequestCheck, pullRequestIdentity } from "./pull-requests.ts";
 import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
@@ -25,7 +26,7 @@ export interface OwnPullRequests {
   list(): Promise<T3ToolOutput<"list_thread_pull_requests">["pullRequests"]>;
   link(pr: { host: string; repository: string; number: number; url: string }): Promise<void>;
 }
-const canonical = (store: Pick<Store, "get">, id: string) => store.get(`work-goal:${id}`) ?? id;
+const canonical = (store: Pick<Store, "get">, id: string) => ownerRequestId(store, id);
 
 export const taskPullRequestLinks = (store: Pick<Store, "get">) =>
   store.get<TaskPullRequestLink[]>("task-pr-links", []) ?? [];

@@ -1,3 +1,4 @@
+import { ownerRequestId, recordRequestOwner, requestProgress } from "./request-owner.ts";
 import { canIsolateProject, existingWorktreeBinding } from "./chat/project-history.ts";
 import { verifyFreshTaskResume, taskResumeCurrent, withTaskLaunch } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
@@ -826,7 +827,7 @@ export class ProjectRouter {
     )
       throw new Error("Dependency recovery only continues the exact original unfinished owner.");
     const correction = store.get(`work-goal-correction:${workId}`),
-      correctionGoal = correction && store.get(`goal:${correction}`);
+      correctionGoal = correction && requestProgress(store, correction);
     const freshResume = Boolean(
       intent === "new" &&
       correction &&
@@ -1268,15 +1269,23 @@ export class ProjectRouter {
           },
         ]);
         store.set(`waiting-workers:${workId}:${coordinatorRunId}`, true);
-        ensureGoal(
-          store,
-          workId,
-          projectId,
+        const relatedWorkId =
           intent === "continue"
             ? assignmentWorkId
-            : (store.get(`work-goal-correction:${workId}`) ?? workId),
-          true,
-        );
+            : (store.get(`work-goal-correction:${workId}`) ?? workId);
+        const ownerId = ownerRequestId(store, relatedWorkId);
+        ensureGoal(store, workId, projectId, relatedWorkId, true);
+        // The accepted run records which request owns this work; no mapping row is written.
+        if (accepted.runId)
+          for (const requestId of new Set([workId, ownerId]))
+            recordRequestOwner(store, {
+              requestId,
+              ownerRequestId: ownerId,
+              environmentId,
+              threadId: accepted.threadId,
+              runId: accepted.runId,
+              projectId,
+            });
         if (input.manualContinuation && candidate) {
           const original = workById(store, assignmentWorkId);
           if (!original) throw new Error("The original assignment is no longer available.");

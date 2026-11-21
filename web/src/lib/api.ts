@@ -396,7 +396,6 @@ export type TotState = {
   };
   releases?: ReleaseEvent[];
   /** Tot's todo-style view of user-requested T3 work, derived by the service from durable records. */
-  workSummary?: { items: WorkSummaryItem[] };
   pendingInputs?: PendingInput[];
   pullRequests?: PullRequest[];
   connection: Connection;
@@ -526,6 +525,8 @@ export type CoordinatorStatus = {
   promptSuggestion?: { threadId: string; runId: string; text: string } | null;
   resultCardDisplays?: { workId: string; pullRequests: string[]; releases: string[] }[];
   resultPreviews?: { id: string; displayWorkId: string; workId?: string; title: string }[];
+  /** Each visible worker result message and the exact thread run that produced it. */
+  workerResults?: { messageId: string; environmentId: string; threadId: string; runId: string }[];
   backend: "legacy-t3" | "tot-provider" | "tot-t3" | "paused";
   providerAccess?: {
     instanceId: string;

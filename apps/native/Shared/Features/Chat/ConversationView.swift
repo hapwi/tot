@@ -281,7 +281,6 @@ struct ConversationView: View {
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })
         case .routine(let run, let messages): RoutineRunView(run: run, messages: messages)
         case .workLog(let workId): WorkLogRowView(workId: workId)
-        case .task(let id): ConversationTaskCard(taskID: id)
         case .visual(_, let card): ConversationVisualView(card: card)
         }
     }

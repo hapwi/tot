@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import type { ReadStore } from "./store.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
 import { handoffForRun, handoffVerification, type HandoffReceipt } from "./worker-handoff.ts";
@@ -10,10 +11,10 @@ export function taskEvidenceSubjects(
   workId: string,
   runs?: { threadId: string; runId: string }[],
 ) {
-  const root = store.get(`work-goal:${workId}`) ?? workId;
+  const root = ownerRequestId(store, workId);
   const workers = new Map<string, { workId: string; worker: WorkerRecord }>();
   for (const row of store.all("work")) {
-    if ((store.get(`work-goal:${row.id}`) ?? row.id) !== root) continue;
+    if ((ownerRequestId(store, row.id)) !== root) continue;
     for (const current of store.get(`workers:${row.id}`, [])) {
       const selected = runs
         ? runs

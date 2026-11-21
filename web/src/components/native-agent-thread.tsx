@@ -12,7 +12,6 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/provider-icon";
 import { activeChatRun } from "@/lib/chat/session";
-import { useWorkSummary } from "@/components/work-summary";
 import { usePreferences } from "@/components/preferences";
 import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent";
 import { useStoreSelector } from "@/state/selectors";
@@ -37,14 +36,6 @@ export function NativeAgentThread({
   const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
   const [error, setError] = useState<string | null>(null);
   const jump = useRef<((animated?: boolean) => void) | null>(null);
-  const tasks = useWorkSummary();
-  const task = tasks.find((item) =>
-    item.threads.some(
-      (thread) =>
-        thread.threadId === agent.threadId &&
-        (!thread.environmentId || thread.environmentId === environmentId),
-    ),
-  );
   const projectionRun = activeChatRun(state.projection);
   // The surface's agent is a navigation snapshot; the shell list carries the host's live status.
   const shellAgent =
@@ -73,7 +64,7 @@ export function NativeAgentThread({
     },
     environmentId,
   );
-  const title = task?.current ?? task?.title ?? state.projection?.thread.title ?? agent.title;
+  const title = state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
   useEffect(
@@ -146,7 +137,7 @@ export function NativeAgentThread({
             </p>
           </div>
           <span
-            title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this task.`}
+            title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
             className="flex h-6 shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
           >
             <LockIcon aria-hidden />

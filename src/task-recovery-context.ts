@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import type { ReadStore } from "./store.ts";
 import { handoffForRun } from "./worker-handoff.ts";
 
@@ -16,16 +17,16 @@ export function taskRecoveryContext(store: ReadStore) {
     "work",
     `status NOT IN ('completed','cancelled','rolled_back')
     AND (EXISTS (SELECT 1 FROM settings WHERE key='workers:' || work.id)
-      OR EXISTS (SELECT 1 FROM settings WHERE key='goal:' || work.id)
+      OR EXISTS (SELECT 1 FROM settings WHERE key IN ('goal:' || work.id, 'request-progress:' || work.id))
       OR EXISTS (SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*'
         AND json_extract(value,'$.sourceWorkId')=work.id AND json_extract(value,'$.accepted')=1))
     ORDER BY updated_at DESC,rowid DESC LIMIT 12`,
   );
   const tasks = new Map<string, Record<string, unknown>>();
   for (const row of rows) {
-    const id = store.get(`work-goal:${row.id}`) ?? row.id;
+    const id = ownerRequestId(store, row.id);
     if (tasks.has(id)) continue;
-    const goal = store.get(`goal:${id}`);
+    const goal = requestProgress(store, id);
     const workers = store.get(`workers:${row.id}`, []).slice(0, 2);
     const children = store.db
       .prepare(`SELECT json_extract(value,'$.taskId') AS taskId,

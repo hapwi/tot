@@ -104,10 +104,13 @@ test("project gateway preserves native tools and enforces signed environment, pr
         _args: unknown,
         current: () => void,
         verify: () => Promise<void>,
+        runId?: string,
       ) => {
         current();
         await verify();
         browserCalls.push(name);
+        // The exact active run selects its accepted request's acting-for browser binding.
+        assert.equal(runId, "run");
         return { content: [{ type: "text", text: "Exact device browser" }] };
       },
     },
@@ -122,7 +125,6 @@ test("project gateway preserves native tools and enforces signed environment, pr
       return { content: [{ type: "text", text: "app result" }] };
     },
   } as unknown as AppConnections;
-  let reconciliation: { name: string; args: Record<string, unknown>; originId: string } | undefined;
   async function request(
     method: string,
     name?: string,
@@ -147,10 +149,6 @@ test("project gateway preserves native tools and enforces signed environment, pr
       },
     } as unknown as ServerResponse;
     const gateway = new WorkerGateway(store, new T3(store), directory, () => null);
-    gateway.reconcile = (tool, input, { originId }) => {
-      reconciliation = { name: tool, args: input, originId };
-      return { status: "queued" };
-    };
     await appConnectionGateway(
       chat,
       apps,
@@ -172,9 +170,6 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_report",
       "tot_proof",
       "tot_routine",
-      "tot_tasks",
-      "tot_lifecycle",
-      "tot_requests",
       "tot_terminal",
       "list_issues",
       "read_issue",
@@ -258,14 +253,8 @@ test("project gateway preserves native tools and enforces signed environment, pr
   assert.ok(!startingTools.includes("app_fixture_lookup"));
   assert.equal((await request("tools/call", "tot_report", {}, payload)).result.isError, true);
   activeProviderThreadId = "provider-thread";
-  store.set("worker-request-origin:project:run", "follow-up");
-  const completion = { action: "complete", workId: "work", requestId: "reviewed", reason: "Verified." };
-  assert.equal(
-    (await request("tools/call", "tot_lifecycle", {}, { ...completion, capability: token, threadId: "project" }))
-      .result.structuredContent.status,
-    "queued",
-  );
-  assert.deepEqual(reconciliation, { name: "tot_lifecycle", args: completion, originId: "follow-up" });
+  // Task reconciliation is retired: project workers report on their own thread instead.
+  assert.ok(!startingTools.includes("tot_lifecycle"));
   assert.equal(
     (await request("tools/call", "tot_report", {}, payload)).result.structuredContent.kind,
     "progress",
@@ -340,9 +329,6 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_report",
       "tot_proof",
       "tot_routine",
-      "tot_tasks",
-      "tot_lifecycle",
-      "tot_requests",
       "tot_terminal",
       "list_issues",
       "read_issue",
@@ -367,7 +353,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     "acpRegistry",
   ]) {
     driver = supported;
-    assert.equal((await request("tools/list")).result.tools.length, 12, supported);
+    assert.equal((await request("tools/list")).result.tools.length, 9, supported);
     assert.equal(
       (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
       "app result",
@@ -376,7 +362,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   }
   const count = externalCalls;
   enabled = false;
-  assert.equal((await request("tools/list")).result.tools.length, 11);
+  assert.equal((await request("tools/list")).result.tools.length, 8);
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   enabled = true;
   availability = "unavailable";

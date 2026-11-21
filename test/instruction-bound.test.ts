@@ -109,13 +109,12 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Queue only the dependent work, record its prerequisite/,
     /one integration owner for that checkout/,
     /readOnly true: they run in the project checkout beside every writer, need no worktree and never wait/,
-    /tot_tasks lists each task's workers with their checkout/,
+    /tot_work lists each request's exact owner threads with their checkout/,
     /AGENTS.md\/CLAUDE.md guides your project workers, not you: its subagent limits never apply, so start project threads for requested work without asking/,
-    /tot_task_activity with workerThreadId associates contributors without transferring ownership/,
     /tot_attach_proof/,
     /Use native attachments and controls for engineering results, never HTML\/custom cards/,
-    /tot_task_pr links one PR to one task/,
-    /confers no task ownership or merge\/shipping authority/,
+    /tot_result link-pr links one PR to the request that owns the work, including PRs you opened/,
+    /confers no ownership or merge\/shipping authority/,
     /tot_wake without threadId\/runId creates a one-off timer/,
     /Holds\/stops never auto-resume/,
     /Ordinary chat: one final reply, no tools or commentary, even after compaction/,
@@ -153,9 +152,8 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     assert.match(guidance, expected);
   // Each default is stated once.
   for (const once of [
-    /tot_task_pr links/g,
+    /tot_result link-pr links/g,
     /tot_attach_proof/g,
-    /tot_task_activity with workerThreadId/g,
     /proactive/g,
     /needs-input/g,
   ])

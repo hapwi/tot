@@ -1,8 +1,8 @@
 import { acceptedRun } from "./accepted-runs.ts";
+import { continuedOwner, ownerRequestId, requestProgress, saveRequestProgress } from "./request-owner.ts";
 import { conciseTaskTitle } from "./shared/task-title.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
 import type { TaskCheckVerifier } from "./task-checks.ts";
-import { retainTaskIdentity } from "./task-identity.ts";
 import { firstBy } from "./shared/first-by.ts";
 import type { GoalRecord, WorkerRecord, SourceLink } from "./shared/settings.ts";
 export interface GoalUpdate {
@@ -63,9 +63,9 @@ function recordedGoal(
   if (!work) return null;
   const environmentId = workerEnvironment(store, work.id);
   if (!environmentId || store.get("connection")?.environmentId !== environmentId) return null;
-  const stored = store.get(`goal:${work.id}`);
+  const stored = requestProgress(store, work.id);
   if (stored) return stored;
-  if (store.get(`work-goal:${work.id}`) && store.get(`work-goal:${work.id}`) !== work.id)
+  if (continuedOwner(store, work.id))
     return null;
   const worker = store
     .get(`workers:${work.id}`, [])
@@ -93,7 +93,7 @@ export function ensureGoal(
   accepted = false,
 ) {
   const work = workById(store, workId),
-    rootId = store.get(`work-goal:${relatedWorkId}`) ?? relatedWorkId;
+    rootId = ownerRequestId(store, relatedWorkId);
   const prior = recordedGoal(store, workById(store, rootId));
   const goal: GoalRecord = prior ?? {
     workId: rootId,
@@ -113,9 +113,8 @@ export function ensureGoal(
     goal.revisions.push({ workId, request: work.request.slice(0, 1000), at: work.created_at });
   goal.currentWorkId = workId;
   if (accepted) goal.ownerWorkId = workId;
-  store.set(`work-goal:${workId}`, rootId);
-  store.set(`goal:${rootId}`, goal);
-  retainTaskIdentity(store, rootId);
+  // The request owner records which request owns this work; only progress is kept here.
+  saveRequestProgress(store, rootId, goal);
   return goal;
 }
 export function goalCorrection(
@@ -162,8 +161,8 @@ export async function updateGoal(
     )
   )
     throw new Error("Progress needs the current request as its source.");
-  const rootId = input.goalWorkId ?? store.get(`work-goal:${input.workId}`) ?? input.workId;
-  if (rootId !== input.workId && store.get(`work-goal:${input.workId}`) !== rootId)
+  const rootId = input.goalWorkId ?? ownerRequestId(store, input.workId);
+  if (rootId !== input.workId && ownerRequestId(store, input.workId) !== rootId)
     throw new Error("No accepted related goal revision is associated with this request.");
   const previous = recordedGoal(store, workById(store, rootId));
   if (
@@ -369,7 +368,7 @@ export async function updateGoal(
   };
   const result = { goalWorkId: rootId, version: goal.version, updatedAt, fingerprint };
   store.transaction(() => {
-    store.set(`goal:${rootId}`, goal);
+    saveRequestProgress(store, rootId, goal);
     store.set(receiptKey, result);
   });
   return { ...result, fingerprint: undefined };

@@ -1,3 +1,4 @@
+import { recordedOwner, requestProgress } from "./request-owner.ts";
 import type { T3 } from "./t3.ts";
 import type { ReadStore } from "./store.ts";
 import { routineTimeline } from "./routine-timeline.ts";
@@ -51,7 +52,7 @@ import { messageArtifacts } from "./artifacts.ts";
 import { photoView } from "./photos.ts";
 import { releaseEvents } from "./releases.ts";
 import { workerEnvironment } from "./connections.ts";
-import { acceptedSelections, workSummary, workerIdentity } from "./work-summary.ts";
+import { acceptedSelections, workerIdentity } from "./work-summary.ts";
 import type { Store } from "./store.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
 import type { Engine } from "./engine.ts";
@@ -145,7 +146,6 @@ const fields: Record<string, string[]> = {
   ],
   discovery: ["discovery"],
   hapstack: ["hapstack"],
-  workSummary: ["workSummary"],
 };
 const fail = (message: string | undefined) => {
   throw Object.assign(new Error(message), { status: 400 });
@@ -392,7 +392,7 @@ export class StateProjector {
     return {
       ...work,
       kind:
-        store.get(`goal:${row.id}`) || store.get(`work-goal:${row.id}`) || workers.length
+        requestProgress(store, row.id) || recordedOwner(store, row.id) || workers.length
           ? "assignment"
           : "chat",
       source: store.get(`work-source:${row.id}`),
@@ -400,7 +400,7 @@ export class StateProjector {
       workerEnvironmentId: workerEnvironment(store, row.id),
       retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)),
       goal: goalView(store, row),
-      goalWorkId: store.get(`work-goal:${row.id}`),
+      goalWorkId: recordedOwner(store, row.id),
       request: full ? work.request : work.request.slice(0, 1000),
       result: full ? work.result : (work.result?.slice(0, 2000) ?? null),
       detailAvailable: true,
@@ -442,14 +442,6 @@ export class StateProjector {
         result.agents = { ...inventory, agents: currentAgents(this.store, inventory.agents) };
       }
       if (topic === "pendingInputs") result.pendingInputs = this.pendingInputs.view();
-      if (topic === "workSummary")
-        result.workSummary = workSummary(
-          this.store,
-          this.pendingInputs.view(),
-          Date.now(),
-          false,
-          true,
-        );
       if (topic === "pullRequests") result.pullRequests = store.get("pull-request-cards", []);
       if (topic === "releases")
         result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));
@@ -619,14 +611,7 @@ function entities(before: Entity[], after: Entity[], patches = false): EntityDel
     ...(textPatches.length ? { patches: textPatches } : {}),
   };
 }
-// The work summary derives from these records; see work-summary.js.
-const SUMMARY_SOURCES =
-  /^(worker-handoff:|check-verification:|proof-attachment:|task-event-context:|task-event-policy:|task-wake:|task-budget-wait:|focused-scope:|worker-wake:|worker-control:|task-change:|task-activity:|task-status:|task-user-acceptance:|task-dismissal:|task-title:|task-name:|task-identity:|task-issue:|provider-input:|chat-session:|chat-current-session$|work-source:|stopped-run:|task-lifecycle:|task-review:|task-target:|task-cleanup-owner:|task-resume-authorization:|shipment-cleanup:|release-source:|release-coverages$|work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|pull-request-cards$|discovery$)/;
 export function changeTopics(table: string, key = "") {
-  const topics = feedTopics(table, key);
-  return table === "work" || SUMMARY_SOURCES.test(key) ? [...topics, "workSummary"] : topics;
-}
-function feedTopics(table: string, key: string) {
   if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack"];
   if (key === "act-as-revision") return ["personas"];
   if (table === "routines" || table === "routine-runs") return ["routines"];
@@ -659,7 +644,7 @@ function feedTopics(table: string, key: string) {
   if (/^(message-|media-message:|photo:|artifacts:|artifact:|live-response:)/.test(key))
     return ["messages"];
   if (key.startsWith("workers:")) return ["work", "messages", "agents"];
-  if (/^(goal:|work-goal:|workers:|run-state:|stop:|send-intent:|queue$|work-)/.test(key))
+  if (/^(goal:|request-progress:|work-goal:|request-owner:|owner-requests:|workers:|run-state:|stop:|send-intent:|queue$|work-)/.test(key))
     return ["work", "messages"];
   if (/^(paused-agents|agent-run-starts)/.test(key)) return ["agents"];
   return [];
