@@ -57,8 +57,10 @@ struct ComposerInputLayout: Layout {
         subviews[2].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: toolbarWidth, height: 44))
         subviews[3].place(at: CGPoint(x: right - 8, y: rowY), anchor: .trailing, proposal: .init(width: 44, height: 44))
+        // Dictation always has only one trailing button, even when the editor reserves two slots.
+        let waveformWidth = max(1, right - left - 72 - 44)
         subviews[4].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
-                          proposal: .init(width: toolbarWidth, height: 28 + 8 * progress))
+                          proposal: .init(width: waveformWidth, height: 28 + 8 * progress))
         subviews[5].place(at: CGPoint(x: right - 52, y: rowY), anchor: .trailing,
                           proposal: .init(width: 44, height: 44))
     }

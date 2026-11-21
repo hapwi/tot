@@ -3,6 +3,26 @@
 ## Unreleased
 
 - Tap the Tot orb on iPhone for Live Voice with GPT-Live-1.1. Speak naturally while Tot works on your requests in the conversation thread. Quiet calls enter standby and disconnect after sustained inactivity. Tap to resume with recent context while any submitted work continues in the thread.
+- On iPhone, the Terminals count is shown from the moment the three-dot menu opens, so the menu stays the same size.
+
+## 0.48.2 - 2026-11-21
+
+Published as [`v0.48.2`](https://github.com/hapwi/tot/releases/tag/v0.48.2) from `6ca59ef8563157ffec6c01123897981f8eb09b23`. GitHub release `453763969` was marked Latest stable with twelve verified assets.
+
+This update fixes checkout waits and improves how iPhone shows updates, dictation, and images.
+
+- A closed task no longer blocks a checkout. Tot can start new work from a named PR branch even when the main checkout has local edits.
+- iPhone Host Updates shows a simpler version and action, with a progress bar during download, installation, and reconnecting. Errors from earlier attempts clear when the host is already running the requested version.
+- The iPhone dictation waveform fills the space between Cancel and Finish while Tot is working.
+- Pinch or double-tap to zoom into images in the iPhone viewer, then drag to see another part of the image.
+
+## 0.48.1 - 2026-11-21
+
+Published as [`v0.48.1`](https://github.com/hapwi/tot/releases/tag/v0.48.1) from `e152775699205af3eeed92bfe15494f3cebc35ba`. GitHub release `453750825` was marked Latest stable with twelve verified assets.
+
+- Browser screenshots published in chat load from Tot’s own capture folder after the host updates. iPhone displays them in wider previews.
+- The iPhone model picker opens at full height with the active model at the top. Provider rows open their model lists, and search only returns models from connected providers. Reasoning and Service Tier show their current values and a menu indicator.
+- Host Updates shows download progress and keeps the update visible while Tot restarts and reconnects.
 
 ## 0.48.0 - 2026-11-21
 

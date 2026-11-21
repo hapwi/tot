@@ -14,7 +14,7 @@ type ArtifactItem = {
 };
 import type { T3 } from "./t3.ts";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, isAbsolute, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { localWorkerConnection } from "./provider/host-source.ts";
@@ -64,7 +64,17 @@ function mediaFile(store: Store, source: unknown) {
     `${homedir()}/.codex/generated_images`,
     `${homedir()}/.t3/userdata/attachments`,
   ].filter((root): root is string => typeof root === "string" && Boolean(root));
-  if (!roots.some((root) => real.startsWith(root.replace(/\/$/, "") + sep)))
+  // The bundled backend writes preview captures here, independently of the project checkout.
+  const browserScreenshots = join(
+    realpathSync(store.directory),
+    "chat",
+    "backend-data",
+    "userdata",
+    "browser-artifacts",
+  );
+  const bundledScreenshot =
+    dirname(real) === browserScreenshots && extname(real).toLowerCase() === ".png";
+  if (!bundledScreenshot && !roots.some((root) => real.startsWith(root.replace(/\/$/, "") + sep)))
     throw new Error("This media is outside the connected local workspaces.");
   const info = statSync(real);
   if (!info.isFile() || info.size > 40 * 1024 * 1024)

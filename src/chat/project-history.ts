@@ -33,19 +33,34 @@ export async function hasCommittedSource(root: string): Promise<boolean> {
 /** An automatic worktree must contain the project's source, including local edits. */
 export async function canIsolateProject(root: string, strategy?: unknown): Promise<boolean> {
   if (!existsSync(root)) return true; // External folders are inspected by their own host.
-  // An explicitly pinned local snapshot is independent of changes in other checkouts.
+  // An explicit branch or commit is independent of uncommitted changes in the project checkout.
   if (
     isRecord(strategy) &&
     strategy.type === "worktree" &&
-    strategy.startFromOrigin === false &&
     typeof strategy.baseRef === "string" &&
-    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(strategy.baseRef)
+    (strategy.baseRef !== "HEAD" || typeof strategy.startFromOrigin === "boolean")
   ) {
-    const tree = await run("git", ["-C", root, "ls-tree", strategy.baseRef + "^{commit}"], {
-      timeout: 15_000,
-    });
+    const baseRef = strategy.baseRef;
+    const git = (args: string[]) => run("git", ["-C", root, ...args], { timeout: 15_000 });
+    if (strategy.startFromOrigin === true) {
+      try {
+        const branch = `refs/heads/${baseRef}`;
+        await git(["check-ref-format", branch]);
+        await git(["ls-remote", "--exit-code", "--heads", "origin", branch]);
+      } catch {
+        throw new Error("The selected branch could not be verified on origin.");
+      }
+      return true;
+    }
+    const ref = await git(["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`]).then(
+      ({ stdout }) => stdout.trim(),
+      () => {
+        throw new Error("The selected local branch or commit is unavailable.");
+      },
+    );
+    const tree = await git(["ls-tree", ref]);
     if (!tree.stdout.trim())
-      throw new Error("The selected local preview commit contains no source files.");
+      throw new Error("The selected local commit contains no source files.");
     return true;
   }
   if (!(await hasCommittedSource(root))) return false;

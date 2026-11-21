@@ -22,7 +22,23 @@ struct ComposerConfiguration {
         let providerInstanceId: String
         let displayName: String?
         let models: [Model]
+        let canRunChildTask: Bool?
         var id: String { providerInstanceId }
+    }
+    struct ProviderAccess: Decodable, Sendable {
+        let instanceId: String
+        let enabled: Bool
+        let installed: Bool
+        let auth: String
+    }
+
+    static func connectedProviders(_ providers: [Provider], access: [ProviderAccess]?) -> [Provider] {
+        let connected = access.map { rows in
+            Set(rows.lazy.filter { $0.enabled && $0.installed && $0.auth == "authenticated" }.map(\.instanceId))
+        }
+        return providers.filter {
+            !$0.models.isEmpty && (connected?.contains($0.id) ?? ($0.canRunChildTask == true))
+        }
     }
     struct Model: Decodable, Identifiable, Sendable {
         let id: String

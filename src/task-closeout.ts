@@ -234,7 +234,7 @@ export async function closeTask(
     }
     for (const row of store
       .statement(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' OR key GLOB 'worker-handoff:*' OR key GLOB 'worker-capability:*' OR key GLOB 'task-lifecycle-command:*' OR key GLOB 'project-route:*' OR key GLOB 'native-mcp:*' OR key GLOB 'queued-launch:*'",
+        "SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' OR key GLOB 'worker-handoff:*' OR key GLOB 'worker-capability:*' OR key GLOB 'task-lifecycle-command:*' OR key GLOB 'project-route:*' OR key GLOB 'native-mcp:*' OR key GLOB 'queued-launch:*' OR key GLOB 'focused-scope:*'",
       )
       .all()) {
       const value = JSON.parse(String(row.value));

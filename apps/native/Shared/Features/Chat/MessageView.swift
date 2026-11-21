@@ -448,11 +448,12 @@ private struct TaskReferenceLabel: View {
 struct MessageAttachments: View {
     @Environment(\.conversationTheme) private var theme
     let photos: [Photo]
+    var published = false
     @State private var preview: Photo?
 
     var body: some View {
         if !photos.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(published ? .flexible() : .adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 8) {
                 ForEach(photos) { photo in
                     Button { preview = photo } label: {
                         if photo.type == "file" {
@@ -461,7 +462,8 @@ struct MessageAttachments: View {
                                 .background(theme.card, in: .rect(cornerRadius: 10))
                                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
                         } else {
-                            AttachmentImage(photo: photo, edge: 400).frame(height: 140).frame(maxWidth: .infinity)
+                            AttachmentImage(photo: photo, edge: published ? 1200 : 400)
+                                .frame(height: published ? 240 : 140).frame(maxWidth: .infinity)
                                 .clipShape(.rect(cornerRadius: 12))
                         }
                     }

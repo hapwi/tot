@@ -160,7 +160,7 @@ struct ComposerView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { openTask = nil } } }
             }.sheetSizing()
         }
-        .sheet(isPresented: $settings) { NavigationStack { ComposerSettingsView() }.sheetSizing(expandable: true) }
+        .sheet(isPresented: $settings) { NavigationStack { ComposerSettingsView() }.sheetSizing() }
         .onChange(of: photo) { _, item in
             Task {
                 defer { photo = nil }

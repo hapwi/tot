@@ -70,6 +70,19 @@ test("a failed install remains failed without claiming a new host version", asyn
   assert.equal(f.host.view().backendVersion, old);
   assert.notEqual((await f.host.request(target)).request!.id, id);
 });
+test("a verified installation hides an earlier failure for the installed release", async (t) => {
+  const f = await fixture(t);
+  f.controller();
+  const id = (await f.host.request(target)).request!.id;
+  f.controller({ requestId: id, phase: "error", error: "Waiting for held work" });
+  let ready = false;
+  const restarted = new HostAppUpdates(f.store, target, async () => ({ version: target }), Date.now, () => ready);
+  assert.equal(restarted.view().request?.phase, "error", "Both versions must match");
+  assert.equal(restarted.controller({ id: "desktop", version: target }).request?.phase, "error");
+  ready = true;
+  assert.equal(restarted.view().request, null);
+  assert.equal(restarted.state().request?.id, id, "Keep the earlier attempt in history");
+});
 test("update authorization survives app replacement but cannot follow a different version or host", async (t) => {
   const f = await fixture(t);
   const file = join(f.dir, "intent.json");

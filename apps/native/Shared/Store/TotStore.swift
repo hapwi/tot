@@ -123,7 +123,7 @@ final class TotStore {
         #if DEBUG
         if ["TOT_UI_VIEWPORT_FIXTURE", "TOT_UI_RECONNECT_FIXTURE", "TOT_UI_BROWSER_FIXTURE", "TOT_UI_VOICE_MODE_FIXTURE"]
             .contains(where: { ProcessInfo.processInfo.environment[$0] == "1" }) {
-            connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer"])
+            connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer", "agents:operate"])
             // Every fixture launch starts from an empty draft so one UI test never inherits another's text.
             draft = ComposerState(ComposerDraft())
             phase = ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" ? "Reconnecting" : "Connected"
@@ -167,7 +167,7 @@ final class TotStore {
     }
 
     func setViewportFixtureWorking(_ working: Bool) {
-        let payload = working ? #"{"type":"snapshot","runs":[{"id":"fixture-run","status":"running"}],"replies":[],"activity":[]}"# : #"{"type":"snapshot","runs":[],"replies":[],"activity":[]}"#
+        let payload = working ? #"{"type":"snapshot","runs":[{"id":"fixture-run","status":"running","workId":"fixture-work"}],"replies":[],"activity":[]}"# : #"{"type":"snapshot","runs":[],"replies":[],"activity":[]}"#
         _ = live.apply(try! JSONDecoder().decode(LiveThread.Frame.self, from: Data(payload.utf8)))
     }
 
