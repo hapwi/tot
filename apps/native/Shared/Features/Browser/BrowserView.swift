@@ -128,9 +128,13 @@ struct BrowserView: View {
         return luminance > 0.18 ? .light : .dark
     }
 
+    private var chrome: BrowserChromePalette {
+        BrowserChromePalette(scheme: chromeScheme ?? colorScheme)
+    }
+
     private var closeButton: some View {
         Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
-            .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle())
+            .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
             .accessibilityIdentifier("tot.browser-close")
     }
 
@@ -141,6 +145,7 @@ struct BrowserView: View {
                     Button { toolbarCollapsed = false } label: {
                         Label(model.page.url?.host ?? "Address", systemImage: "chevron.up")
                             .font(.tot(.footnote))
+                            .foregroundStyle(chrome.foreground)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .contentShape(.rect)
@@ -170,10 +175,11 @@ struct BrowserView: View {
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .background {
-            Rectangle().fill(.background).ignoresSafeArea(edges: .bottom)
+            chrome.background.ignoresSafeArea(edges: .bottom)
         }
         .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
-        .foregroundStyle(.primary)
+        .foregroundStyle(chrome.foreground)
+        .tint(chrome.foreground)
     }
 
     private var addressBar: some View {
@@ -181,20 +187,22 @@ struct BrowserView: View {
         return HStack(spacing: 0) {
             Image(systemName: host == nil ? "magnifyingglass" : "globe")
                 .font(.body)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(chrome.secondary)
                 .padding(.horizontal, 12)
                 .accessibilityHidden(true)
             ZStack(alignment: .leading) {
-                TextField("Search or enter address", text: $model.address)
+                TextField("Search or enter address", text: $model.address,
+                          prompt: Text("Search or enter address").foregroundStyle(chrome.secondary))
                     .addressEntry()
                     .keyboardType(.webSearch)
                     .focused($addressFocused)
                     .submitLabel(.go)
                     .onSubmit(openAddress)
-                    .foregroundStyle(host == nil ? Color.primary : Color.clear)
+                    .foregroundStyle(host == nil ? chrome.foreground : Color.clear)
                     .accessibilityIdentifier("tot.browser-address")
                 if let host {
                     Text(host)
+                        .foregroundStyle(chrome.foreground)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .allowsHitTesting(false)
@@ -216,10 +224,10 @@ struct BrowserView: View {
             .accessibilityIdentifier("tot.browser-reload")
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(FloatingBrowserControlStyle())
-        .background(Color(uiColor: .tertiarySystemFill), in: .capsule)
+        .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
+        .background(chrome.field, in: .capsule)
         .overlay {
-            Capsule().strokeBorder(Color(uiColor: .separator), lineWidth: 0.5).allowsHitTesting(false)
+            Capsule().strokeBorder(chrome.separator, lineWidth: 0.5).allowsHitTesting(false)
         }
     }
 
@@ -242,7 +250,7 @@ struct BrowserView: View {
             closeButton
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(FloatingBrowserControlStyle())
+        .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
     }
 
     private func openAddress() {
@@ -251,12 +259,31 @@ struct BrowserView: View {
     }
 }
 
+private struct BrowserChromePalette {
+    let foreground: Color
+    let secondary: Color
+    let background: Color
+    let field: Color
+    let separator: Color
+
+    init(scheme: ColorScheme) {
+        // Resolve the whole palette against the browser, independently of the chat's custom foreground.
+        let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
+        foreground = Color(uiColor: UIColor.label.resolvedColor(with: traits))
+        secondary = Color(uiColor: UIColor.secondaryLabel.resolvedColor(with: traits))
+        background = Color(uiColor: UIColor.systemBackground.resolvedColor(with: traits))
+        field = Color(uiColor: UIColor.tertiarySystemFill.resolvedColor(with: traits))
+        separator = Color(uiColor: UIColor.separator.resolvedColor(with: traits))
+    }
+}
+
 private struct FloatingBrowserControlStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    let foreground: Color
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.frame(width: 44, height: 44).contentShape(.rect)
-            .foregroundStyle(.primary)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.38)
+            .foregroundStyle(foreground)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.55 : 1) : 0.48)
     }
 }
