@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots and workers can attach one or more pull requests to a Tot thread through native tools without reconnecting an external T3 app.
+
 ## 0.46.2 - 2026-11-21
 
 Published as [`v0.46.2`](https://github.com/hapwi/tot/releases/tag/v0.46.2) from `a8d38fe05a4ea366d10c6e67af4dc439853fd769`. GitHub release `453655659` was marked Latest stable with twelve verified assets.

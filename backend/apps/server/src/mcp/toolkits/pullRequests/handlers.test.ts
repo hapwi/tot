@@ -231,12 +231,12 @@ describe("pull request toolkit handlers", () => {
       const harness = yield* makeHarness({ thread: makeThread([first, second]) });
       const url = "https://github.com/t3tools/t3code/pull/3";
       const linked = yield* harness.call("link_pull_requests", {
-        urls: [first.url, url, url, "invalid"],
+        urls: [first.url, url, url, "https://github.com/t3tools/t3code/pull/4", "invalid"],
       });
       expect(linked).toEqual({
-        linked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [3] }],
+        linked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [3, 4] }],
         alreadyLinked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [1] }],
-        linkedCount: 1,
+        linkedCount: 2,
         invalidUrls: ["invalid"],
       });
       const removed = yield* harness.call("unlink_pull_requests", { states: ["open"] });
@@ -248,7 +248,8 @@ describe("pull request toolkit handlers", () => {
         remaining: 1,
       });
       expect(yield* Ref.get(harness.commands)).toMatchObject([
-        { type: "thread.pull-request.link", number: 3 },
+        { type: "thread.pull-request.link", threadId: THREAD_ID, number: 3 },
+        { type: "thread.pull-request.link", threadId: THREAD_ID, number: 4 },
         { type: "thread.pull-request.unlink", number: 1 },
       ]);
     }),

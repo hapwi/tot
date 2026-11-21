@@ -138,6 +138,8 @@ function fixture(t: test.TestContext) {
     "t3_thread_organize",
     "t3_worktree_handoff",
     "schedule_task",
+    "link_pull_request",
+    "link_pull_requests",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
   const catalog = { revision: "v1", fail: false, projectFail: false };
@@ -551,6 +553,19 @@ test("a project bot delegates in its project and keeps authority when the native
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
+  const prs = [
+    "https://github.com/example/calendar/pull/1",
+    "https://github.com/example/calendar/pull/2",
+  ];
+  for (const [name, args] of [
+    ["link_pull_request", { url: prs[0] }],
+    ["link_pull_requests", { urls: prs }],
+  ] as const) {
+    assert.ok(tools.some((tool: { name: string }) => tool.name === name));
+    assert.ok(!(await f.invoke(name, args, claims)).result.isError);
+    assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
+    assert.equal(f.nativeCalls.at(-1)?.name, name);
+  }
   const delegated = await f.invoke(
     "delegate_task",
     { task: "Fix the remaining layout issue." },
