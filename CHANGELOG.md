@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the Terminals count is shown from the moment the three-dot menu opens, so the menu stays the same size.
+
 ## 0.48.2 - pending publication
 
 This update fixes checkout waits and improves how iPhone shows updates, dictation, and images.

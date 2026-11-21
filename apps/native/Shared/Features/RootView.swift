@@ -224,6 +224,34 @@ private struct MoreMenuButton: UIViewRepresentable {
         var api: BackendClient?
         var select: ((TotSection) -> Void)?
         var countRequest: Task<Void, Never>?
+        var count: Int?
+
+        func menu() -> UIMenu {
+            func item(_ title: String, _ image: UIImage?, _ id: String, _ section: TotSection) -> UIAction {
+                UIAction(title: title, image: image, identifier: UIAction.Identifier(id)) { _ in self.select?(section) }
+            }
+            let terminals = item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals)
+            terminals.subtitle = count.map { "\($0) running" } ?? "— running"
+            return UIMenu(children: [
+                item("Threads", UIImage(systemName: "person.2"), "tot.threads", .threads),
+                terminals,
+                item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
+                item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
+            ])
+        }
+
+        func refreshCount(for button: UIButton) {
+            guard countRequest == nil, let api else { return }
+            countRequest = Task { [weak self, weak button] in
+                let count = try? await api.runningTerminalCount()
+                guard !Task.isCancelled, let self, self.api === api else { return }
+                countRequest = nil
+                guard let count, self.count != count else { return }
+                self.count = count
+                // Use the refreshed value for the next presentation without rebuilding the open popup.
+                button?.menu = menu()
+            }
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -239,36 +267,24 @@ private struct MoreMenuButton: UIViewRepresentable {
         button.accessibilityLabel = "More"
         button.accessibilityIdentifier = "tot.menu"
         let coordinator = context.coordinator
-        func item(_ title: String, _ image: UIImage?, _ id: String, _ section: TotSection) -> UIAction {
-            UIAction(title: title, image: image, identifier: UIAction.Identifier(id)) { _ in coordinator.select?(section) }
-        }
-        func menu(count: Int? = nil) -> UIMenu {
-            let terminals = item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals)
-            if let count { terminals.subtitle = "\(count) running" }
-            return UIMenu(children: [
-                item("Threads", UIImage(systemName: "person.2"), "tot.threads", .threads),
-                terminals,
-                item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
-                item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
-            ])
-        }
-        button.menu = menu()
+        button.menu = coordinator.menu()
         button.addAction(UIAction { [weak button] _ in
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            coordinator.countRequest?.cancel()
-            guard let api = coordinator.api else { return }
-            coordinator.countRequest = Task { @MainActor [weak button] in
-                let count = try? await api.runningTerminalCount()
-                guard !Task.isCancelled, coordinator.api === api, let button else { return }
-                button.contextMenuInteraction?.updateVisibleMenu { _ in menu(count: count) }
-            }
+            if let button { coordinator.refreshCount(for: button) }
         }, for: .menuActionTriggered)
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        context.coordinator.api = api
-        context.coordinator.select = select
+        let coordinator = context.coordinator
+        coordinator.select = select
+        guard coordinator.api !== api else { return }
+        coordinator.countRequest?.cancel()
+        coordinator.countRequest = nil
+        coordinator.api = api
+        coordinator.count = nil
+        button.menu = coordinator.menu()
+        coordinator.refreshCount(for: button)
     }
 }
 #endif
