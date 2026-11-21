@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.43.2 - pending publication
+
 - Tot can read, close or restart a worker’s managed terminal using its terminal ID alone.
 - The picture-in-picture composer has a clearer surface and more room in short windows.
 
