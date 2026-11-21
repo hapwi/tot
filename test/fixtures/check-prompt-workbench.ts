@@ -73,7 +73,10 @@ try {
           ],
         },
       });
-    } else if (new URL(route.request().url()).pathname === "/api/fixture-image.png")
+    } else if (
+      new URL(route.request().url()).pathname === "/api/fixture-image.png" ||
+      (recipientsOnly && new URL(route.request().url()).pathname === "/api/project-icon")
+    )
       await route.fulfill({
         contentType: "image/png",
         body: Buffer.from(
@@ -93,14 +96,18 @@ try {
     await page.getByRole("option", { name: /Google Drive/ }).click();
     await editor.fill("@review");
     await page.getByRole("option", { name: /Review Notes/ }).click();
-    await editor.fill("/cal");
-    await page.getByRole("option", { name: /Calendar Studio/ }).click();
+    await editor.fill("/studio");
+    const project = page.getByRole("option", { name: /Calendar Studio/ });
+    await project.locator("img").waitFor({ state: "visible" });
+    await page.getByRole("option", { name: /Notes Studio/ }).locator("svg").waitFor({ state: "visible" });
+    await project.click();
     await editor.fill("/reviewer");
     await page.getByRole("option", { name: /Code Reviewer/ }).click();
     await editor.fill("/designer");
     await page.getByRole("option", { name: /Designer/ }).click();
     assert.equal(await page.locator('[data-slot="composer-act-as"]').count(), 2);
     assert.equal(await page.locator('[data-slot="composer-project"]').count(), 1);
+    await page.locator('[data-slot="composer-project"] img').waitFor({ state: "visible" });
     await editor.fill("Review the calendar from both perspectives.");
     await editor.press("Enter");
     const message = await page.waitForFunction(() => (window as any).sent?.text);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `/` picker and selected project chips show project favicons when available.
+
 ## 0.44.0 - 2026-11-21
 
 Published as [`v0.44.0`](https://github.com/hapwi/tot/releases/tag/v0.44.0) from `4ca860534351ecf08bc5182f434d8144b36fb38c`. GitHub release `453441554` was marked Latest stable with twelve verified assets.

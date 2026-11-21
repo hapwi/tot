@@ -82,7 +82,10 @@ Object.assign(shell.getState(), {
         },
       ],
       projects: new URLSearchParams(location.search).has("recipients")
-        ? [{ id: "calendar", title: "Calendar Studio" }]
+        ? [
+            { id: "calendar", title: "Calendar Studio", faviconPath: "public/favicon.png" },
+            { id: "notes", title: "Notes Studio" },
+          ]
         : [],
     },
     workSummary: {

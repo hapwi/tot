@@ -317,11 +317,10 @@ struct ComposerView: View {
                     ForEach(options) { option in
                         Button { chooseSlash(option, token: token) } label: {
                             HStack(spacing: 10) {
-                                if option.project != nil {
-                                    Image(systemName: "folder").foregroundStyle(theme.mutedForeground)
+                                if let project = option.project {
+                                    ProjectIconView(projectId: project.id)
                                         .frame(width: 28, height: 28)
                                         .background(theme.muted, in: .rect(cornerRadius: 8))
-                                        .accessibilityHidden(true)
                                 } else {
                                     commandTile(option.id, size: 28)
                                 }
@@ -412,7 +411,12 @@ struct ComposerView: View {
             HStack(spacing: 6) {
                 if let project = store.selectedComposerProject {
                     HStack(spacing: 2) {
-                        Label(project.title, systemImage: "folder").lineLimit(1).padding(.leading, 8)
+                        Label {
+                            Text(project.title).lineLimit(1)
+                        } icon: {
+                            ProjectIconView(projectId: project.id)
+                        }
+                        .padding(.leading, 8)
                         clearButton("Remove project") { store.selectedComposerProject = nil }
                     }
                     .font(.tot(.caption)).background(theme.muted, in: .rect(cornerRadius: 10))
