@@ -419,8 +419,10 @@ struct ComposerView: View {
                         .padding(.leading, 8)
                         clearButton("Remove project") { store.selectedComposerProject = nil }
                     }
-                    .font(.tot(.caption)).background(theme.muted, in: .rect(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
+                    .font(.tot(.caption))
+                    .foregroundStyle(theme.foreground)
+                    .background(theme.foreground.opacity(0.10), in: .rect(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.foreground.opacity(0.20)) }
                 }
                 ForEach(store.selectedPersonas, id: \.self) { personaChip($0) }
             }
@@ -447,8 +449,8 @@ struct ComposerView: View {
                 .accessibilityIdentifier("tot.persona.remove")
         }
         .font(.tot(.caption))
-        .background(theme.muted, in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
+        .background(theme.foreground.opacity(0.10), in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.foreground.opacity(0.20)) }
     }
 
     /// Web `composer-reply`: the quoted response, which scrolls the transcript to it, and a clear button.

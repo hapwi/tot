@@ -840,6 +840,7 @@ final class TotStore {
                 let icon: String?; let color: String?; let updatedAt: String?
                 let description: String?; let threadId: String?
                 let projectId: String?
+                let projectBot: Bool?
                 let startedAt: String?
                 let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
                 var activeThreads: [PersonaActivity.Thread] {
@@ -873,7 +874,8 @@ final class TotStore {
                 }
                 let profiles = Dictionary(recipients.map {
                     ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
-                                           color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? ""))
+                                           color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? "",
+                                           projectId: $0.projectBot == true ? $0.projectId : nil))
                 }, uniquingKeysWith: { _, new in new })
                 if profiles != personaProfiles {
                     personaProfiles = profiles
@@ -1505,4 +1507,5 @@ struct PersonaProfile: Equatable, Sendable {
     let icon: String?
     let color: PersonaColor
     let updatedAt: String
+    let projectId: String?
 }

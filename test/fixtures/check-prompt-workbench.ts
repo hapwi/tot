@@ -108,8 +108,21 @@ try {
             { id: "reviewer", name: "Code Reviewer", description: "Review code" },
             { id: "designer", name: "Designer", description: "Review layouts" },
           ],
+          projectBots: [
+            {
+              id: "project-bot-calendar",
+              name: "Calendar Studio",
+              icon: null,
+              projectBot: true,
+              projectId: "calendar",
+            },
+          ],
         },
       });
+    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/workbench/client") {
+      await route.fulfill({ json: { clientToken: "fixture-client" } });
+    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/act-as/message") {
+      await route.fulfill({ json: { ok: true } });
     } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/provider-plugins") {
       await route.fulfill({
         json: {
@@ -136,6 +149,7 @@ try {
   });
   if (recipientsOnly) {
     await page.goto("http://127.0.0.1:5199/__ui-redesign?recipients");
+    await page.locator('[data-tot-turn="head"] img').waitFor({ state: "visible" });
     const editor = page.getByTestId("composer-editor");
     await editor.fill("@cal");
     await page.getByText("No matching installed apps or plugins.").waitFor();
@@ -151,24 +165,23 @@ try {
     await project.click();
     await editor.fill("/reviewer");
     await page.getByRole("option", { name: /Code Reviewer/ }).click();
+    await page.getByRole("button", { name: "Remove Code Reviewer" }).waitFor();
     await editor.fill("/designer");
     await page.getByRole("option", { name: /Designer/ }).click();
+    await page.getByRole("button", { name: "Remove Designer" }).waitFor();
     assert.equal(await page.locator('[data-slot="composer-act-as"]').count(), 2);
     assert.equal(await page.locator('[data-slot="composer-project"]').count(), 1);
     await page.locator('[data-slot="composer-project"] img').waitFor({ state: "visible" });
     await editor.fill("Review the calendar from both perspectives.");
+    const send = page.waitForRequest(
+      (request) => new URL(request.url()).pathname === "/api/act-as/message",
+    );
     await editor.press("Enter");
-    const message = await page.waitForFunction(() => (window as any).sent?.text);
-    const wire = (await message.jsonValue()) as string;
-    assert.match(wire, /Google Drive/);
-    assert.match(wire, /Review Notes/);
-    assert.deepEqual(JSON.parse(/<tot-act-as>(.+)<\/tot-act-as>$/.exec(wire)?.[1] ?? ""), {
-      project: { id: "calendar", title: "Calendar Studio" },
-      participants: [
-        { id: "reviewer", name: "Code Reviewer" },
-        { id: "designer", name: "Designer" },
-      ],
-    });
+    const wire = (await send).postDataJSON();
+    assert.match(wire.text, /Google Drive/);
+    assert.match(wire.text, /Review Notes/);
+    assert.equal(wire.id, "project:calendar");
+    assert.deepEqual(wire.participants, ["reviewer", "designer"]);
     assert.deepEqual(errors, []);
     console.log("PASS slash recipients and app mentions send in one message");
   }

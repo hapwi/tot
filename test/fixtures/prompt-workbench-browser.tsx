@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ConversationRequests } from "../../web/src/components/chat/requests-band.tsx";
 import { WorkbenchPanel } from "../../web/src/components/workbench/workbench-panel";
 import { DirectComposer } from "../../web/src/components/chat/composer";
+import { TotTurn } from "../../web/src/components/chat/turn";
 import { ThreadConversationProvider } from "../../web/src/components/chat/chat-context";
 import { PreferencesProvider } from "../../web/src/components/preferences";
 import { TotStore, TotStoreContext } from "../../web/src/state/tot-store";
@@ -18,14 +19,7 @@ const projection = () =>
       : [],
   });
 const rpc = {
-  request: async (tag: string, input?: unknown) => {
-    if (
-      tag === "orchestration.dispatchCommand" &&
-      new URLSearchParams(location.search).has("recipients")
-    ) {
-      Object.assign(window, { sent: input });
-      return {};
-    }
+  request: async (tag: string) => {
     if (tag === "attachments.createUploadUrl")
       return {
         attachmentId: "fixture-image",
@@ -117,6 +111,15 @@ function Fixture() {
             Settings
           </button>
         </header>
+        {new URLSearchParams(location.search).has("recipients") && (
+          <div className="mx-auto mt-12 w-full max-w-[46rem] px-8">
+            <TotTurn
+              mark={{ head: true, lead: false, turn: "calendar", persona: "project-bot-calendar" }}
+            >
+              <p>Calendar Studio reply</p>
+            </TotTurn>
+          </div>
+        )}
         <div className="tot-composer-dock absolute inset-x-0 bottom-0 px-3 pb-5 sm:px-6">
           <div className="tot-composer-shell mx-auto flex w-full max-w-[46rem] flex-col gap-2">
             <div className="tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card">

@@ -434,9 +434,16 @@ struct PersonaTile: View {
     let size: CGFloat
     @State private var image: CGImage?
 
+    private var projectId: String? {
+        if id.hasPrefix("project:") { return String(id.dropFirst("project:".count)) }
+        return store.personaProfiles[id]?.projectId
+    }
+
     var body: some View {
         Group {
-            if icon?.hasPrefix("file:") == true, let image {
+            if let projectId {
+                ProjectIconView(projectId: projectId, size: size)
+            } else if icon?.hasPrefix("file:") == true, let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFill()
             } else {
                 Image(systemName: personaSymbol(icon))

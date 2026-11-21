@@ -1902,7 +1902,7 @@ function RecipientChip({
   return (
     <span
       data-slot={persona ? "composer-act-as" : "composer-project"}
-      className="flex h-7 max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted/50 pr-0.5 pl-1.5 text-xs"
+      className="flex h-7 max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-foreground/20 bg-foreground/10 pr-0.5 pl-1.5 text-xs text-foreground"
     >
       <span className="shrink-0 [&_svg]:size-3.5">{icon}</span>
       <span className="truncate font-medium">{name}</span>
