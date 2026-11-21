@@ -87,7 +87,7 @@ export const actAsTools = [
         message: {
           type: "string",
           description:
-            'send: the user\'s request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as "The user says/wants…" or "The user interrupted to add…". A follow-up states only what changed and what to do now.',
+            'send: the user\'s request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as "The user says/wants…" or "The user interrupted to add…". A follow-up states only what changed and what to do now. For existing PR work, match the PR repository to the registered project before choosing a project bot. Include the verified head branch in the handoff. An existing PR can be the starting point for a new request.',
         },
         id: string,
         threadId: {
