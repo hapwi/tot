@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.43.1 - pending publication
+## 0.43.1 - 2026-11-21
+
+Published as [`v0.43.1`](https://github.com/hapwi/tot/releases/tag/v0.43.1) from `f5e2051243457219f56e2c8deb595d4ebe48595a`. GitHub release `453405245` was marked Latest stable with twelve verified assets.
 
 - New requests keep their tools when Tot queues a background check on older work. Project launches can proceed during the new request, and the background check runs afterward.
 
