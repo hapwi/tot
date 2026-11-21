@@ -5,9 +5,12 @@ struct BrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Bindable var model: BrowserModel
     @FocusState private var addressFocused: Bool
     @State private var toolbarCollapsed = false
+    @State private var toolbarScroll = BrowserToolbarScroll()
     @State private var pageBackground: Color?
     #if DEBUG
     @State private var diagnosticGeneration = 0
@@ -24,6 +27,9 @@ struct BrowserView: View {
                 GeometryReader { bounds in
                     WebView(model.page)
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .webViewOnScrollGeometryChange(for: BrowserScrollSample.self, of: BrowserScrollSample.init) {
+                            pageDidScroll(from: $0, to: $1)
+                        }
                         #if DEBUG
                         .webViewOnScrollGeometryChange(for: BrowserScrollProbe.self, of: { BrowserScrollProbe($0) }) { _, value in
                             maximumHorizontalOffset = max(maximumHorizontalOffset, abs(value.x))
@@ -99,6 +105,9 @@ struct BrowserView: View {
         .onChange(of: model.page.url) { _, url in
             if !addressFocused, let url { model.address = url.absoluteString }
         }
+        .onChange(of: model.page.isLoading) { _, loading in
+            if loading { setToolbarCollapsed(false) }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.stop(); Task { await model.page.pauseAllMediaPlayback() } }
         }
@@ -134,30 +143,54 @@ struct BrowserView: View {
 
     private var closeButton: some View {
         Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
-            .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
+            .labelStyle(.iconOnly)
             .accessibilityIdentifier("tot.browser-close")
     }
 
     private var browserControls: some View {
+        GlassEffectContainer(spacing: 6) {
+            controls
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        // Reserve the bar's height in the WebView so a site's own bottom controls stay tappable.
+        .background { chrome.background.ignoresSafeArea(edges: .bottom) }
+        .foregroundStyle(chrome.foreground)
+        .tint(chrome.foreground)
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 4) {
             if toolbarCollapsed {
-                HStack(spacing: 4) {
-                    Button { toolbarCollapsed = false } label: {
+                HStack(spacing: 8) {
+                    Button { setToolbarCollapsed(false) } label: {
                         Label(model.page.url?.host ?? "Address", systemImage: "chevron.up")
-                            .font(.tot(.footnote))
+                            .font(.tot(.footnote, weight: .medium))
                             .foregroundStyle(chrome.foreground)
                             .lineLimit(1)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(.rect)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .contentShape(.capsule)
                     }
                     .buttonStyle(.plain)
+                    .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
                     .accessibilityLabel("Show address bar")
                     .accessibilityValue(model.page.url?.host ?? "")
                     closeButton
+                        .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
+                        .layoutPriority(1)
                 }
+                .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
+                .frame(maxWidth: .infinity)
+                .transition(.opacity)
             } else {
-                addressBar
-                if !addressFocused { navigationControls }
+                VStack(spacing: 4) {
+                    addressBar
+                    if !addressFocused { navigationControls }
+                }
+                .transition(.opacity)
             }
             if let url = model.page.url, BrowserAddress.isLoopback(url) {
                 Text("Localhost is this iPhone").font(.tot(.caption)).foregroundStyle(.orange).padding(.horizontal, 14)
@@ -172,14 +205,6 @@ struct BrowserView: View {
                 ProgressView(value: model.page.estimatedProgress).controlSize(.mini).padding(.horizontal, 14)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .background {
-            chrome.background.ignoresSafeArea(edges: .bottom)
-        }
-        .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
-        .foregroundStyle(chrome.foreground)
-        .tint(chrome.foreground)
     }
 
     private var addressBar: some View {
@@ -225,29 +250,32 @@ struct BrowserView: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
-        .background(chrome.field, in: .capsule)
-        .overlay {
-            Capsule().strokeBorder(chrome.separator, lineWidth: 0.5).allowsHitTesting(false)
-        }
+        .modifier(BrowserGlassSurface(palette: chrome, interactive: false))
     }
 
     private var navigationControls: some View {
-        HStack(spacing: 2) {
-            Button("Back", systemImage: "chevron.left") {
-                if let item = model.page.backForwardList.backList.last { model.go(item) }
+        HStack {
+            HStack(spacing: 0) {
+                Button("Back", systemImage: "chevron.left") {
+                    if let item = model.page.backForwardList.backList.last { model.go(item) }
+                }
+                .disabled(model.page.backForwardList.backList.isEmpty)
+                .accessibilityIdentifier("tot.browser-back")
+                Button("Forward", systemImage: "chevron.right") {
+                    if let item = model.page.backForwardList.forwardList.first { model.go(item) }
+                }
+                .disabled(model.page.backForwardList.forwardList.isEmpty)
+                .accessibilityIdentifier("tot.browser-forward")
             }
-            .disabled(model.page.backForwardList.backList.isEmpty)
-            .accessibilityIdentifier("tot.browser-back")
-            Button("Forward", systemImage: "chevron.right") {
-                if let item = model.page.backForwardList.forwardList.first { model.go(item) }
-            }
-            .disabled(model.page.backForwardList.forwardList.isEmpty)
-            .accessibilityIdentifier("tot.browser-forward")
+            .modifier(BrowserGlassSurface(palette: chrome, interactive: false))
             Spacer()
-            if model.started {
-                Button("Hide address bar", systemImage: "chevron.down") { toolbarCollapsed = true }
+            HStack(spacing: 0) {
+                if model.started {
+                    Button("Hide address bar", systemImage: "chevron.down") { setToolbarCollapsed(true) }
+                }
+                closeButton
             }
-            closeButton
+            .modifier(BrowserGlassSurface(palette: chrome, interactive: false))
         }
         .labelStyle(.iconOnly)
         .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
@@ -256,6 +284,60 @@ struct BrowserView: View {
     private func openAddress() {
         addressFocused = false
         model.open(model.address)
+    }
+
+    private func pageDidScroll(from old: BrowserScrollSample, to new: BrowserScrollSample) {
+        guard !addressFocused, !model.page.isLoading, !voiceOverEnabled else {
+            toolbarScroll.reset()
+            return
+        }
+        if let collapsed = toolbarScroll.update(from: old, to: new, collapsed: toolbarCollapsed) {
+            setToolbarCollapsed(collapsed)
+        }
+    }
+
+    private func setToolbarCollapsed(_ collapsed: Bool) {
+        toolbarScroll.reset()
+        guard toolbarCollapsed != collapsed else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+            toolbarCollapsed = collapsed
+        }
+    }
+}
+
+private struct BrowserScrollSample: Hashable {
+    let offset: CGFloat
+    let limit: CGFloat
+    let height: CGFloat
+
+    init(_ geometry: ScrollGeometry) {
+        height = geometry.containerSize.height.rounded()
+        let insets = geometry.contentInsets.top + geometry.contentInsets.bottom
+        limit = max(0, (geometry.contentSize.height + insets - geometry.containerSize.height).rounded())
+        offset = min(limit, max(0, (geometry.contentOffset.y + geometry.contentInsets.top).rounded()))
+    }
+}
+
+// Keeping scroll travel outside SwiftUI observation avoids rendering the toolbar on every pixel of a drag.
+private final class BrowserToolbarScroll {
+    private var travel: CGFloat = 0
+
+    func reset() { travel = 0 }
+
+    func update(from old: BrowserScrollSample, to new: BrowserScrollSample, collapsed: Bool) -> Bool? {
+        let delta = new.offset - old.offset
+        guard old.height == new.height, old.limit == new.limit else {
+            reset()
+            return nil
+        }
+        guard collapsed ? delta < 0 : delta > 0 && new.limit >= 72 else {
+            reset()
+            return nil
+        }
+        travel += abs(delta)
+        if collapsed && (new.offset <= 1 || travel >= 24) { return false }
+        if !collapsed && travel >= 48 { return true }
+        return nil
     }
 }
 
@@ -274,6 +356,22 @@ private struct BrowserChromePalette {
         background = Color(uiColor: UIColor.systemBackground.resolvedColor(with: traits))
         field = Color(uiColor: UIColor.tertiarySystemFill.resolvedColor(with: traits))
         separator = Color(uiColor: UIColor.separator.resolvedColor(with: traits))
+    }
+}
+
+private struct BrowserGlassSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let palette: BrowserChromePalette
+    let interactive: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(palette.field, in: .capsule)
+                .overlay { Capsule().strokeBorder(palette.separator, lineWidth: 0.5).allowsHitTesting(false) }
+        } else {
+            content.glassEffect(.regular.tint(palette.background.opacity(0.55)).interactive(interactive), in: .capsule)
+        }
     }
 }
 

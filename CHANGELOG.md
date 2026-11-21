@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The iPhone browser uses Liquid Glass controls and shrinks to a compact address pill as you scroll. Scroll back up or tap the pill to bring back the toolbar.
+
 - Attached projects and personas use slimmer, rounded chips in the iPhone composer.
 - Fixed pale text and controls in the iPhone browser’s address bar on light pages.
 
