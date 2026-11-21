@@ -21,6 +21,17 @@ struct WorkerResult {
             result.range(of: #"^(?:I'll|I’ll|I will|I'm going to|I’m going to|Let me|Going to|First,? I'll)\b"#, options: .regularExpression) != nil
     }
 
+    func requestTitle(savedTitle: String?, project: String?) -> String {
+        var name = savedTitle ?? title
+        if let project, !project.isEmpty, name.hasPrefix(project + ": ") {
+            name.removeFirst(project.count + 2)
+        }
+        if name.range(of: #"^(?:(?:Tot|Sol):\s*)?wait,?\s+what\s*[?!]?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return "Project work"
+        }
+        return name
+    }
+
     var status: String { failed ? "Needs attention" : unreported ? "No result" : "Finished" }
     var summary: String {
         unreported ? "The worker stopped before reporting a result." : String(result.split(separator: "\n").first ?? "")

@@ -211,6 +211,14 @@ extension ProtocolChecks {
         let restored = ConversationRow.build(messages: state.messages, activityStarts: [:])
         check(restored == live, "Restored history and the live snapshot must place the same completion identically")
         check(WorkerResult(fact)?.summary == "Build 48 is installed.")
+        check(WorkerResult(fact)?.requestTitle(savedTitle: "Install Build 48", project: "Tot") == "Install Build 48")
+        check(WorkerResult(fact)?.requestTitle(savedTitle: nil, project: "Tot") == "Native cards")
+        var proof = ChatMessage(id: "tot-chat-message:env:tot-proof:" + String(repeating: "a", count: 40), role: "assistant", text: "**Proof** · Tot: Wait, what", work_id: "original-task", run_id: nil, created_at: fact.created_at, photos: nil)
+        check(!proof.hasContent, "Generated proof logs do not render as chat messages")
+        proof.artifacts = [.init(id: "user-result", title: "Screenshot")]
+        check(proof.hasContent && proof.visibleText.isEmpty, "Published attachments survive proof text filtering")
+        let prose = ChatMessage(id: "authored", role: "assistant", text: proof.text, work_id: nil, run_id: nil, created_at: fact.created_at, photos: nil)
+        check(prose.hasContent, "Ordinary conversational proof text remains visible")
         print("Completion chronology: live and restored runless worker facts follow newer conversation, preserve message identity and expose summaries: passed")
     }
 

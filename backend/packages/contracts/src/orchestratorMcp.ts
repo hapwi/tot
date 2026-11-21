@@ -203,6 +203,9 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   summary: Schema.NullOr(Schema.String),
+  usageLimitResetAt: Schema.optionalKey(IsoDateTime).annotate({
+    description: "Provider-reported reset for this failed run. Use it to explain when work can resume.",
+  }),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:

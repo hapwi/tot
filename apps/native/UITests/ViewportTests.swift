@@ -166,7 +166,7 @@ final class ViewportTests: XCTestCase {
         let result = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertTrue(result.staticTexts["Finished"].exists)
-        result.buttons["Details"].tap()
+        XCTAssertFalse(result.buttons["Details"].exists)
         XCTAssertTrue(app.staticTexts["Native thread cards are ready."].exists)
         XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
         capture("native-worker-result-card")
@@ -192,12 +192,8 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, draft)
         app.buttons["Cancel reply"].tap(); app.buttons["Remove task reference"].tap()
         dismissKeyboard(app)
-        card.buttons["Details"].tap()
+        XCTAssertFalse(card.buttons["Details"].exists)
         XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
-        card.buttons["Work details"].tap()
-        XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
-        card.buttons["Less"].tap()
         capture("live-completion-after-recent-chat")
 
         let reading = readingRow(app, composer, clearance: 100)
@@ -216,7 +212,7 @@ final class ViewportTests: XCTestCase {
         capture("restored-completion-at-canonical-position")
     }
 
-    func testExpandedResultThemes() {
+    func testResultSummaryThemes() {
         continueAfterFailure = false
         let app = XCUIApplication()
         let verifyHostDraft = ProcessInfo.processInfo.environment["TOT_TEST_PHYSICAL_RESULT_THEMES"] == "1"
@@ -232,20 +228,18 @@ final class ViewportTests: XCTestCase {
             app.launch()
             let card = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
             XCTAssertTrue(card.waitForExistence(timeout: 10))
-            let collapsedHeight = card.frame.height
             XCTAssertTrue(card.staticTexts["The update is installed."].exists)
-            card.buttons["Details"].tap()
+            XCTAssertFalse(card.buttons["Details"].exists)
             let link = card.links["Proof link"]
             XCTAssertTrue(link.waitForExistence(timeout: 10))
-            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label == 'The update is installed.'")).count, 1, "Expanded result must replace its preview, not repeat it")
-            XCTAssertLessThan(card.frame.height, collapsedHeight + 350, "Keep spacing compact without hiding the result")
+            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label == 'The update is installed.'")).count, 1)
             for (label, path) in [("Proof link", "/proof"), ("Full details", "/details")] {
                 card.links[label].tap()
                 let address = app.textFields["tot.browser-address"]
                 XCTAssertTrue(address.waitForExistence(timeout: 10))
                 XCTAssertTrue((address.value as? String ?? "").contains("https://example.com" + path))
                 app.buttons["tot.browser-close"].tap()
-                XCTAssertTrue(card.buttons["Less"].waitForExistence(timeout: 5))
+                XCTAssertTrue(card.waitForExistence(timeout: 5))
             }
             let quote = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Quoted result stays readable'")).firstMatch
             XCTAssertTrue(quote.exists)
@@ -253,8 +247,7 @@ final class ViewportTests: XCTestCase {
             let metrics: [String: Any] = ["appearance": appearance, "quote": [quoteFrame.minX, quoteFrame.minY, quoteFrame.width, quoteFrame.height], "link": [link.frame.minX, link.frame.minY, link.frame.width, link.frame.height], "appWidth": app.frame.width]
             let attachment = XCTAttachment(data: try! JSONSerialization.data(withJSONObject: metrics), uniformTypeIdentifier: "public.json")
             attachment.name = "result-theme-" + appearance + "-metrics"; attachment.lifetime = .keepAlways; add(attachment)
-            capture("expanded-result-" + appearance)
-            card.buttons["Less"].tap()
+            capture("result-summary-" + appearance)
             XCTAssertTrue(card.staticTexts["The update is installed."].exists)
             app.terminate()
         }
