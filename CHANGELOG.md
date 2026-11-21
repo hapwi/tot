@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.48.0 - pending publication
+## 0.48.0 - 2026-11-21
+
+Published as [`v0.48.0`](https://github.com/hapwi/tot/releases/tag/v0.48.0) from `c9551674f09b072d2a7afabf55ccb6f4b63ee4b8`. GitHub release `453714450` was marked Latest stable with twelve verified assets.
 
 This release improves the iPhone browser and adds a desktop browser screenshot menu.
 
