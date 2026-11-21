@@ -21,6 +21,15 @@ export async function hasCommittedHistory(root: string): Promise<boolean> {
   );
 }
 
+/** Project bots isolate independent edits from committed source, even when another checkout is dirty. */
+export async function hasCommittedSource(root: string): Promise<boolean> {
+  if (!existsSync(root)) return true;
+  return run("git", ["-C", root, "ls-tree", "HEAD"], { timeout: 15_000 }).then(
+    ({ stdout }) => Boolean(stdout.trim()),
+    () => false,
+  );
+}
+
 /** An automatic worktree must contain the project's source, including local edits. */
 export async function canIsolateProject(root: string, strategy?: unknown): Promise<boolean> {
   if (!existsSync(root)) return true; // External folders are inspected by their own host.
@@ -39,10 +48,8 @@ export async function canIsolateProject(root: string, strategy?: unknown): Promi
       throw new Error("The selected local preview commit contains no source files.");
     return true;
   }
-  if (!(await hasCommittedHistory(root))) return false;
+  if (!(await hasCommittedSource(root))) return false;
   try {
-    const tree = await run("git", ["-C", root, "ls-tree", "HEAD"], { timeout: 15_000 });
-    if (!tree.stdout.trim()) return false;
     const status = await run(
       "git",
       ["-C", root, "status", "--porcelain", "--untracked-files=normal"],

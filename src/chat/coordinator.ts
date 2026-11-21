@@ -3888,7 +3888,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     !(projectBot && tool.name === "t3_project_create"),
                 )
               : await this.nativeMcp.advertised(claims)),
-            ...(registeredPersona() ? [personaCollaborationTool, personaTotTool] : []),
+            ...(registeredPersona()
+              ? [
+                  personaCollaborationTool,
+                  projectBot
+                    ? {
+                        ...personaTotTool,
+                        description:
+                          "Send Tot an update, cross-project decision, or blocker you cannot resolve. For implementation in your own project, delegate to your worker threads and stay responsible through integration.",
+                      }
+                    : personaTotTool,
+                ]
+              : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
               ? []

@@ -35,7 +35,7 @@ import { INPUT_LINK_WINDOW_MS } from "./web-client.ts";
 import { privateWorkflowGuidance, requestWorkflow } from "../hapstack-context.ts";
 import { projectBotBinding } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { canIsolateProject } from "./project-history.ts";
+import { hasCommittedSource } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 
 type Invocation = {
@@ -709,7 +709,7 @@ export class NativeMcp {
         );
         if (!project) throw new Error("The project bot's workspace is unavailable.");
         const root = projection.thread.worktreePath ?? project.workspaceRoot;
-        isolation = (await canIsolateProject(root)) ? "worktree" : "shared";
+        isolation = (await hasCommittedSource(root)) ? "worktree" : "shared";
       }
       assertCurrent();
       const forwarded =
@@ -717,7 +717,7 @@ export class NativeMcp {
           ? {
               ...args,
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task}\n\nYou work for this project's bot. Own this exact assignment in your bound project checkout. Follow its repository instructions, honor the user's scope and stops, avoid other writers' files, verify your part, and report the outcome and remaining work to the project bot. The project bot owns integration and the user's final result.`,
+              task: `${args.task}\n\nYou work for this project's bot. Own this exact assignment in your bound project checkout. Follow its repository instructions, honor the user's scope and stops, avoid other writers' files, verify your part, and report the outcome and remaining work to the project bot. The project bot owns integration and the user's final result.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If this assignment needs unpublished changes missing from it, report the exact dependency to the project bot before making edits." : ""}`,
             }
           : args;
       const result = await this.client(claims).rpc(
