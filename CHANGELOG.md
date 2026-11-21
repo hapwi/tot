@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tap the Tot orb on iPhone for voice mode. It greets you by name, listens for a message and reads a short reply while keeping the conversation in the thread. Minimize voice mode to return to chat.
+
 ## 0.48.0 - 2026-11-21
 
 Published as [`v0.48.0`](https://github.com/hapwi/tot/releases/tag/v0.48.0) from `c9551674f09b072d2a7afabf55ccb6f4b63ee4b8`. GitHub release `453714450` was marked Latest stable with twelve verified assets.

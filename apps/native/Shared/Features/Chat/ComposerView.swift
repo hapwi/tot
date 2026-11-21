@@ -18,6 +18,7 @@ struct ComposerView: View {
     @State private var settings = false
     @State private var openTask: TaskSheet?
     @Environment(\.scenePhase) private var scene
+    @Environment(\.voiceModeExpanded) private var voiceModeExpanded
     @State private var dictation = ComposerDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
@@ -132,6 +133,9 @@ struct ComposerView: View {
         }
         .onChange(of: scene) { _, phase in
             if phase == .background { cancelVoice() }
+        }
+        .onChange(of: voiceModeExpanded) { _, expanded in
+            if expanded && voiceActive { cancelVoice() }
         }
         .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
         .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }

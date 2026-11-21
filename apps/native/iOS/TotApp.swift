@@ -16,6 +16,8 @@ struct TotApp: App {
                     ReconnectionFixtureView()
                 } else if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
                     ViewportFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_VOICE_MODE_FIXTURE"] == "1" {
+                    RootView().onAppear { store.installViewportFixture([], activity: false) }
                 } else { RootView() }
                 #else
                 RootView()

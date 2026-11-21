@@ -34,6 +34,16 @@ final class ComposerState {
         clearEditor()
     }
 
+    /// Voice uses the same outbox without consuming the text, attachments or reply in the editor.
+    func stageVoiceMessage(_ text: String, conversation: ConversationTarget?) -> ComposerDraft.Submission? {
+        guard pending == nil else { return nil }
+        let submission = ComposerDraft.Submission(id: UUID().uuidString, text: text, photos: [], replyTo: nil,
+            createdAt: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now),
+            conversation: conversation, queueAfterActive: true, editorText: text)
+        pending = submission
+        return submission
+    }
+
     func acceptSubmission() { pending = nil }
 
     func parkSubmission(needsAttachment: Bool = false) {

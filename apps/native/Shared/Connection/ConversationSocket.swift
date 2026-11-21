@@ -155,9 +155,14 @@ final class ConversationSocket {
         var command: [String: Any] = [
             "type": "message.dispatch", "commandId": "tot-ios:" + message.id, "threadId": target.threadId,
             "messageId": message.id, "text": message.text, "attachments": [], "createdBy": "user",
-            "creationSource": "mobile", "deliveryIntent": "auto", "preserveActiveModel": true,
-            "dispatchMode": message.steerRunId.map { ["type": "steer_active", "targetRunId": $0] } ?? ["type": "start_immediately"]
+            "creationSource": "mobile", "preserveActiveModel": true
         ]
+        if message.queueAfterActive == true {
+            command["dispatchMode"] = ["type": "queue_after_active"]
+        } else {
+            command["deliveryIntent"] = "auto"
+            command["dispatchMode"] = message.steerRunId.map { ["type": "steer_active", "targetRunId": $0] } ?? ["type": "start_immediately"]
+        }
         if let context = message.payload["context"] { command["context"] = context }
         _ = try await connect()
         link(message.id)

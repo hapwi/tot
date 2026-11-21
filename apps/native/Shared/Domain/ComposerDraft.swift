@@ -37,6 +37,7 @@ struct ComposerDraft: Codable, Sendable {
         var contextRecords: Data? = nil
         var conversation: ConversationTarget? = nil
         var steerRunId: String? = nil
+        var queueAfterActive: Bool? = nil
         var needsAttachment: Bool? = nil
         var editorText: String? = nil
         var editorReply: ReplyReference? = nil

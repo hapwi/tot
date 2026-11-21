@@ -121,7 +121,8 @@ final class TotStore {
 
     init() {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
+        if ["TOT_UI_VIEWPORT_FIXTURE", "TOT_UI_RECONNECT_FIXTURE", "TOT_UI_BROWSER_FIXTURE", "TOT_UI_VOICE_MODE_FIXTURE"]
+            .contains(where: { ProcessInfo.processInfo.environment[$0] == "1" }) {
             connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer"])
             // Every fixture launch starts from an empty draft so one UI test never inherits another's text.
             draft = ComposerState(ComposerDraft())
@@ -1037,6 +1038,51 @@ final class TotStore {
                 followUps[pending.id] = followUps[previous] ?? .message(previous)
             }
         }
+        submit(pending, from: outgoingDraft)
+    }
+
+    func sendVoiceMessage(_ text: String) throws -> String {
+        let target = conversationTarget
+        let verified = connection.map { state?.instanceId == $0.instanceId } == true &&
+            (!restoredSnapshot || (target != nil && chatWriteReady))
+        let availability = SendAvailability.evaluate(connection: connection, verifiedHost: verified,
+            pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
+            pending: draft.pending != nil, text: text, photos: 0)
+        guard availability == .ready, let pending = draft.stageVoiceMessage(text, conversation: target) else {
+            throw TotError.message(availability.reason ?? "Tot didn’t hear a message to send.")
+        }
+        deliveryStarted = .now
+        submit(pending, from: draft)
+        return pending.id
+    }
+
+    func voiceReply(to id: String) -> VoiceReply? {
+        guard phase == "Connected", !restoredSnapshot else { return nil }
+        let work = work(id)
+        let run = threadWindow?.runs.last { $0.userMessageId == id }
+        if conversationTarget != nil, !threadCurrent { return nil }
+        let status = run?.status ?? work?.status
+        let isWaiting = status == "waiting"
+        if let status, LiveThread.terminal.contains(status) || isWaiting {
+            // The native feed delivers the reply and its run in one projection.
+            let history = run == nil ? messages : (threadWindow?.messages ?? [])
+            let reply = history.last {
+                $0.role == "assistant" && $0.streaming != true && $0.personaReply == nil &&
+                    $0.work_id == id && (run == nil || $0.run_id == run?.id) && !$0.visibleText.isEmpty
+            }
+            if let reply { return .message(reply.visibleText, awaitInput: isWaiting) }
+            if isWaiting { return .notice("I’m waiting for your input. You can respond in the thread.") }
+            if status != "completed" { return .notice("This turn ended early. You can check what happened in the thread.") }
+            if run != nil { return .notice("This turn finished. You can review it in the thread.") }
+        }
+        if !directInFlight.contains(id), !startingTurns.contains(id),
+           draft.outbox.contains(where: { $0.id == id }) {
+            return .notice("Your message is saved. You can retry sending it from the thread.")
+        }
+        return nil
+    }
+
+    private func submit(_ pending: ComposerDraft.Submission, from outgoingDraft: ComposerState) {
         sendEntrances.insert(pending.id)
         publish(pending, newSend: true)
         lastOutgoingMessageId = pending.id
