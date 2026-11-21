@@ -10,7 +10,12 @@ import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annota
 import { videoPictureInPicture } from "./video-picture-in-picture.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
-import { AUTOMATION_VIEWPORT, browserViewport, applyBrowserViewport } from "./browser-viewport.ts";
+import {
+  AUTOMATION_VIEWPORT,
+  browserViewport,
+  applyBrowserViewport,
+  waitForBrowserViewport,
+} from "./browser-viewport.ts";
 import { repairAppImageLauncher } from "./appimage-launcher.ts";
 import { prepareAppImageUpdate } from "./appimage-prepare.ts";
 import { homedir } from "node:os";
@@ -1745,6 +1750,14 @@ async function start() {
       if (!tab) return;
       closeNativeTab(tab);
       emit();
+    },
+    resizePage: async (tabId, viewport) => {
+      const tab = current(tabId);
+      tab.state.viewport = viewport;
+      await applyViewport(tab);
+      emit();
+      await waitForBrowserViewport(tab.view.webContents);
+      return tab.view.webContents.executeJavaScript("({ width: innerWidth, height: innerHeight })");
     },
     changed: emit,
   });

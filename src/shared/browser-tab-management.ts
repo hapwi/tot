@@ -8,6 +8,12 @@ export type BrowserTabListing = {
 export type BrowserTabRequest =
   | { operation: "list" }
   | {
+      operation: "resize";
+      localTabId: string;
+      binding: { threadId: string; tabId: string };
+      viewport: { width: number; height: number; presetId?: string } | null;
+    }
+  | {
       operation: "close";
       localTabId: string;
       expectedUrl: string;
@@ -27,4 +33,5 @@ export type BrowserTabReply =
   | { tabs: BrowserTabListing[]; ownedTabCleanup?: true }
   | { status: "closed" | "already-closed" }
   | { status: "claimed" }
+  | { status: "resized"; viewport: { width: number; height: number } }
   | { error: string };

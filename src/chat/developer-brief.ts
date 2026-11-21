@@ -246,8 +246,23 @@ export function prepareDeveloperBrief(
   }
   const selectedIds = new Set(ids);
   const assignmentWorkId = ids[0];
+  const projectSelections = new Set(
+    feedback
+      .filter((item) => selectedIds.has(item.id))
+      .map((item) => store.get(`chat-selected-project:${item.id}`))
+      .filter((id) => id !== undefined),
+  );
+  const selectedProject = projectSelections.values().next().value;
+  if (
+    projectSelections.size > 1 ||
+    (selectedProject && input.projectId && input.projectId !== selectedProject)
+  )
+    throw new Error(
+      "Use the project attached to the selected request. Prepare separate briefs for different projects.",
+    );
   const projectId =
     input.projectId ??
+    selectedProject ??
     requestProgress(store, ownerRequestId(store, assignmentWorkId))?.projectId;
   const catalogs = [
     { catalog: store.get("discovery"), connection: store.get("connection") },
@@ -381,6 +396,8 @@ export function prepareDeveloperBrief(
     contract?.constraints.length &&
       `Constraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}`,
     checks && `Checks\n${checks}`,
+    projectId &&
+      "Delegate independent pieces with native delegate_task in async mode when useful. Give each helper a focused scope and isolate simultaneous writes. You own integration and the final handoff.",
     reporting,
   ]
     .filter(Boolean)

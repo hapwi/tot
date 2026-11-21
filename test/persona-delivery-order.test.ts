@@ -32,7 +32,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   let loseAcceptance = false;
   const main = {
     store,
-    requireSession: () => ({ projectId: "scratch", selection: {} }),
+    requireSession: () => ({ environmentId: "host", projectId: "scratch", selection: {} }),
     modelSelection: () => ({ instanceId: "codex", model: "main-chat-model" }),
     nativeMcp: { bindPersonaBrowser() {} },
     rpc: { request: async () => projection },
@@ -79,6 +79,24 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     },
   };
 }
+
+test("selected personas reuse their own threads inside the attached project", async (t) => {
+  const f = fixture(t);
+  f.store.set("connection", { environmentId: "host" });
+  f.store.set("discovery", { projects: [{ id: "calendar", workspaceRoot: "/calendar" }] });
+  f.actAs.save({ id: "designer", name: "Designer", instructions: "Review the layout." });
+  f.store.set("chat-selected-project:work", "calendar");
+  const review = await f.threads.send("reviewer", "Review the calendar code.", "one", "work");
+  const design = await f.threads.send("designer", "Review the calendar layout.", "design", "work");
+  assert.notEqual(review.threadId, design.threadId);
+  for (const { threadId } of [review, design]) {
+    assert.equal(f.store.get(`act-as-thread-project:${threadId}`), "calendar");
+  }
+  const followup = await f.threads.send("reviewer", "Check the sidebar too.", "two", "work");
+  assert.equal(followup.threadId, review.threadId);
+  const ordinary = await f.threads.send("reviewer", "Read this snippet.", "three");
+  assert.notEqual(ordinary.threadId, review.threadId);
+});
 
 test("a lost acknowledgement and removed persona still relay an accepted result exactly once", async (t) => {
   const f = fixture(t);

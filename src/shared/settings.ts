@@ -703,6 +703,7 @@ export interface Settings {
     taskIds: string[];
   };
   [key: `chat-message-work:${string}`]: string;
+  [key: `chat-selected-project:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;
   [key: `chat-draft-context:${string}`]: NonNullable<ChatMessage["context"]>;
   [key: `chat-intake:${string}`]: {

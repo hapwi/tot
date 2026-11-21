@@ -140,17 +140,17 @@ export async function appConnectionGateway(
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
       await native.rpc("ping", {});
-    const readSession = async () => {
+    const readSession = async (checkAppAvailability = false) => {
       const [projection, config] = await Promise.all([
         chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
-        chat.rpc.config(),
+        checkAppAvailability ? chat.rpc.config() : null,
       ]);
       const source = projection.providerThreads.find(
         (thread) =>
           thread.providerSessionId === claims.runtimeProviderSessionId &&
           thread.providerInstanceId === identity.providerInstanceId,
       );
-      const instance = config.providers.find(
+      const instance = config?.providers.find(
         (provider) => provider.instanceId === identity.providerInstanceId,
       );
       if (projection.thread.id !== identity.threadId) throw new Error("Invalid project thread.");
@@ -163,7 +163,8 @@ export async function appConnectionGateway(
         throw new Error("This provider session was replaced.");
       return { ...session, source };
     };
-    const currentSession = async () => activeSession(await readSession());
+    const currentSession = async (checkAppAvailability = false) =>
+      activeSession(await readSession(checkAppAvailability));
     if (body.id == null) return reply(202);
     let result;
     if (body.method === "initialize")
@@ -174,7 +175,7 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      const [tools, session] = await Promise.all([listMcpTools(native), readSession()]);
+      const [tools, session] = await Promise.all([listMcpTools(native), readSession(true)]);
       // The provider can discover tools before its thread becomes active in the projection.
       // Listing the built-ins only needs its authenticated native catalog. Calls still check the run.
       const compatible = session.projection.thread.activeProviderThreadId
@@ -313,7 +314,7 @@ export async function appConnectionGateway(
           run.id,
         );
       } else if (name.startsWith("app_")) {
-        const { projection, source, compatible } = await currentSession();
+        const { projection, source, compatible } = await currentSession(true);
         if (!compatible) throw new Error("This provider does not support shared connections.");
         // Native scoped credentials are checked again immediately before the external call.
         const run = projection.runs.find(
@@ -328,7 +329,7 @@ export async function appConnectionGateway(
           // Liveness and the current projection are independent reads; neither changes state.
           const [, currentSessionState] = await Promise.all([
             native.rpc("ping", {}),
-            currentSession(),
+            currentSession(true),
           ]);
           const current = currentSessionState.projection;
           if (

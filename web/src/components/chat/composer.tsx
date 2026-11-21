@@ -1,11 +1,12 @@
 import { keyedEntries } from "@/lib/keyed-entries";
 import {
+  addressesTot,
   customizeRequest,
   personaInvocation,
   retainedPersonaSelection,
 } from "@/lib/persona-routing";
 import { canSendChatMessage } from "@/lib/chat/thread";
-import { useStoreSelector } from "@/state/selectors";
+import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
 import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
 import {
@@ -68,7 +69,14 @@ import {
   taskMessage,
 } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
-import { ListChecksIcon, MaskTheaterIcon, PaletteIcon, ReplyIcon, XIcon } from "@/components/icons";
+import {
+  FolderIcon,
+  ListChecksIcon,
+  MaskTheaterIcon,
+  PaletteIcon,
+  ReplyIcon,
+  XIcon,
+} from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
@@ -86,7 +94,14 @@ import {
   asAppMentionRecord,
   withAppMentionLinks,
 } from "@/lib/chat/app-mentions";
-import { AppMentionChips, AppMentionPicker, useMentionApps, type MentionApp } from "./app-mentions";
+import {
+  AppMentionChips,
+  AppMentionPicker,
+  mentionKey,
+  useMentionApps,
+  type MentionOption,
+} from "./app-mentions";
+import { withChatRecipients } from "../../../../src/shared/chat-recipients.ts";
 import { appReferenceKey } from "../../../../src/shared/app-references.ts";
 import { isRoutineReference, withRoutineLinks } from "@/lib/chat/routine-references";
 import { RoutineCards } from "./routine-cards";
@@ -257,38 +272,56 @@ function useDirectComposerController({
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const personaCatalog = usePersonaSettings();
   const personas = personaCatalog.items;
+  const projects = useDiscoveryProjects();
   // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
   const personaKey = machineStorageKey(`${keys.text}:persona`);
-  const readPersonaSelection = () => {
+  const readPersonaSelection = (): { ids: string[]; projectId: string | null } => {
+    const valid = (value: unknown): value is string =>
+      typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value);
     try {
       const value = localStorage.getItem(personaKey);
-      return value && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value) ? value : null;
+      if (valid(value)) return { ids: [value], projectId: null };
+      if (value) {
+        const saved = JSON.parse(value);
+        return {
+          ids: Array.isArray(saved.ids) ? [...new Set<string>(saved.ids.filter(valid))] : [],
+          projectId: typeof saved.projectId === "string" ? saved.projectId : null,
+        };
+      }
     } catch {
-      return null;
+      /* A malformed saved selection leaves the draft usable. */
     }
+    return { ids: [], projectId: null };
   };
   const [personaSelection, setPersonaSelection] = useState(() => ({
     key: personaKey,
-    id: readPersonaSelection(),
+    ...readPersonaSelection(),
   }));
-  const selectedPersona = personaSelection.key === personaKey ? personaSelection.id : null;
+  const selectedIds = personaSelection.key === personaKey ? personaSelection.ids : [];
+  const projectId = personaSelection.key === personaKey ? personaSelection.projectId : null;
+  const selectedProject = projects.find((project) => project.id === projectId);
+  const selectedPersona = selectedIds.length === 1 ? (selectedIds[0] ?? null) : null;
   const styleRequest = customizeRequest(draft);
   const invoked = styleRequest === null ? selectedPersona : null;
-  const setInvoked = (id: string | null) => {
+  const saveRecipients = (ids: string[], nextProject: string | null = projectId) => {
     try {
-      if (id && id !== "actas") localStorage.setItem(personaKey, id);
+      const sticky = ids.filter((id) => id !== "actas");
+      if (sticky.length || nextProject)
+        localStorage.setItem(personaKey, JSON.stringify({ ids: sticky, projectId: nextProject }));
       else localStorage.removeItem(personaKey);
     } catch {
       /* Selection remains usable when browser storage is unavailable. */
     }
-    setPersonaSelection({ key: personaKey, id });
+    setPersonaSelection({ key: personaKey, ids, projectId: nextProject });
   };
+  const setInvoked = (id: string | null) => saveRecipients(id ? [id] : []);
+  const removePersona = (id: string) => saveRecipients(selectedIds.filter((item) => item !== id));
   const resetPersonaSelection = useEffectEvent(() => {
-    setPersonaSelection({ key: personaKey, id: readPersonaSelection() });
+    setPersonaSelection({ key: personaKey, ...readPersonaSelection() });
   });
   const receiveCompose = useEffectEvent((event: Event) => {
     const text = (event as CustomEvent<unknown>).detail;
-    if (typeof text === "string" && text.trim()) setInvoked(null);
+    if (typeof text === "string" && text.trim()) saveRecipients([], null);
   });
   useEffect(() => {
     resetPersonaSelection();
@@ -339,6 +372,9 @@ function useDirectComposerController({
       : configuredProvider;
   const mentionApps = useMentionApps(providerInstance, appOpen);
   const appQuery = appToken?.[2]?.toLowerCase() ?? "";
+  const projectOptions = projects.filter((project) =>
+    project.title.toLowerCase().replaceAll(" ", "").includes(appQuery.replaceAll(" ", "")),
+  );
   const appOptions = mentionApps.options
     .filter(
       (option) =>
@@ -349,18 +385,25 @@ function useDirectComposerController({
     )
     .slice(0, 30);
   const [appIndex, setAppIndex] = useState(0);
-  const appPick = appOptions[Math.min(appIndex, appOptions.length - 1)];
+  const mentionOptions: MentionOption[] = [...projectOptions, ...appOptions];
+  const appPick = mentionOptions[Math.min(appIndex, mentionOptions.length - 1)];
   const dismissApps = () => appToken && setDismissedApp(`${appToken.index}:${appToken[2]}`);
-  const chooseApp = (option: MentionApp) => {
+  const chooseApp = (option: MentionOption) => {
     if (!appToken) return;
-    if (selectedApps.length >= 12) {
+    if ("reference" in option && selectedApps.length >= 12) {
       onError("Choose up to 12 app references.");
       return;
     }
     const start = appToken.index + appToken[1]!.length;
     const after = draft.slice(caret ?? draft.length);
     update(draft.slice(0, start) + after);
-    changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
+    if ("reference" in option)
+      changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
+    else
+      saveRecipients(
+        selectedIds.filter((id) => id !== "actas"),
+        option.id,
+      );
     setAppIndex(0);
     setCaret(start);
     requestAnimationFrame(() => {
@@ -368,8 +411,9 @@ function useDirectComposerController({
       editorRef.current?.setSelectionRange(start, start);
     });
   };
-  const invokedPersona =
-    invoked && invoked !== "actas" ? personas.find((persona) => persona.id === invoked) : null;
+  const missingPersona = selectedIds.find(
+    (id) => id !== "actas" && !personas.some((persona) => persona.id === id),
+  );
   const quotedPersona = reply?.payload.personaId
     ? (personas.find((persona) => persona.id === reply.payload.personaId)?.name ??
       reply.payload.personaId)
@@ -397,7 +441,9 @@ function useDirectComposerController({
       after.trim() ? "" : " ",
     );
     update(next.trim() ? next : "");
-    setInvoked(id);
+    saveRecipients(
+      id === "actas" ? [id] : [...new Set([...selectedIds.filter((item) => item !== "actas"), id])],
+    );
     setSlashIndex(0);
     setCaret(start);
     requestAnimationFrame(() => {
@@ -548,11 +594,14 @@ function useDirectComposerController({
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
   const messageReady = canSendChatMessage(state);
-  const personaBlocked = deriveDirectComposerControllerPersonaBlocked(
-    invoked,
-    invokedPersona,
-    personaCatalog,
-  );
+  const personaBlocked =
+    deriveDirectComposerControllerPersonaBlocked(
+      !reply && styleRequest === null ? missingPersona : undefined,
+      personaCatalog,
+    ) ??
+    (!reply && styleRequest === null && projectId && !selectedProject
+      ? "The selected project is unavailable. Remove it or choose another."
+      : null);
   const quietStartup =
     !paused &&
     !personaBlocked &&
@@ -756,6 +805,11 @@ function useDirectComposerController({
       invocation.type === "invoke"
         ? personas.find((persona) => persona.id === invocation.id)
         : undefined;
+    const scoped =
+      !reply &&
+      styleRequest === null &&
+      invocation.type !== "create" &&
+      (selectedProject || selectedIds.length > 1);
     if (invocation.type === "invoke" && !target) {
       sendStarted.current = false;
       onError("This persona is no longer available. Your draft is retained.");
@@ -766,7 +820,7 @@ function useDirectComposerController({
         withAppMentionLinks(withRoutineLinks(withAnnotationLinks(body, records), records), records),
         records,
       );
-    if (target) {
+    if (target && !scoped) {
       const text = referencedText(
         (invocation.type === "invoke" && invocation.command
           ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
@@ -829,16 +883,22 @@ function useDirectComposerController({
       return;
     }
     try {
+      const text = attachTaskReferences(referencedText(draft), tasks);
+      const participants = scoped
+        ? personas.filter(
+            (persona) => selectedIds.includes(persona.id) || persona.id === target?.id,
+          )
+        : [];
       const command = chatMessageCommand({
         thread: state.projection.thread,
-        text: withActAs(
-          attachTaskReferences(
-            referencedText(draft),
-            tasks,
-          ),
-          personas,
-          invoked,
-        ),
+        text: scoped
+          ? withChatRecipients(
+              text,
+              selectedProject ?? null,
+              participants,
+              !target && addressesTot(draft),
+            )
+          : withActAs(text, personas, invoked),
         attachments: [],
         projection: state.projection,
       });
@@ -866,7 +926,8 @@ function useDirectComposerController({
       flushDraft();
       setBusy(true);
       if (invoked && invoked !== "actas") nudgePersonas();
-      if (styleRequest === null) setInvoked(retainedPersonaSelection(invocation, selectedPersona));
+      if (styleRequest === null && !scoped && selectedIds.length <= 1)
+        setInvoked(retainedPersonaSelection(invocation, selectedPersona));
       const delivery = session.send(
         command,
         {
@@ -1113,7 +1174,14 @@ function useDirectComposerController({
     fileInput,
     flushDraft,
     invoked,
-    invokedPersona,
+    mentionOptions,
+    personas,
+    projectId,
+    projectOptions,
+    selectedProject,
+    selectedIds,
+    removePersona,
+    removeProject: () => saveRecipients(selectedIds, null),
     linkedScreenshots,
     mentionApps,
     messageReady,
@@ -1145,7 +1213,6 @@ function useDirectComposerController({
     setAppIndex,
     setCaret,
     setDismissedSlash,
-    setInvoked,
     setSlashIndex,
     setViewing,
     shell,
@@ -1172,6 +1239,8 @@ function DirectComposerContent(
     appOptions,
     appPick,
     appPickerId,
+    mentionOptions,
+    projectOptions,
     attach,
     blockedNotice,
     chooseApp,
@@ -1282,7 +1351,8 @@ function DirectComposerContent(
           open={appOpen}
           id={appPickerId}
           options={appOptions}
-          selected={appPick ? appReferenceKey(appPick.reference) : ""}
+          projects={projectOptions}
+          selected={appPick ? mentionKey(appPick) : ""}
           loading={mentionApps.loading}
           error={mentionApps.error}
           onSelect={chooseApp}
@@ -1290,7 +1360,7 @@ function DirectComposerContent(
             setAppIndex(
               Math.max(
                 0,
-                appOptions.findIndex((option) => appReferenceKey(option.reference) === key),
+                mentionOptions.findIndex((option) => mentionKey(option) === key),
               ),
             )
           }
@@ -1402,19 +1472,15 @@ function ComposerInput({
     dragging,
     editorRef,
     fileInput,
-    invoked,
-    invokedPersona,
     messageReady,
     onError,
     onStashed,
     photos,
     readingFiles,
     ready,
-    reply,
     restoreStash,
     savePrompt,
     sendableReferences,
-    setInvoked,
     shell,
     stash,
     state,
@@ -1430,14 +1496,11 @@ function ComposerInput({
       className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
     >
       <ComposerDropTarget dragging={dragging} />
+      <ComposerInputDetails viewState={viewState} />
       {viewState.compact && <ComposerPreviews viewState={viewState} compact />}
       <ComposerEditor viewState={viewState} />
       <ComposerToolbar
         draftDetails={draftDetails}
-        leading={
-          invoked &&
-          !reply && <ComposerInputDetails sectionState={{ invokedPersona, invoked, setInvoked }} />
-        }
         extra={
           <PromptStash
             canSave={canStash}
@@ -1725,8 +1788,7 @@ function deriveDirectComposerControllerBlocked(
 }
 
 function deriveDirectComposerControllerPersonaBlocked(
-  invoked: string | null,
-  invokedPersona: import("@/lib/act-as").PersonaSummary | null | undefined,
+  missingPersona: string | undefined,
   personaCatalog: {
     items: import("@/lib/act-as").PersonaSummary[];
     loaded: boolean;
@@ -1734,7 +1796,7 @@ function deriveDirectComposerControllerPersonaBlocked(
     error: string | null;
   },
 ): string | null {
-  return invoked && invoked !== "actas" && !invokedPersona
+  return missingPersona
     ? personaCatalog.error ||
         (personaCatalog.loaded
           ? "The selected persona is unavailable. Remove it or choose another."
@@ -1752,41 +1814,80 @@ function deriveDirectComposerControllerSlashQuery(
 }
 
 function ComposerInputDetails({
-  sectionState,
+  viewState,
 }: {
-  sectionState: {
-    invokedPersona: Parameters<typeof ComposerInput>[0]["viewState"]["invokedPersona"];
-    invoked: Parameters<typeof ComposerInput>[0]["viewState"]["invoked"];
-    setInvoked: Parameters<typeof ComposerInput>[0]["viewState"]["setInvoked"];
-  };
+  viewState: ReturnType<typeof useDirectComposerController>;
 }) {
-  const { invokedPersona, invoked, setInvoked } = sectionState;
+  const {
+    draft,
+    reply,
+    projectId,
+    selectedProject,
+    selectedIds,
+    personas,
+    removeProject,
+    removePersona,
+  } = viewState;
+  if (reply || customizeRequest(draft) !== null || (!projectId && !selectedIds.length)) return null;
+  return (
+    <div
+      aria-label="Chat recipients"
+      className="flex w-full min-w-0 gap-1.5 overflow-x-auto px-3 pt-2"
+    >
+      {projectId && (
+        <RecipientChip
+          name={selectedProject?.title ?? "Unavailable project"}
+          icon={<FolderIcon />}
+          onRemove={removeProject}
+        />
+      )}
+      {selectedIds.map((id) => {
+        const persona = personas.find((item) => item.id === id);
+        return (
+          <RecipientChip
+            key={id}
+            name={persona?.name ?? (id === "actas" ? "Create a persona" : `/${id}`)}
+            icon={
+              persona ? (
+                <PersonaIcon persona={persona} className="size-5 rounded-full" />
+              ) : (
+                <MaskTheaterIcon />
+              )
+            }
+            onRemove={() => removePersona(id)}
+            persona
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function RecipientChip({
+  name,
+  icon,
+  onRemove,
+  persona,
+}: {
+  name: string;
+  icon: ReactNode;
+  onRemove: () => void;
+  persona?: boolean;
+}) {
   return (
     <span
-      data-slot="composer-act-as"
-      className="ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-muted/50 pr-0.5 pl-1 text-xs"
+      data-slot={persona ? "composer-act-as" : "composer-project"}
+      className="flex h-7 max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-border bg-muted/50 pr-0.5 pl-1.5 text-xs"
     >
-      {invokedPersona ? (
-        <PersonaIcon persona={invokedPersona} className="size-5 rounded-full" />
-      ) : (
-        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-          <MaskTheaterIcon className="size-3" />
-        </span>
-      )}
-      <span className="truncate font-medium">
-        {invokedPersona
-          ? invokedPersona.name
-          : invoked === "actas"
-            ? "Create a persona"
-            : `/${invoked}`}
-      </span>
+      <span className="shrink-0 [&_svg]:size-3.5">{icon}</span>
+      <span className="truncate font-medium">{name}</span>
       <Button
         type="button"
         size="icon-xs"
         variant="ghost"
-        aria-label="Remove persona"
-        className="size-5 shrink-0 rounded-lg text-muted-foreground"
-        onClick={() => setInvoked(null)}
+        aria-label={`Remove ${name}`}
+        className="size-5 shrink-0 text-muted-foreground"
+        onClick={onRemove}
       >
         <XIcon />
       </Button>
@@ -1804,7 +1905,7 @@ function ComposerEditor({
     dismissSuggestion,
     suggestion,
     appOpen,
-    appOptions,
+    mentionOptions,
     appPick,
     attach,
     attachments,
@@ -1815,7 +1916,9 @@ function ComposerEditor({
     draft,
     editorRef,
     flushDraft,
-    invoked,
+    reply,
+    selectedIds,
+    removePersona,
     mentionApps,
     mobile,
     pasteAsTextUntil,
@@ -1824,7 +1927,6 @@ function ComposerEditor({
     setAppIndex,
     setCaret,
     setDismissedSlash,
-    setInvoked,
     setSlashIndex,
     slashOptions,
     slashPick,
@@ -1840,8 +1942,10 @@ function ComposerEditor({
     if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
       event.preventDefault();
       setAppIndex(
-        (appOptions.indexOf(appPick) + (event.key === "ArrowDown" ? 1 : -1) + appOptions.length) %
-          appOptions.length,
+        (mentionOptions.indexOf(appPick) +
+          (event.key === "ArrowDown" ? 1 : -1) +
+          mentionOptions.length) %
+          mentionOptions.length,
       );
       return;
     }
@@ -1867,13 +1971,15 @@ function ComposerEditor({
       return;
     }
     if (
-      invoked &&
+      selectedIds.length > 0 &&
+      !reply &&
+      customizeRequest(draft) === null &&
       event.key === "Backspace" &&
       event.currentTarget.selectionStart === 0 &&
       event.currentTarget.selectionEnd === 0
     ) {
       event.preventDefault();
-      setInvoked(null);
+      removePersona(selectedIds.at(-1)!);
       return;
     }
     if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {

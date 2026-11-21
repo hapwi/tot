@@ -11,7 +11,8 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
-import { XIcon } from "@/components/icons";
+import { FolderIcon, XIcon } from "@/components/icons";
+import type { Project } from "@/lib/api";
 import { getJson } from "@/lib/api";
 import { describeApp, type CatalogApp } from "@/lib/app-catalog";
 import { machineEpoch } from "@/lib/machines";
@@ -23,6 +24,9 @@ import {
 import type { PluginManagerView } from "../../../../src/shared/provider-plugins.ts";
 
 export type MentionApp = { reference: AppReference; app: CatalogApp };
+export type MentionOption = MentionApp | Project;
+export const mentionKey = (option: MentionOption) =>
+  "reference" in option ? appReferenceKey(option.reference) : `project:${option.id}`;
 
 export function useMentionApps(instanceId: string | null, open: boolean) {
   const epoch = machineEpoch();
@@ -97,6 +101,7 @@ export function AppMentionPicker({
   open,
   id,
   options,
+  projects,
   selected,
   loading,
   error,
@@ -108,10 +113,11 @@ export function AppMentionPicker({
   open: boolean;
   id: string;
   options: MentionApp[];
+  projects: Project[];
   selected: string;
   loading: boolean;
   error: boolean;
-  onSelect: (app: MentionApp) => void;
+  onSelect: (option: MentionOption) => void;
   onHighlight: (key: string) => void;
   onDismiss: () => void;
   onRetry: () => void;
@@ -136,15 +142,30 @@ export function AppMentionPicker({
         }}
       >
         <Command
-          label="Apps and plugins"
+          label="Projects, apps and plugins"
           shouldFilter={false}
           value={selected}
           onValueChange={onHighlight}
         >
           <span id={`${id}-label`} className="sr-only">
-            Apps and plugins
+            Projects, apps and plugins
           </span>
           <CommandList id={id} aria-labelledby={`${id}-label`}>
+            {projects.length > 0 && (
+              <CommandGroup heading="Projects">
+                {projects.map((project) => (
+                  <CommandItem
+                    key={mentionKey(project)}
+                    value={mentionKey(project)}
+                    onSelect={() => onSelect(project)}
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
+                    <FolderIcon className="size-4" />
+                    <span className="truncate">{project.title}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
             {loading ? (
               <div className="flex flex-col gap-2 p-3">
                 <Skeleton className="h-8 w-full" />
@@ -161,7 +182,7 @@ export function AppMentionPicker({
               </div>
             ) : (
               <>
-                <CommandEmpty>No matching installed apps or plugins.</CommandEmpty>
+                <CommandEmpty>No matching projects, apps or plugins.</CommandEmpty>
                 <CommandGroup heading="Apps & plugins">
                   {options.map((option) => (
                     <CommandItem

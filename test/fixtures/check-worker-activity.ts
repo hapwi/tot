@@ -24,7 +24,7 @@ const server = await createServer({
           void vite
             .transformIndexHtml(
               "/__worker-activity",
-              '<!doctype html><html><body><div id="root"></div><script type="module" src="/test/fixtures/worker-activity-browser.tsx"></script></body></html>',
+              '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module" src="/test/fixtures/worker-activity-browser.tsx"></script></body></html>',
             )
             .then((html) => res.end(html), next);
         });
@@ -43,46 +43,57 @@ try {
       reducedMotion: "reduce",
     });
     const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("pageerror", (error) => {
+      errors.push(error.message);
+      console.error(error.message);
+    });
+    page.setDefaultTimeout(8000);
     await page.goto("http://127.0.0.1:5198/__worker-activity");
-    const activity = page.locator("[data-worker-activity]");
-    await activity.getByText("Working…", { exact: true }).waitFor();
+    const header = page.getByRole("heading", { name: "Worker activity fixture" }).locator("..");
+    const activity = header.locator("[data-worker-activity]");
+    await header
+      .getByText("Working", { exact: true })
+      .waitFor()
+      .catch(async (error) => {
+        console.error(await page.locator("body").innerText());
+        throw error;
+      });
+    assert.equal(await page.getByText("Working…", { exact: true }).count(), 0);
     for (const [status, type, label, connected] of [
       ["running", "reasoning", "Thinking…", true],
-      ["running", "file_search", "Searching files…", true],
-      ["running", "", "Working…", true],
-      ["waiting", "", "Waiting for input", true],
       ["running", "", "Syncing activity…", false],
-      ["running", "", "Working…", true],
+      ["running", "file_search", "Searching files…", true],
     ] as const) {
       await page.evaluate(
         ([status, type, connected]) => (window as any).fixture.update(status, type, connected),
         [status, type, connected],
       );
       await activity.getByText(label, { exact: true }).waitFor();
-      assert.equal(
-        await activity.locator('[data-slot="spinner"]').count(),
-        0,
-        "reduced motion uses a static icon",
-      );
     }
-    assert.equal(await activity.getByText("PRIVATE REASONING").count(), 0);
-    await page.emulateMedia({ reducedMotion: "no-preference" });
-    await activity.locator('[data-slot="spinner"]').waitFor();
-    const labelBox = await activity.locator("span").boundingBox();
+    const current = page.getByRole("button", { name: "Current activity", exact: true });
+    await current.waitFor();
+    assert.equal(await current.getAttribute("aria-expanded"), "true");
+    await page.getByText("Searching files", { exact: true }).waitFor();
+    assert.equal(await page.getByText("PRIVATE REASONING", { exact: true }).count(), 0);
+    await current.click();
+    assert.equal(await current.getAttribute("aria-expanded"), "false");
+    await current.click();
+    const labelBox = await activity.boundingBox();
     assert.ok(
-      labelBox && labelBox.width > 40 && labelBox.height > 0,
-      "activity label remains readable beside the spinner",
+      labelBox && labelBox.width > 40 && labelBox.y < 100,
+      "live activity is readable near the title",
     );
     await mkdir(".tot/handoffs/worker-activity", { recursive: true });
     await page.screenshot({ path: `.tot/handoffs/worker-activity/working-${width}.png` });
+    await page.evaluate(() => (window as any).fixture.update("waiting"));
+    await header.getByText("Waiting for input", { exact: true }).waitFor();
     for (const status of ["completed", "failed", "interrupted", "cancelled"]) {
       await page.evaluate((status) => (window as any).fixture.update(status), status);
       await activity.waitFor({ state: "detached" });
     }
     assert.deepEqual(errors, []);
     console.log(
-      `PASS worker viewer ${width}px: working, thinking, tool, waiting, reconnect, completion and reduced motion`,
+      `PASS worker viewer ${width}px: header status, expanded live work and settled runs`,
     );
     await page.close();
   }

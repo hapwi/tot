@@ -20,6 +20,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { WorkerMcp, withPreparedBrief } from "../src/chat/worker-mcp.ts";
 import { prepareDeveloperBrief, preparedBriefId } from "../src/chat/developer-brief.ts";
 import { isRecord } from "../src/shared/json.ts";
+import { withChatRecipients } from "../src/shared/chat-recipients.ts";
 import {
   applyThreadFrame,
   EMPTY_LIVE_THREAD,
@@ -61,14 +62,14 @@ function fixture(t: test.TestContext, owned = false) {
   chat.synchronized = true;
   const run = nativeRun("run", "thread", "running", { userMessageId: "A" });
   chat.receiveRun(run);
-  const input = (id: string) =>
+  const input = (id: string, text = `${id}: independent request`) =>
     chat.adoptNativeMessage(
       nativeMessage(id, {
         role: "user",
         createdBy: "user",
         creationSource: "web",
         runId: "run",
-        text: `${id}: independent request`,
+        text,
         createdAt: "2026-10-20T01:00:00Z",
       }),
     );
@@ -144,6 +145,35 @@ function fixture(t: test.TestContext, owned = false) {
     },
   };
 }
+
+test("a project attached in the composer supplies the prepared worker target", (t) => {
+  const f = fixture(t, true);
+  f.store.set("discovery", {
+    projects: [
+      { id: "project", workspaceRoot: "/project" },
+      { id: "other", workspaceRoot: "/other" },
+    ],
+  });
+  const project = { id: "project", title: "Calendar <Preview>" };
+  f.input(
+    "C",
+    withChatRecipients("Review this calendar.", project, [
+      { id: "reviewer", name: "Reviewer" },
+      { id: "designer", name: "Designer" },
+    ]),
+  );
+  const brief = {
+    feedbackIds: ["C"],
+    intendedBehavior: "Review this calendar.",
+    context: "Use the attached project.",
+    acceptanceCriteria: ["Report any layout issues."],
+  };
+  assert.equal(prepareDeveloperBrief(f.store, f.chat.work("C"), brief).projectId, project.id);
+  assert.throws(
+    () => prepareDeveloperBrief(f.store, f.chat.work("C"), { ...brief, projectId: "other" }),
+    /project attached/,
+  );
+});
 
 for (const outcome of ["accepted", "failed", "lost-response"] as const) {
   test(`client retains acknowledgements across rapid follow-ups and ${outcome} dispatch`, async (t) => {

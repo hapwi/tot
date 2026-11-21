@@ -4,7 +4,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
 import { automationPageUrl } from "./browser-address.ts";
 import { captureBrowserSnapshot } from "./capture.ts";
-import { browserInputParams, waitForBrowserViewport } from "./browser-viewport.ts";
+import {
+  browserInputParams,
+  browserViewport,
+  waitForBrowserViewport,
+  type BrowserViewport,
+} from "./browser-viewport.ts";
 import { BrowserAutomationFocus } from "./browser-automation-focus.ts";
 import {
   readBrowserLines,
@@ -48,6 +53,10 @@ export class DeviceBrowser {
   create: (url: string, key: DesktopBrowserKey) => Promise<Page>;
   pages: () => Page[];
   closePage: (id: string) => Promise<unknown>;
+  resizePage?: (
+    id: string,
+    viewport: BrowserViewport | null,
+  ) => Promise<{ width: number; height: number }>;
   changed: () => void;
   painting: (id: string, enabled: boolean) => void;
   clientId?: string;
@@ -71,6 +80,7 @@ export class DeviceBrowser {
     create: DeviceBrowser["create"];
     pages: DeviceBrowser["pages"];
     closePage: DeviceBrowser["closePage"];
+    resizePage?: DeviceBrowser["resizePage"];
     changed: () => void;
     painting?: (id: string, enabled: boolean) => void;
   }) {
@@ -550,7 +560,7 @@ export class DeviceBrowser {
       if (
         typeof command.requestId !== "string" ||
         command.requestId.length > 128 ||
-        !["list", "close", "claim"].includes(String(command.operation))
+        !["list", "close", "claim", "resize"].includes(String(command.operation))
       )
         return;
       const reply = await this.manageTabs(command as BrowserTabCommand, connection);
@@ -658,6 +668,25 @@ export class DeviceBrowser {
           ...(page.selected && { selected: true }),
         })),
       };
+    }
+    if (command.operation === "resize") {
+      const tab = this.attached.get(command.localTabId);
+      if (
+        !tab ||
+        tab.wc.isDestroyed() ||
+        !command.binding ||
+        desktopBrowserKey(tab.key) !== desktopBrowserKey(command.binding)
+      )
+        return { error: "changed" };
+      if (tab.closing || tab.controller !== "tot" || tab.pendingCommands > 0)
+        return { error: "busy" };
+      if (!this.resizePage) return { error: "failed" };
+      try {
+        const viewport = browserViewport(command.viewport as BrowserViewport | null);
+        return { status: "resized", viewport: await this.resizePage(tab.id, viewport) };
+      } catch {
+        return { error: "resize-failed" };
+      }
     }
     if (typeof command.localTabId !== "string" || typeof command.expectedUrl !== "string")
       return { error: "failed" };

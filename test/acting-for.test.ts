@@ -89,7 +89,10 @@ test("helpers share the requesting device's signed-in browser while each thread 
   const chat = {
     store,
     engine: { workArea: { clientFor: () => null } },
-    rpc: { runtime: () => ({ environmentId: "tot-host" }) },
+    rpc: {
+      runtime: () => ({ environmentId: "tot-host" }),
+      request: async () => projection,
+    },
   } as unknown as T3ChatCoordinator;
   const native = new NativeMcp(chat);
   t.mock.method(
@@ -129,6 +132,20 @@ test("helpers share the requesting device's signed-in browser while each thread 
   });
   await status(projection, "run-2");
   assert.deepEqual(calls.at(-1), { client: "linux-browser", thread });
+  const projectChild = nativeProjection({
+    thread: nativeThread("project-child", {
+      projectId: projection.thread.projectId,
+      lineage: { parentThreadId: thread, relationshipToParent: "subagent", rootThreadId: thread },
+    }),
+    runs: [nativeRun("child-run", "project-child", "running")],
+  });
+  projection.subagents.push({
+    childThreadId: "project-child",
+    origin: "app_owned",
+    runId: "run-2",
+  } as ChatProjection["subagents"][number]);
+  await status(projectChild, "child-run");
+  assert.deepEqual(calls.at(-1), { client: "linux-browser", thread: "project-child" });
   // A private child acting for the original Mac request reaches the same Mac browser profile
   // under its own thread, so its tabs stay separate from the worker's.
   bindActingFor(store, {
@@ -171,7 +188,8 @@ test("helpers share the requesting device's signed-in browser while each thread 
   // Stopping the follow-up never falls back to another request's computer.
   store.set("stop:follow-up", { requestedAt: "2026-11-20" } as never);
   await assert.rejects(status(projection, "run-2"), /accepted request stopped/);
-  assert.equal(calls.length, 2);
+  await assert.rejects(status(projectChild, "child-run"), /accepted request stopped/);
+  assert.equal(calls.length, 3);
 });
 
 test("a persona acts for its accepted request without a browser binding and stops with it", async (t) => {

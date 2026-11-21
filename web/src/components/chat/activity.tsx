@@ -22,17 +22,20 @@ export function activityLabel(item: TurnItem): string {
   }
   const title = item.title?.trim();
   if (title) return title;
+  const running = RUNNING.includes(item.status);
   switch (item.type) {
     case "command_execution":
-      return "Ran command";
+      return running ? "Running command" : "Ran command";
     case "reasoning":
       return "Thinking";
     case "file_change":
-      return item.changes && item.changes.length > 1
-        ? `Changed ${item.changes.length} files`
-        : `Changed ${item.fileName}`;
+      return running
+        ? "Editing files"
+        : item.changes && item.changes.length > 1
+          ? `Changed ${item.changes.length} files`
+          : `Changed ${item.fileName}`;
     case "file_search":
-      return item.pattern ? `Searched ${item.pattern}` : "Searched files";
+      return `${running ? "Searching" : "Searched"} ${item.pattern || "files"}`;
     case "web_search":
       return item.patterns?.length ? `Searched ${item.patterns.join(", ")}` : "Searched the web";
     case "dynamic_tool":
@@ -211,7 +214,7 @@ export function ConversationNotices({ rows }: { rows: Row[] }) {
   );
 }
 
-export function Activity({ rows }: { rows: Row[] }) {
+export function Activity({ rows, current = false }: { rows: Row[]; current?: boolean }) {
   const projects = useDiscoveryProjects();
   const agents = useAgentList();
   const works = useWorkList();
@@ -248,21 +251,37 @@ export function Activity({ rows }: { rows: Row[] }) {
   });
   return (
     <div className="flex flex-col gap-0.5">
-      {groups.map((group) => (
-        <ActivityGroup key={group.id} rows={group.rows} project={group.project} />
+      {groups.map((group, index) => (
+        <ActivityGroup
+          key={group.id}
+          rows={group.rows}
+          project={group.project}
+          current={current && index === groups.length - 1}
+        />
       ))}
     </div>
   );
 }
 
-function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
-  const [open, setOpen] = useState(false);
+function ActivityGroup({
+  rows,
+  project,
+  current,
+}: {
+  rows: Row[];
+  project?: Project;
+  current: boolean;
+}) {
+  const [expanded, setExpanded] = useState<boolean>();
+  const open = expanded ?? current;
+  const details = open && current ? rows.slice(-8) : rows;
+  const [showAll, setShowAll] = useState(false);
   return (
     <div className="py-1 text-xs text-muted-foreground">
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => setExpanded(!open)}
         className="flex max-w-full items-center gap-2 rounded-md py-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {project ? (
@@ -271,7 +290,7 @@ function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
           <CircleDotIcon className="size-3.5 shrink-0" />
         )}
         <span className="min-w-0 truncate" title={summary(rows)}>
-          {projectActivityLabel(rows, project)}
+          {current ? "Current activity" : projectActivityLabel(rows, project)}
         </span>
         <ChevronRightIcon
           className={cn(
@@ -282,7 +301,16 @@ function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
       </button>
       {open && (
         <div className="mt-1 ml-[0.4375rem] space-y-0.5 border-l pl-3">
-          {rows.map((row) => (
+          {details.length < rows.length && !showAll && (
+            <button
+              type="button"
+              className="py-1 text-left underline underline-offset-2 hover:text-foreground"
+              onClick={() => setShowAll(true)}
+            >
+              Show {rows.length - details.length} earlier events
+            </button>
+          )}
+          {(showAll ? rows : details).map((row) => (
             <Entry key={`${row.sourceThreadId}:${row.sourceItemId}`} row={row} />
           ))}
         </div>

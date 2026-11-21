@@ -192,7 +192,7 @@ const PreviewTypeTool = browserTool(
 const PreviewHoverTool = safeBrowserTool(
   Tool.make("preview_hover", {
     description:
-      "Move the mouse over exactly one target in the tab selected by tabId, or this agent session's current tab when omitted, to reveal hover menus and tooltips. Server browser tabs only.",
+      "Move the mouse over exactly one target in the tab selected by tabId, or this agent session's current tab when omitted, to reveal hover menus and tooltips.",
     parameters: PreviewAutomationHoverInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,
@@ -203,7 +203,7 @@ const PreviewHoverTool = safeBrowserTool(
 const PreviewSelectTool = browserTool(
   Tool.make("preview_select", {
     description:
-      "Choose options in one native <select> in the tab selected by tabId, or this agent session's current tab when omitted, by option value or visible label. Custom dropdowns are not <select>; click them open and click the option instead. Server browser tabs only.",
+      "Choose options in one native <select> in the tab selected by tabId, or this agent session's current tab when omitted, by option value or visible label. Custom dropdowns are not <select>; click them open and click the option instead.",
     parameters: PreviewAutomationSelectInput,
     success: Schema.Struct({
       ...PreviewAutomationSelectResult.fields,
@@ -217,7 +217,7 @@ const PreviewSelectTool = browserTool(
 const PreviewDragTool = browserTool(
   Tool.make("preview_drag", {
     description:
-      "Drag one element onto another in the tab selected by tabId, or this agent session's current tab when omitted. Server browser tabs only.",
+      "Drag one element onto another in the tab selected by tabId, or this agent session's current tab when omitted.",
     parameters: PreviewAutomationDragInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,

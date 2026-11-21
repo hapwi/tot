@@ -23,6 +23,7 @@ struct ComposerView: View {
     @State private var focused = false
     /// The caret's UTF-16 offset, for the command list that follows a typed "/".
     @State private var caret = 0
+    @State private var projects: [ProjectFolder] = []
     @State private var caretRequest: ComposerTextView.CaretRequest?
     /// Desktop `dismissedSlash`: the "/" token, by position and query, the person closed.
     @State private var dismissedSlash: String?
@@ -49,7 +50,7 @@ struct ComposerView: View {
 
     private var expansion: CGFloat {
         if !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
-            store.draft.task != nil || store.draft.pending != nil || store.personaSelectionApplies ||
+            store.draft.task != nil || store.draft.pending != nil || store.recipientSelectionApplies ||
             dynamicTypeSize.isAccessibilitySize || (focused && GCKeyboard.coalesced != nil) { return 1 }
         return keyboardExpansion
     }
@@ -70,7 +71,8 @@ struct ComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let token = slashToken, !slashOptions(token).isEmpty { slashMenu(token) }
-            if store.personaSelectionApplies, let id = store.selectedPersona { personaChip(id) }
+            if let token = projectToken { projectMenu(token) }
+            if store.recipientSelectionApplies { recipientChips }
             if let reply = store.draft.reply { replyPreview(reply) }
             if let task = store.draft.task { taskPreview(task) }
             ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
@@ -264,16 +266,67 @@ struct ComposerView: View {
     }
 
     private var slashToken: SlashToken? {
+        commandToken(project: false)
+    }
+
+    private var projectToken: SlashToken? {
+        guard store.draft.reply == nil, store.customizeRequest == nil else { return nil }
+        return commandToken(project: true)
+    }
+
+    private func commandToken(project: Bool) -> SlashToken? {
         guard editable, !voiceActive, store.draft.pending == nil, !store.sending else { return nil }
         let text = store.composerText
         let utf16 = text.utf16
         let end = min(max(0, caret), utf16.count)
-        guard let index = utf16.index(utf16.startIndex, offsetBy: end).samePosition(in: text),
-              let match = text[..<index].firstMatch(of: /(^|\s)\/([a-zA-Z0-9-]*)$/) else { return nil }
+        guard let index = utf16.index(utf16.startIndex, offsetBy: end).samePosition(in: text) else { return nil }
+        let match = project
+            ? text[..<index].firstMatch(of: /(^|\s)@([^\s@]*)$/)
+            : text[..<index].firstMatch(of: /(^|\s)\/([a-zA-Z0-9-]*)$/)
+        guard let match else { return nil }
         let start = utf16.distance(from: utf16.startIndex, to: match.output.1.endIndex)
         let token = SlashToken(start: start, end: end, query: String(match.output.2).lowercased(),
                                atStart: text[..<match.output.1.endIndex].allSatisfy(\.isWhitespace))
         return token.key == dismissedSlash ? nil : token
+    }
+
+    private func projectMenu(_ token: SlashToken) -> some View {
+        let options = projects.filter {
+            token.query.isEmpty || $0.title.replacingOccurrences(of: " ", with: "").localizedCaseInsensitiveContains(token.query)
+        }
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("Projects").font(.tot(.caption)).foregroundStyle(theme.mutedForeground).padding(.horizontal, 14)
+            if options.isEmpty {
+                Text("No matching projects").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    ForEach(options) { project in
+                        Button {
+                            guard replaceCommand(token) else { return }
+                            store.selectedPersonas.removeAll { $0 == "actas" }
+                            store.selectedComposerProject = project
+                            place(caret: token.start)
+                        } label: {
+                            Label(project.title, systemImage: "folder")
+                                .lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).padding(.horizontal, 14)
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: min(CGFloat(options.count) * 44, 176))
+            }
+        }
+        .padding(.vertical, 6)
+        .task(id: store.connection?.instanceId) {
+            guard let api = store.api else { projects = []; return }
+            projects = api.projectFolders.rows ?? []
+            await api.warmProjectFolders()
+            guard !Task.isCancelled, store.api === api else { return }
+            projects = api.projectFolders.rows ?? []
+        }
     }
 
     private func slashOptions(_ token: SlashToken) -> [SlashOption] {
@@ -331,19 +384,27 @@ struct ComposerView: View {
 
     /// Desktop `chooseSlash`, with the caret placed where the command was.
     private func chooseSlash(_ id: String, token: SlashToken) {
+        guard replaceCommand(token, customize: id == "customize") else { return }
+        if id != "customize" {
+            store.attachPersona(id)
+            place(caret: token.start)
+        }
+    }
+
+    private func replaceCommand(_ token: SlashToken, customize: Bool = false) -> Bool {
         let text = store.composerText
         let utf16 = text.utf16
         guard token.end <= utf16.count,
               let start = utf16.index(utf16.startIndex, offsetBy: token.start).samePosition(in: text),
-              let end = utf16.index(utf16.startIndex, offsetBy: token.end).samePosition(in: text) else { return }
+              let end = utf16.index(utf16.startIndex, offsetBy: token.end).samePosition(in: text) else { return false }
         let head = String(text[..<start])
         let after = String(text[end...].drop(while: \.isWhitespace))
-        if id == "customize" {
+        if customize {
             let command = head + "/customize "
             store.composerText = command + after
             dismissedSlash = "\(token.start):customize"
             place(caret: command.utf16.count)
-            return
+            return true
         }
         var next = head + after
         if next.last?.isWhitespace == true {
@@ -351,8 +412,7 @@ struct ComposerView: View {
             if after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next += " " }
         }
         store.composerText = next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : next
-        store.selectedPersona = id
-        place(caret: token.start)
+        return true
     }
 
     private func place(caret location: Int, requestFocus: Bool = true) {
@@ -376,6 +436,24 @@ struct ComposerView: View {
     }
 
     /// Desktop `composer-act-as`: who the next message goes to, and a remove button that returns to Tot.
+    private var recipientChips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                if let project = store.selectedComposerProject {
+                    HStack(spacing: 2) {
+                        Label(project.title, systemImage: "folder").lineLimit(1).padding(.leading, 8)
+                        clearButton("Remove project") { store.selectedComposerProject = nil }
+                    }
+                    .font(.tot(.caption)).background(theme.muted, in: .rect(cornerRadius: 10))
+                    .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
+                }
+                ForEach(store.selectedPersonas, id: \.self) { personaChip($0) }
+            }
+            .padding(.horizontal, 12).padding(.top, 8)
+        }
+        .scrollIndicators(.hidden)
+    }
+
     private func personaChip(_ id: String) -> some View {
         let known = id == "actas" || store.personaSummaries.contains { $0.id == id }
         let name = id == "actas" ? "Create a persona" : known ? store.personaName(id) : "/" + id
@@ -388,14 +466,14 @@ struct ComposerView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(id == "actas" ? "Creating a persona" : "Sending to \(name)")
             .accessibilityIdentifier("tot.persona.selected")
-            clearButton("Remove persona") { store.selectedPersona = nil }
+            clearButton(store.selectedPersonas.count == 1 ? "Remove persona" : "Remove \(name)") {
+                store.selectedPersonas.removeAll { $0 == id }
+            }
                 .accessibilityIdentifier("tot.persona.remove")
         }
         .font(.tot(.caption))
         .background(theme.muted, in: .rect(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.top, 10)
     }
 
     /// Web `composer-reply`: the quoted response, which scrolls the transcript to it, and a clear button.
@@ -510,7 +588,7 @@ struct ComposerView: View {
             case .photos: choosingPhoto = true
             case .file: files = true
             case .persona(let id):
-                store.selectedPersona = id
+                store.attachPersona(id)
                 focusEditor()
             }
         }

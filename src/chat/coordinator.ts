@@ -1,3 +1,4 @@
+import { selectedChatProject } from "../shared/chat-recipients.ts";
 import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
 import { ownerRequestId } from "../request-owner.ts";
@@ -1127,8 +1128,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         "tot_prepare_brief",
         { ...args.brief, projectId: args.projectId },
         projection,
-      )) as { briefId: string };
+      )) as { briefId: string; projectId?: string };
       args.briefId = prepared.briefId;
+      args.projectId ??= prepared.projectId;
     }
     delete args.brief;
     return args;
@@ -2234,6 +2236,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       } catch {
         /* A malformed note is ordinary text for Tot. */
       }
+    const selectedProject = selectedChatProject(message.text);
     const work = {
       id: message.id,
       project_id: "__workspace__",
@@ -2251,7 +2254,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       created_at: message.createdAt,
       updated_at: message.updatedAt ?? message.createdAt,
     };
-    this.store.put("work", work);
+    this.store.transaction(() => {
+      this.store.put("work", work);
+      if (selectedProject) this.store.set(`chat-selected-project:${work.id}`, selectedProject);
+    });
     const workflow =
       session.workflow ??
       requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));

@@ -274,21 +274,41 @@ export class PersonaThreads {
     };
   }
 
-  private async thread(id: string, options: ThreadOptions = {}, sourceMessageId?: string) {
+  private async thread(
+    id: string,
+    options: ThreadOptions,
+    sourceMessageId?: string,
+    projectId?: string,
+  ) {
     if (options.threadId) {
       if (!this.actAs.threadIdsOf(id).includes(options.threadId))
         throw new Error("That thread does not belong to this persona.");
+      if (
+        projectId &&
+        this.main.store.get<string>(`act-as-thread-project:${options.threadId}`) !== projectId
+      )
+        throw new Error("Choose this persona’s thread in the attached project.");
       return options.threadId;
     }
     if (options.newThread)
-      return this.createThread(id, sourceMessageId ? `request:${sourceMessageId}` : undefined);
-    const key = options.jobKey ? `act-as-job-thread:${id}:${options.jobKey}` : null;
+      return this.createThread(
+        id,
+        sourceMessageId ? `request:${sourceMessageId}` : undefined,
+        projectId,
+      );
+    const scope = projectId ? `project:${projectId}` : null;
+    const job = options.jobKey ? `${options.jobKey}${scope ? `:${scope}` : ""}` : null;
+    const key = job
+      ? `act-as-job-thread:${id}:${job}`
+      : scope
+        ? `act-as-project-thread:${id}:${projectId}`
+        : null;
     const existing = key ? this.main.store.get<string>(key) : this.actAs.threadOf(id);
     if (existing && this.actAs.threadIdsOf(id).includes(existing)) return existing;
-    const creationKey = JSON.stringify([id, options.jobKey ?? null]);
+    const creationKey = JSON.stringify([id, job, scope]);
     let pending = this.creating.get(creationKey);
     if (!pending) {
-      pending = this.createThread(id, options.jobKey ? `job:${options.jobKey}` : "main")
+      pending = this.createThread(id, job ? `job:${job}` : (scope ?? "main"), projectId)
         .then((threadId) => {
           if (key) this.main.store.set(key, threadId);
           return threadId;
@@ -310,7 +330,7 @@ export class PersonaThreads {
       : this.main.modelSelection(session.selection);
   }
 
-  private async createThread(id: string, creationKey?: string) {
+  private async createThread(id: string, creationKey?: string, projectOverride?: string) {
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
     const key = creationKey ? `act-as-thread-create:${id}:${creationKey}` : null;
@@ -320,14 +340,15 @@ export class PersonaThreads {
     if (key) this.main.store.set(key, threadId);
     const mode = session.selection.runtimeMode ?? "approval-required";
     // A configured project must still be registered and authorized on this host.
+    const selectedProject = projectOverride ?? persona.projectId;
     if (
-      persona.projectId &&
-      !projectAuthorized(this.main.store, persona.projectId, session.environmentId)
+      selectedProject &&
+      !projectAuthorized(this.main.store, selectedProject, session.environmentId)
     )
       throw new Error(
         `${persona.name}'s configured project is not an authorized project on this host. Choose another project in its settings.`,
       );
-    const projectId = persona.projectId ?? session.projectId;
+    const projectId = selectedProject ?? session.projectId;
     this.main.store.set(`act-as-thread-project:${threadId}`, projectId);
     await this.main.command({
       type: "thread.create",
@@ -474,7 +495,13 @@ export class PersonaThreads {
             .digest("hex")}`
         : randomUUID();
       const previous = this.pending(id).find((item) => item.messageId === messageId);
-      const threadId = previous?.threadId ?? (await this.thread(id, options, sourceMessageId));
+      const projectId = sourceWorkId
+        ? (this.main.store.get(`chat-selected-project:${sourceWorkId}`) ?? undefined)
+        : undefined;
+      if (projectId && !projectAuthorized(this.main.store, projectId, session.environmentId))
+        throw new Error("The attached project is not authorized on this host.");
+      const threadId =
+        previous?.threadId ?? (await this.thread(id, options, sourceMessageId, projectId));
       const skillKey = `act-as-thread-skill:${id}:${threadId}`;
       const briefed =
         this.main.store.get<string>(skillKey) ??

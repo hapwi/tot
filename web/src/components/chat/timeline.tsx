@@ -60,7 +60,6 @@ import {
   MAINTAIN_VISIBLE_CONTENT_POSITION,
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
-import { WorkerActivity } from "./worker-activity";
 import { TotTurn } from "./turn";
 import { timelineTurns, turnWork, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 import { ImageGeneration } from "./image-generation";
@@ -253,6 +252,7 @@ const TimelineRow = memo(
     row,
     showResults,
     fullActivity = false,
+    currentActivity = false,
     stack,
     mark,
     work,
@@ -260,18 +260,23 @@ const TimelineRow = memo(
     row: Row;
     showResults: boolean;
     fullActivity?: boolean;
+    currentActivity?: boolean;
     stack?: Stack;
     mark?: TurnMark;
     work?: TurnWork | null;
   }) {
     return (
       <TimelineRowContent
-        sectionState={{ row, showResults, stack, fullActivity, mark, work }}
+        sectionState={{ row, showResults, stack, fullActivity, currentActivity, mark, work }}
       />
     );
   },
   (previous, next) => {
-    if (previous.showResults !== next.showResults || previous.fullActivity !== next.fullActivity)
+    if (
+      previous.showResults !== next.showResults ||
+      previous.fullActivity !== next.fullActivity ||
+      previous.currentActivity !== next.currentActivity
+    )
       return false;
     if (
       previous.work !== next.work ||
@@ -518,18 +523,29 @@ export function DirectTimeline({
         map.set(turn, turnWork(runIds, items, projectionRuns ?? []));
     return map;
   }, [turns, items, projectionRuns]);
+  const liveRunId =
+    surface === "work-area" && state.status === "live"
+      ? projectionRuns?.findLast((run) => ["running", "starting", "waiting"].includes(run.status))
+          ?.id
+      : undefined;
+  const currentActivityKey = liveRunId
+    ? rows.findLast(
+        (row) => row.kind === "activity" && row.rows.some(({ item }) => item.runId === liveRunId),
+      )?.key
+    : undefined;
   const renderItem = useCallback(
     ({ item }: { item: Row }) => (
       <TimelineRow
         row={item}
         fullActivity={surface === "work-area"}
+        currentActivity={item.key === currentActivityKey}
         showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
         stack={stacks.get(item.key)}
         mark={turns?.marks.get(item.key)}
         work={turns?.marks.get(item.key)?.head ? works.get(item.key) : undefined}
       />
     ),
-    [lastAssistant, stacks, surface, turns, works],
+    [currentActivityKey, lastAssistant, stacks, surface, turns, works],
   );
   return (
     // Delegated observation also receives keyboard-generated clicks from the actual buttons.
@@ -626,7 +642,6 @@ export function DirectTimeline({
           <span className="h-2 w-1/4 rounded-full bg-muted/60" />
         </div>
       )}
-      {surface === "work-area" && <WorkerActivity />}
       {showJump && (
         <Button
           variant="outline"
@@ -789,7 +804,7 @@ function MessageItemFragment({
 }
 
 function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof TimelineRow>[0] }) {
-  const { row, showResults, stack, fullActivity, mark, work } = sectionState;
+  const { row, showResults, stack, fullActivity, currentActivity, mark, work } = sectionState;
   let content: ReactNode;
   switch (row.kind) {
     case "optimistic":
@@ -843,7 +858,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
       break;
     case "activity":
       content = fullActivity ? (
-        <Activity rows={row.rows} />
+        <Activity rows={row.rows} current={currentActivity} />
       ) : (
         <ConversationNotices rows={row.rows} />
       );

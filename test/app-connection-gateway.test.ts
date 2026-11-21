@@ -46,6 +46,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     nativeValid = true,
     externalCalls = 0;
   let duringCall = () => {};
+  let configReads = 0;
   const nativeCalls: string[] = [];
   const browserCalls: string[] = [];
   let browserCatalog = false;
@@ -78,9 +79,10 @@ test("project gateway preserves native tools and enforces signed environment, pr
   const chat = {
     rpc: {
       runtime: () => ({ environmentId: "host", secretFile }),
-      config: async () => ({
-        providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }],
-      }),
+      config: async () => {
+        configReads++;
+        return { providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }] };
+      },
       request: async () => ({
         thread: { id: "project", projectId: "repo", activeProviderThreadId },
         providerThreads: [
@@ -290,11 +292,13 @@ test("project gateway preserves native tools and enforces signed environment, pr
   assert.ok(browserNames.includes("tot_browser_open"));
   assert.ok(browserNames.includes("tot_browser_claim"));
   assert.ok(browserNames.includes("tot_browser_release"));
+  const beforeBrowser = configReads;
   assert.equal(browserNames.includes("preview_open"), false);
   assert.equal(
     (await request("tools/call", "tot_browser_open")).result.content[0].text,
     "Exact device browser",
   );
+  assert.equal(configReads, beforeBrowser, "browser calls check the run without reloading unrelated provider configuration");
   assert.equal(
     (await request("tools/call", "preview_open")).result.content[0].text,
     "Exact device browser",

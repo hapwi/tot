@@ -648,6 +648,41 @@ export class NativeMcp {
     );
   }
 
+  /** Resolve native subagents through the exact project run that delegated each child. */
+  private async projectBrowserOrigin(
+    projection: ChatProjection,
+    environmentId: string,
+    runId: string,
+  ) {
+    const { store, rpc } = this.chat;
+    const projectId = projection.thread.projectId;
+    let current = projection;
+    let acceptedRunId = runId;
+    const seen = new Set<string>();
+    while (!seen.has(current.thread.id) && seen.size < 16) {
+      const thread = current.thread;
+      const binding = actingFor(store, {
+        environmentId,
+        threadId: thread.id,
+        runId: acceptedRunId,
+      });
+      if (binding) return binding;
+      const parentId = thread.lineage.parentThreadId;
+      if (!parentId || thread.lineage.relationshipToParent !== "subagent") return null;
+      seen.add(thread.id);
+      current = await rpc.request("orchestration.getThreadProjection", { threadId: parentId });
+      if (current.thread.id !== parentId || current.thread.projectId !== projectId) return null;
+      const child = current.subagents.find(
+        (item) => item.childThreadId === thread.id && item.origin === "app_owned",
+      );
+      if (!child?.runId) return null;
+      if (store.get(`stopped-run:${child.runId}`))
+        throw new Error("The parent assignment stopped. No other computer was used.");
+      acceptedRunId = child.runId;
+    }
+    return null;
+  }
+
   /** Project workers keep native execution, but browser access retains the accepted request's device. */
   async projectBrowserCall(
     claims: unknown,
@@ -665,7 +700,7 @@ export class NativeMcp {
     // an existing worker therefore uses that follow-up's device, not an ambiguous thread history.
     const bound =
       runId && environmentId
-        ? actingFor(this.chat.store, { environmentId, threadId: projection.thread.id, runId })
+        ? await this.projectBrowserOrigin(projection, environmentId, runId)
         : null;
     if (bound?.route === "worker") {
       if (bound.stopped || (bound.projectId && bound.projectId !== projection.thread.projectId))
@@ -720,6 +755,8 @@ export class NativeMcp {
       );
     const current = () => {
       assertCurrent();
+      if (bound?.runId && this.chat.store.get(`stopped-run:${bound.runId}`))
+        throw new Error("The parent assignment stopped. No other computer was used.");
       if (
         !sources.some(
           (source) =>

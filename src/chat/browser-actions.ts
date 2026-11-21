@@ -29,7 +29,7 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   return {
     name: BROWSER_ACT,
     description:
-      "Prefer this to separate action and snapshot calls. Perform ONE grounded action in Tot's requesting-device browser, then an optional semantic wait for hydration (default 5s, maximum 30s), then observe the same pinned tab. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree; a visible label alone is not a locator. Navigation defaults to domContentLoaded; explicit readiness is preserved. Inspect the returned state before another action: dialogs and overlays may block controls still present in page text. After a failed action or wait, inspect the same tab with an image by default (observation.includeImage=false opts out); never replay the action automatically. Otherwise observation is text-only unless observation.includeImage=true. Use observation.confirm for requested literal facts before text truncation. Bounded or unread-frame text cannot prove absence. Prefer a focused read to another full snapshot. A failed read never replays a successful action. Unknown action outcome or timeout never proves cancellation. Children use their own authorized tabs.",
+      "Perform one action, optionally wait for a visible result, then inspect the same owned tab. For UI reviews, click rendered links, tabs, menus and thumbnails, and scroll the actual page or feed. Use URLs for entry points or supplied permalinks. Open images in the site's full-size viewer, then set observation.includeImage=true to see them. Use the viewer's next and previous controls for galleries. A text snapshot or thumbnail does not establish what the full image shows. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree, or coordinates grounded in the current screenshot when no accessible target exists. Inspect the new state before acting again. Navigation defaults to domContentLoaded; explicit readiness is preserved. Semantic waits default to 5s and allow up to 30s. A failed action or wait returns an image when possible (observation.includeImage=false opts out). Use observation.confirm to check requested literal facts before truncation. Bounded or unread-frame text cannot prove absence. A failed read never replays a successful action. Unknown outcomes need inspection before retry. Children use their own authorized tabs.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -238,6 +238,10 @@ export async function runBrowserAction(
       } catch (error) {
         observation.error = stepError(error);
       }
+    }
+    if (plan.observation.includeImage === true && observation.status === "success" && !images.length) {
+      observation.status = "failed";
+      observation.error = "The tab returned text without an image. Inspect the same tab with tot_browser_snapshot includeImage=true before drawing visual conclusions.";
     }
     const structuredContent = {
       ...(tabId ? { tabId } : {}),

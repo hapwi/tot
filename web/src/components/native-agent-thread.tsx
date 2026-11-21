@@ -16,6 +16,7 @@ import { usePreferences } from "@/components/preferences";
 import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent";
 import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
+import { WorkerActivity } from "@/components/chat/worker-activity";
 
 export function NativeAgentThread({
   agent,
@@ -46,12 +47,17 @@ export function NativeAgentThread({
           (!item.environmentId || item.environmentId === environmentId),
       ),
     ) ?? agent;
-  const { label: status, running } = nativeThreadStatus({
+  const { label, running } = nativeThreadStatus({
     stream: state.status,
     loaded: Boolean(state.projection),
     run: projectionRun,
     agent: shellAgent,
   });
+  const nativeThread = state.projection?.thread;
+  const status =
+    !running && (nativeThread?.settledAt || nativeThread?.settledOverride === "settled")
+      ? "Settled"
+      : label;
   // Saved history can hold a run that has since ended; only a live stream supplies the run itself.
   const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
@@ -83,9 +89,7 @@ export function NativeAgentThread({
         data-work-area-ready={Boolean(state.projection)}
         className="relative flex min-h-0 flex-1 flex-col"
       >
-        {/* Everything about this worker in one compact bar: what it is, how it's going, and
-            that it is read-only. Replies go through Tot, so there is no composer or footer. */}
-        <header className="flex min-h-14 shrink-0 items-center gap-3 border-b border-border/60 px-4 py-2">
+        <header className="flex shrink-0 items-start gap-3 border-b border-border/60 bg-card/35 px-4 py-3 sm:px-5">
           <span
             aria-hidden
             className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-border/60"
@@ -93,7 +97,10 @@ export function NativeAgentThread({
             <ProviderIcon driverKind={model.driverKind} className="size-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-ui leading-5 font-medium text-foreground" title={title}>
+            <h2
+              className="line-clamp-2 text-ui leading-5 font-semibold text-foreground"
+              title={title}
+            >
               {title}
             </h2>
             {model.label && (
@@ -101,7 +108,7 @@ export function NativeAgentThread({
                 {model.label}
               </p>
             )}
-            <p className="flex min-w-0 items-center gap-1.5 text-ui-xs leading-4 text-muted-foreground">
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-xs leading-4 text-muted-foreground">
               <span role="status" className="flex shrink-0 items-center gap-1.5">
                 <span
                   aria-hidden
@@ -134,7 +141,8 @@ export function NativeAgentThread({
                   <span className="truncate">{agent.projectTitle}</span>
                 </span>
               )}
-            </p>
+              <WorkerActivity />
+            </div>
           </div>
           <span
             title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
