@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- The iPhone browser displays pages behind the glass controls all the way to the bottom of the screen.
-- The browser’s camera button lets you attach screenshots to the composer or copy them as images.
+## 0.48.0 - pending publication
 
-- The iPhone browser uses Liquid Glass controls and shrinks to a compact address pill as you scroll. Scroll back up or tap the pill to bring back the toolbar.
+This release improves the iPhone browser and adds a desktop browser screenshot menu.
 
+- The iPhone browser keeps the page visible behind Liquid Glass and gives websites room for their bottom navigation. The toolbar shrinks to a compact address pill as you scroll. Scroll back up or tap the pill to expand it.
+- The desktop browser’s camera button offers **Attach to composer** and **Copy image**.
 - Attached projects and personas use slimmer, rounded chips in the iPhone composer.
-- Fixed pale text and controls in the iPhone browser’s address bar on light pages.
 
 ## 0.47.0 - 2026-11-21
 

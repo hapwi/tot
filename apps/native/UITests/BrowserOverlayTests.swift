@@ -55,6 +55,7 @@ final class BrowserOverlayTests: XCTestCase {
             let diagnostics = app.staticTexts["tot.browser-diagnostics"]
             let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", URL(string: url)!.host!), object: diagnostics)
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 40), .completed)
+            var expandedSafeBottom: Double?
             for fullScreen in [false, true] {
                 if fullScreen { app.buttons["Hide address bar"].tap() }
                 let mode = fullScreen ? "full-screen" : "normal"
@@ -78,6 +79,13 @@ final class BrowserOverlayTests: XCTestCase {
                 XCTAssertEqual(metrics["innerWidth"] as? Double, metrics["screenWidth"] as? Double)
                 XCTAssertEqual(metrics["scale"] as? Double, 1)
                 print("TOT_BROWSER_FRESH_METRICS \(value)")
+                let safeBottom = Double(value.components(separatedBy: " nativeSafeBottom=").last?.components(separatedBy: " ").first ?? "") ?? 0
+                XCTAssertGreaterThan(safeBottom, 44, "WebKit must receive room for the bottom controls.")
+                if let expandedSafeBottom {
+                    XCTAssertLessThan(safeBottom, expandedSafeBottom, "Compacting must give space back to the page.")
+                } else {
+                    expandedSafeBottom = safeBottom
+                }
                 let layoutTop = Double(value.components(separatedBy: " nativeLayoutTop=").last?.components(separatedBy: " ").first ?? "") ?? -1
                 let layoutHeight = Double(value.components(separatedBy: " nativeLayoutHeight=").last ?? "") ?? -1
                 XCTAssertGreaterThan(layoutTop, 0)
