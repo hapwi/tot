@@ -888,6 +888,11 @@ export interface Settings {
   [key: `chat-automation:${string}`]: { at: string; paused: boolean };
   [key: `chat-pending-selection:${string}`]: { selection: Selection; commandId: string };
   [key: `message-photos:${string}`]: string[];
+  [key: `message-thread-images:${string}`]: {
+    threadId: string;
+    environmentId: string;
+    images: Pick<Photo, "id" | "name" | "mimeType" | "sizeBytes">[];
+  };
   [key: `photo:${string}`]: StoredPhoto;
   [key: `task-target:${string}`]: {
     projectId: string;

@@ -2524,6 +2524,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (!message.streaming && this.store.get(`message-source:${id}`)?.streaming !== false)
         harnessLatency("final_reply", elapsed);
     }
+    this.rememberThreadImages(id, message, session);
     this.store.put("messages", {
       id,
       project_id: work.project_id,
@@ -3057,6 +3058,32 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       },
     };
   }
+  private rememberThreadImages(id: string, message: PublicChatMessage, session: ChatProviderSession) {
+    const images = message.attachments
+      ?.filter((attachment) => attachment.type === "image")
+      .map(({ id, name, mimeType, sizeBytes }) => ({ id, name, mimeType, sizeBytes }));
+    const key = `message-thread-images:${id}` as const;
+    if (!images || (!images.length && !this.store.get(key))) return;
+    this.store.set(key, { threadId: session.threadId, environmentId: session.environmentId, images });
+  }
+
+  async readThreadImage(messageId: string | null, attachmentId: string) {
+    const session = this.session();
+    const saved = this.store.get(`message-thread-images:${messageId}`);
+    const image = saved?.images.find((entry) => entry.id === attachmentId);
+    const message = this.store.all("messages", "id=? AND role='assistant'", messageId)[0];
+    if (
+      !session ||
+      !this.active() ||
+      !image ||
+      !message ||
+      saved?.threadId !== session.threadId ||
+      saved.environmentId !== session.environmentId
+    )
+      throw new Error("This image was not published in the selected conversation message.");
+    return this.rpc.readImageAttachment(image, session.environmentId);
+  }
+
   // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
   mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
     if (
@@ -3064,7 +3091,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       message.role !== "assistant" ||
       message.runId ||
       message.streaming ||
-      !message.text.trim()
+      (!message.text.trim() && !message.attachments?.some((attachment) => attachment.type === "image"))
     )
       return;
     const row = this.store.db
@@ -3077,6 +3104,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const workId = row ? (JSON.parse(String(row.value)).event?.workId ?? null) : null,
       work = workId ? this.work(workId) : null;
     const id = `tot-chat-message:${session.environmentId}:${message.id}`;
+    this.rememberThreadImages(id, message, session);
     this.store.put("messages", {
       id,
       project_id: work?.project_id ?? "__workspace__",

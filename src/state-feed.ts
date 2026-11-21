@@ -280,6 +280,9 @@ export class StateProjector {
   }
   message(row: MessageRow & { streaming?: boolean }, store: ReadStore = this.store) {
     const source = store.get(`message-source:${row.id}`);
+    const threadImages = row.role === "assistant"
+      ? store.get(`message-thread-images:${row.id}`)?.images ?? []
+      : [];
     return {
       ...row,
       delivery: row.role === "user" && row.work_id ? store.get(`send-intent:${row.work_id}`) : null,
@@ -289,11 +292,18 @@ export class StateProjector {
       run_id: source?.runId ?? null,
       streaming: source?.streaming ?? row.streaming ?? false,
       artifacts: messageArtifacts(store, row),
-      photos: store
-        .get(`message-photos:${row.id}`, [])
-        .map((id) => store.get(`photo:${id}`))
-        .filter((photo): photo is NonNullable<typeof photo> => photo !== null)
-        .map(photoView),
+      photos: [
+        ...store
+          .get(`message-photos:${row.id}`, [])
+          .map((id) => store.get(`photo:${id}`))
+          .filter((photo): photo is NonNullable<typeof photo> => photo !== null)
+          .map(photoView),
+        ...threadImages.map((image) => ({
+          ...image,
+          type: "image" as const,
+          url: `/api/media?${new URLSearchParams({ messageId: row.id, attachmentId: image.id })}`,
+        })),
+      ],
     };
   }
   messages(limit = MESSAGE_WINDOW, before: string | null = null, store = reader(this.store)) {

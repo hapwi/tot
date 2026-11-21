@@ -2640,12 +2640,13 @@ const server = createServer(async (req, res) => {
       return json(res, 200, taskReviewEvidence(store, ids, workers));
     }
     if (url.pathname === "/api/media") {
-      const media = readMedia(
-        store,
-        url.searchParams.get("messageId"),
-        url.searchParams.get("src"),
-      );
+      const messageId = url.searchParams.get("messageId");
+      const attachmentId = url.searchParams.get("attachmentId");
+      const media = attachmentId === null
+        ? readMedia(store, messageId, url.searchParams.get("src"))
+        : await chatProvider.readThreadImage(messageId, attachmentId);
       res.setHeader("content-type", media.mimeType);
+      res.setHeader("x-content-type-options", "nosniff");
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
       return res.end(media.bytes);
     }

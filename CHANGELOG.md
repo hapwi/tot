@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser screenshots and images attached by Tot appear directly in iPhone chat and open in the image viewer.
+
 ## 0.48.3 - 2026-11-21
 
 Published as [`v0.48.3`](https://github.com/hapwi/tot/releases/tag/v0.48.3) from `ec566ae7d845a8120a5e35ed34a8a480aa72a647`. GitHub release `453791884` was marked Latest stable with twelve verified assets.

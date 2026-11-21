@@ -51,6 +51,9 @@ export function rememberMedia(store: Store, messageId: string, text: string) {
     store.set(`media-message:${messageId}`, paths);
 }
 
+export const browserScreenshotDirectory = (dataDir: string) =>
+  join(realpathSync(dataDir), "chat", "backend-data", "userdata", "browser-artifacts");
+
 function mediaFile(store: Store, source: unknown) {
   const path = localMediaPath(source);
   if (!path) throw new Error("Unsupported media reference.");
@@ -65,13 +68,7 @@ function mediaFile(store: Store, source: unknown) {
     `${homedir()}/.t3/userdata/attachments`,
   ].filter((root): root is string => typeof root === "string" && Boolean(root));
   // The bundled backend writes preview captures here, independently of the project checkout.
-  const browserScreenshots = join(
-    realpathSync(store.directory),
-    "chat",
-    "backend-data",
-    "userdata",
-    "browser-artifacts",
-  );
+  const browserScreenshots = browserScreenshotDirectory(store.directory);
   const bundledScreenshot =
     dirname(real) === browserScreenshots && extname(real).toLowerCase() === ".png";
   if (!bundledScreenshot && !roots.some((root) => real.startsWith(root.replace(/\/$/, "") + sep)))
