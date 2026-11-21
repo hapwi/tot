@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { actingFor } from "../acting-for.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
@@ -103,9 +104,16 @@ export class PersonaCollaboration {
     const input = this.chat.store.get<{ sourceWorkId?: string }>(
       `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
     );
-    if (input?.sourceWorkId && this.chat.store.get(`stop:${input.sourceWorkId}`))
+    // A stopped binding still names its request, so the stop below refuses instead of falling back.
+    const sourceWorkId =
+      actingFor(this.chat.store, {
+        environmentId: this.chat.requireSession().environmentId,
+        threadId: projection.thread.id,
+        messageId: run.userMessageId,
+      })?.originId ?? input?.sourceWorkId;
+    if (sourceWorkId && this.chat.store.get(`stop:${sourceWorkId}`))
       throw new Error("The persona's original request was stopped.");
-    return { persona, provider, run, sourceWorkId: input?.sourceWorkId };
+    return { persona, provider, run, sourceWorkId };
   }
 
   async call(

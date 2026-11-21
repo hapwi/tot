@@ -12,7 +12,6 @@ import { useNativeOverlaySurface, useOverlayOpen } from "@/hooks/use-desktop-pre
 import { REPLY_EVENT } from "@/lib/chat/reply-context";
 
 export const referenceEvents = [
-  "tot-task-reference",
   "tot-routine-reference",
   REPLY_EVENT,
 ] as const;

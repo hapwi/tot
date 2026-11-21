@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DirectTimeline } from "../../web/src/components/chat/timeline";
 import { DirectComposer } from "../../web/src/components/chat/composer";
-import { WorkSummary, TasksMenu } from "../../web/src/components/work-summary";
+import { WorkSummary } from "../../web/src/components/work-summary";
 import { WorkingCard } from "../../web/src/components/chat/working-indicator";
 import {
   BackgroundActivity,
@@ -185,7 +185,6 @@ function Fixture() {
             <Companion className="size-9" motion={false} />
             <span className="text-sm font-medium">Tot</span>
           </div>
-          <TasksMenu />
         </header>
         {new URLSearchParams(location.search).has("cold") ? (
           <DirectTimeline composerInset={120} scrollToEndRef={scrollToEndRef} onError={setError} />

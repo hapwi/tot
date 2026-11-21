@@ -158,8 +158,6 @@ extension ProtocolChecks {
         check(active.conversationHost(in: [result, later]) == nil, "Active work stays in the dock")
         let fallback = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"fallback","title":"Result","state":"done","result":"Ready","chatRuns":["shared"]}"#.utf8))
         check(fallback.conversationHost(in: [result]) == fallback.conversationHost(in: [result, later]), "Unrelated later replies must not move a result card")
-        let rows = ConversationRow.build(messages: [result, later], activityStarts: [:], tasks: [task])
-        check(!rows.contains { if case .task("task") = $0 { return true }; return false }, "A worker result hosts its task actions without a duplicate task card")
         check(TaskSummary.plainSummary("**Hex** research: see [the report](https://hex.example/r) for details") == "Hex research: see the report for details", "Task previews never show Markdown furniture")
         let unnamed = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"hex","title":"Research","project":"","state":"done","label":"Done","activity":"Found **three** sources"}"#.utf8))
         check(unnamed.outcomeStatus == "Done" && unnamed.outcomeChanged == "Found three sources")
@@ -182,7 +180,7 @@ extension ProtocolChecks {
         let rows = ConversationRow.build(messages: [first, user, latest], activityStarts: [:])
         check(rows.firstIndex { $0.contains(message: user.id) }! < rows.firstIndex { $0.contains(message: latest.id) }!, "A reply after a steering message must stay after that message")
         // A reply cut short by the steer can become durable after the answer that replaced it.
-        let late = ConversationInput(optimistic: [:], older: [], recent: [user, latest, first], replies: [], thread: [], activity: [:], tasks: []).project().rows
+        let late = ConversationInput(optimistic: [:], older: [], recent: [user, latest, first], replies: [], thread: [], activity: [:]).project().rows
         check(late == rows, "A late-durable reply cut short by a steer keeps its place above the steer")
         let persona = ChatMessage(id: "tot-chat-message:native:act-as-reply:run", role: "assistant", text: "[[act-as:fantasy]]\n\nTeam review", work_id: nil, run_id: nil, created_at: "2026-11-02T05:04:57Z", photos: nil)
         check(persona.visibleText == "Team review", "Persona attribution must not leak its wire marker into the answer")
@@ -224,7 +222,7 @@ extension ProtocolChecks {
         let state = try JSONDecoder().decode(BackendState.self, from: data)
         let facts = state.messages.filter { WorkerResult($0) != nil }
         check(facts.count == expected.count, "No server worker completion may be silently dropped while decoding history")
-        let rows = ConversationRow.build(messages: state.messages, activityStarts: [:], tasks: state.tasks)
+        let rows = ConversationRow.build(messages: state.messages, activityStarts: [:])
         for fact in facts {
             let row = rows.first { $0.contains(message: fact.id) }
             check(row?.id == "message:\(fact.id)", "Each actual host completion must own its chronological row")

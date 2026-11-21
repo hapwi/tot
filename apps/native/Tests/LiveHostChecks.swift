@@ -9,7 +9,6 @@ extension ProtocolChecks {
         let state: BackendState = try await client.get("/api/state?messages=150")
         check(state.instanceId == record.instanceId)
         check(!state.messages.isEmpty, "Existing host history must decode")
-        check(!state.tasks.isEmpty, "Existing host task projection must decode")
         check(state.coordinator?.backend == "tot-t3", "Use Tot's backend")
         if let cursor = state.history?.cursor {
             struct Page: Decodable, Sendable { let messages: [ChatMessage]; let cursor: String? }
@@ -18,7 +17,7 @@ extension ProtocolChecks {
             components.queryItems = [URLQueryItem(name: "limit", value: "10"), URLQueryItem(name: "before", value: cursor)]
             let page: Page = try await client.get(components.string!)
             check(!page.messages.isEmpty, "Earlier history must load through the scoped device grant")
-            print("Live host: authenticated state, existing conversation, task projection and older history passed")
+            print("Live host: authenticated state, existing conversation and older history passed")
         }
         enum Complete: Error { case snapshot }
         var invalidation = false

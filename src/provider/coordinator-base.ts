@@ -1,3 +1,5 @@
+import { translateCommand } from "../request-commands.ts";
+import { recordedOwner } from "../request-owner.ts";
 import { isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
 import { controlMember } from "../chat/control-scope.ts";
 import { personaTotReplyTarget } from "../chat/persona-tot-messages.ts";
@@ -18,9 +20,6 @@ import { orderedWorkSummary } from "../ordered-work.ts";
 import type { TaskCheckVerifier } from "../task-checks.ts";
 import { assertTaskEvidence } from "../task-evidence.ts";
 import { taskChangeCurrent } from "../task-change.ts";
-import { taskFinished, taskInList, taskMatches } from "../shared/task-presentation.ts";
-import { workSummary } from "../work-summary.ts";
-import { configureTaskEvents, taskEventSettings } from "../task-events.ts";
 import {
   closeoutSubjects,
   closeoutAttempt,
@@ -29,10 +28,10 @@ import {
   environmentClient,
 } from "../shipment-closeout.ts";
 import { workerEnvironment } from "../connections.ts";
-import { taskRevisions, updateTaskActivity } from "../task-activity.ts";
+import { updateTaskActivity } from "../task-activity.ts";
 import { controlAgent } from "../job-control.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
-import type { PendingInput, WorkSummaryItem } from "../../web/src/lib/api.ts";
+import type { PendingInput } from "../../web/src/lib/api.ts";
 import type { T3ToolInput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import type { TotToolArguments, TotToolCall } from "../shared/tool-contracts.ts";
@@ -47,23 +46,10 @@ import type { T3 } from "../t3.ts";
 import type { Engine } from "../engine.ts";
 import type { ProjectRouter } from "../project-routing.ts";
 import type { WorkerStream } from "./worker-stream.ts";
-import {
-  canonicalTaskId,
-  readOnlyWorker,
-  taskWakes,
-  workerCheckouts,
-  type AcceptedOwner,
-} from "../autonomous-coordination.ts";
+import { canonicalTaskId, taskWakes } from "../autonomous-coordination.ts";
 import { taskRows } from "../task-lifecycle.ts";
-import {
-  continuedUserRequest,
-  coversAllTasks,
-  requestGate,
-  requests,
-  originalRequestReply,
-  deliveredRequestMessage,
-  pendingChildren,
-} from "../chat/requests.ts";
+import { workOwners } from "../work-owners.ts";
+import { continuedUserRequest, coversAllTasks } from "../chat/requests.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { taskPullRequest, type OwnPullRequests } from "../task-pull-requests.ts";
 import { syncPullRequests } from "../pull-requests.ts";
@@ -117,94 +103,6 @@ export type CoordinatorBinding = {
   [completionReconciliation]?: boolean;
 };
 export type SourceAuthority = { assertCurrent: () => void; verify: () => Promise<unknown> };
-function listTasks(
-  store: Store,
-  args: TotToolArguments["tot_tasks"],
-  scope: (item: WorkSummaryItem) => boolean = () => true,
-) {
-  const offset = args.offset ?? 0;
-  if (
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    (args.query != null && (typeof args.query !== "string" || args.query.length > 200))
-  )
-    throw new Error("Use a nonnegative task offset and a search query up to 200 characters.");
-  const query = args.query?.trim().toLowerCase();
-  const scoped = workSummary(
-    store,
-    [],
-    Date.now(),
-    args.includeHistory === true || !!query,
-  ).items.filter(
-    (item) =>
-      scope(item) &&
-      (!args.projectId || item.projectId === args.projectId) &&
-      (!query || taskMatches(item, query)),
-  );
-  // Finished tasks stay recorded and findable by an exact query, but never pad a history
-  // scan: reconciliation reads only cards that still need attention.
-  const matches = scoped.filter(
-    (item) =>
-      !taskFinished(item) || item.id.toLowerCase() === query || item.title.toLowerCase() === query,
-  );
-  matches.sort((a, b) => Number(taskInList(b)) - Number(taskInList(a)));
-  const checkouts = workerCheckouts(store);
-  const taskWorkers = (workIds: string[]) =>
-    workIds
-      .flatMap((id) => store.get<AcceptedOwner[]>(`workers:${id}`, []) ?? [])
-      .slice(-6)
-      .map((worker) => ({
-        threadId: worker.threadId,
-        status: worker.status,
-        projectId: worker.projectId,
-        checkout: readOnlyWorker(store, worker)
-          ? "project checkout, read-only"
-          : (checkouts.get(worker.threadId) ?? "project checkout"),
-      }));
-  return {
-    total: matches.length,
-    visibleCount: matches.filter((item) => taskInList(item)).length,
-    finishedCount: scoped.filter(taskFinished).length,
-    items: matches.slice(offset, offset + 6).map((item) => ({
-      visibleInTaskBar: taskInList(item),
-      id: item.id,
-      ...taskRevisions(store, item.id),
-      title: item.title,
-      projectId: item.projectId,
-      project: item.project,
-      state: item.state,
-      label: item.label,
-      isWorking: item.isWorking,
-      ...(item.statusOverride
-        ? { statusOverride: item.statusOverride, observedStatus: item.observedStatus }
-        : {}),
-      blocked: item.blocked,
-      reason: item.reason,
-      next: item.next,
-      activity: item.activity,
-      result: item.result?.slice(0, 800) ?? null,
-      userAcceptedAt: item.userAcceptedAt ?? null,
-      dismissedAt: item.dismissedAt ?? null,
-      remaining: item.remaining,
-      events: taskEventSettings(store, item.id),
-      pullRequests: item.pullRequests.slice(0, 8),
-      morePullRequests: item.pullRequests.length > 8,
-      shipments: item.shipments,
-      commits: [
-        ...new Set([
-          ...(item.releaseCoverage ?? []).map((entry) => entry.commit),
-          ...item.pullRequests.flatMap((pr) =>
-            [pr.mergeCommit, pr.headCommit].filter((value): value is string => Boolean(value)),
-          ),
-        ]),
-      ].slice(0, 16),
-      workIds: item.workIds.slice(-8),
-      olderWorkCount: Math.max(0, item.workIds.length - 8),
-      workers: taskWorkers(item.workIds),
-    })),
-    nextOffset: offset + 6 < matches.length ? offset + 6 : null,
-  };
-}
 export abstract class CoordinatorBase<S extends ProviderSession> {
   checkVerifier?: TaskCheckVerifier;
   routines?: RoutineScheduler;
@@ -267,123 +165,6 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       session_id TEXT NOT NULL, epoch TEXT NOT NULL, work_id TEXT, type TEXT NOT NULL,
       payload TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS coordinator_events_session ON coordinator_events(session_id,sequence)`);
-  }
-  /** Scoped helpers share the same read model and durable completion verification as Tot. */
-  reconcileAsHelper(
-    name: string,
-    raw: Record<string, unknown>,
-    scope: { originId?: string; taskId?: string; projectId?: string },
-  ) {
-    const { store } = this;
-    const origin = this.work(scope.originId);
-    const source = origin && store.get(`work-source:${origin.id}`);
-    const session = source?.sessionId ? store.get(`chat-session:${source.sessionId}`) : null;
-    const retained = origin && store.get(`chat-retained-request:${origin.id}`);
-    const input = origin && store.get(`provider-input:${origin.id}`);
-    const current = !!(
-      origin &&
-      session?.id === this.session()?.id &&
-      session &&
-      retained &&
-      retained.status === "pending" &&
-      input?.nativeClient &&
-      input.kind === "user" &&
-      input.runId === source?.runId &&
-      input.messageId === source?.messageId &&
-      !requestGate(store, session, retained)
-    );
-    const global = current && coversAllTasks(origin!.request);
-    const ownTask = scope.taskId ?? (origin && canonicalTaskId(store, origin.id));
-    if (name === "tot_tasks") {
-      return listTasks(
-        store,
-        raw as TotToolArguments["tot_tasks"],
-        (item) =>
-          global ||
-          item.id === ownTask ||
-          (!!scope.projectId && item.projectId === scope.projectId),
-      );
-    }
-    if (name === "tot_requests") {
-      if (!current || !origin || !session)
-        throw new Error("No current task reconciliation request is bound to this helper.");
-      const rows = requests(store, session).filter((row) => global || row.workId === origin.id);
-      if (raw.action === "read") {
-        const offset = raw.offset ?? 0;
-        if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
-          throw new Error("Use a nonnegative request offset.");
-        const pending = rows.filter((row) =>
-          raw.workId ? row.workId === raw.workId : row.status !== "addressed",
-        );
-        return {
-          items: pending.slice(offset, offset + 4).map((row) => ({
-            ...row,
-            request: this.work(row.workId)?.request.slice(0, 2500),
-            gate: requestGate(store, session, row),
-            originalReply: originalRequestReply(store, session, row),
-          })),
-          nextOffset: offset + 4 < pending.length ? offset + 4 : null,
-        };
-      }
-      const row = rows.find((value) => value.workId === raw.workId);
-      if (
-        raw.action !== "addressed" ||
-        !row ||
-        row.workId === origin.id ||
-        row.revision !== raw.revision ||
-        !["pending", "blocked"].includes(row.status) ||
-        typeof raw.reason !== "string" ||
-        !raw.reason.trim() ||
-        raw.reason.length > 2000
-      )
-        throw new Error("Select a delivered request within your scope at its current revision.");
-      const gate = requestGate(store, session, row);
-      if (gate || pendingChildren(store, session, row.workId))
-        throw new Error(gate ?? "Work on this request is still active.");
-      const deliveryMessageId = deliveredRequestMessage(store, session, row.workId, raw.evidence);
-      if (!deliveryMessageId)
-        throw new Error("Quote the final reply that delivered the original request in full.");
-      const { pendingWorkerDelivery: _, ...retained } = row;
-      const next = {
-        ...retained,
-        status: "addressed" as const,
-        retained: true,
-        retention: "explicit" as const,
-        reason: raw.reason.trim(),
-        revision: row.revision + 1,
-        deliveryMessageId,
-      };
-      store.transaction(() => {
-        store.set(`chat-retained-request:${row.workId}`, next);
-        if (
-          this.work(row.workId)?.status === "awaiting_request_review" &&
-          !store.get(`workers:${row.workId}`, []).length
-        )
-          this.update(row.workId, { status: "completed" });
-      });
-      this.notify();
-      return next;
-    }
-    if (
-      !current ||
-      !origin ||
-      !source ||
-      !this.taskLifecycle ||
-      raw.action !== "complete" ||
-      typeof raw.requestId !== "string" ||
-      typeof raw.reason !== "string"
-    )
-      throw new Error("Completion needs a current authorized reconciliation request.");
-    // The signed dispatch already identifies the user input. Helpers don't have to quote a
-    // message that was never included in their brief. Save only verified completion arguments.
-    const { requestId, reason, workId, workIds } = raw as TotToolArguments["tot_lifecycle"];
-    const evidence = origin.request;
-    return this.completeTaskBatch(
-      { action: "complete", requestId, reason, workId, workIds, evidence },
-      (id) => global || canonicalTaskId(store, id) === ownTask,
-      (input) =>
-        this.taskLifecycle!.enqueueCompletion(input, { workId: origin.id, source, evidence }),
-    );
   }
   private async completeTaskBatch(
     args: TotToolArguments["tot_lifecycle"],
@@ -526,7 +307,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     this.notify(["releases", "work"]);
     return cleanup;
   }
-  async tool(sessionId: string, rawName: string, rawArgs: unknown) {
+  async tool(sessionId: string, rawName: string, rawArgs: unknown): Promise<unknown> {
     if (!isRecord(rawArgs)) throw new Error("Tot tool arguments must be a JSON object.");
     const [name, args] = [rawName, rawArgs] as TotToolCall;
     const session = this.session(sessionId);
@@ -541,9 +322,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       sourceWorkId: work.id,
       coordinatorRunId: work.run_id,
     };
+    // Request and thread commands run through the guarded implementation that performs them.
+    const command = translateCommand(this.store, rawName, rawArgs, {
+      workId: binding.workId,
+      controlWorkId: work.id,
+    });
+    if (command) return this.tool(sessionId, command.name, command.args);
     if (
       name === "tot_task_update" ||
-      name === "tot_tasks" ||
+      name === "tot_work" ||
       (name === "tot_outcome" && args.status === "completed" && args.results?.length) ||
       (name === "tot_task_activity" &&
         (!args.action || ["read", "override-status", "clear-status"].includes(args.action)))
@@ -676,22 +463,6 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       }
       return this.routines.command(rawArgs, work.id);
     }
-    if (rawName === "tot_task_events") {
-      if (typeof rawArgs.taskId !== "string") throw new Error("Choose a task.");
-      if (rawArgs.action === "read") return taskEventSettings(this.store, rawArgs.taskId);
-      if (
-        rawArgs.action !== "configure" ||
-        this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
-        typeof rawArgs.evidence !== "string" ||
-        !rawArgs.evidence.trim() ||
-        !work.request.includes(rawArgs.evidence)
-      )
-        throw new Error("Event configuration needs the exact current user's instruction.");
-      const authority = this.source(binding);
-      await authority.verify();
-      authority.assertCurrent();
-      return configureTaskEvents(this.store, rawArgs.taskId, rawArgs.policy);
-    }
     if (rawName === "tot_project_unregister") {
       if (!this.projects) throw new Error("Project removal is unavailable on this host.");
       const authority = this.source(binding);
@@ -814,7 +585,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           : lifecycle.command(input, lifecycleAuthority);
       return this.completeTaskBatch(args, covers, run);
     }
-    if (name === "tot_tasks") return listTasks(this.store, args);
+    if (name === "tot_work") return workOwners(this.store, args);
     if (name === "tot_agent_control") {
       const authority = this.source(binding);
       await authority.verify();
@@ -1604,7 +1375,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       workerEnvironmentId: this.worker.connection()?.environmentId,
       instructionHash: session.instructionHash,
       replyTo: this.store.get(`message-reply-target:${work.id}`),
-      goalWorkId: this.store.get(`work-goal:${binding.workId}`),
+      goalWorkId: recordedOwner(this.store, binding.workId),
       pendingChatMigration:
         handoff?.phase === "prepared" && handoff?.userRequestedAt
           ? {

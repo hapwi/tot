@@ -42,7 +42,7 @@ struct ConversationSnapshot: Codable, Sendable {
     static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = []) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
-        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "workSummary", "service", "routineRuns"]
+        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "service", "routineRuns"]
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
         if let messages {
@@ -59,15 +59,8 @@ struct ConversationSnapshot: Codable, Sendable {
             safe["coordinator"] = ["backend": backend, "nativeClient": native,
                                    "session": ["id": id, "threadId": thread, "environmentId": environment, "state": "unknown"]]
         }
-        if let summary = source["workSummary"] as? [String: Any] {
-            safe["workSummary"] = ["items": Array((summary["items"] as? [[String: Any]] ?? []).prefix(100))]
-        }
-        // An oversized copy keeps the conversation: task summaries go first, then the oldest messages.
+        // An oversized copy keeps the conversation: the oldest messages go first.
         var payload = try JSONSerialization.data(withJSONObject: safe)
-        if payload.count > 4 * 1024 * 1024 {
-            safe["workSummary"] = nil
-            payload = try JSONSerialization.data(withJSONObject: safe)
-        }
         while payload.count > 4 * 1024 * 1024, let rows = safe["messages"] as? [Any], rows.count > 10 {
             let kept = Array(rows.suffix(rows.count / 2))
             safe["messages"] = kept

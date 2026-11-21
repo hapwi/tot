@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import type { TaskIssue } from "./task-issues.ts";
 import { controlMembers } from "./chat/control-scope.ts";
 import { generationCache } from "./generation-cache.ts";
@@ -444,7 +445,7 @@ function buildWorkSummary(
   for (const row of store.all("work", "1=1 ORDER BY created_at ASC")) {
     if (store.get(`work-kind:${row.id}`) === "provider-control") continue;
     // Steering and follow-ups join the goal they were routed to, so one request stays one task.
-    const id = store.get(`work-goal:${row.id}`) ?? row.id;
+    const id = ownerRequestId(store, row.id);
     const group = groups.get(id) ?? { id, rows: [] };
     group.rows.push({
       ...row,
@@ -472,7 +473,7 @@ function buildWorkSummary(
     const lifecycle = lifecycles.get(group.id);
     if (lifecycle?.status === "superseded") continue;
     const owner = group.rows.find((row) => row.id === group.id) ?? group.rows[0];
-    const goal = store.get(`goal:${group.id}`);
+    const goal = requestProgress(store, group.id);
     const workers = group.rows.flatMap((row) => row.workers);
     const research = group.rows.flatMap((row) => researchByWork.get(row.id) ?? []);
     const retained = group.rows.flatMap((row) => retainedByWork.get(row.id) ?? []);

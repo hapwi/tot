@@ -154,10 +154,6 @@ try {
           status && input && status.y + status.height <= input.y,
           "working status is outside input",
         );
-        await page.getByRole("button", { name: /Tasks:/ }).click();
-        await page.getByRole("button", { name: /Refine Tot composer/ }).waitFor();
-        await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-tasks.png` });
-        await page.keyboard.press("Escape");
       } else assert.equal(await page.locator('[data-slot="tot-working-card"]').count(), 0);
       if (state === "active")
         await page.getByRole("button", { name: "Stop response", exact: true }).waitFor();

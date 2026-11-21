@@ -16,7 +16,7 @@ const row = (projectId: string, status = "running") =>
 test("each identified project receives its own activity line without inferring the project's outcome", () => {
   const groups = projectActivityGroups(
     [row("tot"), row("nicolette", "completed"), row("tot", "completed")],
-    { projects, agents: [], tasks: [], works: [] },
+    { projects, agents: [], works: [] },
   );
   assert.equal(groups.length, 2);
   assert.equal(projectActivityLabel(groups[0]!.rows, groups[0]!.project), "Working in Tot");
@@ -57,7 +57,6 @@ test("saved ownership can identify a project; unverified names and unknown expli
   const groups = projectActivityGroups(rows, {
     projects,
     agents: [],
-    tasks: [],
     works: [{ id: "work", project_id: "tot" }],
   });
   assert.equal(groups[0]?.project?.id, "tot");
@@ -70,7 +69,6 @@ test("project questions scope otherwise unlabelled activity only within their ow
   const groups = projectActivityGroups([unscoped("research"), unscoped("other")], {
     projects,
     agents: [],
-    tasks: [],
     works: [],
     requests: [
       { runId: "research", text: "Research Nicolette and explain the current state." },
@@ -90,7 +88,7 @@ test("ambiguous names and unknown explicit project IDs never inherit a guessed p
   ]) {
     const groups = projectActivityGroups(
       [{ item: { type: "dynamic_tool", runId: "run", input: {}, status: "running" } } as Row],
-      { projects, agents: [], tasks: [], works: [], requests: [{ runId: "run", text }] },
+      { projects, agents: [], works: [], requests: [{ runId: "run", text }] },
     );
     assert.equal(groups[0]!.project, undefined, text);
   }
@@ -108,7 +106,6 @@ test("ambiguous names and unknown explicit project IDs never inherit a guessed p
     {
       projects,
       agents: [],
-      tasks: [],
       works: [],
       requests: [{ runId: "run", text: "Research Tot" }],
     },
@@ -124,7 +121,6 @@ test("exact project evidence scopes adjacent tools while multiple projects remai
   const context = {
     projects,
     agents: [],
-    tasks: [],
     works: [],
     requests: [{ runId: "run", text: "Check both projects" }],
   };

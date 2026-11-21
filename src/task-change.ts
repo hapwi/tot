@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import { createHash } from "node:crypto";
 import type { ReadStore } from "./store.ts";
 
@@ -12,7 +13,7 @@ export interface TaskChange {
   evidence: string;
   recordedAt: string;
 }
-const root = (store: ReadStore, id: string) => store.get(`work-goal:${id}`) ?? id;
+const root = (store: ReadStore, id: string) => ownerRequestId(store, id);
 export function taskPauseBasis(store: ReadStore, taskId: string) {
   const rows = store.all("work").filter((row) => root(store, row.id) === taskId);
   const items = (store.get("ordered-work")?.items ?? []).filter((item) =>

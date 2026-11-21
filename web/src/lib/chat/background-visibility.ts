@@ -27,9 +27,11 @@ export function internalBackgroundItem(item: {
   const progressBookkeeping =
     item.type === "dynamic_tool" &&
     item.status === "completed" &&
+    // Saved transcripts keep the retired task tool names; current turns report with tot_result.
     ((/(?:^|[_.:/-])tot_task_activity$/.test(item.toolName ?? "") &&
       ["working", "idle"].includes(String(action))) ||
-      (/(?:^|[_.:/-])tot_task_update$/.test(item.toolName ?? "") &&
+      ((/(?:^|[_.:/-])tot_task_update$/.test(item.toolName ?? "") ||
+        (/(?:^|[_.:/-])tot_result$/.test(item.toolName ?? "") && action === "report")) &&
         ["no-change", "progress"].includes(String(kind))));
   const memoryBookkeeping =
     item.type === "dynamic_tool" &&

@@ -1,4 +1,6 @@
+import { resultTool } from "../request-command-schema.ts";
 import { issueTools } from "../task-issues.ts";
+import { workTool } from "../work-owners.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { WorkRow } from "../shared/records.ts";
 import { briefingGuidance } from "../shared/briefing.ts";
@@ -84,88 +86,26 @@ const tools = [
   ...uiThemeTools,
   ...processTools,
   projectStatusTool,
+  workTool,
+  resultTool,
   projectUnregisterTool,
   {
     name: "tot_agent_control",
     description:
-      "Pause, stop or resume one exact project worker with current user evidence. Pause keeps its composer chip and Play control; stop removes the chip while preserving task history. An actionable continuation authorizes resume; status questions and notifications do not. Preserve holds/approvals. Idempotent; never claims completion or changes provider limits.",
+      "Control one exact project worker or the paused work a request owns, with the current user's exact words as evidence. pause, stop and resume act on threadId and runId: pause keeps its composer chip and Play control; stop removes the chip and keeps history; resume continues it. amend authorizes only changeScope on paused work owned by requestId (default: the current request) with a commandId and reason, keeps it paused, then ask whether to continue; default paused. release-hold releases only that request's manual hold, not worker stops. An actionable continuation authorizes resume; status questions and notifications do not. Preserve other holds, stops, approvals and dependencies. Idempotent; never claims completion or changes provider limits.",
     inputSchema: schema(
       {
-        action: { enum: ["pause", "stop", "resume"] },
+        action: { enum: ["pause", "stop", "resume", "amend", "release-hold"] },
         threadId: string,
         runId: string,
         environmentId: string,
-        evidence: string,
-      },
-      ["action", "threadId", "runId", "evidence"],
-    ),
-  },
-  {
-    name: "tot_tasks",
-    description:
-      "Read Tot's Tasks bar and canonical task IDs, revisions, outcomes, PRs and recorded commits. Use revision for task activity; use statusRevision as revision for override-status/clear-status. For screenshot references inspect unfiltered visible rows first. includeHistory:true adds unfinished history (stale, blocked, held or partial cards); follow nextOffset. Finished tasks are omitted and counted as finishedCount; find one with an exact query. Unknown delivery stays unknown. Read-only; never resumes or completes work.",
-    inputSchema: schema({
-      query: string,
-      projectId: string,
-      offset: { type: "integer", minimum: 0 },
-      includeHistory: { type: "boolean" },
-    }),
-  },
-  {
-    name: "tot_task_activity",
-    description:
-      "Manage one canonical task. Read with action:read or omit action; use its revision for changes, or statusRevision for override-status/clear-status. On conflict reread; never guess. working/idle tracks this Tot turn, or an accepted live workerThreadId; association transfers no ownership. override-status sets any displayed status from exact current user evidence; clear-status restores inferred status. Neither changes execution, approvals or delivery. accept requires the user's explicit whole-outcome confirmation; closes the todo, not workers or shipment gates. dismiss clears a stale, stopped, held or unresolved task from the Tasks bar when the user asks to clean up or remove it; it completes nothing, keeps workers, holds, results and gates, and refuses live work. Batch every named or clearly stale task in one turn. restore shows it again; new scope or a live worker restores it automatically. reopen preserves holds. amend authorizes only changeScope on a paused task, retains its pause, then asks whether to resume; default paused. resume releases only this task's manual hold with current user evidence, not worker stops. done requires verified direct-work completion; never completes worker tasks or shipments. Rename preserves request/history. Preserve unrelated scopes, holds, stops and stale-source protection.",
-    inputSchema: schema(
-      {
-        taskId: string,
-        action: {
-          enum: [
-            "read",
-            "working",
-            "idle",
-            "rename",
-            "done",
-            "resume",
-            "amend",
-            "accept",
-            "reopen",
-            "dismiss",
-            "restore",
-            "override-status",
-            "clear-status",
-          ],
-        },
-        status: {
-          enum: [
-            "needs-input",
-            "working",
-            "checking",
-            "queued",
-            "ready-to-test",
-            "blocked",
-            "failed",
-            "partial",
-            "held",
-            "done",
-            "shipped",
-            "budget-wait",
-          ],
-        },
-        userWorkId: string,
         requestId: string,
-        revision: {
-          type: "integer",
-          minimum: 0,
-          description:
-            "Required for changes. Read with action:read (or omit action); pass revision, or statusRevision for override-status/clear-status. On conflict reread; never guess or increment locally.",
-        },
-        title: string,
+        commandId: { type: "string", description: "amend/release-hold: a stable ID so a retry is not repeated." },
         reason: string,
-        evidence: string,
-        workerThreadId: string,
         changeScope: string,
+        evidence: string,
       },
-      ["taskId"],
+      ["action", "evidence"],
     ),
   },
   {
@@ -190,7 +130,7 @@ const tools = [
   {
     name: "tot_attach_proof",
     description:
-      "Attach requested deliverables or useful evidence from an accepted worker result: exact taskId/threadId/runId/itemId and 1–4 absolute authorized-checkout paths. Images ≤10 MiB; other supported media/documents/logs ≤50 MiB. Routine handoffs stay internal. prUrl must already be linked by tot_task_pr. Native attachments only; no HTML wrapper. Evidence grants no merge/shipping authority.",
+      "Attach requested deliverables or useful evidence from an accepted worker result: exact taskId/threadId/runId/itemId and 1–4 absolute authorized-checkout paths. Images ≤10 MiB; other supported media/documents/logs ≤50 MiB. Routine handoffs stay internal. prUrl must already be linked by tot_result link-pr. Native attachments only; no HTML wrapper. Evidence grants no merge/shipping authority.",
     inputSchema: schema(
       {
         taskId: string,
@@ -214,153 +154,6 @@ const tools = [
       { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
       ["paths"],
     ),
-  },
-  {
-    name: "tot_task_pr",
-    description:
-      "Link/unlink one PR to one canonical task; read lists links and unassigned PRs. Shared PRs need one link per task. Task links drive that task's notifications; the shared chat thread alone cannot establish ownership. link also links on Tot Chat's native thread. Observation grants no merge, shipping or external-action authority.",
-    inputSchema: schema(
-      {
-        action: { enum: ["link", "unlink", "read"] },
-        taskId: string,
-        url: string,
-      },
-      ["action"],
-    ),
-  },
-  {
-    name: "tot_task_events",
-    description:
-      "Read or configure a task's PR event responses and daily reaction ceiling. react wakes Tot within existing scope; context saves news without waking; ignore drops it. Configuration needs the exact current user's instruction in evidence. Never grants merge, shipment, external-action or resume authority. Read context before continuing a task after a PR event.",
-    inputSchema: schema(
-      {
-        action: { enum: ["read", "configure"] },
-        taskId: string,
-        evidence: string,
-        policy: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            responses: {
-              type: "object",
-              additionalProperties: false,
-              properties: Object.fromEntries(
-                ["checks", "review", "conflict", "state"].map((kind) => [
-                  kind,
-                  { enum: ["react", "context", "ignore"] },
-                ]),
-              ),
-              required: ["checks", "review", "conflict", "state"],
-            },
-            maxReactionsPerDay: { type: "integer", minimum: 1, maximum: 50 },
-          },
-          required: ["responses", "maxReactionsPerDay"],
-        },
-      },
-      ["action", "taskId"],
-    ),
-  },
-  {
-    name: "tot_lifecycle",
-    description:
-      "Reconcile exact task scope with current user evidence and terminal results. close-out is only for an explicit user request to close a selected task and delete its history: removes task records and deletes its idle exclusively owned native threads. It does not assert delivery or shipment. Rejects active work, holds, stops, pending questions, shared threads, external environments and unfinished cleanup. Shared conversation, files and shipment facts remain; native event journals and provider transcripts are retained, so disclose this restriction. Future work uses a fresh task/thread. Never use close-out for routine completion or notification dismissal. complete queues verification. For a finished worker handoff try complete directly with the original user evidence; omit results when its verified handoff is saved. Queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes. To reconcile several cards for one request, pass workIds (up to 20) with complete: each card is verified independently; a blocked card reports its own blocker without stopping the others. A result or request-check turn acts under its original user request; quote those words, which must cover every target or all tasks.",
-    inputSchema: schema(
-      {
-        action: {
-          enum: [
-            "complete",
-            "close-out",
-            "supersede",
-            "bind-hold",
-            "assign-cleanup",
-            "authorize-resume",
-            "require-review",
-          ],
-        },
-        requestId: string,
-        workId: string,
-        workIds: { type: "array", items: string, minItems: 1, maxItems: 20 },
-        reason: string,
-        evidence: string,
-        successorWorkId: string,
-        planItemId: string,
-        planVersion: { type: "integer" },
-        threadId: string,
-        runId: string,
-        providerInstanceId: string,
-        releaseIds: { type: "array", items: string },
-        review: schema(
-          {
-            kind: { enum: ["device", "decision", "user-test"] },
-            needs: string,
-            recommendation: { type: "string", maxLength: 1000 },
-          },
-          ["kind", "needs"],
-        ),
-        results: {
-          type: "array",
-          items: schema({ threadId: string, runId: string, itemId: string }, ["threadId", "runId"]),
-        },
-        transfers: {
-          type: "array",
-          items: schema({ workId: string, scope: string }, ["workId", "scope"]),
-        },
-      },
-      ["action", "requestId", "workId", "reason", "evidence"],
-    ),
-  },
-  {
-    name: "tot_task_update",
-    description:
-      "Compose one concise plain-language update for the current worker event. kind: review=recommendation, input=question, result=assessed outcome, progress=useful milestone. summary: 1–3 sentences without IDs/status codes/links. requestDescription explains the requested outcome and relevant screenshot/context, not vague quoted words. When several results arrived together, call it once per task with that task's workId and put the texts in one reply. Return each text once unchanged; keep tasks separate. Finished turns and acceptance are not delivery.",
-    inputSchema: schema(
-      {
-        kind: { enum: ["review", "input", "result", "progress", "no-change"] },
-        status: {
-          enum: ["needs-input", "completed", "blocked", "failed", "local-review", "running"],
-        },
-        summary: string,
-        requestDescription: {
-          type: "string",
-          description:
-            "One or two self-contained sentences explaining the user's requested outcome and relevant context. Name the affected behavior, screenshot symptom or earlier request instead of quoting vague words such as 'also seeing this'.",
-        },
-        workId: {
-          type: "string",
-          description:
-            "For an update about several results that arrived together: the task this update is about.",
-        },
-      },
-      ["kind", "status", "summary"],
-    ),
-  },
-  {
-    name: "tot_followthrough",
-    description:
-      "Read the compact unfinished index, or one full taskId (including history). Change one gate using taskId/gate/version and exact current user evidence; never resend the whole plan for one change. items replaces/reorders the plan only after paging all items; retain every ID and cancel rather than delete. Save ordered/deferred scope, priorities and stops. continue is authorized; check/stopped asks once after prerequisites; deferred stays held. Shipment completion needs a verified receipt. Worker notifications grant no authority.",
-    inputSchema: schema({
-      taskId: string,
-      gate: { enum: ["continue", "check", "stopped", "deferred", "cancelled"] },
-      offset: { type: "integer", minimum: 0 },
-      version: { type: "integer" },
-      evidence: string,
-      items: {
-        type: "array",
-        items: schema(
-          {
-            id: string,
-            title: string,
-            request: string,
-            finishCriteria: string,
-            gate: { enum: ["continue", "check", "stopped", "deferred", "cancelled"] },
-            completion: { enum: ["outcome", "shipment"] },
-            projectIds: { type: "array", items: string },
-            workId: { type: ["string", "null"] },
-          },
-          ["id", "title", "request", "finishCriteria", "gate", "completion"],
-        ),
-      },
-    }),
   },
   {
     name: "tot_release_coverage",

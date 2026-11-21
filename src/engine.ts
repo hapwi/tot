@@ -1,3 +1,4 @@
+import { recordedOwner } from "./request-owner.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
 import { taskContractSchema } from "./task-contract.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
@@ -182,7 +183,7 @@ export class Engine {
       setup: this.setupContext(this.coordinatorDiscovery(owner), owner),
     });
     const goalId =
-      this.store.get(`work-goal-correction:${id}`) ?? this.store.get(`work-goal:${id}`);
+      this.store.get(`work-goal-correction:${id}`) ?? recordedOwner(this.store, id);
     const goal = goalView(this.store, this.work(goalId ?? id));
     const context = {
       ...personal,

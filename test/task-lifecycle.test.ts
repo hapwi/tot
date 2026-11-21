@@ -1,3 +1,4 @@
+import { associateRequest, requestProgress } from "../src/request-owner.ts";
 import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { T3 } from "../src/t3.ts";
 import type { TotToolArguments } from "../src/shared/tool-contracts.ts";
@@ -442,7 +443,9 @@ test("one accepted goal preserves workers and repeated PR associations across pr
   f.accepted("other", "completed", "other");
   ensureGoal(f.store, "task", "tot", "task", true);
   ensureGoal(f.store, "other", "other", "task", true);
-  assert.deepEqual(f.store.get("goal:task")!.projectIds, ["tot", "other"]);
+  // Accepted follow-up work records which request owns it.
+  associateRequest(f.store, "other", "task");
+  assert.deepEqual(requestProgress(f.store, "task")!.projectIds, ["tot", "other"]);
   for (const id of ["task", "other"])
     await syncPullRequests(f.store, f.t3, f.store.all("work", "id=?", id)[0], {
       readGithub: async () => ({ url: "https://github.com/owner/repo/pull/1", state: "MERGED" }),

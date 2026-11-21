@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "../src/request-owner.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { IncomingMessage, ServerResponse } from "node:http";
@@ -364,8 +365,9 @@ test("native follow-ups retain the original assignment and returned run without 
   assert.equal(store.get("workers:user", [])[0].projectId, "project");
   assert.equal(store.get("workers:user", [])[0].runId, "new-run");
   assert.equal(store.get("workers:correction", [])[0].runId, "old-run");
-  assert.equal(store.get("goal:user")?.ownerWorkId, "user");
-  assert.equal(store.get("work-goal:correction"), "user");
+  assert.equal(requestProgress(store, "user")?.ownerWorkId, "user");
+  assert.equal(ownerRequestId(store, "correction"), "user");
+  assert.equal(store.get("work-goal:correction"), null, "no mapping row is written");
   const token = sentMessage.match(/capability (totcap_[\w-]+)/)?.[1];
   assert.ok(token);
   assert.equal(workerForCapability(store, "regular", token, "worker").workId, "user");
@@ -587,8 +589,8 @@ test("interleaved projects route selected accepted feedback to independent owner
     calls.map((call) => call.projectId),
     ["hapstack-project", "project"],
   );
-  assert.equal(store.get("goal:user")?.projectId, "project");
-  assert.equal(store.get("goal:hapstack")?.projectId, "hapstack-project");
+  assert.equal(requestProgress(store, "user")?.projectId, "project");
+  assert.equal(requestProgress(store, "hapstack")?.projectId, "hapstack-project");
   assert.equal(store.get("workers:user", [])[0].threadId, "project-worker");
   assert.equal(store.get("workers:hapstack", [])[0].threadId, "hapstack-project-worker");
   assert.throws(
@@ -805,7 +807,7 @@ test("native follow-up uses its exact accepted owner even when a goal points at 
   );
   assert.ok(isRecord((result as any)?.structuredContent));
   assert.equal((result as any).structuredContent.threadId, "worker");
-  assert.equal(store.get("goal:user")?.ownerWorkId, "user");
+  assert.equal(requestProgress(store, "user")?.ownerWorkId, "user");
   assert.equal(chat.work("user").status, "waiting_for_workers");
 });
 
@@ -944,8 +946,8 @@ test("returning to a prior worker never reassigns the current request from anoth
     { threadId: "worker", message: prepared(chat, "user", "Continue the earlier Tot task.") },
   );
   assert.equal(store.get("work-goal:hapstack"), "hapstack");
-  assert.equal(store.get("goal:hapstack")?.projectId, "hapstack-project");
-  assert.equal(store.get("goal:user")?.projectId, "project");
+  assert.equal(requestProgress(store, "hapstack")?.projectId, "hapstack-project");
+  assert.equal(requestProgress(store, "user")?.projectId, "project");
 });
 
 test("native routing reuses a selected unfinished owner and rejects an independent launch for the same task", async (t) => {
@@ -1007,7 +1009,8 @@ test("native routing reuses a selected unfinished owner and rejects an independe
   assert.equal(calls[0].name, "t3_thread_send");
   assert.ok(isRecord(calls[0].arguments) && typeof calls[0].arguments.clientRequestId === "string");
   assert.match(calls[0].arguments.clientRequestId, /^tot-send-/);
-  assert.equal(store.get("work-goal:followup"), "user");
+  assert.equal(ownerRequestId(store, "followup"), "user");
+  assert.equal(store.get("work-goal:followup"), null, "no mapping row is written");
   assert.equal(chat.work("followup").request, "Keep the same fix scoped");
 });
 
@@ -1238,7 +1241,9 @@ for (const delivery of ["launch", "send"])
       }),
       assertCurrent() {},
     }));
-    const paused = await chat.tool("session", "tot_tasks", { query: "README" });
+    const paused = {
+      items: workSummary(store, [], Date.now(), true).items.filter((item) => item.id === "readme"),
+    };
     assert.ok(paused && typeof paused === "object" && "items" in paused);
     assert.equal((paused.items as any).length, 1);
     assert.equal((paused.items as any)[0].id, "readme");
@@ -1299,7 +1304,9 @@ for (const delivery of ["launch", "send"])
       acceptanceCriteria: ["Change only the requested logo."],
     });
     assert.match(brief.message, /Task readme remains paused/);
-    const listed = await chat.tool("session", "tot_tasks", { query: "README" });
+    const listed = {
+      items: workSummary(store, [], Date.now(), true).items.filter((item) => item.id === "readme"),
+    };
     assert.ok(listed && typeof listed === "object" && "items" in listed);
     assert.equal((listed.items as any)[0].id, "readme");
     assert.equal((listed.items as any)[0].label, "Applying change");
@@ -1313,8 +1320,9 @@ for (const delivery of ["launch", "send"])
     await bridge.call(binding, tool, args);
     await bridge.call(binding, tool, args);
     assert.equal(launches, 1);
-    assert.equal(store.get("work-goal:user"), "readme");
-    assert.notEqual(store.get("goal:readme")?.ownerWorkId, "user");
+    assert.equal(ownerRequestId(store, "user"), "readme");
+    assert.equal(store.get("work-goal:user"), null, "no mapping row is written");
+    assert.notEqual(requestProgress(store, "readme")?.ownerWorkId, "user");
     assert.deepEqual(store.get("workers:readme"), [oldWorker]);
     assert.equal(store.get("workers:user")?.[0].threadId, changeThread);
     assert.deepEqual(store.get("ordered-work"), before);
@@ -1350,7 +1358,9 @@ for (const delivery of ["launch", "send"])
       evidence: "Verified the requested logo correction.",
     });
     assert.equal(workSummary(store).items.find((row) => row.id === "readme")?.state, "held");
-    const after = await chat.tool("session", "tot_tasks", { query: "README" });
+    const after = {
+      items: workSummary(store, [], Date.now(), true).items.filter((item) => item.id === "readme"),
+    };
     assert.ok(after && typeof after === "object" && "items" in after);
     assert.equal((after.items as any).length, 1);
     assert.equal((after.items as any)[0].id, "readme");

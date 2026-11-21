@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { controlScope } from "./chat/control-scope.ts";
 import { createHash } from "node:crypto";
 import type { CoordinatorBinding, SourceAuthority } from "./provider/coordinator-base.ts";
@@ -52,10 +53,10 @@ export async function updateTaskStatus(
     if (
       !direct &&
       (!work ||
-        (store.get(`work-goal:${input.taskId}`) ?? input.taskId) !== input.taskId ||
+        (ownerRequestId(store, input.taskId)) !== input.taskId ||
         !(
           store.get(`task-identity:${input.taskId}`) ||
-          store.get(`goal:${input.taskId}`) ||
+          requestProgress(store, input.taskId) ||
           store.get(`workers:${input.taskId}`, []).length
         ))
     )
@@ -114,7 +115,7 @@ export async function updateTaskStatus(
   }
   if (input.revision !== (prior?.revision ?? 0))
     throw new Error(
-      'Read the current override revision with tot_task_activity action:"read"; pass statusRevision as revision for this status change.',
+      "This status changed. Read its current revision before retrying.",
     );
   await authority.verify();
   authority.assertCurrent();

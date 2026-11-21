@@ -1,27 +1,17 @@
 import { isAgentExecuting } from "../../../src/work-execution.ts";
 import { personaStatus, type PersonaActivity } from "./persona-presentation.ts";
-import type { Agent, PendingInput, WorkSummaryItem } from "./api.ts";
-import { taskWorking } from "./task-presentation.ts";
+import type { Agent } from "./api.ts";
 
 /** What the companion shows. Each mood follows evidence; none is chosen for decoration. */
 export type CompanionMood = "idle" | "working" | "waiting" | "settled";
 
-/**
- * A question, an approval gate or a decision on review-ready work waits on the user. A device
- * check or user test on review-ready work is offered, not blocking, so it does not count.
- */
-export function needsUser(items: readonly WorkSummaryItem[], pending: readonly PendingInput[]) {
-  return (
-    pending.length > 0 ||
-    items.some(
-      (item) =>
-        item.state === "needs-input" ||
-        (item.state === "ready-to-test" && item.review?.kind === "decision"),
-    )
-  );
-}
+type MoodAgent = Pick<Agent, "ownedByTot" | "attention" | "runId" | "status" | "threadId" | "completedAt">;
 
-export const backgroundWorking = (items: readonly WorkSummaryItem[]) => items.some(taskWorking);
+/** The native thread runs Tot owns that finished, one signature per exact thread run. */
+export const finishedRunSignatures = (agents: readonly MoodAgent[] = []) =>
+  agents
+    .filter((agent) => agent.ownedByTot && agent.status === "completed" && agent.runId)
+    .map((agent) => `${agent.threadId}|${agent.runId}|${agent.completedAt ?? ""}`);
 
 /** An outstanding question stays visible while other work continues. */
 export function rawMood(input: {

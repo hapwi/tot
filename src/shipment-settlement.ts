@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import type { ReleaseEvent } from "../web/src/lib/api.ts";
 import type { ShipmentSettlementRecord } from "./shared/task-records.ts";
 import type { ChatProjection } from "./chat/contracts.ts";
@@ -54,7 +55,7 @@ export class ShipmentSettlement {
     const task = canonicalTaskId(this.store, release.workId);
     return (
       canonicalTaskId(this.store, workId) === task ||
-      !!this.store.get(`goal:${task}`)?.revisions?.some((revision) => revision.workId === workId)
+      !!requestProgress(this.store, task)?.revisions?.some((revision) => revision.workId === workId)
     );
   }
   /** Releases whose settlement readiness a write could change; irrelevant writes never walk release history. */
@@ -213,7 +214,7 @@ export class ShipmentSettlement {
     const scopeClear = () => {
       const work = store.all("work", "id=?", release.workId)[0];
       const workers = store.get(`workers:${release.workId}`, []);
-      const goal = store.get(`goal:${store.get(`work-goal:${release.workId}`) ?? release.workId}`);
+      const goal = requestProgress(store, ownerRequestId(store, release.workId));
       return (
         (work?.status === "completed" ||
           (work?.status === "waiting_for_workers" &&

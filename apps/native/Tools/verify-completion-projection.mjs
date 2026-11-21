@@ -10,7 +10,7 @@ const state = await read('/api/state?messages=150');
 const older = state.history?.cursor
   ? await read(`/api/messages?limit=100&before=${encodeURIComponent(state.history.cursor)}`)
   : { messages: [] };
-const snapshot = { instanceId: state.instanceId, preferences: {}, messages: [...older.messages, ...state.messages], workSummary: state.workSummary };
+const snapshot = { instanceId: state.instanceId, preferences: {}, messages: [...older.messages, ...state.messages], coordinator: { workerResults: state.coordinator?.workerResults ?? [] } };
 const result = await new Promise((resolve, reject) => {
   const child = spawn('ssh', ['mac', 'cd ~/Developer/Tot-iOS-20261031 && Tests/run-protocol-checks.sh --completion-state'], { stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdout.pipe(process.stdout);

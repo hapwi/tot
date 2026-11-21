@@ -7,7 +7,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useDirectChat, useDirectChatSelector } from "./chat-context";
 import { useAgentList, useDiscoveryProjects, useWorkList } from "@/state/selectors";
-import { useWorkSummary } from "@/components/work-summary";
 import { ProjectFavicon } from "@/components/agent-task";
 import { projectActivityGroups, projectActivityLabel } from "@/lib/chat/project-activity";
 import type { Project } from "@/lib/api";
@@ -215,7 +214,6 @@ export function ConversationNotices({ rows }: { rows: Row[] }) {
 export function Activity({ rows }: { rows: Row[] }) {
   const projects = useDiscoveryProjects();
   const agents = useAgentList();
-  const tasks = useWorkSummary();
   const works = useWorkList();
   // Only public request text for these runs participates. The string snapshot stays
   // identical through assistant token updates, so settled activity does not re-render.
@@ -245,7 +243,6 @@ export function Activity({ rows }: { rows: Row[] }) {
   const groups = projectActivityGroups(rows, {
     projects,
     agents,
-    tasks,
     works,
     requests: JSON.parse(requests),
   });

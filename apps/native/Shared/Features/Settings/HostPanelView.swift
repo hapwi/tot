@@ -4,7 +4,6 @@ struct HostPanelView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     let panel: HostPanel
-    var taskID: String? = nil
 
     var body: some View {
         Group {
@@ -18,8 +17,6 @@ struct HostPanelView: View {
             case .updates: NativeHostUpdates()
             case .themes: NativeThemes()
             case .hapstack: NativeHapstack()
-            case .review:
-                if let taskID { NativeTaskReview(taskID: taskID) }
             }
         }
         .background { theme.background.ignoresSafeArea() }

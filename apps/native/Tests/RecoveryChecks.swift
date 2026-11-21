@@ -17,13 +17,13 @@ extension ProtocolChecks {
         let saved = try ConversationSnapshot.load(instance)!
         let restored = try JSONDecoder().decode(BackendState.self, from: saved.payload)
         check(restored.messages.first?.text == "Your result is ready.")
-        check(restored.tasks.first?.id == "task")
+        check(!String(decoding: saved.payload, as: UTF8.self).contains("workSummary"), "The saved copy keeps no task list.")
         check(restored.pendingInputs.isEmpty && restored.coordinator == nil)
         check(!String(decoding: saved.payload, as: UTF8.self).contains("never-cache-this"))
         check(restored.rev == 42)
         check(ConnectionIssue.describe(URLError(.notConnectedToInternet), endpoint: nil).title == "Network unavailable")
         check(ConnectionIssue.describe(TotError.http(503, "unavailable"), endpoint: nil).title == "Host needs attention")
         check(ConnectionIssue.describe(TotError.http(401, "expired"), endpoint: nil).title == "Pairing required")
-        print("Saved conversation: result/task restoration, secret and approval exclusion, and actionable connection errors passed")
+        print("Saved conversation: result restoration without a task list, secret and approval exclusion, and actionable connection errors passed")
     }
 }

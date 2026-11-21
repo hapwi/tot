@@ -6,8 +6,6 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { retainTaskIdentity } from "../src/task-identity.ts";
 import { workSummary } from "../src/work-summary.ts";
-import { taskListStatus } from "../web/src/lib/task-presentation.ts";
-import { changeTopics } from "../src/state-feed.ts";
 
 function fixture(t: test.TestContext) {
   const f = coordinatorFixture(t, T3ChatCoordinator);
@@ -312,7 +310,6 @@ function overrideRequest(f: ReturnType<typeof fixture>) {
 
 test("an explicit user override can choose every displayed status despite stops and missing worker evidence", async (t) => {
   const f = fixture(t);
-  assert.ok(changeTopics("settings", "task-status:task").includes("workSummary"));
   const input = overrideRequest(f);
   f.store.set("stop:task", true);
   f.store.set("release-required:task", true);
@@ -352,7 +349,6 @@ test("an explicit user override can choose every displayed status despite stops 
     )!;
     assert.equal(item.state, status);
     assert.ok(item.statusOverride);
-    assert.equal(taskListStatus(item).label, status === "ready-to-test" ? "In review" : item.label);
     assert.equal(item.observedStatus?.state, "held");
     assert.equal(f.store.get("task-status:task")?.revision, ++revision);
   }
@@ -445,7 +441,6 @@ test("task status controls do not need a completed assignment's execution owners
   });
   f.store.db.prepare("UPDATE work SET status='completed' WHERE id='task'").run();
   assert.throws(() => f.chat.source(f.execution), /ownership transfer/);
-  await f.chat.tool("main", "tot_tasks", {});
   const read = await f.chat.tool("main", "tot_task_activity", { taskId: "task" });
   assert.ok(read);
   await f.chat.tool("main", "tot_task_activity", input);

@@ -180,6 +180,10 @@ function fixture(t: test.TestContext) {
               }
             : {}),
           ...(input as { arguments: object }).arguments,
+          // The native send contract returns the exact run it started or steered.
+          ...((input as { name: string }).name === "t3_thread_send"
+            ? { runId: "child-send-run" }
+            : {}),
         },
       };
     },
@@ -610,6 +614,80 @@ test("native mutations are hidden and refused; sends need this request's accepte
   assert.equal(f.nativeCalls.at(-1)!.name, "t3_thread_send");
 });
 
+test("a second request continues an existing private child and owns only that child's new run", async (t) => {
+  const f = fixture(t);
+  await f.invoke("delegate_task", { task: "Research" });
+  // A later, separate user request in the same conversation, after the first turn finished.
+  f.store.put("work", {
+    ...f.chat.work("input")!,
+    id: "second",
+    request: "Ask it to also check pricing",
+    run_id: "run-2",
+    message_id: "second",
+  });
+  f.store.set("work-source:second", {
+    ...f.store.get("work-source:input")!,
+    runId: "run-2",
+    messageId: "second",
+  });
+  f.store.set("provider-input:second", {
+    ...f.store.get("provider-input:input")!,
+    id: "second",
+    workId: "second",
+    messageId: "second",
+    runId: "run-2",
+  });
+  f.store.set("chat-message-work:session:second", "second");
+  f.store.set("chat-message-input:session:second", "second");
+  f.store.set("chat-session:session", {
+    ...f.session,
+    activeInputId: "second",
+    activeRunId: "run-2",
+  });
+  f.projections.set(
+    "thread",
+    nativeProjection({
+      runs: [
+        nativeRun("run", "thread", "completed", {
+          userMessageId: "input",
+          providerThreadId: "provider-thread",
+        }),
+        nativeRun("run-2", "thread", "running", {
+          userMessageId: "second",
+          providerThreadId: "provider-thread",
+        }),
+      ],
+      providerThreads: f.parent.providerThreads,
+    }),
+  );
+  const sent = await f.invoke("t3_thread_send", {
+    threadId: "child",
+    message: "Also check pricing",
+  });
+  assert.notEqual(sent.result.isError, true, sent.result.content?.[0]?.text);
+  const { actingFor } = await import("../src/acting-for.ts");
+  // No refocus was needed: the new run acts for the second request; the original delegation keeps its own.
+  assert.equal(
+    actingFor(f.store, { environmentId: "native", threadId: "child", runId: "child-send-run" })
+      ?.originId,
+    "second",
+  );
+  assert.equal(
+    actingFor(f.store, { environmentId: "native", threadId: "child" })?.originId,
+    "second",
+  );
+  assert.equal(
+    f.store.get<{ sourceWorkId: string }>("chat-child-receipt:task")?.sourceWorkId,
+    "input",
+  );
+  // A thread that was never this conversation's private child is still refused.
+  assert.match(
+    (await f.invoke("t3_thread_send", { threadId: "unrelated", message: "Hi" })).result.content[0]
+      .text,
+    /not an accepted private child/,
+  );
+});
+
 test("project gateway hides and refuses raw mutations before reaching T3", async (t) => {
   const f = fixture(t);
   const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
@@ -672,7 +750,7 @@ test("child gateways expose native tools and scoped browser and terminal access"
       (tool: { name: string }) =>
         (!tool.name.startsWith("tot_") ||
           tool.name.startsWith("tot_browser_") ||
-          ["tot_terminal", "tot_tasks", "tot_lifecycle", "tot_requests"].includes(tool.name)) &&
+          tool.name === "tot_terminal") &&
         !tool.name.startsWith("worker_"),
     ),
   );
@@ -2583,160 +2661,62 @@ function reconcileAllFixture(t: test.TestContext, request = "Reconcile All the t
   return { ...f, call };
 }
 
-test("a child result continues an all-tasks request and reconciles each card independently", async (t) => {
+test("request and thread commands replace the retired task tools and keep their authority gates", async (t) => {
   const f = reconcileAllFixture(t);
-  const page = await f.call("tot_tasks", { includeHistory: true });
-  assert.equal(page.finishedCount, 476, "finished history is counted, not paged");
-  assert.ok(page.total <= 6 && page.nextOffset === null, "one read covers the actionable cards");
-  const found = await f.call("tot_tasks", { query: "done-12", includeHistory: true });
-  assert.ok(found.items.some((item: any) => item.id === "done-12" && item.state === "done"));
-
-  const result = await f.call("tot_lifecycle", {
-    action: "complete",
-    requestId: "reconcile-all",
-    workId: "fix-buttons",
-    workIds: ["fix-buttons", "fast-refresh", "held-review", "open-browser"],
-    reason: "Each worker delivered its requested change.",
-    evidence: "Reconcile All the tasks.",
-  });
-  const byId = Object.fromEntries(result.items.map((item: any) => [item.workId, item]));
-  assert.equal(byId["fix-buttons"].status, "queued");
-  assert.equal(byId["fast-refresh"].status, "queued");
-  assert.equal(byId["held-review"].status, "unchanged");
-  assert.match(byId["open-browser"].blocker, /no accepted worker.*tot_requests addressed/);
-  for (const index of [0, 1]) {
-    const saved = f.store.get(`task-lifecycle-command:reconcile-all-${index}`)!.receipt as any;
-    assert.equal(saved.authority.workId, "input", "acts under the original user request");
+  // Discovery: the retired task tools are gone; their genuine operations are on request/thread tools.
+  const tools = (await f.invoke()).result.tools as { name: string; inputSchema: any }[];
+  const names = tools.map((tool) => tool.name);
+  for (const retired of [
+    "tot_task_activity",
+    "tot_lifecycle",
+    "tot_followthrough",
+    "tot_task_update",
+    "tot_task_pr",
+  ]) {
+    assert.ok(!names.includes(retired), retired);
+    await assert.rejects(f.call(retired, { action: "read" }), /unavailable through this gateway/);
   }
-
-  // The same continuation keeps the original request pending without reopening anything.
-  const retained = await f.call("tot_requests", {
-    action: "retain",
-    workId: "input",
-    revision: 1,
-    reason: "Continue reconciling the remaining cards.",
-  });
-  assert.equal(retained.status, "pending");
-});
-
-test("an active private reviewer can read and reconcile the original user's task list", async (t) => {
-  const f = reconcileAllFixture(t, "Please reconcile everything.");
-  f.projections.set("child", nativeProjection({
-    thread: nativeThread("child", {
-      lineage: { parentThreadId: "thread", relationshipToParent: "subagent", rootThreadId: "thread" },
-    }),
-    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "child-provider" })],
-    providerThreads: [{
-      id: "child-provider", providerInstanceId: "grok", providerSessionId: "grok-session",
-    } as ChatProjection["providerThreads"][number]],
-  }));
-  const claims = { threadId: "child", providerInstanceId: "grok", runtimeProviderSessionId: "grok-session" };
-  const call = async (name: string, args: Record<string, unknown>) => {
-    const { result } = await f.invoke(name, args, claims);
-    if (result.isError) throw new Error(result.content[0].text);
-    return JSON.parse(result.content[0].text);
-  };
-  const listed = await call("tot_tasks", { includeHistory: true });
-  assert.equal(listed.finishedCount, 476);
-  assert.ok(listed.items.some((item: { id: string }) => item.id === "fast-refresh"));
-  const finish = {
-    action: "complete", requestId: "reviewer", workId: "fast-refresh",
-    reason: "The worker delivered the requested change.",
-  };
-  assert.equal((await call("tot_lifecycle", finish)).status, "queued");
-  const direct = f.chat.work("open-browser")!;
-  f.store.set("chat-retained-request:open-browser", {
-    ...f.store.get("chat-retained-request:input")!,
-    workId: direct.id, runId: direct.run_id!, status: "blocked",
-  });
-  const addressed = {
-    action: "addressed", workId: direct.id, revision: 1,
-    reason: "The browser was opened in the original request.", evidence: "I opened the signed-in preview.",
-  };
-  await assert.rejects(call("tot_requests", addressed), /final reply/);
-  f.store.put("messages", {
-    id: "delivered-browser", work_id: direct.id, project_id: direct.project_id,
-    role: "assistant", text: addressed.evidence, created_at: direct.created_at,
-  });
-  f.store.set("message-source:delivered-browser", {
-    sessionId: "session", environmentId: "native", threadId: "thread",
-    runId: direct.run_id!, streaming: false,
-  });
-  assert.equal((await call("tot_requests", addressed)).status, "addressed");
-  assert.equal(f.chat.work(direct.id)?.status, "completed");
-
-  await assert.rejects(call("tot_lifecycle", { ...finish, action: "close-out" }), /authorized reconciliation request/g);
-  f.store.set("stop:input", { requestedAt: "2026-11-20" } as never);
-  await assert.rejects(call("tot_lifecycle", { ...finish, requestId: "stopped-child" }), /authorized reconciliation request/g);
-});
-
-test("a registered persona can reconcile from its exact request even without a browser binding", async (t) => {
-  const f = reconcileAllFixture(t, "Reconcile the tasks.");
-  const persona = (f.chat.actAs = new ActAs(f.directory, f.store));
-  persona.save({id: "review", name: "Reviewer", instructions: "Review tasks."});
-  const threadId = "tot-persona:review";
-  persona.bindThread("review", threadId);
-  const run = nativeRun("persona-run", threadId, "running", {
-    userMessageId: "persona-input", providerThreadId: "persona-provider",
-  });
-  f.projections.set(threadId, nativeProjection({
-    thread: nativeThread(threadId, {
-      projectId: "scratch", creationSource: "server", activeProviderThreadId: "persona-provider",
-    }),
-    runs: [run],
-    providerThreads: [{
-      id: "persona-provider", providerInstanceId: "grok", providerSessionId: "grok-persona",
-    } as ChatProjection["providerThreads"][number]],
-    messages: [nativeMessage("Reconcile", {
-      id: "persona-input", role: "user", threadId, runId: run.id,
-    })],
-  }));
-  const claims = { threadId, providerInstanceId: "grok", runtimeProviderSessionId: "grok-persona" };
-  const args = { action: "complete", requestId: "persona-review", workId: "fast-refresh", reason: "Verified." };
-  assert.equal((await f.invoke("tot_lifecycle", args, claims)).result.isError, true);
-  f.store.set(`persona-request-origin:${threadId}:persona-input`, "input");
-  const {result} = await f.invoke("tot_lifecycle", args, claims);
-  assert.equal(JSON.parse(result.content[0].text).status, "queued");
-});
-
-test("a child result cannot borrow a narrower or stopped request for other tasks", async (t) => {
-  const narrow = reconcileAllFixture(t, "Fix the booking buttons");
+  assert.ok(names.includes("tot_result"));
+  const actions = (name: string) =>
+    tools.find((tool) => tool.name === name)!.inputSchema.properties.action.enum as string[];
+  assert.ok(actions("tot_agent_control").includes("amend"));
+  assert.ok(actions("tot_agent_control").includes("release-hold"));
+  for (const action of ["order", "close-out", "supersede", "bind-hold", "assign-cleanup", "authorize-resume"])
+    assert.ok(actions("tot_requests").includes(action), action);
+  assert.deepEqual(actions("tot_result"), ["report", "link-pr", "unlink-pr", "read-prs"]);
+  // Routing: ordering reads the saved plan through its guarded implementation.
+  assert.ok(await f.call("tot_requests", { action: "order" }));
+  // A lifecycle command needs a stable command ID and the current user's exact words.
   await assert.rejects(
-    narrow.call("tot_lifecycle", {
-      action: "complete",
-      requestId: "narrow",
-      workId: "fast-refresh",
-      reason: "Delivered.",
-      evidence: "Fix the booking buttons",
-    }),
-    /exact current user authority/,
-  );
-  const partial = reconcileAllFixture(t);
-  await assert.rejects(
-    partial.call("tot_lifecycle", {
-      action: "complete",
-      requestId: "partial-quote",
-      workId: "fast-refresh",
-      reason: "Delivered.",
-      evidence: "Reconcile",
-    }),
-    /exact current user authority/,
+    f.call("tot_requests", { action: "close-out", workId: "fast-refresh", reason: "Done.", evidence: "x" }),
+    /stable commandId/,
   );
   await assert.rejects(
-    partial.call("tot_lifecycle", {
+    f.call("tot_requests", {
       action: "close-out",
-      requestId: "close",
+      commandId: "close",
       workId: "fast-refresh",
       reason: "Delivered.",
       evidence: "Reconcile All the tasks.",
     }),
     /exact current user authority/,
   );
-  partial.store.set("stop:input", { requestedAt: "2026-11-20" } as never);
+  // Releasing a hold reaches the guarded resume, which still needs genuine user words.
   await assert.rejects(
-    partial.call("tot_lifecycle", {
-      action: "complete",
-      requestId: "stopped",
+    f.call("tot_agent_control", {
+      action: "release-hold",
+      requestId: "held-review",
+      commandId: "release",
+      reason: "The user asked to continue.",
+      evidence: "words the user never sent",
+    }),
+    /evidence|user/,
+  );
+  f.store.set("stop:input", { requestedAt: "2026-11-20" } as never);
+  await assert.rejects(
+    f.call("tot_requests", {
+      action: "close-out",
+      commandId: "stopped",
       workId: "fast-refresh",
       reason: "Delivered.",
       evidence: "Reconcile All the tasks.",

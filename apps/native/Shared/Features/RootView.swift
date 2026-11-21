@@ -12,7 +12,6 @@ struct RootView: View {
     @State private var activityLink: URL?
     @State private var activityProject: ProjectActivity?
     @State private var notificationRoutine: NativeNotifications.Route?
-    @State private var notificationTask: TaskSummary?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
 
@@ -67,7 +66,7 @@ struct RootView: View {
                     }
             }
             .accessibilityAction(.escape) { section = nil }
-            .sheetSizing(expandable: selected == .tasks || selected == .terminals, openingHeight: selected == .terminals ? .medium : .fraction(0.68))
+            .sheetSizing(expandable: selected == .threads || selected == .terminals, openingHeight: selected == .terminals ? .medium : .fraction(0.68))
         }
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
@@ -88,13 +87,6 @@ struct RootView: View {
         .sheet(item: $notificationRoutine) { route in
             NavigationStack { NativeRoutines(routineID: route.routineId).toolbar { Button("Done") { notificationRoutine = nil } } }
         }
-        .sheet(item: $notificationTask) { task in
-            NavigationStack {
-                TaskDetailView(taskID: task.id)
-                    .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationTask = nil } } }
-            }.sheetSizing()
-        }
         .sheet(item: $notificationWorker) { worker in
             NavigationStack {
                 WorkerThreadView(worker: worker, requestKey: workerQuestion)
@@ -109,7 +101,7 @@ struct RootView: View {
             activityLink = url
             openLiveActivity()
         }
-        .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil; notificationTask = nil } }
+        .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil } }
         .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
         .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification(); openLiveActivity() } }
         .onChange(of: NativeNotifications.shared.route, initial: true) { _, _ in openNotification() }
@@ -123,7 +115,7 @@ struct RootView: View {
             }
         }
         .onChange(of: store.connection?.deviceId) { _, _ in
-            showPairing = false; section = nil; questionTarget = nil; notificationTask = nil; notificationWorker = nil
+            showPairing = false; section = nil; questionTarget = nil; notificationWorker = nil
         }
     }
 
@@ -134,8 +126,8 @@ struct RootView: View {
             .glassEffect(.regular.interactive(), in: .circle)
         #else
         Menu {
-            Button("Tasks", systemImage: "checklist") { section = .tasks }
-                .accessibilityIdentifier("tot.tasks")
+            Button("Threads", systemImage: "person.2") { section = .threads }
+                .accessibilityIdentifier("tot.threads")
             Button("Terminals", systemImage: "terminal") { section = .terminals }
             Button { section = .limits } label: { Label("Provider limits", image: "LimitsChart") }
                 .accessibilityIdentifier("tot.limits")
@@ -158,16 +150,17 @@ struct RootView: View {
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
-        showBrowser = false; section = nil; notificationTask = nil; notificationWorker = nil; notificationRoutine = nil
+        showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
         if let group = store.projectActivity.first(where: { $0.id == key }) { activityProject = group }
-        else if let task = store.tasks.first(where: { task in
-            task.workers.contains { worker in
-                let environment = worker.environmentId ?? ""
-                if let id = task.projectId { return key == "project:\(environment):\(id)" }
-                return key == "thread:\(environment)\u{0}\(worker.threadId)"
+        else if key.hasPrefix("thread:") {
+            // A thread's own activity, keyed "thread:<environment>\u{0}<thread>", opens that exact thread.
+            activityProject = nil
+            let parts = key.dropFirst("thread:".count)
+                .split(separator: "\u{0}", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 2 {
+                notificationWorker = store.threadReference(threadId: parts[1], environmentId: parts[0].isEmpty ? nil : parts[0])
             }
-        }) { activityProject = nil; notificationTask = task }
-        else { activityProject = nil; section = .tasks }
+        } else { activityProject = nil }
     }
 
     private func openNotification() {
@@ -178,7 +171,7 @@ struct RootView: View {
             store.error = "This notification belongs to a different Tot host."; return
         }
         activityProject = nil; section = nil; showBrowser = false
-        notificationTask = nil; notificationWorker = nil; workerQuestion = nil; questionTarget = nil
+        notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil
         if let run = route.routineRunId {
             let row = "routine:\(run)"
@@ -204,19 +197,16 @@ struct RootView: View {
             }
             return
         }
-        if let task = store.tasks.first(where: { task in
-            route.workId.map { task.workIds.contains($0) || task.id == $0 } == true ||
-            task.workers.contains { $0.threadId == route.threadId && $0.environmentId == route.environmentId }
-        }) { notificationTask = task }
-        else if !route.threadId.isEmpty { notificationWorker = WorkerReference(threadId: route.threadId, environmentId: route.environmentId, title: "Project work", status: "completed") }
-        else { section = .tasks }
+        // A result notification opens the exact thread that produced it.
+        if !route.threadId.isEmpty { notificationWorker = store.threadReference(threadId: route.threadId, environmentId: route.environmentId) }
     }
 
     @ContentBuilder
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
         case .settings: SettingsView()
-        case .tasks: TasksView()
+        case .threads:
+            ThreadsView().navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
         case .limits: UsageLimitsView()
         }
@@ -256,7 +246,7 @@ private struct MoreMenuButton: UIViewRepresentable {
             let terminals = item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals)
             if let count { terminals.subtitle = "\(count) running" }
             return UIMenu(children: [
-                item("Tasks", UIImage(systemName: "checklist"), "tot.tasks", .tasks),
+                item("Threads", UIImage(systemName: "person.2"), "tot.threads", .threads),
                 terminals,
                 item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
                 item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)

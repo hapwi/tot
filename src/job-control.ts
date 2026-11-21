@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
 import type { T3 } from "./t3.ts";
 import { createHash } from "node:crypto";
@@ -176,7 +177,7 @@ async function resumeAgentOnce(
                 t3.connection()?.environmentId,
           ),
       )
-      .map((work) => store.get(`work-goal:${work.id}`) ?? work.id),
+      .map((work) => ownerRequestId(store, work.id)),
   );
   const paused = JSON.stringify(worker),
     stop = JSON.stringify(store.get(`stopped-run:${runId}`));
@@ -188,7 +189,7 @@ async function resumeAgentOnce(
         ?.items.some(
           (item) =>
             item.workId &&
-            tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) &&
+            tasks.has(ownerRequestId(store, item.workId)) &&
             item.gate !== "continue",
         )
     )
@@ -398,7 +399,7 @@ export async function controlAgent(
                 (worker.environmentId ?? primary.connection()?.environmentId) === environmentId,
             ),
         )
-        .map((work) => store.get(`work-goal:${work.id}`) ?? work.id),
+        .map((work) => ownerRequestId(store, work.id)),
     );
     if (
       store
@@ -406,7 +407,7 @@ export async function controlAgent(
         ?.items.some(
           (item) =>
             item.workId &&
-            tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) &&
+            tasks.has(ownerRequestId(store, item.workId)) &&
             item.gate !== "continue",
         )
     )

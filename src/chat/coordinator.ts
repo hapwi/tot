@@ -1,4 +1,6 @@
-import { reconciliationTool, reconciliationTools } from "./reconciliation-tools.ts";
+import { requestCommand } from "../request-commands.ts";
+import { workerResultLinks } from "../worker-facts.ts";
+import { ownerRequestId } from "../request-owner.ts";
 import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
 import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
@@ -178,7 +180,7 @@ function resultBatchNote(events: unknown[]) {
       ["completed", "failed"].includes(String(event.update.kind)),
   );
   return results.length > 1
-    ? `${results.length} worker results finished together. Give one reply that covers each task in turn; for each task's update use tot_task_update with its workId. `
+    ? `${results.length} worker results finished together. Give one reply that covers each result in turn; for each result's update use tot_result report with its exact threadId and runId. `
     : "";
 }
 
@@ -1036,7 +1038,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       kind: "tot-request-review",
       runId: review.runId,
       ...(review.revision ? { revision: review.revision } : {}),
-      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(contextRows.map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.${launches.length ? ` The checkout waits have cleared. Focus each original request and replay its exact worker_t3_thread_launch arguments: ${JSON.stringify(launches)}` : ""}`,
+      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project workers; do not search tot_work to find them. Current ownership and accepted child IDs: ${JSON.stringify(contextRows.map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.${launches.length ? ` The checkout waits have cleared. Focus each original request and replay its exact worker_t3_thread_launch arguments: ${JSON.stringify(launches)}` : ""}`,
     };
     this.store.transaction(() => {
       this.store.set(basisKey, basis);
@@ -2329,7 +2331,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (taskId && this.work(taskId))
       this.store.set(`message-task:${work.id}`, {
         taskId,
-        goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId,
+        goalWorkId: ownerRequestId(this.store, taskId),
       });
     if (run && !terminalRunStatuses.has(run.status))
       this.saveSession({
@@ -3599,8 +3601,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const assessmentSource = scopedTasks
           ? scopedTasks.some(
               (id) =>
-                (this.store.get(`work-goal:${id}`) ?? id) ===
-                (this.store.get(`work-goal:${workId}`) ?? workId),
+                (ownerRequestId(this.store, id)) ===
+                (ownerRequestId(this.store, workId)),
             )
           : currentInput?.nativeClient && currentInput.kind === "user";
         const retainedAssessment =
@@ -3813,7 +3815,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                   (tool) => !consultation || consultationToolAllowed(tool.name),
                 )
               : await this.nativeMcp.advertised(claims)),
-            ...(child && !consultation ? reconciliationTools : []),
             ...(registeredPersona() ? [personaCollaborationTool, personaTotTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
@@ -3847,17 +3848,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             assertInvocation,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
-        }
-        if (child && reconciliationTool(params.name)) {
-          if (consultation || !childProjection)
-            throw new Error("Task reconciliation is unavailable in this consultation.");
-          assertInvocation();
-          const value = await this.reconcileAsHelper(params.name!, (params.arguments ?? {}) as Record<string, unknown>, {
-            originId: this.nativeMcp.childTaskOrigin(childProjection, session),
-          });
-          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
-            content: [{ type: "text", text: JSON.stringify(value) }],
-          } });
         }
         if (child && params.name === terminalTool.name) {
           if (consultation || !childProjection)
@@ -4039,7 +4029,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           coordinatorTools.some((tool) => tool.name === params.name)
         ) {
           const value =
-              params.name === requestTool.name
+              params.name === requestTool.name && !requestCommand(params.arguments)
                 ? await this.requestToolCall(session.id, params.arguments ?? {}, projection)
                 : await this.tool(session.id, body.params.name, params.arguments ?? {}, projection),
             text = JSON.stringify(value);
@@ -4151,6 +4141,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       nativeClient: this.active(),
       promptSuggestion: this.promptSuggestion(session?.threadId),
       resultPreviews: resultPreviewView(this.store, this.worker.connection()?.environmentId),
+      workerResults: workerResultLinks(this.store),
       providerAccess: this.store.get("chat-catalog")?.providers.map((provider) => ({
         instanceId: provider.instanceId,
         name: provider.displayName ?? provider.instanceId,

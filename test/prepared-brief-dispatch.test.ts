@@ -1,4 +1,9 @@
+import { ownedRequests, ownerRequestId, requestOwner, requestProgress } from "../src/request-owner.ts";
+import { reportWorker } from "../src/worker-reporting.ts";
+import { pendingThen, thenText } from "../src/chat/developer-brief.ts";
 import { Store } from "../src/store.ts";
+import { actingFor } from "../src/acting-for.ts";
+import { workOwners } from "../src/work-owners.ts";
 import { T3 } from "../src/t3.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import test from "node:test";
@@ -546,7 +551,7 @@ test("prepare A, new input B, async inputs C/D: accepted worker and track stay w
   assert.equal(message.split("Worker handoff\n").length - 1, 1);
   assert.ok(Buffer.byteLength(f.brief.content) < 2000);
   assert.deepEqual(receipt.workflow, { enabled: true, bundle: pin });
-  assert.equal(f.store.get("goal:A")?.ownerWorkId, "A");
+  assert.equal(requestProgress(f.store, "A")?.ownerWorkId, "A");
   for (const id of ["B", "C", "D"]) {
     assert.deepEqual(f.store.get(`workers:${id}`, []), []);
     assert.equal(f.store.get(`work-goal:${id}`), null);
@@ -893,7 +898,18 @@ for (const status of ["running", "completed"] as const) {
       ),
     );
     assert.doesNotMatch(sent.message, /tot-workflow-context|Worker handoff/);
-    assert.equal(f.store.get("work-goal:B"), "A");
+    assert.equal(ownerRequestId(f.store, "B"), "A");
+    assert.equal(f.store.get("work-goal:B"), null, "no mapping row is written");
+    // The follow-up's accepted run acts for the follow-up request, on the existing owner's task.
+    const bound = actingFor(f.store, {
+      environmentId: "tot",
+      threadId: "worker-A",
+      runId: "worker-run",
+    });
+    assert.deepEqual(
+      [bound?.route, bound?.originId, bound?.taskId, bound?.projectId],
+      ["worker", "B", "A", "project"],
+    );
     const owner = f.store.get("workers:A")![0];
     const receipt = f.store.get(owner.routingReceipt as `native-mcp:${string}`)!;
     assert.equal(receipt.contract?.goal, args.message);
@@ -1938,3 +1954,92 @@ for (const scenario of ["idle", "running", "same-provider", "pending"] as const)
     });
   });
 }
+
+test("dispatch, follow-up and result write no task mapping rows, and routing survives restart", async (t) => {
+  const f = fixture(t, true);
+  const legacy = "key GLOB 'goal:*' OR key GLOB 'work-goal:*' OR key GLOB 'task-*'";
+  assert.deepEqual(
+    f.store.db.prepare(`SELECT key FROM settings WHERE ${legacy}`).all(),
+    [],
+    "a normal request starts with no task rows",
+  );
+  // The user's next ordered step is Tot's own, after the worker succeeds.
+  // eslint-disable-next-line unicorn/no-thenable -- `then` is the launch tool's next-step argument
+  f.launch.then = "Open the preview and confirm the button is blue.";
+  await f.dispatch("A");
+  t.mock.method(f.chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker-A",
+            projectId: "project",
+            latestRunId: "worker-run",
+            status: "running",
+            parentThreadId: null,
+          },
+        },
+  );
+  t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+  await f.bridge.call(
+    { workId: "B", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_send",
+    { threadId: "worker-A", message: "Make the button blue instead." },
+    f.projection,
+  );
+  // The worker's handoff report for its accepted run.
+  reportWorker(
+    f.store,
+    { workId: "A", rowId: "A", environmentId: "tot", threadId: "worker-A", runId: "worker-run" },
+    { kind: "handoff-ready", summary: "The button is blue.", changedFiles: [], checks: [] },
+  );
+  assert.deepEqual(
+    f.store.db.prepare(`SELECT key FROM settings WHERE ${legacy}`).all(),
+    [],
+    "dispatch, follow-up and result create no task mapping, identity or label rows",
+  );
+  assert.equal(requestOwner(f.store, "B")?.ownerRequestId, "A");
+  // The worker's result reaches Tot with that next step, keyed to its owner request.
+  const result = [{ workId: "A", status: "completed" }];
+  assert.deepEqual(pendingThen(f.store, result), [
+    { taskId: "A", step: "Open the preview and confirm the button is blue." },
+  ]);
+  assert.match(thenText(f.store, result), /confirm the button is blue/);
+  const restarted = new Store(f.store.directory);
+  t.after(() => restarted.close());
+  const owner = {
+    route: "worker",
+    environmentId: "tot",
+    threadId: "worker-A",
+    runId: "worker-run",
+  };
+  const owners = workOwners(restarted, { threadId: "worker-A" });
+  for (const id of ["A", "B"]) {
+    const item = owners.items.find((row) => row.requestId === id);
+    assert.ok(item, `request ${id} keeps its owner`);
+    assert.deepEqual(
+      item.owners
+        .filter((row) => !row.legacy)
+        .map(({ route, environmentId, threadId, runId, projectId }) => ({
+          route,
+          environmentId,
+          threadId,
+          runId,
+          projectId,
+        })),
+      [{ ...owner, projectId: "project" }],
+    );
+  }
+  // The follow-up's run now acts for the follow-up request, after restart.
+  assert.equal(actingFor(restarted, owner)?.originId, "B");
+  assert.equal(pendingThen(restarted, result)[0]?.step, "Open the preview and confirm the button is blue.");
+  // After restart the follow-up still resolves to its owner's work and exact accepted run.
+  assert.equal(ownerRequestId(restarted, "B"), "A");
+  assert.deepEqual(ownedRequests(restarted, "A"), ["A", "B"]);
+  assert.deepEqual(
+    (({ environmentId, threadId, runId, projectId }) => ({ environmentId, threadId, runId, projectId }))(
+      requestOwner(restarted, "B")!,
+    ),
+    { environmentId: "tot", threadId: "worker-A", runId: "worker-run", projectId: "project" },
+  );
+});

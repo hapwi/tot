@@ -149,7 +149,7 @@ export async function existingWorktreeBinding(
   const entry = entries.find((fields) => fields[0] === `worktree ${target}`);
   if (!entry || entry.some((field) => field.startsWith("prunable")))
     throw new Error(
-      "worktreePath must be one of this project's git worktrees. Check the task's checkout with tot_tasks.",
+      "worktreePath must be one of this project's git worktrees. Check the owning worker's checkout with tot_work.",
     );
   if (entry === entries[0] || target === (await realpath(root)))
     throw new Error(

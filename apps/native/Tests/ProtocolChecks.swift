@@ -127,17 +127,10 @@ struct ProtocolChecks {
           "preferences": {"nickname":"Tot","theme":"dark","color":"coral","appearance":"orbit","motion":true,"detailedReplies":false,"progressUpdates":true,"customInstructions":""},
           "work": [{"id":"w1","request":"Ship it","kind":"chat","source":{"backend":"tot-t3"},"run_id":"r1","status":"running","activity":[{"title":"Reading"}]}, {"nope":1}],
           "coordinator": {"backend":"tot-t3","session":{"id":"s","state":"ready","activeWorkId":"w1","activeRunId":"r1"},
+                          "workerResults":[{"messageId":"w1:result","environmentId":"env","threadId":"t","runId":"r1"}],
                           "pending":[{"key":"k1","kind":"permission","status":"pending","live":true,"summary":"Run a command"}]},
           "pendingInputs": [{"key":"in1","environmentId":"env","threadId":"t","requestId":null,"title":"Pick a branch","schemaHash":"h","status":"pending","firstSeenAt":"2026-10-22T10:00:00.000Z",
                              "questions":[{"id":"q","header":"Branch","question":"Which one?","options":[{"label":"main","description":null,"value":null}],"multiSelect":false}]}],
-          "workSummary": {"items": [
-            {"id":"t2","title":"Tidy docs","project":"Tot","state":"done","label":"Done","asked":"x","updatedAt":"2026-10-22T09:00:00.000Z","followUps":0,"threads":[],"pullRequests":[],"shipments":[],"remaining":[]},
-            {"id":"t1","title":"Ship it","project":"Tot","projectId":null,"state":"needs-input","label":"Needs you","reason":null,"next":"Answer the question","progress":null,"asked":"x","updatedAt":"2026-10-22T10:00:00.000Z","threadId":"t","workIds":["w1"],"followUps":1,
-             "threads":[{"threadId":"t","link":"x","title":"Worker","status":"running","provider":null,"model":"gpt"}],
-             "pullRequests":[{"id":"pr","url":"https://github.com/o/r/pull/1","repository":"o/r","number":1,"title":"Ship","state":"OPEN","isDraft":false,"checks":{"total":3,"passed":2,"failed":0,"pending":1},"live":true}],
-             "shipments":[{"version":"1.0.0","shippedAt":null,"commitUrl":null}],"remaining":[{"title":"Release","gate":"Needs approval"}]},
-            {"title": "missing identity"}
-          ]},
           "service": {"version": "0.6.0-alpha.1"}
         }
         """#
@@ -147,11 +140,8 @@ struct ProtocolChecks {
         check(state.work.map(\.id) == ["w1"])
         check(state.coordinator?.pending?.first?.heading == "Run a command")
         check(state.pendingInputs.first?.questions?.first?.options?.first?.answer == "main")
-        check(state.tasks.map(\.id) == ["t2", "t1"], "Preserve canonical backend task order; malformed items are skipped.")
-        check(state.tasks[1].needsUser && state.tasks[0].finished)
-        check(state.tasks[1].workers.first?.reference.threadId == "t")
-        check(state.tasks[1].pullRequests.first?.checks?.passed == 2)
-        check(state.tasks[1].remaining.first?.gate == "Needs approval")
+        check(state.coordinator?.workerResults?.first?.threadId == "t", "A worker result names its exact thread run.")
+        check(state.coordinator?.workerResults?.first?.runId == "r1")
         check(state.service?.version == "0.6.0-alpha.1")
         check(state.messages[0].hasContent)
         let empty = #"{"id":"wake","role":"assistant","text":"  \n","created_at":"2026-10-22T10:00:00Z"}"#
@@ -162,10 +152,10 @@ struct ProtocolChecks {
         let projected = try JSONDecoder().decode(BackendState.self, from: Data(agents.utf8))
         check(projected.agents?.all.filter(\.isExecuting).map(\.threadId) == ["t"])
 
-        let minimal = #"{"instanceId":"i","messages":[],"preferences":{},"work":null,"pendingInputs":null,"workSummary":null}"#
+        let minimal = #"{"instanceId":"i","messages":[],"preferences":{},"work":null,"pendingInputs":null}"#
         let bare = try JSONDecoder().decode(BackendState.self, from: Data(minimal.utf8))
-        check(bare.tasks.isEmpty && bare.pendingInputs.isEmpty && bare.work.isEmpty)
-        print("State projection: messages, tasks, decisions, workers, lossy fallbacks: passed")
+        check(bare.pendingInputs.isEmpty && bare.work.isEmpty)
+        print("State projection: messages, result threads, decisions, workers, lossy fallbacks: passed")
     }
 
     static func companion() {

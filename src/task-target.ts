@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import type { Store } from "./store.ts";
 import type { WorkRow } from "./shared/records.ts";
 
@@ -12,7 +13,7 @@ export function taskTarget(
   workId: string,
   projectId: string | undefined,
 ) {
-  const rootId = store.get(`work-goal:${workId}`) ?? workId;
+  const rootId = ownerRequestId(store, workId);
   const target =
     store.get(`task-target:${workId}:${projectId}`) ??
     store.get(`task-target:${rootId}:${projectId}`) ??

@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { controlMember } from "./chat/control-scope.ts";
 import { createHash } from "node:crypto";
 import { assertTaskEvidence } from "./task-evidence.ts";
@@ -217,7 +218,7 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
       runId: proof.runId,
     });
     if (!worker) throw new Error("The exact accepted worker is no longer available.");
-    const goal = store.get(`goal:${store.get(`work-goal:${work.id}`) ?? work.id}`);
+    const goal = requestProgress(store, ownerRequestId(store, work.id));
     report.context = reportContext(store, work, worker, goal);
     report.summary = input.summary.trim();
     if (input.requestDescription)

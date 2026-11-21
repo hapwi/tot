@@ -1,3 +1,4 @@
+import { ownedRequests, ownerRequestId } from "./request-owner.ts";
 import type { ReadStore } from "./store.ts";
 import { handoffForRun, handoffVerification } from "./worker-handoff.ts";
 import { isRecord } from "./shared/json.ts";
@@ -14,14 +15,11 @@ const cache = new WeakMap<
 
 /** Allowlisted projection only. Existing records retain the content; this receipt never copies it. */
 function projectReceipt(store: ReadStore, taskId: string) {
-  const root = store.get(`work-goal:${taskId}`) ?? taskId;
+  const root = ownerRequestId(store, taskId);
   const rows = store.all(
     "work",
-    `id=? OR id IN (
-    SELECT substr(key,11) FROM settings WHERE key GLOB 'work-goal:*' AND value=json_quote(?)
-  ) ORDER BY created_at DESC,rowid DESC LIMIT ?`,
-    root,
-    root,
+    `id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC,rowid DESC LIMIT ?`,
+    JSON.stringify(ownedRequests(store, root)),
     LIMIT + 1,
   );
   if (!rows.length) return null;

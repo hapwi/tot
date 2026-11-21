@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { createHash } from "node:crypto";
 import type { ReadStore } from "./store.ts";
 import type { WorkRow } from "./shared/records.ts";
@@ -23,7 +24,7 @@ export type UserTaskAcceptance = {
   reason: string;
   recordedAt: string;
 };
-const root = (store: ReadStore, id: string) => store.get(`work-goal:${id}`) ?? id;
+const root = (store: ReadStore, id: string) => ownerRequestId(store, id);
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const researchByWork = generationCache<ReturnType<typeof researchTasks>>();
 const taskResearch = (store: ReadStore) => researchByWork(store, () => researchTasks(store));
@@ -51,7 +52,7 @@ export function isCanonicalTask(store: ReadStore, taskId: string) {
   const research = taskResearch(store);
   return Boolean(
     store.get(`task-identity:${taskId}`) ||
-    (store.get(`goal:${taskId}`)?.version ?? 0) > 0 ||
+    (requestProgress(store, taskId)?.version ?? 0) > 0 ||
     rows.some(
       (row) =>
         store.get(`workers:${row.id}`, []).length ||

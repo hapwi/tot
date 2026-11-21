@@ -1,3 +1,4 @@
+import { ownerRequestId } from "./request-owner.ts";
 import type { Store, ReadStore } from "./store.ts";
 import { workById } from "./coordinator-source.ts";
 import { isRecord } from "./shared/json.ts";
@@ -21,7 +22,7 @@ const defaults: TaskEventPolicy = {
   responses: { checks: "react", review: "react", conflict: "react", state: "react" },
   maxReactionsPerDay: 6,
 };
-const canonical = (store: Pick<ReadStore, "get">, id: string) => store.get(`work-goal:${id}`) ?? id;
+const canonical = (store: Pick<ReadStore, "get">, id: string) => ownerRequestId(store, id);
 export function taskEventSettings(store: ReadStore, id: string) {
   const taskId = canonical(store, id);
   return {

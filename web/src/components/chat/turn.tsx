@@ -30,19 +30,17 @@ function TurnWorkLine({ work }: { work: TurnWork }) {
 }
 
 /**
- * Tot's rows sit in one column under a single header per turn: Tot's companion and name, the task
- * the turn is about, and what it did. A persona's turn carries its own picture and name in the
+ * Tot's rows sit in one column under a single header per turn: Tot's companion and name, and
+ * what it did. A persona's turn carries its own picture and name in the
  * same place. Narrow screens keep the header but drop the indent.
  */
 export function TotTurn({
   mark,
   work,
-  task,
   children,
 }: {
   mark: TurnMark;
   work?: TurnWork | null;
-  task?: ReactNode;
   children: ReactNode;
 }) {
   const { prefs } = usePreferences();
@@ -66,7 +64,6 @@ export function TotTurn({
               />
             )}
             <span className="text-ui font-medium">{name}</span>
-            {task}
           </div>
           {work && <TurnWorkLine work={work} />}
         </>

@@ -528,6 +528,7 @@ export interface Settings {
     recordedAt: string;
   };
   [key: `task-then:${string}`]: { then: string; sourceWorkId: string; recordedAt: string };
+  [key: `request-next:${string}`]: { then: string; sourceWorkId: string; recordedAt: string };
   [key: `task-current:${string}`]: { label: string; threadId: string; recordedAt: string };
   [key: `queued-launch:${string}`]: {
     blockingWorkId: string;
@@ -852,6 +853,7 @@ export interface Settings {
   [key: `runtime-retired:${string}`]: boolean | { epoch: string; acknowledgedAt?: string };
   [key: `coordinator-archived:${string}`]: boolean;
   [key: `goal:${string}`]: GoalRecord;
+  [key: `request-progress:${string}`]: GoalRecord;
   [key: `provider-input:${string}`]: InputReceipt;
   [key: `provider-request:${string}`]: ProviderRequestRecord;
   [key: `provider-guidance:${string}`]: {

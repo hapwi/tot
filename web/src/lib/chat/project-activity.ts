@@ -1,10 +1,9 @@
-import type { Project, Agent, WorkSummaryItem } from "../api.ts";
+import type { Project, Agent } from "../api.ts";
 import type { Projection } from "./projection.ts";
 type Row = Projection["visibleTurnItems"][number];
 type Context = {
   projects: readonly Project[];
   agents: readonly Agent[];
-  tasks: readonly WorkSummaryItem[];
   works: readonly { id: string; project_id?: string | null }[];
   requests?: readonly { runId: string; text: string }[];
 };
@@ -45,15 +44,6 @@ export function projectActivityGroups(rows: Row[], context: Context) {
           (!input.environmentId || agent.environmentId === input.environmentId)
         )
           ids.add(agent.projectId);
-      for (const task of context.tasks)
-        if (
-          task.projectId &&
-          (task.id === input.taskId ||
-            task.workIds.includes(String(input.workId)) ||
-            task.threads.some((thread) => thread.threadId === input.threadId) ||
-            (item.runId && task.chatRuns?.includes(item.runId)))
-        )
-          ids.add(task.projectId);
       if (ids.size === 1) projectId = [...ids][0];
     }
     return {

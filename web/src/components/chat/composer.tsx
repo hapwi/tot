@@ -37,7 +37,6 @@ import { clipboardImages } from "@/lib/clipboard-images";
 import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
-import { closeWorkSummary } from "@/state/ui-store";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { post, type Photo, type TaskReference } from "@/lib/api";
 import { LocalNavigationContext } from "@/lib/local-navigation";
@@ -80,7 +79,7 @@ import type { DraftPhoto } from "@/components/composer-attachments";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { composerEnterSubmits } from "@/lib/composer-key";
-import { legacyThreadReplyKey, workerReplyReference } from "@/lib/thread-reply";
+import { legacyThreadReplyKey } from "@/lib/thread-reply";
 import {
   appMentionRecord,
   appMentionRecords,
@@ -201,20 +200,6 @@ function useDirectComposerController({
   useLayoutEffect(() => {
     tasksRef.current = tasks;
   }, [tasks]);
-  useEffect(() => {
-    const receive = (event: Event) => {
-      const value = parseTaskReference((event as CustomEvent).detail);
-      if (value && !locked.current) {
-        // Picking another task adds it beside the others; picking an attached one keeps the list.
-        const current = tasksRef.current;
-        if (!current.some((item) => item.taskId === value.taskId)) changeTasks([...current, value]);
-        closeWorkSummary();
-        editorRef.current?.focus();
-      }
-    };
-    window.addEventListener("tot-task-reference", receive);
-    return () => window.removeEventListener("tot-task-reference", receive);
-  }, [keys.task, editorRef, changeTasks]);
   const receiveRoutine = useEffectEvent((event: Event) => {
     const card = (event as CustomEvent).detail;
     if (!isRoutineReference(card) || locked.current) return;
@@ -224,7 +209,6 @@ function useDirectComposerController({
     ) {
       changeRecords([...current, card]);
     }
-    closeWorkSummary();
     editorRef.current?.focus();
   });
   useEffect(() => {
@@ -235,15 +219,6 @@ function useDirectComposerController({
   const receiveReply = useEffectEvent((event: Event) => {
     const value = asReplyRecord((event as CustomEvent).detail);
     if (!value || locked.current || value.payload.environmentId !== session.environmentId) return;
-    const reference = workerReplyReference(
-      session.environmentId,
-      value,
-      shell.getState().meta?.workSummary?.items ?? [],
-    );
-    if (reference) {
-      const current = tasksRef.current;
-      changeTasks([...current.filter((item) => item.taskId !== reference.taskId), reference]);
-    }
     changeRecords(withReply(recordsRef.current, value));
     if (value.payload.threadId !== session.thread.threadId) {
       const previousKey = legacyThreadReplyKey(

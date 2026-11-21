@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { HANDOFF_FIELDS } from "./worker-handoff.ts";
 import { localWorkerConnection } from "./provider/host-source.ts";
@@ -15,7 +16,7 @@ export interface WorkerCapability {
 const LIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const CAPABILITY_LENGTH = 43;
 const CAPABILITY = new RegExp(`^totcap_[\\w-]{${CAPABILITY_LENGTH}}$`);
-const canonical = (store: Pick<Store, "get">, id: string) => store.get(`work-goal:${id}`) ?? id;
+const canonical = (store: Pick<Store, "get">, id: string) => ownerRequestId(store, id);
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 function secret(store: Store) {
@@ -96,7 +97,7 @@ export function workerForCapability(
     throw refused("it belongs to another T3 environment.");
   if (!projectAuthorized(store, capability.projectId, capability.environmentId))
     throw refused("its project is no longer authorized.");
-  const goal = store.get(`goal:${capability.workId}`);
+  const goal = requestProgress(store, capability.workId);
   if (goal?.projectId && goal.projectId !== capability.projectId)
     throw refused("the task's project changed.");
   const status = store.get<{ status?: string }>(`task-lifecycle:${capability.workId}`)?.status;

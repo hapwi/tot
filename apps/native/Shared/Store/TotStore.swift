@@ -141,14 +141,14 @@ final class TotStore {
             ]
         ]] : []
         let payload: [String: Any] = [
-            "instanceId": "00000000-0000-4000-8000-000000000043", "preferences": [:], "coordinator": ["pending": pending],
+            "instanceId": "00000000-0000-4000-8000-000000000043", "preferences": [:],
+            "coordinator": ["pending": pending, "workerResults": cards ? [["messageId": "fixture-outcome", "environmentId": "fixture", "threadId": "fixture", "runId": "fixture"]] : []],
             "messages": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(messages)),
             "agents": ["agents": activity ? [["threadId": "fixture", "title": "Viewport check", "status": "running", "runId": "fixture", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture", "environmentId": "fixture"]] : []],
-            "workSummary": ["items": cards ? [["id": "fixture-task", "title": "Native thread cards", "state": "ready-to-test", "label": "Ready for review", "project": "Viewport", "chatMessages": ["fixture-outcome"], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Viewport check", "status": "completed"]], "result": "Native thread cards keep the exact accepted thread."]] : []]
         ]
         var snapshot = payload
         if ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1", let fact = messages.first(where: { WorkerResult($0) != nil }) {
-            snapshot["workSummary"] = ["items": [["id": "completion-task", "title": "Native completion", "state": "working", "chatMessages": [fact.sourceID], "resultSummaries": [["messageId": fact.sourceID, "summary": WorkerResult(fact)?.result ?? ""]], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Completion fixture thread", "status": "completed"]]]]]
+            snapshot["coordinator"] = ["pending": pending, "workerResults": [["messageId": fact.sourceID, "environmentId": "fixture", "threadId": "fixture", "runId": "fixture"]]]
         }
         state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
         rebuildConversation()
@@ -209,7 +209,7 @@ final class TotStore {
     private var transcriptInput: ConversationInput {
         ConversationInput(optimistic: optimistic, older: older, recent: state?.messages ?? [],
                         replies: live.users + live.replies.map(\.message), thread: threadWindow?.messages ?? [],
-                        activity: activityStarts, tasks: state?.tasks ?? [], routines: state?.routineRuns ?? [],
+                        activity: activityStarts, routines: state?.routineRuns ?? [],
                         personaImages: phase == "Connected" ? personaImages : [], known: knownOrder)
     }
 
@@ -347,12 +347,17 @@ final class TotStore {
     }
     var marbleWaiting: Bool {
         phase == "Connected" && (personaWaiting || decisionCount > 0 ||
-            tasks.contains { $0.state == "needs-input" || ($0.state == "ready-to-test" && $0.review?.kind == "decision") } ||
             agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
     }
     var marbleWorking: Bool {
         if threadWindow != nil || conversationTarget != nil { return foreground && (running || (threadCurrent && !startingTurns.isEmpty) || !directInFlight.isEmpty || personaWorking || !delegatedChildren.isEmpty) }
-        return phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
+        return phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || agents.contains { $0.ownedByTot == true && $0.isExecuting })
+    }
+    /// Owned native thread runs that finished, for the companion's one-time settle.
+    var marbleFinishedRuns: Set<String>? {
+        guard phase == "Connected", !restoredSnapshot, state != nil else { return nil }
+        return Set(agents.filter { $0.ownedByTot == true && $0.status == "completed" && $0.runId != nil }
+            .map { "\($0.threadId)|\($0.runId ?? "")|\($0.updatedAt ?? "")" })
     }
     // Before state catches up, only the ordinary socket send has an independently verified target.
     private var verifiedForDraft: Bool {
@@ -449,8 +454,16 @@ final class TotStore {
         return hint
     }
 
-    var tasks: [TaskSummary] { state?.tasks ?? [] }
-    func visibleTasks(at date: Date) -> [TaskSummary] { tasks.filter { $0.visible(at: date) } }
+    /// A thread named by a notification, live activity or result, titled from the live agent list when known.
+    func threadReference(threadId: String, environmentId: String?) -> WorkerReference {
+        let agent = agents.first { $0.threadId == threadId && (environmentId == nil || $0.environmentId == nil || $0.environmentId == environmentId) }
+        return WorkerReference(threadId: threadId, environmentId: environmentId ?? agent?.environmentId,
+                               title: agent?.title ?? "Project work", status: agent?.status ?? "")
+    }
+    /// The exact thread run that produced a visible worker result message.
+    func workerResult(for messageId: String) -> BackendState.Coordinator.WorkerResultLink? {
+        state?.coordinator?.workerResults?.first { $0.messageId == messageId }
+    }
     var decisionCount: Int {
         coordinatorRequests.count(where: { $0.status == "pending" }) + workerRequests.count(where: { $0.status == "pending" })
     }
@@ -597,16 +610,6 @@ final class TotStore {
         composerFocusRequest += 1
     }
 
-    /// The desktop composer permits five distinct task references.
-    func reference(_ task: TaskSummary) {
-        guard draft.pending == nil, connection?.canChat == true else { return }
-        let references = [draft.task].compactMap { $0 } + draft.extraTasks
-        if references.contains(where: { $0.taskId == task.id }) { composerFocusRequest += 1; return }
-        guard references.count < 5 else { error = "A message can reference up to five tasks."; return }
-        if draft.task == nil { draft.task = task.reference } else { draft.extraTasks.append(task.reference) }
-        persist(); composerFocusRequest += 1
-    }
-
     func clearReply() {
         guard draft.pending == nil else { return }
         draft.reply = nil; persist(); composerFocusRequest += 1
@@ -723,7 +726,7 @@ final class TotStore {
         var affectsNativeState: Bool {
             let changed = scopes ?? topics ?? []
             if changed.isEmpty { return true }
-            let relevant: Set<String> = ["messages", "personas", "routines", "work", "agents", "workSummary", "pendingInputs", "preferences", "connection", "discovery"]
+            let relevant: Set<String> = ["messages", "personas", "routines", "work", "agents", "pendingInputs", "preferences", "connection", "discovery"]
             return !relevant.isDisjoint(with: changed)
         }
     }

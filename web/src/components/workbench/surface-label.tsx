@@ -14,7 +14,7 @@ import { hasLiveExecution, isAgentExecuting } from "../../../../src/work-executi
 import type { Surface } from "@/lib/workbench";
 import type { Project } from "@/lib/api";
 import { isScratch } from "@/lib/scratch-project";
-import { useAgentList, useDiscoveryProjects, useWork, useStoreSelector } from "@/state/selectors";
+import { useAgentList, useDiscoveryProjects, useWork } from "@/state/selectors";
 import { useDesktopTab } from "@/state/desktop-store";
 import { usePreferences } from "@/components/preferences";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -111,12 +111,11 @@ function projectLabel(
 function workLabel(
   surface: Extract<Surface, { kind: "work" | "coordinator" }>,
   work: ReturnType<typeof useWork>,
-  taskTitle: string | undefined,
 ): SurfaceLabel {
   const live = Boolean(work && hasLiveExecution(work));
   if (surface.kind === "coordinator") return { label: "Tot activity", icon: <FlagIcon />, live };
   return {
-    label: taskTitle ?? (work ? work.request.split("\n")[0] : "Task"),
+    label: work ? work.request.split("\n")[0] : "Work",
     icon: <ListChecksIcon />,
     live,
   };
@@ -140,13 +139,6 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
   const browsers = useSharedBrowsers();
   const browserState = useSharedBrowserState();
   const work = useWork(workId(surface));
-  const taskTitle = useStoreSelector((state) =>
-    surface.kind === "work"
-      ? state.meta?.workSummary?.items.find(
-          (item) => item.id === surface.workId || item.workIds.includes(surface.workId),
-        )?.title
-      : undefined,
-  );
   const agents = useAgentList();
   const projects = useDiscoveryProjects();
   const tab = useDesktopTab(surface.kind === "browser" ? surface.tabId : "");
@@ -169,7 +161,7 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
       return projectLabel(surface, projects);
     case "work":
     case "coordinator":
-      return workLabel(surface, work, taskTitle);
+      return workLabel(surface, work);
     default:
       return otherLabel(surface, agents);
   }

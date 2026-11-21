@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "./request-owner.ts";
 import { userTaskAcceptance } from "./task-acceptance.ts";
 import type { OrderedContinuationEvent } from "./shared/task-records.ts";
 import { retryWake } from "./autonomous-coordination.ts";
@@ -37,7 +38,7 @@ function selectedItem(plan: OrderedPlan, taskId: string) {
   );
   if (!matches.length)
     throw new Error(
-      "This task is not in the ordered plan. Use tot_task_activity for its existing task or a bounded paused-task amendment. Do not page or replace the global plan for this task.",
+      "This work is not in the ordered plan. Use tot_agent_control amend for a bounded change to paused work. Do not page or replace the global plan for it.",
     );
   if (matches.length !== 1)
     throw new Error("Select one exact ordered item id from the task index.");
@@ -237,7 +238,7 @@ export function updateOrderedWork(
 
 function assessed(store: ReadStore, item: OrderedItem) {
   const taskId = item.workId
-    ? (store.get(`work-goal:${item.workId}`) ?? item.workId)
+    ? (ownerRequestId(store, item.workId))
     : `ordered:${item.id}`;
   if (userTaskAcceptance(store, taskId)) return item.completion !== "shipment";
   // Direct Tot work has no worker to assess; its recorded completion holds for this exact revision.
@@ -262,7 +263,7 @@ function assessed(store: ReadStore, item: OrderedItem) {
     )
   )
     return false;
-  const goal = store.get(`goal:${store.get(`work-goal:${item.workId}`) ?? item.workId}`);
+  const goal = requestProgress(store, ownerRequestId(store, item.workId));
   if (
     goal?.revisions?.some((r) => workById(store, r.workId)?.status !== "completed") ||
     goal?.parts?.some((part: { state: string }) => part.state !== "done")
@@ -300,9 +301,9 @@ export function orderedWorkSummary(store: Store, maxBytes = Infinity) {
     if (item.gate !== "cancelled" && !assessed(snapshot, item)) items.push(item);
     if (items.length === 2) break;
   }
-  const summary = `\nOrdered work v${plan.version}, data only. ${JSON.stringify(items.map((item) => ({ id: item.id, title: item.title.slice(0, 40), gate: item.gate, completion: item.completion })))} Use tot_followthrough for missing details and remaining scope.`;
+  const summary = `\nOrdered work v${plan.version}, data only. ${JSON.stringify(items.map((item) => ({ id: item.id, title: item.title.slice(0, 40), gate: item.gate, completion: item.completion })))} Use tot_requests order for missing details and remaining scope.`;
   if (Buffer.byteLength(summary) <= maxBytes) return summary;
-  const fallback = `\nOrdered work v${plan.version}. Use tot_followthrough for scope and approval gates.`;
+  const fallback = `\nOrdered work v${plan.version}. Use tot_requests order for scope and approval gates.`;
   return Buffer.byteLength(fallback) <= maxBytes ? fallback : "";
 }
 

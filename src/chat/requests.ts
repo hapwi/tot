@@ -1,3 +1,5 @@
+import { REQUEST_LIFECYCLE_ACTIONS, requestCommandProperties } from "../request-command-schema.ts";
+import { ownerRequestId, requestProgress } from "../request-owner.ts";
 import { createHash } from "node:crypto";
 import { taskLifecycle } from "../task-lifecycle.ts";
 import type { ReadStore } from "../store.ts";
@@ -40,11 +42,23 @@ export interface RequestReview {
 export const requestTool = {
   name: "tot_requests",
   description:
-    "Retain unfinished genuine user requests independently of model turns. Current tools already bind their request; accepted child dispatch retains it automatically. Omit workId and revision to update that exact bound request. Read/focus only to switch owners or recover unfinished work, not before ordinary chat or current-request dispatch. Explicit revisions are checked; switching to another request requires its current revision. focus does not resume blocked work: when the current user resolves a blocker, use resume with their exact words and a next step, then focus the returned revision. A verified task wake or completion may reconcile only its original requests. read includes retained child task IDs, background reconciliation results and the original reply for blocked follow-ups. Queued/running reconciliation keeps its request pending; never poll it or retry its action. For a stale blocked request or an unaccepted follow-up whose outcome was delivered directly or in later work, use addressed with reason explaining how the entire request was met and evidence quoting the matching delivered assistant result in this conversation. A merged implementation satisfies a code-delivery request. Additional checks apply when requested or required. addressed needs a concrete delivered result and never completes worker tasks, assessment, shipments or approvals. blocked retains its next step. cancelled/resume need the current user's exact words and preserve all task gates. New messages never cancel older requests.",
+    "Retain unfinished genuine user requests independently of model turns. Current tools already bind their request; accepted child dispatch retains it automatically. Omit workId and revision to update that exact bound request. Read/focus only to switch owners or recover unfinished work, not before ordinary chat or current-request dispatch. Explicit revisions are checked; switching to another request requires its current revision. focus does not resume blocked work: when the current user resolves a blocker, use resume with their exact words and a next step, then focus the returned revision. A verified task wake or completion may reconcile only its original requests. read includes retained child task IDs, background reconciliation results and the original reply for blocked follow-ups. Queued/running reconciliation keeps its request pending; never poll it or retry its action. For a stale blocked request or an unaccepted follow-up whose outcome was delivered directly or in later work, use addressed with reason explaining how the entire request was met and evidence quoting the matching delivered assistant result in this conversation. A merged implementation satisfies a code-delivery request. Additional checks apply when requested or required. addressed needs a concrete delivered result and never completes worker tasks, assessment, shipments or approvals. blocked retains its next step. cancelled/resume need the current user's exact words and preserve all task gates. New messages never cancel older requests. order reads the ordered follow-through plan (offset, or workId for one item) or changes one item's gate with workId/gate/version and exact current user evidence; items replaces the plan only after paging every item, keeping each ID and cancelling rather than deleting; continue is authorized, check/stopped ask once, deferred stays held, and a shipment needs a verified receipt. Lifecycle actions need a stable commandId, the current user's exact words as evidence and a reason: close-out only on an explicit request to close selected work and delete its history (removes its records and idle exclusively owned native threads; rejects active work, holds, stops, questions, shared threads and unfinished cleanup; transcripts and event journals remain, so say so); supersede transfers remaining contributions to accepted owners; assign-cleanup keeps release cleanup with its accepted owner; bind-hold binds an existing deferred item without resuming it; authorize-resume verifies a usage-limited provider/run (threadId, runId, providerInstanceId) and queues its continuation only without holds or stops.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { enum: ["read", "retain", "focus", "addressed", "blocked", "cancelled", "resume"] },
+      action: {
+        enum: [
+          "read",
+          "retain",
+          "focus",
+          "addressed",
+          "blocked",
+          "cancelled",
+          "resume",
+          "order",
+          ...REQUEST_LIFECYCLE_ACTIONS,
+        ],
+      },
       workId: { type: "string" },
       revision: { type: "integer", minimum: 0 },
       reason: {
@@ -58,6 +72,7 @@ export const requestTool = {
           "Exact current user words for cancelled/resume. For addressed, quote the matching result from a final assistant message when reconciling an older blocker or failed handoff.",
       },
       offset: { type: "integer", minimum: 0 },
+      ...requestCommandProperties,
     },
     required: ["action"],
     additionalProperties: false,
@@ -117,17 +132,12 @@ export function retainWorkerDelivery(
   });
 }
 
-export function acceptWorkerDelivery(
-  store: Store,
-  workId: string,
-  threadId: string,
-  runId?: string | null,
-) {
+/** The accepted run's acting-for binding is recorded by the dispatcher in the same transaction. */
+export function acceptWorkerDelivery(store: Store, workId: string, threadId: string) {
   const row = store.get(`chat-retained-request:${workId}`);
   if (!row || row.pendingWorkerDelivery?.threadId !== threadId) return;
   const { pendingWorkerDelivery: _, ...rest } = row;
   store.transaction(() => {
-    if (runId) store.set(`worker-request-origin:${threadId}:${runId}`, workId);
     store.set(`chat-retained-request:${workId}`, {
       ...rest,
       revision: row.revision + 1,
@@ -321,11 +331,11 @@ export function pendingChildren(store: Store, session: ChatProviderSession, work
   const wait = store.get(`chat-retained-request:${workId}`)?.waitingForCheckout;
   if (
     wait &&
-    taskHasLiveWorker(store, store.get(`work-goal:${wait.blockingWorkId}`) ?? wait.blockingWorkId)
+    taskHasLiveWorker(store, ownerRequestId(store, wait.blockingWorkId))
   )
     return true;
   if (pendingReconciliation(store, workId)) return true;
-  const taskId = store.get(`work-goal:${workId}`) ?? workId;
+  const taskId = ownerRequestId(store, workId);
   if (
     [
       ...store.get(`workers:${workId}`, []),
@@ -364,11 +374,11 @@ export function pendingChildren(store: Store, session: ChatProviderSession, work
 /** Durable work needs follow-through; chat intake does not need a second model to prove its reply. */
 function acceptedRequestWork(store: Store, session: ChatProviderSession, row: RetainedRequest) {
   if (row.retention || (row.retained && row.reason?.trim())) return true;
-  const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
+  const taskId = ownerRequestId(store, row.workId);
   if (
     store.get(`workers:${row.workId}`, []).length ||
     store.get(`workers:${taskId}`, []).length ||
-    store.get(`goal:${taskId}`) ||
+    requestProgress(store, taskId) ||
     store.get(`task-identity:${taskId}`) ||
     pendingReconciliation(store, row.workId)
   )
@@ -427,7 +437,7 @@ export function settleRequests(
       outcome = store.get(`provider-outcome:${row.workId}`);
     const acceptance = userTaskAcceptance(
       store,
-      store.get(`work-goal:${row.workId}`) ?? row.workId,
+      ownerRequestId(store, row.workId),
     );
     if (row.status === "pending" && acceptance) {
       store.set(`chat-retained-request:${row.workId}`, {
@@ -510,7 +520,7 @@ export function settleFinishedTaskRequests(store: Store) {
     .map((row) => JSON.parse(String(row.value)) as RetainedRequest);
   // Decide from one read generation, then write once: interleaved writes would rebuild task reads per request.
   const finished = pending.flatMap((row) => {
-    const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
+    const taskId = ownerRequestId(store, row.workId);
     const receipt = userTaskDismissal(store, taskId) ?? userTaskAcceptance(store, taskId);
     if (receipt) return [{ row, reason: `Task closed by the user: ${receipt.reason}` }];
     // A task's completion cannot answer an additional instruction the worker never received.

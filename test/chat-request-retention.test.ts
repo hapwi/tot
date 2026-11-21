@@ -1225,8 +1225,7 @@ test("a failed worker follow-up survives turn completion until its exact worker 
   assert.deepEqual(row.pendingWorkerDelivery, { threadId: "worker" });
   acceptWorkerDelivery(store, "delivery", "unrelated-worker");
   assert.ok(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery);
-  acceptWorkerDelivery(store, "delivery", "worker", "worker-run");
-  assert.equal(store.get("worker-request-origin:worker:worker-run"), "delivery");
+  acceptWorkerDelivery(store, "delivery", "worker");
   assert.equal(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery, undefined);
 });
 

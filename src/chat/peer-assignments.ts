@@ -1,3 +1,4 @@
+import { ownerRequestId, requestProgress } from "../request-owner.ts";
 import { createHash } from "node:crypto";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -66,8 +67,8 @@ export class PeerAssignments {
       throw new Error("Prepare the peer assignment from its exact accepted source run.");
     const session = chat.requireSession(source.sessionId);
     const hostId = store.get<string>("pairing:instanceId");
-    const taskId = store.get(`work-goal:${brief.assignmentWorkId}`) ?? brief.assignmentWorkId;
-    const goal = store.get(`goal:${taskId}`);
+    const taskId = ownerRequestId(store, brief.assignmentWorkId);
+    const goal = requestProgress(store, taskId);
     if (
       !hostId ||
       !goal ||
@@ -114,7 +115,7 @@ export class PeerAssignments {
       authority.assertCurrent();
       const currentSession = chat.session(source.sessionId);
       const owner = chat.session();
-      const currentGoal = store.get(`goal:${taskId}`);
+      const currentGoal = requestProgress(store, taskId);
       const mode = current.thread.runtimeMode;
       if (
         owner?.id !== session.id ||
@@ -138,7 +139,7 @@ export class PeerAssignments {
         hash(store.get(`work-source:${sourceWorkId}`)) !== sourceHash ||
         hash(preparedBriefForId(store, input.briefId)) !== briefHash ||
         hash(links.require(input.hostId)) !== peerGrantHash ||
-        (store.get(`work-goal:${brief.assignmentWorkId}`) ?? brief.assignmentWorkId) !== taskId ||
+        (ownerRequestId(store, brief.assignmentWorkId)) !== taskId ||
         currentGoal?.projectId !== goal.projectId ||
         !Array.isArray(currentGoal?.revisions) ||
         currentGoal.revisions.length !== goal.revisions.length ||

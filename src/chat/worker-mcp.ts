@@ -1,5 +1,7 @@
+import { ownerRequestId, recordRequestOwner, requestNextStep, requestProgress, saveRequestNextStep } from "../request-owner.ts";
 import { isDeepStrictEqual } from "node:util";
-import { retainWorkerDelivery, acceptWorkerDelivery } from "./requests.ts";
+import { retainWorkerDelivery, acceptWorkerDelivery, continuedUserRequest } from "./requests.ts";
+import { bindActingFor } from "../acting-for.ts";
 import { controlAgent } from "../job-control.ts";
 import {
   canIsolateProject,
@@ -160,7 +162,7 @@ export function withPreparedBrief(tool: McpTool): McpTool {
           minLength: 1,
           maxLength: 60,
           description:
-            "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread, the task list and result cards.",
+            "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread and its result cards.",
         },
         // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
         then: {
@@ -555,6 +557,30 @@ export class WorkerMcp {
     };
     assertPrepared();
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
+    // The accepted run acts for the initiating user request. A result or request-check turn that
+    // dispatches it continues that same request rather than becoming a new owner.
+    const bindWorkerRequest = (
+      dispatch: string,
+      accepted:
+        | { threadId?: string | null; runId?: string | null; projectId?: string | null }
+        | null
+        | undefined,
+      taskId: string,
+      projectId?: string | null,
+    ) => {
+      if (!accepted?.threadId || !accepted.runId) return;
+      const project = projectId ?? accepted.projectId;
+      bindActingFor(store, {
+        originId: continuedUserRequest(store, chat.session(), sourceWorkId) ?? sourceWorkId,
+        route: "worker",
+        environmentId,
+        threadId: accepted.threadId,
+        runId: accepted.runId,
+        dispatch,
+        taskId: ownerRequestId(store, taskId),
+        ...(project ? { projectId: project } : {}),
+      });
+    };
     const receiptInput = queuedContinuation && queuedLaunch?.launch ? queuedLaunch.launch : input;
     const legacyKey =
       `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, receiptInput, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
@@ -592,7 +618,10 @@ export class WorkerMcp {
       accepted?.phase === "accepted" &&
       accepted.environmentId === environmentId
     ) {
-      if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId, accepted.accepted?.runId);
+      store.transaction(() => {
+        bindWorkerRequest(requestKey, accepted.accepted, requestWorkId);
+        if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId);
+      });
       return accepted.result;
     }
 
@@ -1151,7 +1180,7 @@ export class WorkerMcp {
         throw new Error(
           "This request already runs work on another computer. Start this project as a separate request; the first worker stays monitored and stoppable.",
         );
-      const goal = store.get(`goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`);
+      const goal = requestProgress(store, ownerRequestId(store, requestWorkId));
       if (launch && goal && goal.projectId !== args.projectId && !selectedBrief?.coordination)
         throw new Error(
           "Select the independent accepted request for this project before launching. Use tot_requests read, focus that pending request at its current revision, then prepare a fresh brief.",
@@ -1357,15 +1386,9 @@ export class WorkerMcp {
             }
           }
           // Keep the queued capability: the accepted receipt makes its exact replay idempotent.
-          const taskId = store.get(`work-goal:${workId}`) ?? workId;
-          if (label || launch)
-            store.set(`task-current:${taskId}`, {
-              label: label || (typeof args.title === "string" ? args.title : ""),
-              threadId: accepted.threadId,
-              recordedAt: new Date().toISOString(),
-            });
+          const taskId = ownerRequestId(store, workId);
           if (then)
-            store.set(`task-then:${taskId}`, {
+            saveRequestNextStep(store, taskId, {
               // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
               then,
               sourceWorkId,
@@ -1427,26 +1450,43 @@ export class WorkerMcp {
           // An earlier message whose own run already ended now has a worker again.
           if (launch && workId !== sourceWorkId && chat.work(workId)?.status === "completed")
             chat.update(workId, { status: "waiting_for_workers" });
+          // The accepted run records which request owns this work. Progress stays on the owner's
+          // goal record for its remaining readers; no request-to-task mapping row is written.
+          const relatedWorkId = freshResume || freshChange ? referencedTask! : workId;
+          const ownerId = ownerRequestId(store, relatedWorkId);
+          const recordOwner = (requestId: string) =>
+            accepted.runId &&
+            recordRequestOwner(store, {
+              requestId,
+              ownerRequestId: ownerId,
+              environmentId,
+              threadId: accepted.threadId,
+              runId: accepted.runId,
+              ...(acceptedProjectId ? { projectId: acceptedProjectId } : {}),
+            });
           if (acceptedProjectId)
             ensureGoal(
               store,
               workId,
               acceptedProjectId,
-              freshResume || freshChange ? referencedTask! : workId,
+              relatedWorkId,
               !(freshChange || scopedSend),
             );
-          const requestGoal = store.get(
-            `goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`,
-          );
+          if (workId !== ownerId) recordOwner(workId);
+          const requestGoal = requestProgress(store, ownerRequestId(store, requestWorkId));
           if (
             acceptedProjectId &&
             send &&
             requestWorkId !== workId &&
             (!requestGoal || requestGoal.projectId === acceptedProjectId)
-          )
+          ) {
             ensureGoal(store, requestWorkId, acceptedProjectId, workId);
+            recordOwner(requestWorkId);
+          }
+          recordOwner(ownerId);
           bindOrderedContinuation(store, sourceWorkId, workId);
-          if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId, accepted.runId);
+          bindWorkerRequest(key, accepted, workId, acceptedProjectId);
+          if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId);
         });
       }
       return result;
@@ -1494,7 +1534,7 @@ function queueBehindWriter(
       blockingWorkId,
       recordedAt: new Date().toISOString(),
     });
-  const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
+  const taskId = ownerRequestId(store, blockingWorkId);
   const args = { ...input };
   let recordedOnRequest = false;
   if (name === "t3_thread_launch" && typeof args.briefId === "string") {
@@ -1540,9 +1580,9 @@ function queueBehindWriter(
     name === "t3_thread_launch"
       ? `Start the change that was waiting for this checkout, even if this worker failed: worker_t3_thread_launch ${JSON.stringify(args)}.`
       : `Send the follow-up that was waiting for this checkout, even if this worker failed: worker_t3_thread_send ${JSON.stringify(args)}.`;
-  const existing = store.get(`task-then:${taskId}`);
+  const existing = requestNextStep(store, taskId);
   if (!recordedOnRequest && !existing?.then.includes(step))
-    store.set(`task-then:${taskId}`, {
+    saveRequestNextStep(store, taskId, {
       // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
       then: existing?.then ? `${existing.then} Then: ${step}` : step,
       sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,

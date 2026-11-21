@@ -1,4 +1,7 @@
 import { terminalRunStatuses } from "../shared/live-thread.ts";
+import { bindActingFor } from "../acting-for.ts";
+import { projectAuthorized } from "../connections.ts";
+import type { Persona } from "../act-as.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
@@ -296,6 +299,17 @@ export class PersonaThreads {
     return pending;
   }
 
+  /** A persona's configured provider and model, or Tot's current selection when none is set. */
+  private personaModel(persona: Persona, session: ReturnType<T3ChatCoordinator["requireSession"]>) {
+    return persona.provider
+      ? {
+          instanceId: persona.provider.instanceId,
+          model: persona.provider.model,
+          options: [],
+        }
+      : this.main.modelSelection(session.selection);
+  }
+
   private async createThread(id: string, creationKey?: string) {
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
@@ -305,13 +319,23 @@ export class PersonaThreads {
       `tot-persona:${randomBytes(16).toString("hex")}`;
     if (key) this.main.store.set(key, threadId);
     const mode = session.selection.runtimeMode ?? "approval-required";
+    // A configured project must still be registered and authorized on this host.
+    if (
+      persona.projectId &&
+      !projectAuthorized(this.main.store, persona.projectId, session.environmentId)
+    )
+      throw new Error(
+        `${persona.name}'s configured project is not an authorized project on this host. Choose another project in its settings.`,
+      );
+    const projectId = persona.projectId ?? session.projectId;
+    this.main.store.set(`act-as-thread-project:${threadId}`, projectId);
     await this.main.command({
       type: "thread.create",
       commandId: `create:${threadId}`,
       threadId,
-      projectId: session.projectId,
+      projectId,
       title: `Act As · ${persona.name}`,
-      modelSelection: this.main.modelSelection(session.selection),
+      modelSelection: this.personaModel(persona, session),
       runtimeMode: mode as Extract<ChatCommand, { type: "thread.create" }>["runtimeMode"],
       interactionMode: "default",
       branch: null,
@@ -483,7 +507,7 @@ export class PersonaThreads {
           attachments,
           createdBy: "user",
           creationSource: "server",
-          modelSelection: this.main.modelSelection(session.selection),
+          modelSelection: this.personaModel(persona, session),
           // The backend resolves the run and model together under the thread lock.
           ...(!options.jobKey ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
           dispatchMode: { type: options.jobKey ? "queue_after_active" : "start_immediately" },
@@ -502,8 +526,15 @@ export class PersonaThreads {
       };
       if (!previous)
         this.main.store.transaction(() => {
-          if (sourceWorkId)
-            this.main.store.set(`persona-request-origin:${threadId}:${messageId}`, sourceWorkId);
+          if (sourceWorkId && session.environmentId)
+            bindActingFor(this.main.store, {
+              originId: sourceWorkId,
+              route: "persona",
+              environmentId: session.environmentId,
+              threadId,
+              messageId,
+              dispatch: `act-as-pending:${id}`,
+            });
           this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
           this.main.store.set(
             `persona-request-kind:${threadId}:${messageId}`,

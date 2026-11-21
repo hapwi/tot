@@ -1,3 +1,4 @@
+import { ownerRequestId, requestOwner, requestProgress } from "./request-owner.ts";
 import { closeTask } from "./task-closeout.ts";
 import { userTaskAcceptance } from "./task-acceptance.ts";
 import { taskChangeCurrent } from "./task-change.ts";
@@ -63,7 +64,7 @@ const commandIdentity = (
     key: `task-lifecycle-command:${input.requestId}` as const,
   };
 };
-const root = (store: LifecycleRead, id: string) => store.get(`work-goal:${id}`) ?? id;
+const root = (store: LifecycleRead, id: string) => ownerRequestId(store, id);
 export const taskRows = (store: LifecycleRead, id: string) => {
   const taskId = root(store, id);
   if (store.lifecycleRows) return store.lifecycleRows.get(taskId) ?? [];
@@ -161,7 +162,7 @@ export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
   const queries = new Map<string, WorkRow[]>();
   const lifecycleRows = new Map<string, WorkRow[]>();
   for (const row of rows) {
-    const taskId = get(`work-goal:${row.id}`) ?? row.id;
+    const taskId = ownerRequestId({ get }, row.id);
     const group = lifecycleRows.get(taskId) ?? [];
     group.push(row);
     lifecycleRows.set(taskId, group);
@@ -208,7 +209,7 @@ function basis(store: LifecycleRead, id: string) {
       store.get(`workers:${row.id}`, []),
       outcome(store, row),
     ]),
-    store.get(`goal:${root(store, id)}`),
+    requestProgress(store, root(store, id)),
     bindings(store, rows).map((item) => [item.id, item.gate, item.completion]),
     report && [report.key, report.status],
     taskCleanups(store, id),
@@ -372,8 +373,7 @@ export function taskCleanups(store: LifecycleRead, id: string) {
   );
 }
 function openParts(store: LifecycleRead, id: string) {
-  return store
-    .get(`goal:${root(store, id)}`)
+  return requestProgress(store, root(store, id))
     ?.parts?.some((part: { state: string }) => part.state !== "done");
 }
 /** An accepted worker can deliver directly, without waiting for a second assessment turn. */
@@ -510,12 +510,15 @@ export class TaskLifecycle {
     this.t3 = t3;
   }
   start() {
-    for (const row of this.store.all("work"))
-      retainTaskIdentity(this.store, root(this.store, row.id));
+    // Work accepted with a request owner keeps its identity on that record and its native thread.
+    for (const row of this.store.all("work")) {
+      const id = root(this.store, row.id);
+      if (!requestOwner(this.store, id)) retainTaskIdentity(this.store, id);
+    }
     this.unsubscribe = this.store.subscribe((table, key) => {
       if (
         table === "work" ||
-        /^(workers:|provider-outcome:|worker-handoff-run:|check-verification:|pull-request-cards$|worker-report:|goal:|work-goal:|stop:|ordered-work$|release-events$|shipment-closeouts$|shipment-settlement:|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
+        /^(workers:|provider-outcome:|worker-handoff-run:|check-verification:|pull-request-cards$|worker-report:|goal:|request-progress:|work-goal:|request-owner:|stop:|ordered-work$|release-events$|shipment-closeouts$|shipment-settlement:|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
           key ?? "",
         )
       )

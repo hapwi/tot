@@ -162,7 +162,6 @@ test("stream cursors and unchanged sessions stay quiet while actual session chan
   assert.equal(coordinator.requireSession().updatedAt, session.updatedAt);
   coordinator.saveSession({ ...session, state: "waiting" });
   assert.ok(topics.includes("connection"));
-  assert.ok(topics.includes("workSummary"));
   assert.equal(coordinator.requireSession().state, "waiting");
 });
 

@@ -7,15 +7,15 @@ struct WorkerResultCard: View {
     let result: WorkerResult
     @State private var expanded = false
     @State private var worker: WorkerReference?
-    @State private var taskDetails = false
 
-    private var task: TaskSummary? {
-        store.tasks.first { $0.chatMessages.contains(message.sourceID) }
+    /// The exact thread run that produced this result, from the host's saved worker report.
+    private var thread: WorkerReference? {
+        store.workerResult(for: message.sourceID).map {
+            store.threadReference(threadId: $0.threadId, environmentId: $0.environmentId)
+        }
     }
 
-    private var narrative: String {
-        task?.resultSummaries.first { $0.messageId == message.sourceID }?.summary ?? result.result
-    }
+    private var narrative: String { result.result }
 
     /// Keep a whole opening sentence when the full result is longer than a chat preview.
     private var preview: String {
@@ -33,8 +33,9 @@ struct WorkerResultCard: View {
     }
 
     private var project: String? {
-        if let name = task?.project, !name.isEmpty { return name }
-        return nil
+        guard let thread else { return nil }
+        let name = store.agents.first { $0.threadId == thread.threadId }?.projectTitle
+        return name?.isEmpty == false ? name : nil
     }
 
     private var title: String {
@@ -72,7 +73,7 @@ struct WorkerResultCard: View {
                         .accessibilityIdentifier("tot.result-preview")
                 }
             }.padding(14)
-            if hasDetails || task?.workers.first != nil || store.canReply(to: message) {
+            if hasDetails || thread != nil || store.canReply(to: message) {
                 Divider()
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) { actions(hasDetails) }
@@ -82,9 +83,6 @@ struct WorkerResultCard: View {
             if expanded && hasDetails {
                 Divider()
                 HStack {
-                    if task != nil {
-                        Button("Work details", systemImage: "checklist") { taskDetails = true }
-                    }
                     Spacer()
                     Button("Copy result", systemImage: "doc.on.doc") { Clipboard.copy(narrative) }
                 }.padding(.horizontal, 14)
@@ -108,26 +106,15 @@ struct WorkerResultCard: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { worker = nil } } }
             }.sheetSizing()
         }
-        .sheet(isPresented: $taskDetails) {
-            if let task {
-                NavigationStack {
-                    TaskDetailView(taskID: task.id)
-                        .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { taskDetails = false } } }
-                }.sheetSizing()
-            }
-        }
     }
     @ViewBuilder
     private func actions(_ hasDetails: Bool) -> some View {
-        if let task, let first = task.workers.first {
-            Button(task.workers.count == 1 ? "Thread" : "Threads", systemImage: "bubble.left.and.bubble.right") {
-                if task.workers.count == 1 { worker = first.reference } else { taskDetails = true }
-            }.accessibilityLabel("Open thread for \(result.title)")
+        if let thread {
+            Button("Thread", systemImage: "bubble.left.and.bubble.right") { worker = thread }
+                .accessibilityLabel("Open thread for \(result.title)")
         }
         if store.canReply(to: message) {
             Button("Reply", systemImage: "arrowshape.turn.up.left") {
-                if let task { store.reference(task) }
                 store.reply(to: message)
             }
         }
