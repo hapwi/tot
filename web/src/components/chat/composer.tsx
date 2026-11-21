@@ -31,6 +31,7 @@ import {
 import { nudgePersonas, refreshPersonas, usePersonaSettings, withActAs } from "@/lib/act-as";
 import { totClientToken } from "@/lib/work-area-client";
 import { PersonaIcon } from "@/components/act-as";
+import { ProjectFavicon } from "@/components/agent-task";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { localAttachment } from "@/lib/chat/attachment-draft";
@@ -70,7 +71,6 @@ import {
 } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
 import {
-  FolderIcon,
   ListChecksIcon,
   MaskTheaterIcon,
   PaletteIcon,
@@ -342,7 +342,7 @@ function useDirectComposerController({
         .filter((project) =>
           project.title.toLowerCase().replaceAll(" ", "").includes(slashQuery),
         )
-        .map((project) => ({ id: `project:${project.id}`, name: project.title, persona: null }))
+        .map((project) => ({ id: `project:${project.id}`, name: project.title, persona: null, project }))
     : [];
   const slashOptions =
     slashQuery === null
@@ -352,11 +352,12 @@ function useDirectComposerController({
             id: "actas",
             name: "Create a persona",
             persona: null as (typeof personas)[number] | null,
+            project: null as (typeof projects)[number] | null,
           },
           ...(slashToken && !draft.slice(0, slashToken.index).trim()
-            ? [{ id: "customize", name: "Customize Tot's look", persona: null }]
+            ? [{ id: "customize", name: "Customize Tot's look", persona: null, project: null }]
             : []),
-          ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona })),
+          ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona, project: null })),
         ].filter(
           (option) =>
             option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
@@ -1399,8 +1400,8 @@ function DirectComposerContent(
                       <PersonaIcon persona={option.persona} className="size-7 rounded-lg" />
                     ) : (
                       <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                        {option.id.startsWith("project:") ? (
-                          <FolderIcon className="size-4" />
+                        {option.project ? (
+                          <ProjectFavicon project={option.project} className="size-4" />
                         ) : option.id === "customize" ? (
                           <PaletteIcon className="size-4" />
                         ) : (
@@ -1411,7 +1412,7 @@ function DirectComposerContent(
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate text-sm font-medium">{option.name}</span>
                       <span className="truncate text-xs text-muted-foreground">
-                        {option.id.startsWith("project:") ? "Project" : `/${option.id}`}
+                        {option.project ? "Project" : `/${option.id}`}
                       </span>
                     </span>
                   </button>
@@ -1836,7 +1837,7 @@ function ComposerInputDetails({
       {projectId && (
         <RecipientChip
           name={selectedProject?.title ?? "Unavailable project"}
-          icon={<FolderIcon />}
+          icon={<ProjectFavicon project={selectedProject} className="size-3.5" />}
           onRemove={removeProject}
         />
       )}
