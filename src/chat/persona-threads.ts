@@ -1049,8 +1049,8 @@ export class PersonaThreads {
                   })
                   .catch(() => null);
           if (!relayed) continue;
-          const session = this.main.session();
-          if (session && pending.threadId.startsWith("tot-project-bot:")) {
+          const session = pending.threadId.startsWith("tot-project-bot:") ? this.main.session() : null;
+          if (session) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             this.main.nativeMcp.worktreeCleanup.attach(
               session.id,
