@@ -14,6 +14,32 @@ import type {
   PreviewAnnotationSubmission,
 } from "./browser-annotation-types.ts";
 const { ipcRenderer, contextBridge }: typeof import("electron") = require("electron");
+
+// Brave supplies the themed canvas in its stylesheet. Use the same browser preference
+// for the blank canvas while that stylesheet loads. Its own styles still take precedence.
+if (process.isMainFrame && location.origin === "https://search.brave.com") {
+  const prepareSearchCanvas = () => {
+    const scheme = document.head?.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (!scheme) return false;
+    if (!scheme.content.trim()) scheme.content = "light dark";
+    return true;
+  };
+  if (!prepareSearchCanvas()) {
+    const observer = new MutationObserver(() => {
+      if (prepareSearchCanvas()) observer.disconnect();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    window.addEventListener(
+      "DOMContentLoaded",
+      () => {
+        observer.disconnect();
+        prepareSearchCanvas();
+      },
+      { once: true },
+    );
+  }
+}
+
 // stageDesktopSource inlines the self-contained installer into this sandboxed preload.
 declare const installPasskeyBridge: typeof import("./browser-passkey-bridge.ts").installPasskeyBridge;
 if (process.isMainFrame && process.argv.includes("--tot-browser-passkeys")) {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Brave Search starts with the browser's appearance, and hovering over browser controls keeps the page interactive.
 - Browser toolbar menus keep the floating chat in place when they open away from it.
 - The main and floating composers use the Hugeicons send icon.
 - Project bots get their worker assignments and thread IDs with each follow-up, and can read their existing results while the original request is held.

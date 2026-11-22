@@ -10,7 +10,7 @@ import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annota
 import { videoPictureInPicture } from "./video-picture-in-picture.ts";
 import { createFloatingBrowser, type FloatingBrowserAction } from "./floating-video.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
-import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
+import { applyBrowserAppearance, BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import {
   AUTOMATION_VIEWPORT,
   browserViewport,
@@ -41,6 +41,7 @@ import {
   screen,
   Tray,
   nativeImage,
+  nativeTheme,
   type MouseInputEvent,
   type Rectangle,
 } from "electron";
@@ -682,7 +683,6 @@ async function createTab(
     },
   };
   tabs.set(id, tab);
-  view.setBackgroundColor("#1c1c1c");
   if (!window || window.isDestroyed()) {
     tabs.delete(id);
     view.webContents.close();
@@ -712,10 +712,20 @@ async function createTab(
   if (passkeyConfiguration.browserPasskeys) browserPasskeys.attach(wc, () => window);
   // Initialize an inert renderer, then configure metrics before the first site's scripts
   // choose a responsive layout. Applying renderer-local emulation after load is too late.
-  await wc.loadURL("about:blank");
-  if (wc.isDestroyed() || tabs.get(id) !== tab) throw new Error("This browser tab has closed.");
-  tab.viewportReady = true;
-  await applyViewport(tab);
+  try {
+    await wc.loadURL("about:blank");
+    if (wc.isDestroyed() || tabs.get(id) !== tab) throw new Error("This browser tab has closed.");
+    tab.viewportReady = true;
+    await applyViewport(tab);
+    await applyBrowserAppearance(view, "system", nativeTheme.shouldUseDarkColors);
+  } catch (error) {
+    if (tabs.get(id) === tab) {
+      if (requestId) previewReceipts.delete(requestId);
+      closeNativeTab(tab);
+      emit();
+    }
+    throw error;
+  }
   wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
     if (
       wc.isDestroyed() ||
@@ -1020,12 +1030,14 @@ async function command(input: DesktopCommand) {
     case "colorScheme": {
       if (!["system", "light", "dark"].includes(input.value))
         throw new Error("Choose system, light or dark.");
-      if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-      await wc.debugger.sendCommand("Emulation.setEmulatedMedia", {
-        features:
-          input.value === "system" ? [] : [{ name: "prefers-color-scheme", value: input.value }],
-      });
+      const previous = tab.state.colorScheme;
       tab.state.colorScheme = input.value;
+      try {
+        await applyBrowserAppearance(tab.view, input.value, nativeTheme.shouldUseDarkColors);
+      } catch (error) {
+        if (tab.state.colorScheme === input.value) tab.state.colorScheme = previous;
+        throw error;
+      }
       break;
     }
     case "clearData": {
@@ -1457,6 +1469,18 @@ async function openFloatingBrowser(tab: NativePreview, ratio: number, page = fal
   }
 }
 async function start() {
+  let systemDark = nativeTheme.shouldUseDarkColors;
+  const updateBrowserBackgrounds = () => {
+    const dark = nativeTheme.shouldUseDarkColors;
+    if (dark === systemDark) return;
+    systemDark = dark;
+    for (const tab of tabs.values()) {
+      if (tab.state.colorScheme === "system" && tab.viewportReady)
+        void applyBrowserAppearance(tab.view, "system", dark).catch(() => {});
+    }
+  };
+  nativeTheme.on("updated", updateBrowserBackgrounds);
+  app.once("will-quit", () => nativeTheme.off("updated", updateBrowserBackgrounds));
   const hostFetch: typeof fetch = async (input, options) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
