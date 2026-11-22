@@ -1119,7 +1119,21 @@ function updateToolbarEdge(tab: NativePreview, mouse: MouseInputEvent) {
     window.isDestroyed()
   )
     return;
-  publishToolbarEdge(tab, tab.toolbarInset < 18 && mouse.y >= 0 && mouse.y < 18);
+  // Widget coordinates can start at an embedded frame in the middle of the page.
+  // Use the event and window's shared coordinate space, including Wayland's window origin.
+  const { globalX, globalY } = mouse;
+  const { x: windowX, y: windowY } = window.getContentBounds();
+  const { x, y, width } = tab.pageBounds;
+  const left = windowX + x;
+  const top = windowY + y;
+  const edgeHeight = 8;
+  publishToolbarEdge(
+    tab,
+    tab.toolbarInset < edgeHeight &&
+      globalX !== undefined && globalY !== undefined &&
+      globalX >= left && globalX < left + width &&
+      globalY >= top && globalY < top + edgeHeight,
+  );
 }
 
 function macToolbarTarget() {
