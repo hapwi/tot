@@ -32,7 +32,12 @@ import {
 } from "./browser-actions.ts";
 import { browserTiming } from "./browser-performance.ts";
 import { INPUT_LINK_WINDOW_MS } from "./web-client.ts";
-import { privateWorkflowGuidance, requestWorkflow } from "../hapstack-context.ts";
+import {
+  privateWorkflowGuidance,
+  requestWorkflow,
+  workerHapmodeGuidance,
+  workerUiGuidance,
+} from "../hapstack-context.ts";
 import { projectBotBinding, projectBotOriginRun, projectBotRuns } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
@@ -859,14 +864,14 @@ export class NativeMcp {
       }
       assertCurrent();
       const workflow = delegate && bot?.sourceWorkId
-        ? privateWorkflowGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
+        ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
       const forwarded =
         delegate && typeof args.task === "string"
           ? {
               ...args,
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Tell the project bot what changed, how you checked it and what still needs doing. The bot owns integration and the user's final reply.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}`,
+              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Tell the project bot what changed, how you checked it and what still needs doing. The bot owns integration and the user's final reply.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
           : args;
       const result = await this.client(claims).rpc(

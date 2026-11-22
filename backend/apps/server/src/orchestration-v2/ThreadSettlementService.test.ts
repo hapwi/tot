@@ -150,6 +150,31 @@ describe("isAutoSettlementCandidate", () => {
     ).toBe(false);
   });
 
+  it("keeps persistent Tot threads and queued work open after their linked PR merges", () => {
+    const input = {
+      pullRequest: { state: "merged" as const, mergedAt: NOW },
+      nowMs: NOW_MS,
+      autoSettleAfterDays: null,
+      autoSettleOnMerge: true,
+    };
+    for (const id of ["tot-chat:main", "tot-project-bot:project", "tot-persona:designer"]) {
+      expect(
+        ThreadSettlementService.resolveAutoSettlementAt({
+          ...input,
+          thread: shell({ id: ThreadId.make(id) }),
+        }),
+      ).toBeNull();
+    }
+    expect(ThreadSettlementService.resolveAutoSettlementAt({
+      ...input,
+      thread: shell({ status: "queued" }),
+    })).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAt({
+      ...input,
+      thread: shell(),
+    })).not.toBeNull();
+  });
+
   it("settles a thread whose only background work is a command left running", () => {
     expect(
       ThreadSettlementService.isAutoSettlementCandidate(

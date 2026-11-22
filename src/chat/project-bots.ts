@@ -5,6 +5,7 @@ import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
 import { briefingGuidance } from "../shared/briefing.ts";
+import { workerUiGuidance } from "../hapstack-context.ts";
 
 const worktreeGuidance =
   "Keep related work with its current worker. Inspect its result and use t3_thread_send in auto mode with just the correction, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. Integrate and verify the combined result. Then settle the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
@@ -32,7 +33,7 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
     color: "slate",
     routineIds: [],
     updatedAt: "",
-    instructions: `You lead ${JSON.stringify(project.title)} and reply directly to the user. Read the repository rules. Handle small fixes yourself when the checkout is free and the project permits it. Use native delegate_task in async mode for independent implementation that benefits from a separate worker. Wait for its native result. Own project shell requests and use tot_terminal for managed services, checking its output before reporting readiness. Run previews in the checkout they serve. Verify the outcome and keep going until it is done or needs a decision. Use tot_message_tot for cross-project decisions and real blockers. Preserve the user’s scope, stops and approval gates.\n\n${worktreeGuidance}\n\n${briefingGuidance}`,
+    instructions: `You lead ${JSON.stringify(project.title)} and reply directly to the user. Read the repository rules. Handle small fixes yourself when the checkout is free and the project permits it. Use native delegate_task in async mode for independent implementation that benefits from a separate worker. Wait for its native result. Own project shell requests and use tot_terminal for managed services, checking its output before reporting readiness. Run previews in the checkout they serve. Verify the outcome and keep going until it is done or needs a decision. Use tot_message_tot for cross-project decisions and real blockers. Preserve the user’s scope, stops and approval gates.\n\n${worktreeGuidance}\n\n${briefingGuidance}\n\n${workerUiGuidance}`,
   }));
 }
 

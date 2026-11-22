@@ -503,6 +503,18 @@ test("a project bot delegates in its project and keeps authority when the native
   const threadId = "tot-project-bot:calendar";
   const actAs = new ActAs(f.directory, f.store);
   f.chat.actAs = actAs;
+  const originalBot = actAs.recipient("project:project");
+  assert.match(originalBot.instructions, /Cut eyebrows, redundant subtitles/);
+  f.store.set("discovery", {
+    projects: [
+      { id: "project", title: "Calendar", workspaceRoot: root },
+      { id: "new-project", title: "New project", workspaceRoot: join(root, "new-project") },
+    ],
+  });
+  const newBot = actAs.recipient("project:new-project");
+  assert.equal(newBot.projectBot, true);
+  assert.equal(actAs.threadOf(newBot.id), null);
+  assert.equal(actAs.recipient("project:project").id, originalBot.id);
   actAs.bindThread(actAs.recipient("project:project").id, threadId);
   f.store.set(`act-as-thread-project:${threadId}`, "project");
   bindActingFor(f.store, {
@@ -652,6 +664,8 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(independent.result.structuredContent.isolation, "worktree");
   assert.match(independent.result.structuredContent.task, /If you need unpublished changes/);
   assert.match(independent.result.structuredContent.task, /Hapstack is ON.*hap-mode\/SKILL\.md/);
+  assert.match(independent.result.structuredContent.task, /Cut eyebrows, redundant subtitles/);
+  assert.match(independent.result.structuredContent.task, /name the Hapmode playbook or skill you actually used/);
   const shared = await f.invoke(
     "delegate_task",
     { task: "Work with the uncommitted preview.", isolation: "shared" },

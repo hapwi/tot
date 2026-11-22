@@ -6,6 +6,8 @@ Repository folders stay outside Tot's private state. For example, `/home/hapwi/g
 
 ## Thread boundaries
 
+Tot links a task's PR to its exact native worker when there is one verified owner. The native server then settles the idle worker when the PR merges, using the project's auto-settle preference. An open PR in the same stack, queued work, pending decisions or a pin can keep the worker open. The persistent Tot chat, project bots and personas stay available after a merge. Settlement preserves the thread and its history. Worktree cleanup has separate checks.
+
 Related changes go back to the exact worker and checkout. A `/project` bot can handle a small fix itself when its checkout is free and repository rules allow it. When a worker result wakes the bot, an unspecified new implementation launch yields to a reusable worker from that result. Independent work can still use an explicit worktree. Ordinary Tot-owned request threads settle once the request is addressed and its work is clear. A project bot settles a child after integrating its result, using the live thread state to protect pending work, decisions and pins. Settlement preserves history. Worktree removal requires its own verified cleanup.
 
 Automatic closeout inventories Tot's recorded native worktree bindings, including read-only threads without their own PR card. It reads their exact checkout/default-branch tips and sends them to the native verifier. An idle worker can be eligible after a completed, failed, interrupted, cancelled or rolled-back turn; the last turn's label is not proof of whether the checkout was delivered. Stops, holds, pending work and file/delivery checks still apply. For intermediate commits in a squash-merged release, the provider must identify a merged PR whose source history contains the checkout and whose merge commit is included in the delivered main history; a similar file diff is insufficient.
@@ -34,6 +36,8 @@ First-run onboarding also offers **Import from T3 Code**. Connect to the support
 The default local endpoint is `http://127.0.0.1:3773/mcp`; its approval page opens on that computer. From another device, use T3's configured private HTTPS endpoint instead. Tot verifies that a remote-address source identifies the local T3 instance before accepting its folder paths. Folders on another computer must be added explicitly on the Tot host.
 
 Open Settings → Projects, select an existing repository folder and optionally name it. The desktop folder picker works only when that desktop runs on the selected Tot host. Other clients enter an absolute folder path on that host. Tot validates the folder and registers it through its own public project API. Code stays in the existing folder; Tot's private coordinator workspace cannot become a project.
+
+Each Tot-owned project gets a project bot automatically. Choose it with `/` in the composer. Its persistent thread opens on the first message. Workers launched by the project bot and workers started by Tot use the same UI guidance and pinned Hapmode instructions when Hapstack is enabled.
 
 New project discovery and execution do not require regular T3. Legacy external environments remain available for existing references, but are excluded from new-work routing. Project tools retain their current `worker_` names for compatibility; their target is Tot's own backend.
 

@@ -14,9 +14,10 @@ import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { resultPreviewView } from "./result-previews.ts";
 import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
-import { taskLifecycle, taskReview } from "../task-lifecycle.ts";
+import { taskLifecycle, taskReview, taskRows } from "../task-lifecycle.ts";
 import { continuationGate, type DurableWake } from "../autonomous-coordination.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
+import { pullRequestIdentity } from "../pull-requests.ts";
 import type { ProofPost } from "../proof-attachments.ts";
 import { firstBy } from "../shared/first-by.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -3022,6 +3023,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const session = this.session();
     if (!session || !this.active()) return null;
     const { threadId, environmentId } = session;
+    const link = (target: string, pr: Parameters<OwnPullRequests["link"]>[0], commandId: string) =>
+      this.command({
+        type: "thread.pull-request.link",
+        commandId,
+        threadId: target,
+        ...pr,
+        source: "agent",
+      });
     return {
       threadId,
       environmentId,
@@ -3045,15 +3054,52 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }));
       },
       link: async (pr) => {
+        await link(threadId, pr, `tot-pr-link:${hash(pr.url)}`);
+      },
+      linkWorker: async (taskId, pr) => {
+        const workers = new Map(
+          taskRows(this.store, taskId)
+            .flatMap((row) => this.store.get(`workers:${row.id}`, []))
+            .filter((worker) => !worker.delegatedFrom && worker.runId)
+            .map((worker) => [JSON.stringify([worker.environmentId, worker.threadId]), worker]),
+        );
+        if (workers.size !== 1 || continuationGate(this.store, taskId)) return;
+        const [worker] = workers.values();
+        if (!worker || worker.environmentId !== environmentId || worker.threadId === threadId)
+          return;
+        const projection = await this.rpc.request("orchestration.getThreadProjection", {
+          threadId: worker.threadId,
+        });
+        const thread = projection.thread;
+        if (
+          thread.id !== worker.threadId ||
+          thread.projectId !== worker.projectId ||
+          thread.lineage.parentThreadId ||
+          thread.deletedAt ||
+          thread.archivedAt ||
+          thread.settledAt ||
+          thread.settledOverride === "settled" ||
+          latestExecutedRun(projection.runs)?.id !== worker.runId ||
+          this.session()?.id !== session.id ||
+          continuationGate(this.store, taskId)
+        )
+          return;
+        const id = pullRequestIdentity(pr);
+        if ((thread.pullRequests ?? []).some((item) => pullRequestIdentity(item) === id))
+          return { threadId: worker.threadId, created: false };
+        await link(worker.threadId, pr, `tot-worker-pr-link:${randomUUID()}`);
+        return { threadId: worker.threadId, created: true };
+      },
+      unlinkWorker: async (target, pr) => {
+        if (this.session()?.id !== session.id)
+          throw new Error("Tot's active conversation changed before unlinking the worker's PR.");
         await this.command({
-          type: "thread.pull-request.link",
-          commandId: `tot-pr-link:${hash(pr.url)}`,
-          threadId,
+          type: "thread.pull-request.unlink",
+          commandId: `tot-worker-pr-unlink:${randomUUID()}`,
+          threadId: target,
           host: pr.host,
           repository: pr.repository,
           number: pr.number,
-          url: pr.url,
-          source: "agent",
         });
       },
     };
