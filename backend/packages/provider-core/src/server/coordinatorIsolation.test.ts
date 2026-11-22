@@ -36,6 +36,12 @@ describe("Tot coordinator isolation", () => {
       assert.notInclude(instructions, "you are running in T3 Code");
       assert.notInclude(instructions, "<pull_request_linking>");
       assert.notInclude(instructions, "T3 Code wakes you");
+      if (threadId === "tot-chat:main") {
+        assert.include(instructions, "On a repeated request, reuse verified data and publish the themed HTML again.");
+        assert.include(instructions, "Claim the chart is visible only after html_render succeeds.");
+      } else {
+        assert.notInclude(instructions, "In-chat visuals.");
+      }
     }
   });
 

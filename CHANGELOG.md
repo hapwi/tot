@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Asking for an interactive chart again tells Tot to publish it in the current reply.
+
 ## 0.49.1 - 2026-11-22
 
 Published as [`v0.49.1`](https://github.com/hapwi/tot/releases/tag/v0.49.1) from `8cda9ebed2836085cb48335a251dfd54da30a443`. GitHub release `454205218` was marked Latest stable with twelve verified assets.
