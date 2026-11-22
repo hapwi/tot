@@ -70,7 +70,7 @@ import {
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
 import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
-import { readShadcnSkill, shadcnSkillTool } from "../shadcn-skill.ts";
+import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { providerInstructions } from "../provider/instructions.ts";
 import { pendingPhotos } from "../photos.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
@@ -3973,7 +3973,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         result = {
           tools: [
             ...(!child || registeredPersona() ? [usageTool] : []),
-            ...(!consultation ? [terminalTool, shadcnSkillTool] : []),
+            ...(!consultation ? [terminalTool, ...shadcnTools] : []),
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
@@ -4017,8 +4017,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
-        if (params.name === shadcnSkillTool.name && !consultation) {
-          result = await readShadcnSkill((params.arguments ?? {}) as Record<string, unknown>);
+        if (isShadcnTool(params.name) && !consultation) {
+          result = await callShadcnTool(
+            params.name,
+            (params.arguments ?? {}) as Record<string, unknown>,
+          );
           assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }

@@ -16,7 +16,7 @@ import type { AppConnections } from "../app-connections.ts";
 import { listMcpTools } from "../t3.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
-import { readShadcnSkill, shadcnSkillTool } from "../shadcn-skill.ts";
+import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { isRecord } from "../shared/json.ts";
 
 export const supportsAppConnections = (driver: string) =>
@@ -137,26 +137,28 @@ export async function appConnectionGateway(
       !workerTools.some((tool) => tool.name === name) &&
       !isIssueTool(name) &&
       name !== terminalTool.name &&
-      name !== shadcnSkillTool.name &&
+      !isShadcnTool(name) &&
       name !== BROWSER_ACT &&
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
       await native.rpc("ping", {});
-    const readSession = async (checkAppAvailability = false) => {
-      const [projection, config] = await Promise.all([
+    const readProvider = async () =>
+      (await chat.rpc.config()).providers.find(
+        (provider) => provider.instanceId === identity.providerInstanceId,
+      );
+    const readSession = async (provider?: ReturnType<typeof readProvider>) => {
+      const [projection, instance] = await Promise.all([
         chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
-        checkAppAvailability ? chat.rpc.config() : null,
+        provider,
       ]);
       const source = projection.providerThreads.find(
         (thread) =>
           thread.providerSessionId === claims.runtimeProviderSessionId &&
           thread.providerInstanceId === identity.providerInstanceId,
       );
-      const instance = config?.providers.find(
-        (provider) => provider.instanceId === identity.providerInstanceId,
-      );
       if (projection.thread.id !== identity.threadId) throw new Error("Invalid project thread.");
-      const compatible = !!source && appProviderAvailable(instance) && instance?.driver === source.driver;
+      const compatible =
+        !!source && appProviderAvailable(instance) && instance?.driver === source.driver;
       return { projection, source, compatible };
     };
     const activeSession = (session: Awaited<ReturnType<typeof readSession>>) => {
@@ -166,7 +168,7 @@ export async function appConnectionGateway(
       return { ...session, source };
     };
     const currentSession = async (checkAppAvailability = false) =>
-      activeSession(await readSession(checkAppAvailability));
+      activeSession(await readSession(checkAppAvailability ? readProvider() : undefined));
     if (body.id == null) return reply(202);
     let result;
     if (body.method === "initialize")
@@ -177,7 +179,12 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      const [tools, session] = await Promise.all([listMcpTools(native), readSession(true)]);
+      const connectedTools = apps.tools(identity);
+      const [tools, session] = await Promise.all([
+        listMcpTools(native),
+        // An unavailable provider config should only hide optional connected tools.
+        readSession(connectedTools.length ? readProvider().catch(() => undefined) : undefined),
+      ]);
       // The provider can discover tools before its thread becomes active in the projection.
       // Listing the built-ins only needs its authenticated native catalog. Calls still check the run.
       const compatible = session.projection.thread.activeProviderThreadId
@@ -189,15 +196,15 @@ export async function appConnectionGateway(
         tools: [
           ...catalog.tools.filter(
             (tool) =>
-              tool.name !== shadcnSkillTool.name &&
+              !isShadcnTool(tool.name) &&
               !isIssueTool(tool.name) &&
               !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
           terminalTool,
-          shadcnSkillTool,
+          ...shadcnTools,
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
-          ...(compatible ? apps.tools(identity) : []),
+          ...(compatible ? connectedTools : []),
         ],
       };
     } else if (
@@ -208,7 +215,7 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (name === shadcnSkillTool.name) {
+      if (isShadcnTool(name)) {
         localRequest = true;
         const { projection, source } = await currentSession();
         if (
@@ -220,7 +227,7 @@ export async function appConnectionGateway(
           )
         )
           throw new Error("This worker run ended or stopped.");
-        result = await readShadcnSkill(args);
+        result = await callShadcnTool(name, args);
       } else if (workerTools.some((tool) => tool.name === name)) {
         localRequest = true;
         const { projection, source } = await currentSession();
