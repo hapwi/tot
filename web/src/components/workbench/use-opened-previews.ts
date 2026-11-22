@@ -22,9 +22,12 @@ export function useOpenedPreviews(dispatch: Dispatch<WorkbenchAction>) {
     for (const id of seen.current)
       if (!alive.has(id)) dispatch({ type: "close", id: `browser:${id}` });
     for (const tab of snapshot.tabs) {
-      if (!seen.current.has(tab.id) && (tab.origin === "popup" || tab.origin === "tot"))
+      if (
+        !seen.current.has(tab.id) &&
+        (tab.retainedOnReload || tab.origin === "popup" || tab.origin === "tot")
+      )
         dispatch({
-          type: tab.origin === "popup" ? "open" : "register",
+          type: tab.origin === "popup" && !tab.retainedOnReload ? "open" : "register",
           surface: surfaces.browser(tab.id, false, tab.projectId),
         });
     }

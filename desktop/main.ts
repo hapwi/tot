@@ -36,6 +36,7 @@ import {
   shell,
   dialog,
   Menu,
+  MenuItem,
   safeStorage,
   screen,
   Tray,
@@ -256,12 +257,13 @@ let composerRect = { x: 0, y: 0, width: 0, height: 0 };
 const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
 function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.Input) {
   const key = input.key.toLowerCase();
-  if (input.type !== "keyDown" || input.alt || input.shift || !(input.meta || input.control))
+  if (input.type !== "keyDown" || input.alt || !(input.meta || input.control))
     return false;
-  const miniModifier =
+  const primaryModifier =
     process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
-  const shortcut =
-    key === "m" && miniModifier
+  const shortcut = input.shift
+    ? (primaryModifier && key === "l" ? "show-browser-toolbar" : null)
+    : key === "m" && primaryModifier
       ? "toggle-mini-chat"
       : key === "w"
         ? "close-tab"
@@ -460,6 +462,12 @@ function closeWorkArea() {
   activeTabId = null;
   workAreaSessionId = randomUUID();
   emit();
+}
+function retainBrowserTabsOnShellReload() {
+  for (const tab of tabs.values()) {
+    tab.state.retainedOnReload = true;
+    hide(tab);
+  }
 }
 function current(id: string) {
   const tab = tabs.get(id);
@@ -1696,7 +1704,7 @@ async function start() {
           },
         ] as Electron.MenuItemConstructorOptions[])),
     { role: "editMenu" },
-    { role: "viewMenu" },
+    { role: "viewMenu", id: "view" },
   ];
   const normalMenu = Menu.buildFromTemplate([...applicationMenu, { role: "windowMenu" }]);
   // AppKit can resolve Cmd+M through the Window menu before the focused guest receives a key.
@@ -1724,6 +1732,22 @@ async function start() {
           },
         ])
       : null;
+  for (const menu of [normalMenu, miniChatMenu]) {
+    const view = menu?.getMenuItemById("view")?.submenu;
+    if (!view) continue;
+    view.insert(
+      0,
+      new MenuItem({
+        label: "Show Browser Toolbar",
+        accelerator: "CommandOrControl+Shift+L",
+        click: () => {
+          if (window && !window.isDestroyed())
+            window.webContents.send("tot:workbench-shortcut", "show-browser-toolbar");
+        },
+      }),
+    );
+    view.insert(1, new MenuItem({ type: "separator" }));
+  }
   function enableMiniChatShortcut(enabled: boolean) {
     if (miniChatShortcutEnabled === enabled) return;
     miniChatShortcutEnabled = enabled;
@@ -1792,8 +1816,12 @@ async function start() {
   });
   lifecycle.mainWindowOpened();
   window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
-    if (mainFrame && !inPlace) enableMiniChatShortcut(false);
+    if (mainFrame && !inPlace) {
+      enableMiniChatShortcut(false);
+      retainBrowserTabsOnShellReload();
+    }
   });
+  window.webContents.on("render-process-gone", retainBrowserTabsOnShellReload);
   window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
   window.on("focus", syncMacToolbarHover);
   window.on("blur", syncMacToolbarHover);

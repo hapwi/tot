@@ -44,8 +44,9 @@ const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
 const composerStyleOnly = process.argv.includes("--composer-style");
 const miniChatOnly = composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 try {
-  for (const mode of miniChatOnly ? [] : [
+  for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "mac"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -70,7 +71,7 @@ try {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(
-      ({ mac, png }) => {
+      ({ mac, png, browserToolbarOnly }) => {
         Object.defineProperty(navigator, "platform", { value: mac ? "MacIntel" : "Linux x86_64" });
         const snapshot = {
           version: 2,
@@ -93,12 +94,22 @@ try {
           activeTabId: "fixture-browser",
         };
         const calls: unknown[] = [];
+        const shortcuts = new Set<(shortcut: string) => void>();
         Object.assign(window, {
-          paneFixture: { calls },
+          paneFixture: { calls, shortcut: (shortcut: string) => shortcuts.forEach((fn) => fn(shortcut)) },
           totDesktop: {
             getState: async () => snapshot,
             subscribe: () => () => {},
             command: async () => snapshot,
+            ...(browserToolbarOnly
+              ? {
+                  subscribeBrowserToolbarEdge: () => () => {},
+                  subscribeWorkbenchShortcut: (listener: (shortcut: string) => void) => {
+                    shortcuts.add(listener);
+                    return () => shortcuts.delete(listener);
+                  },
+                }
+              : {}),
             setPreviewBounds: async (input: unknown) => {
               calls.push(input);
             },
@@ -106,7 +117,7 @@ try {
           },
         });
       },
-      { mac, png },
+      { mac, png, browserToolbarOnly },
     );
     await page.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
@@ -123,6 +134,36 @@ try {
             : { personas: [] };
       return route.fulfill({ json });
     });
+    if (browserToolbarOnly) {
+      await page.goto("http://127.0.0.1:5201/__pane");
+      if (mac) await page.addStyleTag({ content: macWindowChromeCss });
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      const edge = page.getByRole("button", { name: "Reveal browser toolbar" });
+      const chrome = page.locator("#workbench-browser-chrome");
+      const waitForInset = (min: number, max: number) => page.waitForFunction(({ min, max }) => {
+        const inset = ((window as any).paneFixture.calls as any[])
+          .filter((request) => request.visible).at(-1)?.toolbar?.inset;
+        return typeof inset === "number" && inset >= min && inset <= max;
+      }, { min, max });
+      await waitForInset(6, 6);
+      const rect = await edge.boundingBox();
+      assert.equal(rect?.height, 6);
+      await edge.hover();
+      await chrome.waitFor({ state: "visible" });
+      await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
+      await waitForInset(51, 200);
+      await chrome.getByRole("button", { name: "Show browser toolbar" }).click();
+      assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      await page.evaluate(() => (window as any).paneFixture.shortcut("show-browser-toolbar"));
+      await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
+      assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      assert.deepEqual(errors, []);
+      console.log(`PASS: ${mode} desktop toolbar hit area, floating address, and recovery shortcut`);
+      await page.close();
+      continue;
+    }
     for (const light of [false, true]) {
       await page.goto(
         `http://127.0.0.1:5201/__pane?${expanded ? "expanded&" : ""}${light ? "light" : ""}`,
@@ -365,7 +406,7 @@ try {
     assert.deepEqual(errors, [], "no page errors");
     await page.close();
   }
-  miniChatChecks: if (process.env.TOT_PANE_BASELINE !== "1") {
+  miniChatChecks: if (!browserToolbarOnly && process.env.TOT_PANE_BASELINE !== "1") {
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -932,7 +973,7 @@ try {
       "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
     );
   }
-  if (!miniChatOnly)
+  if (!miniChatOnly && !browserToolbarOnly)
     console.log(
       process.env.TOT_PANE_BASELINE === "1"
         ? "BASELINE recorded without acceptance assertions"

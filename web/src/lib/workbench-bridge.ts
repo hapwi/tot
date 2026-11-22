@@ -60,6 +60,7 @@ export type PreviewTab = {
   zoomFactor?: number;
   colorScheme?: ColorScheme;
   origin?: PreviewOrigin;
+  retainedOnReload?: boolean;
   requestId?: string | null;
   creationKey?: string | null;
   viewport?: BrowserViewport | null;
@@ -179,7 +180,12 @@ export type DesktopBridge = {
   getBrowserClientId?(): Promise<string | undefined>;
   setMiniChatShortcut?(enabled: boolean): Promise<void>;
   subscribeWorkbenchShortcut?(
-    listener: (shortcut: "close-tab" | "new-browser-tab" | "toggle-mini-chat" | "open") => void,
+    listener: (shortcut:
+      | "close-tab"
+      | "new-browser-tab"
+      | "show-browser-toolbar"
+      | "toggle-mini-chat"
+      | "open") => void,
   ): () => void;
   subscribeBrowserAnnotation?(listener: (annotation: PreviewAnnotationPayload) => void): () => void;
   setComposerOverlay?(input: {

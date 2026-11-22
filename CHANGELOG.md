@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The browser toolbar can be restored from its top edge or from View → Show Browser Toolbar. Refreshing Tot clears the webpage from the conversation and keeps the tab available in the work area.
+
 ## 0.52.1 - 2026-11-22
 
 Published as [`v0.52.1`](https://github.com/hapwi/tot/releases/tag/v0.52.1) from `f000268168a38fe5e8c50c7e8a32db5a83aca09d`. GitHub release `454711554` was marked Latest stable with twelve verified assets.
