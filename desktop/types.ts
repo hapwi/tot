@@ -12,6 +12,8 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
+  | { action: "browser-menu"; input: { tabId: string; x: number; y: number } }
+  | { action: "browser-float-covered"; covered: boolean }
   | { action: "project-folder" }
   | { action: "browser-login"; input: import("./browser-login-types.ts").BrowserLoginRequest }
   | {

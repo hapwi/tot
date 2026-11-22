@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, copyFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, copyFile, symlink, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -15,11 +15,18 @@ try {
   for (const file of [
     "browser-profile.ts",
     "browser-passwords.ts",
+    "browser-ad-blocker.ts",
+    "browser-menu.ts",
     "floating-video.ts",
     "video-picture-in-picture.ts",
   ])
     await copyFile(new URL(`../../desktop/${file}`, import.meta.url), join(source, file));
   await stageDesktopSource(source, staged);
+  await copyFile(
+    new URL("../../desktop/browser-filter-lists.txt.gz", import.meta.url),
+    join(directory, "filters.gz"),
+  );
+  await symlink(resolve("desktop/node_modules"), join(directory, "node_modules"), "dir");
   await writeFile(
     join(directory, "entry.cjs"),
     'void import("./main.mjs").catch((error) => { console.error(error); require("electron").app.exit(1); });\n',
@@ -33,6 +40,8 @@ try {
     import { join } from "node:path";
     import { checkpointBrowserUpdate, restoreBrowserUpdate, readBrowserProfile } from "./staged/browser-profile.js";
     import { BrowserPasswords } from "./staged/browser-passwords.js";
+    import { BrowserAdBlocker } from "./staged/browser-ad-blocker.js";
+    import { openBrowserMenu } from "./staged/browser-menu.js";
     import { createFloatingBrowser } from "./staged/floating-video.js";
     import { videoPictureInPicture } from "./staged/video-picture-in-picture.js";
 
@@ -75,15 +84,22 @@ try {
     assert.equal((await profile.cookies.get({})).length, 1);
     assert.equal(existsSync(checkpoint), false);
 
-    profile.protocol.handle("https", () => new Response(
-      '<!doctype html><form method="post"><input type="email" autocomplete="username"><input type="password" autocomplete="current-password"><button>Sign in</button></form>',
-      { headers: { "Content-Type": "text/html" } }
-    ));
+    profile.protocol.handle("https", (request) => {
+      const url = new URL(request.url);
+      if (url.hostname === "ad.doubleclick.net") return new Response("tracker", { headers: { "Access-Control-Allow-Origin": "*" } });
+      const fields = url.pathname === "/identifier" ? '<input type="email" name="identifier" autocomplete="username">' :
+        url.pathname === "/password" ? '<input type="password" autocomplete="current-password">' :
+          '<input type="email" autocomplete="username"><input type="password" autocomplete="current-password">';
+      return new Response('<!doctype html><form method="post">' + fields + '<button>Sign in</button></form>', {
+        headers: { "Content-Type": "text/html" },
+      });
+    });
     const window = new BrowserWindow({ show: false, webPreferences: { session: profile, contextIsolation: true, sandbox: true } });
     let items;
+    let popupOptions;
     Menu.buildFromTemplate = (template) => {
       items = template;
-      return { popup() {} };
+      return { popup(options) { popupOptions = options; } };
     };
     dialog.showMessageBox = async () => ({ response: 1 });
     const path = join(import.meta.dirname, "passwords");
@@ -104,6 +120,36 @@ try {
     await waitFor(() => contents.executeJavaScript('document.querySelector("[type=password]").value === "synthetic-password"'));
     assert.equal(await contents.executeJavaScript('document.querySelector("[type=email]").value'), "test@example.test");
     console.log("Verified the update checkpoint and exact-origin password save and fill in Electron.");
+
+    await window.loadURL("https://secure.test/identifier");
+    await vault.open(contents, window, () => true);
+    const identifier = items.find((item) => item.label === "Fill test@example.test");
+    assert.equal(identifier.enabled, true);
+    identifier.click();
+    await waitFor(() => contents.executeJavaScript('document.querySelector("[type=email]").value === "test@example.test"'));
+    await window.loadURL("https://secure.test/password");
+    await vault.open(contents, window, () => true);
+    items.find((item) => item.label === "Fill test@example.test").click();
+    await waitFor(() => contents.executeJavaScript('document.querySelector("[type=password]").value === "synthetic-password"'));
+    const menu = openBrowserMenu(window, { url: "https://secure.test", privateLogin: true }, { x: 42, y: 36 });
+    items.find((item) => item.label === "Saved passwords…").click();
+    popupOptions.callback();
+    assert.equal(await menu, "passwords");
+    assert.equal(await contents.executeJavaScript('document.querySelector("[type=password]").value'), "synthetic-password");
+    console.log("Verified email-first autofill and menu selection with the existing guest state.");
+
+    const lists = join(import.meta.dirname, "filters.gz");
+    const adBlocker = new BrowserAdBlocker(join(import.meta.dirname, "exceptions"), storage);
+    await adBlocker.install(profile, lists);
+    const tracker = () => contents.executeJavaScript('fetch("https://ad.doubleclick.net/ddm/trackclk/fixture").then(() => true, () => false)');
+    assert.equal(await tracker(), false);
+    assert.equal(adBlocker.enabled("https://secure.test/password"), true);
+    adBlocker.toggle("https://secure.test/password");
+    assert.equal(await tracker(), true);
+    assert.equal(adBlocker.enabled("https://unrelated.test"), true);
+    await window.loadURL("https://ad.doubleclick.net/");
+    assert.equal(contents.getURL(), "https://ad.doubleclick.net/");
+    console.log("Verified default request blocking, a site exception, and direct navigation in Electron.");
 
     const guest = new WebContentsView({ webPreferences: { session: profile, sandbox: true, backgroundThrottling: false } });
     window.contentView.addChildView(guest);
@@ -163,20 +209,25 @@ try {
       },
     });
     floating.attach(guest, () => window.contentView.addChildView(guest));
-    floating.window.show();
-    floating.window.focus();
-    await waitFor(() => floating.window.isFocused());
-    const [toolbar] = floating.window.contentView.children;
+    assert.equal(floating.window, window);
+    window.show();
+    window.focus();
+    floating.show();
+    await waitFor(() => window.isFocused());
+    const panel = window.contentView.children.find((view) => view.children.includes(guest));
+    assert.ok(panel);
+    const [toolbar] = panel.children;
     await waitFor(() => toolbar.webContents.executeJavaScript('document.querySelector(".tabs") !== null'));
     await toolbar.webContents.executeJavaScript('document.querySelector(".tabs").click()', true);
-    await waitFor(() => floating.window.contentView.children.includes(second));
+    await waitFor(() => panel.children.includes(second));
     assert.ok(window.contentView.children.includes(guest));
     assert.equal(await guest.webContents.executeJavaScript('window.playerState'), "unchanged");
     assert.equal(await guest.webContents.executeJavaScript('scrollY'), 300);
     assert.ok(second.getBounds().y > 0);
     await second.webContents.executeJavaScript('document.querySelector("button").click()', true);
     assert.equal(await second.webContents.executeJavaScript('document.querySelector("button").textContent'), "Clicked");
-    floating.window.close();
+    floating.close();
+    assert.equal(window.isDestroyed(), false);
     assert.ok(window.contentView.children.includes(second));
     assert.equal(await second.webContents.executeJavaScript('document.querySelector("button").textContent'), "Clicked");
     console.log("Verified the floating browser toolbar switches live tabs and preserves page interaction.");

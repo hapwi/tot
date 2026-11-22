@@ -1,0 +1,13 @@
+EasyList and EasyPrivacy by the EasyList authors (https://easylist.to/).
+Redistributed as unmodified list text in a gzip archive under Creative Commons
+Attribution-ShareAlike 3.0 Unported (https://creativecommons.org/licenses/by-sa/3.0/).
+Upstream licensing: https://easylist.to/pages/licence.html
+
+Snapshot commit c32fe6f10602bab86a85d0504322617a36d67153, version 202611220757.
+https://easylist.to/easylist/easylist.txt
+SHA-256 f2ae055dcd34896729d177572ad2e193dd9ebaf8a51e68ea80de9a7230de2ec4
+https://easylist.to/easylist/easyprivacy.txt
+SHA-256 9bf667e13f8c1ad0f2be6e9259bb09693d8b018d0363e628d2f39dd96ddcb452
+
+The Ghostery filtering engine in @ghostery/adblocker is MPL 2.0 software.
+Source: https://github.com/ghostery/adblocker

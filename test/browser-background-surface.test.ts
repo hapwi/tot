@@ -415,9 +415,7 @@ test("closing the hosting window closes native pages and starts a new work-area 
         state: { id },
         view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } },
         ...(id === "second" && {
-          floatingWindow: {
-            window: { isDestroyed: () => false, close: () => floatingClosed.push(id) },
-          },
+          floatingWindow: { isDestroyed: () => false, close: () => floatingClosed.push(id) },
         }),
       },
     ]),

@@ -1,3 +1,5 @@
+import { desktopBridge } from "./workbench-bridge.ts";
+
 /** Keep a DOM overlay together until every native surface has moved out of its way. */
 export class NativeOverlayBarrier {
   private surfaces = new Set<symbol>();
@@ -10,6 +12,9 @@ export class NativeOverlayBarrier {
   }
   get pending() {
     return this.open && this.waiting.size > 0;
+  }
+  get covered() {
+    return this.open;
   }
   setOpen(open: boolean) {
     if (open === this.open) return;
@@ -43,8 +48,15 @@ export class NativeOverlayBarrier {
   }
 }
 
+let notified = false;
 export const nativeOverlayBarrier = new NativeOverlayBarrier((pending) => {
   if (typeof document === "undefined") return;
+  if (nativeOverlayBarrier.covered !== notified) {
+    notified = nativeOverlayBarrier.covered;
+    void desktopBridge()
+      ?.setFloatingPageCovered?.(notified)
+      .catch(() => {});
+  }
   if (pending) document.documentElement.setAttribute("data-tot-overlay-pending", "");
   else
     requestAnimationFrame(() => {

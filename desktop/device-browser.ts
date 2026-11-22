@@ -255,6 +255,7 @@ export class DeviceBrowser {
     }
   }
   share(page: Page) {
+    if (this.privateContents.has(page.wc)) return Promise.resolve();
     const existing = this.pending.get(page.id);
     if (existing) return existing;
     const connection = this.connection;
@@ -268,7 +269,7 @@ export class DeviceBrowser {
       .then(async (key) => {
         if (connection !== this.connection || connection?.signal.aborted)
           throw new Error("Browser connection changed while sharing the tab.");
-        if (page.wc.isDestroyed()) {
+        if (page.wc.isDestroyed() || this.privateContents.has(page.wc)) {
           this.send({ type: "closed", ...key });
           return;
         }
@@ -280,8 +281,22 @@ export class DeviceBrowser {
     this.pending.set(page.id, request);
     return request;
   }
+  private readonly privateContents = new WeakSet<WebContents>();
+  makePrivate(page: Page) {
+    this.privateContents.add(page.wc);
+    const tab = this.attached.get(page.id);
+    if (!tab) return;
+    tab.closing = true;
+    tab.humanRevision++;
+    tab.relay = null;
+    this.attached.delete(page.id);
+    tab.dispose();
+    if (!page.wc.isDestroyed() && page.wc.debugger.isAttached()) page.wc.debugger.detach();
+    this.send({ type: "closed", ...tab.key });
+  }
   /** `reserve` marks a tab Tot opened or claimed; otherwise the tab keeps its current holder. */
   attach(page: Page, key: DesktopBrowserKey, reserve = false) {
+    if (this.privateContents.has(page.wc)) return;
     const existing = this.attached.get(page.id);
     if (existing && desktopBrowserKey(existing.key) === desktopBrowserKey(key)) {
       if (!page.wc.debugger.isAttached()) page.wc.debugger.attach("1.3");
@@ -474,6 +489,8 @@ export class DeviceBrowser {
               }
               // A queued viewport or focus update must finish before mapping CSS input.
               await waitForBrowserViewport(tab.wc);
+              if (tab.closing || this.attached.get(tab.id) !== tab || tab.relay !== relay)
+                throw new Error("This browser tab is no longer available to Tot.");
               if (!passive && tab.controller === "you") throw new Error(TAKEN_OVER);
               if (!passive && !interactive && revisionAtStart !== tab.humanRevision)
                 throw new Error("The user interacted with this tab before the action ran. Inspect it again.");

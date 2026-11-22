@@ -17,7 +17,7 @@ export function browserPasswordOrigin(url: string) {
 function passwordForm(
   origin: string,
   operation: "read" | "fill" | "check",
-  credential?: Credential,
+  credential?: Partial<Credential>,
 ) {
   if (window.top !== window || location.origin !== origin) return null;
   const usable = (input: HTMLInputElement) =>
@@ -31,17 +31,36 @@ function passwordForm(
   const focused = document.activeElement;
   const password =
     passwords.find((input) => input === focused) ?? (passwords.length === 1 ? passwords[0] : null);
-  if (!password || (password.form && new URL(password.form.action).origin !== origin)) return null;
-  const nearby = password.form ? Array.from(password.form.elements) : [];
+  const nearby = password?.form
+    ? Array.from(password.form.elements)
+    : Array.from(document.querySelectorAll("input"));
   const names = nearby.filter(
     (input): input is HTMLInputElement =>
       input instanceof HTMLInputElement && usable(input) && /^(text|email|tel)$/.test(input.type),
   );
+  const named = names.filter(
+    (input) =>
+      input.type === "email" ||
+      input.name === "identifier" ||
+      input.autocomplete.split(/\s+/).some((token) => token === "username" || token === "email"),
+  );
   const username =
-    names.find((input) => input.autocomplete.split(" ").includes("username")) ??
-    (names.length === 1 ? names[0] : null);
-  if (operation === "check") return true;
-  if (operation === "read") return { username: username?.value ?? "", password: password.value };
+    named.find((input) => input === focused) ??
+    (named.length === 1 ? named[0] : password && names.length === 1 ? names[0] : null);
+  const safe = (input: HTMLInputElement | null | undefined) =>
+    !input?.form || new URL(input.form.action).origin === origin;
+  if (!safe(password) || !safe(username)) return null;
+  const heldUsername = nearby.find(
+    (input) =>
+      input instanceof HTMLInputElement &&
+      input.type === "hidden" &&
+      input.autocomplete.split(/\s+/).includes("username"),
+  ) as HTMLInputElement | undefined;
+  const account = username?.value || heldUsername?.value || "";
+  if (operation === "check")
+    return { username: Boolean(username), password: Boolean(password), account };
+  if (operation === "read")
+    return password ? { username: account, password: password.value } : null;
   if (!credential) return null;
   function fill(input: HTMLInputElement, value: string) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -49,17 +68,37 @@ function passwordForm(
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }
   if (username && credential.username) fill(username, credential.username);
-  fill(password, credential.password);
-  password.focus();
-  return true;
+  if (password && credential.password) {
+    if (!username && account && credential.username && account !== credential.username)
+      return false;
+    fill(password, credential.password);
+    password.focus();
+    return true;
+  }
+  if (username && credential.username) username.focus();
+  return Boolean(username && credential.username);
 }
 
 export class BrowserPasswords {
   readonly #file: string;
   readonly #storage: Pick<SafeStorage, "encryptString" | "decryptString">;
+  readonly #accounts = new WeakMap<
+    WebContents,
+    { origin: string; username: string; expiresAt: number }
+  >();
   constructor(file: string, storage: Pick<SafeStorage, "encryptString" | "decryptString">) {
     this.#file = file;
     this.#storage = storage;
+  }
+
+  rememberUsername(contents: WebContents, value: unknown) {
+    const origin = browserPasswordOrigin(contents.getURL());
+    if (origin && typeof value === "string" && value.trim() && value.length <= 320)
+      this.#accounts.set(contents, {
+        origin,
+        username: value.trim(),
+        expiresAt: Date.now() + 15 * 60_000,
+      });
   }
 
   async open(contents: WebContents, window: BrowserWindow, available: () => boolean) {
@@ -77,7 +116,7 @@ export class BrowserPasswords {
       contents.mainFrame === frame &&
       browserPasswordOrigin(contents.getURL()) === origin &&
       available();
-    const form = async (operation: "read" | "fill" | "check", credential?: Credential) => {
+    const form = async (operation: "read" | "fill" | "check", credential?: Partial<Credential>) => {
       if (!current()) return null;
       return contents.executeJavaScriptInIsolatedWorld(1001, [
         {
@@ -98,7 +137,7 @@ export class BrowserPasswords {
         .finally(() => contents.off("did-start-navigation", navigated));
     };
     try {
-      const canFill = Boolean(await form("check"));
+      const fields = await form("check");
       if (!current()) {
         contents.off("did-start-navigation", navigated);
         return;
@@ -108,25 +147,44 @@ export class BrowserPasswords {
       const items: MenuItemConstructorOptions[] = [
         { label: new URL(origin).host, enabled: false },
         { type: "separator" },
+        ...(!saved.length
+          ? [{ label: "No passwords saved in Tot for this site", enabled: false }]
+          : []),
         ...saved.map((item) => ({
           label: item.username ? `Fill ${item.username}` : "Fill saved password",
-          enabled: canFill,
+          enabled: Boolean(
+            fields?.password
+              ? fields.username || !fields.account || fields.account === item.username
+              : fields?.username && item.username,
+          ),
           click: () => {
             acted = true;
             run(async () => {
-              await form("fill", item);
+              if (await form("fill", fields?.password ? item : { username: item.username })) {
+                this.rememberUsername(contents, item.username);
+                if (current()) contents.focus();
+              }
             })();
           },
         })),
         {
-          label: "Save password from this form…",
-          enabled: canFill,
+          label:
+            fields?.username && !fields.password
+              ? "Save your password on the next step"
+              : "Save password from this form…",
+          enabled: Boolean(fields?.password),
           click: () => {
             acted = true;
             run(async () => {
               const values = await form("read");
               if (!values?.password || !current()) return;
-              const { username, password } = values;
+              const previous = this.#accounts.get(contents);
+              const remembered =
+                previous?.origin === origin && previous.expiresAt > Date.now()
+                  ? previous.username
+                  : "";
+              const username = values.username || remembered;
+              const { password } = values;
               if (
                 typeof username !== "string" ||
                 username.length > 320 ||
