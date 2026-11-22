@@ -6,6 +6,7 @@
 - Interacting with embedded content farther down the page keeps the hidden browser toolbar out of the way.
 - Thread headers span the work area, with a compact status line and model and pause controls grouped on the right.
 - Closed tabs from earlier sessions no longer block opening a browser tab on a connected desktop.
+- Tot forgets a tab as soon as the desktop confirms it closed, including tabs closed during a disconnect.
 
 ## 0.53.0 - 2026-11-22
 
