@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.49.1
+## 0.49.1 - 2026-11-22
+
+Published as [`v0.49.1`](https://github.com/hapwi/tot/releases/tag/v0.49.1) from `8cda9ebed2836085cb48335a251dfd54da30a443`. GitHub release `454205218` was marked Latest stable with twelve verified assets.
 
 - Interactive charts published by Tot appear in chat, including charts already saved in the conversation.
 - New interactive charts follow the chat theme on desktop and iPhone, with the same chart palette in both.
