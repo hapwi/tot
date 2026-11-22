@@ -680,6 +680,11 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(totChatApplicationInstructions(root, threadId), /persistent lead for this project/);
   assert.match(totChatApplicationInstructions(root, threadId), /Steer the current worker for related changes/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
+  const shadcn = await f.invoke("tot_shadcn_skill", { document: "rules/composition.md" }, claims);
+  assert.match(shadcn.result.content[0].text, /Component Composition/);
+  const leadSkill = await f.invoke("tot_shadcn_skill");
+  assert.match(leadSkill.result.content[0].text, /name: shadcn/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));

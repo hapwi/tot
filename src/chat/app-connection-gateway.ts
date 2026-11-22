@@ -16,6 +16,7 @@ import type { AppConnections } from "../app-connections.ts";
 import { listMcpTools } from "../t3.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
+import { readShadcnSkill, shadcnSkillTool } from "../shadcn-skill.ts";
 import { isRecord } from "../shared/json.ts";
 
 export const supportsAppConnections = (driver: string) =>
@@ -136,6 +137,7 @@ export async function appConnectionGateway(
       !workerTools.some((tool) => tool.name === name) &&
       !isIssueTool(name) &&
       name !== terminalTool.name &&
+      name !== shadcnSkillTool.name &&
       name !== BROWSER_ACT &&
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
@@ -187,10 +189,13 @@ export async function appConnectionGateway(
         tools: [
           ...catalog.tools.filter(
             (tool) =>
-              !isIssueTool(tool.name) && !workerTools.some((worker) => worker.name === tool.name),
+              tool.name !== shadcnSkillTool.name &&
+              !isIssueTool(tool.name) &&
+              !workerTools.some((worker) => worker.name === tool.name),
           ),
           ...workerTools,
           terminalTool,
+          shadcnSkillTool,
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
           ...(compatible ? apps.tools(identity) : []),
         ],
@@ -203,7 +208,20 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (workerTools.some((tool) => tool.name === name)) {
+      if (name === shadcnSkillTool.name) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        if (
+          !projection.runs.some(
+            (run) =>
+              run.providerThreadId === source.id &&
+              ["preparing", "starting", "running", "waiting"].includes(run.status) &&
+              !chat.store.get(`stopped-run:${run.id}`),
+          )
+        )
+          throw new Error("This worker run ended or stopped.");
+        result = await readShadcnSkill(args);
+      } else if (workerTools.some((tool) => tool.name === name)) {
         localRequest = true;
         const { projection, source } = await currentSession();
         if (args.threadId !== undefined && args.threadId !== identity.threadId)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot includes the official shadcn/ui skill. Ask for it directly, or use Tot for UI work in a project already configured with shadcn.
 - Follow-ups to a project bot keep their own reply in the same project conversation. When a reply leaves work unfinished, Tot checks what remains against the original request.
 - Project bots send implementation to worker threads and stay available for conversation. They check which workers are running and route related follow-ups to the worker already doing the work.
 
