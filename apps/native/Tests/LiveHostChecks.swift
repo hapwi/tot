@@ -23,7 +23,7 @@ extension ProtocolChecks {
         var invalidation = false
         do {
             try await client.events { event, data in
-                if event == "thread" {
+                if event == .thread {
                     let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
                     var live = LiveThread()
                     check(live.apply(frame), "Actual thread frame must apply")
@@ -31,7 +31,7 @@ extension ProtocolChecks {
                         check(invalidation, "Revision must precede initial snapshot")
                         throw Complete.snapshot
                     }
-                } else {
+                } else if event == .initialRevision || event == .change {
                     let value = try JSONSerialization.jsonObject(with: data) as? [String: Any]
                     invalidation = value?["rev"] != nil
                 }

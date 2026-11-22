@@ -2,6 +2,13 @@ import Foundation
 
 @MainActor
 final class BackendClient {
+    enum Event: String {
+        case initialRevision = "message"
+        case change
+        case thread
+        case userMessage = "user-message"
+    }
+
     let record: ConnectionRecord
     let projectFolders: ProjectFolders
     private var projectIcons: [String: Data] = [:]
@@ -213,7 +220,7 @@ final class BackendClient {
         return data
     }
 
-    func events(_ receive: @MainActor (String, Data) async throws -> Void) async throws {
+    func events(_ receive: @MainActor (Event, Data) async throws -> Void) async throws {
         var req = try request("/api/events?userMessages=1")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         // The host sends a heartbeat every 25 seconds. A silent connection must reconnect.
@@ -251,13 +258,16 @@ final class BackendClient {
     }
 
     // Keep the byte loop for large thread snapshots off the UI actor.
-    @concurrent private nonisolated static func consumeEvents(
-        _ bytes: URLSession.AsyncBytes, receive: @MainActor (String, Data) async throws -> Void
-    ) async throws {
+    @concurrent nonisolated static func consumeEvents<Bytes: AsyncSequence & Sendable>(
+        _ bytes: Bytes, receive: @MainActor (Event, Data) async throws -> Void
+    ) async throws where Bytes.Element == UInt8 {
         var parser = EventStreamParser()
         for try await byte in bytes {
             try Task.checkCancellation()
-            if let event = try parser.consume(byte) { try await receive(event.name, event.data) }
+            // The shared host stream also carries desktop-only events such as agent-terminals.
+            if let event = try parser.consume(byte), let kind = Event(rawValue: event.name) {
+                try await receive(kind, event.data)
+            }
         }
         throw TotError.message("Connection closed. Reconnecting…")
     }

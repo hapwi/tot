@@ -679,11 +679,12 @@ final class TotStore {
                     try Task.checkCancellation()
                     guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
                     self.streamReceiving = true
-                    if event == "user-message" {
+                    switch event {
+                    case .userMessage:
                         let message = try JSONDecoder().decode(ChatMessage.self, from: data)
                         self.live.receiveUser(message)
                         self.scheduleConversation()
-                    } else if event == "thread" {
+                    case .thread:
                         let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
                         guard self.live.apply(frame) else { throw TotError.message("Stream resynchronizing…") }
                         for run in (frame.runs ?? []) + [frame.run].compactMap({ $0 }) {
@@ -697,7 +698,7 @@ final class TotStore {
                             self.scheduleConversation()
                         }
                         if self.threadWindow == nil && (frame.type == "run" || frame.type == "user") { self.scheduleRefresh() }
-                    } else {
+                    case .initialRevision, .change:
                         // The host's initial unnamed event and subsequent `change` events carry revisions.
                         let revision = try JSONDecoder().decode(StateRevision.self, from: data)
                         if self.restoredSnapshot || self.state == nil || ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState) {
