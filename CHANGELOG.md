@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.53.1
+## 0.53.1 - 2026-11-22
+
+Published as [`v0.53.1`](https://github.com/hapwi/tot/releases/tag/v0.53.1) from `da616e22d768c0eb0655eeed6ed5c6b1d0c91d87`. GitHub release `454836046` was marked Latest stable with twelve verified assets.
 
 The desktop browser opens with the right appearance, and project activity is easier to follow.
 
