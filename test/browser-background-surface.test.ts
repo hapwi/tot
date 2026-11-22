@@ -313,6 +313,41 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
   assert.equal(calls[1], "disable");
 });
 
+test("native toolbar hover uses the pane edge even when a frame reports its own origin", () => {
+  const start = source.indexOf("function updateToolbarEdge(");
+  const fn = source.slice(start, source.indexOf("function macToolbarTarget(", start));
+  const content = { x: 200, y: 100, width: 1000, height: 800 };
+  const hovered: boolean[] = [];
+  const tab = {
+    attached: true,
+    watchToolbarEdge: true,
+    toolbarInset: 0,
+    state: { id: "tab" },
+    pageBounds: { x: 320, y: 8, width: 600, height: 500 },
+  };
+  const update = new Function(
+    "process",
+    "activeTabId",
+    "window",
+    "publishToolbarEdge",
+    `${fn}; return updateToolbarEdge`,
+  )({ platform: "linux" }, "tab", {
+    isDestroyed: () => false,
+    getContentBounds: () => content,
+  }, (_tab: unknown, inside: boolean) => hovered.push(inside));
+
+  update(tab, { x: 12, y: 4, globalX: 700, globalY: 320 }); // Near the top of an embedded frame.
+  update(tab, { x: 120, y: 2, globalX: 700, globalY: 110 }); // At the pane edge.
+  update(tab, { x: 12, y: 4, globalX: 300, globalY: 110 }); // Outside the browser pane.
+  update(tab, { x: 12, y: 4 }); // No window-relative position.
+  content.x = 0;
+  content.y = 0;
+  update(tab, { x: 120, y: 2, globalX: 440, globalY: 10 }); // Wayland's window origin.
+  tab.toolbarInset = 80;
+  update(tab, { x: 120, y: 2, globalX: 440, globalY: 10 }); // Chrome is already showing.
+  assert.deepEqual(hovered, [false, true, false, false, true, false]);
+});
+
 test("repeated menu cover/reveal keeps a scaled page stable without reparenting", async () => {
   const calls: unknown[] = [];
   const radii: number[] = [];
