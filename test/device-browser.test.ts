@@ -12,7 +12,7 @@ import { NativeMcp } from "../src/chat/native-mcp.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { WorkClientAccess } from "../src/shared/work-area.ts";
-import { readBrowserLines } from "../src/shared/browser-transport.ts";
+import { desktopBrowserKey, readBrowserLines } from "../src/shared/browser-transport.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 
 function fixture(t: test.TestContext) {
@@ -226,6 +226,46 @@ test(
     assert(!runtime.frames.some((frame) => frame.message === "late reply"));
   },
 );
+
+test("a device with stale saved tabs can open again after verifying its live inventory", async (t) => {
+  const { browsers, requests, connect, store } = fixture(t);
+  const linux = connect("linux");
+  const mac = connect("mac");
+  const live = await browsers.open(linux.clientId, "live", { localTabId: "visible" });
+  const stale = Array.from({ length: 127 }, (_, index) => ({
+    clientId: linux.clientId,
+    threadId: `worker-${index}`,
+    tabId: `stale-${index}`,
+    localTabId: `closed-local-${index}`,
+    claimed: true,
+  }));
+  for (const tab of stale) browsers.tabs.set(desktopBrowserKey(tab), tab);
+
+  const other = await browsers.open(mac.clientId, "other", { localTabId: "other-device" });
+  const original = linux.res.write.bind(linux.res);
+  let rows: unknown[] = [{ localTabId: "incomplete-reply" }];
+  t.mock.method(linux.res, "write", (line: string) => {
+    const command = JSON.parse(line);
+    if (command.type === "manage-tabs" && command.operation === "list") {
+      queueMicrotask(() => void browsers.event(linux.clientId, linux.auth, {
+        type: "managed-tabs",
+        requestId: command.requestId,
+        result: { tabs: rows },
+      }));
+    }
+    return original(line);
+  });
+
+  const open = () => browsers.open(linux.clientId, "new", { url: "https://example.com" });
+  await assert.rejects(open, /Invalid desktop tab identity/);
+  assert.equal(browsers.tabs.size, 129);
+  rows = [{ localTabId: "visible", url: "https://example.com" }];
+  const opened = await open();
+  assert.deepEqual([...browsers.tabs.keys()], [live, other, opened].map(desktopBrowserKey));
+  assert.equal(store.get<object[]>("desktop-browser-tabs", []).length, 3);
+  assert.equal(requests.filter((request) => request.name === "preview.close").length, stale.length);
+  assert.equal(linux.frames.some((frame) => frame.operation === "close"), false);
+});
 
 test("tab management references require the same device, connection, request and explicit authorization", async (t) => {
   const { browsers, connect, requests } = fixture(t);
