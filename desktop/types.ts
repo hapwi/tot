@@ -1,4 +1,4 @@
-import type { BaseWindow, BrowserWindow, WebContentsView } from "electron";
+import type { BrowserWindow, WebContentsView } from "electron";
 import type {
   DesktopBridge,
   DesktopSnapshot,
@@ -22,7 +22,7 @@ export type DesktopRequest =
       };
     }
   | { action: "cancel-pick"; input: { tabId: string } }
-  | { action: "video-picture-in-picture"; input: { tabId: string; feed?: boolean } }
+  | { action: "video-picture-in-picture"; input: { tabId: string; feed?: boolean; page?: boolean } }
   | { action: "annotations" }
   | { action: "close-window" }
   | { action: "browser-client-id" }
@@ -52,11 +52,12 @@ export type NativePreview = {
   viewportReady?: boolean;
   view: WebContentsView;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
+  backgroundAgent?: boolean;
   attached: boolean;
   toggleVideoPictureInPicture?: ReturnType<
     typeof import("./video-picture-in-picture.ts").videoPictureInPicture
   >;
-  floatingVideo?: BaseWindow;
+  floatingWindow?: ReturnType<typeof import("./floating-video.ts").createFloatingBrowser>;
   environmentId: string | null;
   state: PreviewTab;
 };

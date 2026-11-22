@@ -33,7 +33,7 @@ try {
     import { join } from "node:path";
     import { checkpointBrowserUpdate, restoreBrowserUpdate, readBrowserProfile } from "./staged/browser-profile.js";
     import { BrowserPasswords } from "./staged/browser-passwords.js";
-    import { floatVideoFeed } from "./staged/floating-video.js";
+    import { createFloatingBrowser } from "./staged/floating-video.js";
     import { videoPictureInPicture } from "./staged/video-picture-in-picture.js";
 
     app.setPath("userData", join(import.meta.dirname, "profile"));
@@ -130,7 +130,9 @@ try {
     let player;
     assert.equal(await toggleVideo(() => true, async (ratio) => {
       assert.equal(ratio, 9 / 16);
-      player = floatVideoFeed(window, guest, ratio, () => window.contentView.addChildView(guest));
+      const floating = createFloatingBrowser(window, { ratio });
+      floating.attach(guest, () => window.contentView.addChildView(guest));
+      player = floating.window;
       return true;
     }), "opened");
     assert.ok(player);
@@ -149,6 +151,36 @@ try {
     assert.equal(await guest.webContents.executeJavaScript('window.playerState'), "unchanged");
     assert.equal(await guest.webContents.executeJavaScript('scrollY'), 300);
     console.log("Verified quiet handling of pages without video and a live guest moving to and from the floating window.");
+
+    const second = new WebContentsView({ webPreferences: { sandbox: true } });
+    window.contentView.addChildView(second);
+    await second.webContents.loadURL('data:text/html,<button onclick="this.textContent = &quot;Clicked&quot;">A different page</button>');
+    const floating = createFloatingBrowser(window, {
+      ratio: 1.5,
+      onAction: (action) => {
+        assert.equal(action, "tabs");
+        floating.attach(second, () => window.contentView.addChildView(second));
+      },
+    });
+    floating.attach(guest, () => window.contentView.addChildView(guest));
+    floating.window.show();
+    floating.window.focus();
+    await waitFor(() => floating.window.isFocused());
+    const [toolbar] = floating.window.contentView.children;
+    await waitFor(() => toolbar.webContents.executeJavaScript('document.querySelector(".tabs") !== null'));
+    await toolbar.webContents.executeJavaScript('document.querySelector(".tabs").click()', true);
+    await waitFor(() => floating.window.contentView.children.includes(second));
+    assert.ok(window.contentView.children.includes(guest));
+    assert.equal(await guest.webContents.executeJavaScript('window.playerState'), "unchanged");
+    assert.equal(await guest.webContents.executeJavaScript('scrollY'), 300);
+    assert.ok(second.getBounds().y > 0);
+    await second.webContents.executeJavaScript('document.querySelector("button").click()', true);
+    assert.equal(await second.webContents.executeJavaScript('document.querySelector("button").textContent'), "Clicked");
+    floating.window.close();
+    assert.ok(window.contentView.children.includes(second));
+    assert.equal(await second.webContents.executeJavaScript('document.querySelector("button").textContent'), "Clicked");
+    console.log("Verified the floating browser toolbar switches live tabs and preserves page interaction.");
+    second.webContents.close();
     guest.webContents.close();
     window.destroy();
     app.exit(0);

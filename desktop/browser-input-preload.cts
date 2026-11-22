@@ -102,11 +102,11 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
       "all:initial;color:#6198ff;position:fixed;inset:0;width:100%;height:100%;contain:strict;overflow:hidden;z-index:2147483647;pointer-events:none;transition:opacity 150ms ease-out";
     const shadow = agentCursor.attachShadow({ mode: "closed" });
     shadow.innerHTML = `<style>
-      div{position:absolute;left:0;top:0;width:24px;height:24px;pointer-events:none;transition:transform 150ms ease-out}
+      div{position:absolute;left:0;top:0;width:24px;height:24px;pointer-events:none;transition:transform 85ms ease-out}
       svg{position:relative;width:22px;height:22px;filter:drop-shadow(0 1px 2px #0007)}
-      span{position:absolute;left:-6px;top:-6px;width:20px;height:20px;border-radius:50%;background:#6198ff55;opacity:0}
+      span{position:absolute;left:-8px;top:-8px;width:16px;height:16px;border-radius:50%;background:#6198ff55;opacity:0}
       @media(prefers-reduced-motion:reduce){:host,div{transition:none!important}}
-      </style><div><span></span><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg></div>`;
+      </style><span></span><div><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg></div>`;
     agentCursorPoint = shadow.querySelector("div");
     agentCursorRing = shadow.querySelector("span");
     document.documentElement.appendChild(agentCursor);
@@ -115,18 +115,22 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
     agentCursorPoint.style.transform = `translate3d(${point.x}px,${point.y}px,0)`;
   agentCursor.style.opacity = "1";
   if (point.phase === "click" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (agentCursorRing) {
+      agentCursorRing.style.left = `${point.x - 8}px`;
+      agentCursorRing.style.top = `${point.y - 8}px`;
+    }
     agentCursorRing?.getAnimations().forEach((animation) => animation.cancel());
     agentCursorRing?.animate(
       [
         { transform: "scale(.5)", opacity: 0.7 },
         { transform: "scale(2)", opacity: 0 },
       ],
-      { duration: 450 },
+      { duration: 320 },
     );
   }
   agentCursorTimer = setTimeout(() => {
-    if (agentCursor) agentCursor.style.opacity = ".35";
-  }, 700);
+    if (agentCursor) agentCursor.style.opacity = "0";
+  }, 950);
 });
 /**
  * Id source for picker annotations and their targets, one per page load.

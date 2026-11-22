@@ -302,7 +302,7 @@ describe("server browser element refs", () => {
     ).rejects.toMatchObject({ tag: "PreviewAutomationTargetNotEditableError" });
   });
 
-  it("shows the agent's pointer at each target before the action reaches the page", async () => {
+  it("shows the agent's pointer at the target and confirms the click after it happens", async () => {
     await page.setContent(`
       <button id="go" style="position:absolute;left:100px;top:40px;width:80px;height:20px">go</button>
       <div id="tip" style="position:absolute;left:300px;top:40px;width:60px;height:20px">tip</div>
@@ -325,12 +325,27 @@ describe("server browser element refs", () => {
     await ServerBrowserPage.hover(page, { locator: "#tip" }, pointer);
     await ServerBrowserPage.drag(page, { source: "#card", target: "#lane" }, pointer);
     expect(shown).toEqual([
-      "click@140,50 after 0",
+      "move@140,50 after 0",
+      "click@140,50 after 1",
       "move@330,50 after 1",
       "move@40,140 after 2",
       "move@270,140 after 2",
     ]);
     expect(await page.evaluate("window.seen")).toEqual(["click", "hover", "drop"]);
+  });
+
+  it("scrolls nested panes with real wheel input at a locator or screenshot point", async () => {
+    await page.setContent(`<div id="pane" style="width:280px;height:170px;overflow:auto">
+      <div style="height:1800px">Nested scroll pane</div></div><div style="height:2000px"></div>
+      <script>window.wheels = []; pane.addEventListener('wheel', e => wheels.push(e.isTrusted));</script>`);
+    await ServerBrowserPage.scroll(page, { locator: "#pane", deltaY: 340 });
+    expect(await page.locator("#pane").evaluate((pane) => pane.scrollTop)).toBe(340);
+    await ServerBrowserPage.scroll(page, { x: 100, y: 90, deltaY: -170 });
+    expect(await page.locator("#pane").evaluate((pane) => pane.scrollTop)).toBe(170);
+    expect(await page.evaluate("window.wheels")).toEqual([true, true]);
+    expect(await page.evaluate("window.scrollY")).toBe(0);
+    await ServerBrowserPage.scroll(page, { deltaY: 225 });
+    expect(await page.evaluate("window.scrollY")).toBe(225);
   });
 
   it("presents a headless page as Chrome, with client hints that agree", async () => {

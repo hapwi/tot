@@ -52,6 +52,13 @@ const success = (): McpResult => ({
   structuredContent: { ok: true },
 });
 
+test("worker UI actions request a screenshot by default and allow a text-only observation", () => {
+  assert.equal(prepareBrowserAction(catalog, input, true).observation.includeImage, true);
+  assert.equal(prepareBrowserAction(catalog, { ...input, observation: { includeImage: false } }, true).observation.includeImage, false);
+  const navigate = { action: { kind: "navigate", input: { url: "https://example.test" } } };
+  assert.equal(prepareBrowserAction(catalog, navigate, true).observation.includeImage, false);
+});
+
 function runner() {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   let resolutions = 0;

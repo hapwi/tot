@@ -11,6 +11,7 @@ export type BridgeCapability =
   | "annotate"
   | "videoPictureInPicture"
   | "floatingVideo"
+  | "floatingPage"
   | "composerOverlay"
   | "stop"
   | "hardReload"
@@ -46,6 +47,7 @@ export type PreviewTab = {
   viewport?: BrowserViewport | null;
   videoPictureInPicture?: boolean;
   floatingVideo?: boolean;
+  floatingPage?: boolean;
   privateLogin?: boolean;
   passwordField?: boolean;
   /**
@@ -142,6 +144,7 @@ export type DesktopBridge = {
   toggleVideoPictureInPicture?(input: {
     tabId: string;
     feed?: boolean;
+    page?: boolean;
   }): Promise<
     import("../../../desktop/video-picture-in-picture.ts").VideoPictureInPictureResult | void
   >;

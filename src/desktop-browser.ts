@@ -94,6 +94,7 @@ export class DesktopBrowsers {
   runtime?: BrowserSink;
   sockets = new BrowserSockets();
   private claims = new Set<string>();
+  private opening = new Map<string, Promise<void>>();
   private hostOwners: Map<string, string>;
   private managementRequests = new Map<
     string,
@@ -1031,7 +1032,34 @@ export class DesktopBrowsers {
     if (owned.length > 1) throw new Error("This local page has ambiguous conversation ownership.");
     return owned[0]?.threadId;
   }
-  async call(
+  private async serializeOpen<T>(key: string, run: () => Promise<T>) {
+    const previous = this.opening.get(key);
+    const next = Promise.resolve(previous).then(run);
+    const settled = next.then(() => {}, () => {});
+    this.opening.set(key, settled);
+    try {
+      return await next;
+    } finally {
+      if (this.opening.get(key) === settled) this.opening.delete(key);
+    }
+  }
+
+  call(
+    clientId: string,
+    threadId: string,
+    name: string,
+    args: Record<string, unknown>,
+    invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
+    ownerId?: string,
+    discovery?: { scopeId: string; assertCurrent: () => void },
+  ) {
+    const run = () => this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery);
+    return name === "preview_open"
+      ? this.serializeOpen(JSON.stringify([clientId, threadId, ownerId]), run)
+      : run();
+  }
+
+  private async callDevice(
     clientId: string,
     threadId: string,
     name: string,
@@ -1040,6 +1068,7 @@ export class DesktopBrowsers {
     ownerId?: string,
     discovery?: { scopeId: string; assertCurrent: () => void },
   ): Promise<NativeResult> {
+    discovery?.assertCurrent();
     const initialClient = this.connected(clientId);
     const channel = initialClient.response;
     const runtime = this.runtime;
@@ -1054,6 +1083,8 @@ export class DesktopBrowsers {
     let reused = false;
     let alreadyOnPage = false;
     if (name === "preview_open") {
+      if (args.profileId && args.profileId !== "default")
+        throw new Error("Device-local tabs use this computer's Tot browser logins.");
       tab =
         args.tabId !== undefined
           ? owned.find((item) => item.tabId === args.tabId)
@@ -1067,7 +1098,6 @@ export class DesktopBrowsers {
       if (
         args.tabId === undefined &&
         args.reuseExistingTab === undefined &&
-        typeof args.url === "string" &&
         owned.length
       ) {
         const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
@@ -1087,7 +1117,9 @@ export class DesktopBrowsers {
           sessions.filter((session) => candidates.some((item) => item.tabId === session.tabId)),
           args.url,
         );
-        tab = page && candidates.find((item) => item.tabId === page.tabId);
+        tab = page
+          ? candidates.find((item) => item.tabId === page.tabId)
+          : candidates.length === 1 ? candidates[0] : undefined;
         alreadyOnPage =
           !!page?.navStatus && "url" in page.navStatus && page.navStatus.url === args.url;
       }
@@ -1328,7 +1360,20 @@ export class DesktopBrowsers {
       this.store.set("browser-host-task-owners", Object.fromEntries(this.hostOwners));
     return result({ status: "closed", device: "Tot host" });
   }
-  async callHost(
+  callHost(
+    threadId: string,
+    name: string,
+    args: Record<string, unknown>,
+    invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
+    ownerId?: string,
+  ) {
+    const run = () => this.callHostBrowser(threadId, name, args, invoke, ownerId);
+    return name === "preview_open"
+      ? this.serializeOpen(JSON.stringify([null, threadId, ownerId ?? threadId]), run)
+      : run();
+  }
+
+  private async callHostBrowser(
     threadId: string,
     name: string,
     args: Record<string, unknown>,
@@ -1347,18 +1392,14 @@ export class DesktopBrowsers {
     if (args.tabId !== undefined && !tab)
       throw new Error("That tab belongs to a desktop device. Open a browser on this client.");
     if (name === "preview_open") {
-      const matching =
-        args.tabId === undefined && args.reuseExistingTab === undefined
-          ? matchingPage(
-              owned.filter(
-                (item) =>
-                  this.hostOwners.get(desktopBrowserKey({ threadId, tabId: item.tabId })) ===
-                    (ownerId ?? threadId) &&
-                  (item.profileId ?? "default") === (args.profileId ?? "default"),
-              ),
-              args.url,
-            )
-          : undefined;
+      const candidates = args.tabId === undefined && args.reuseExistingTab === undefined
+        ? owned.filter(
+            (item) => this.hostOwners.get(desktopBrowserKey({ threadId, tabId: item.tabId })) ===
+                (ownerId ?? threadId) &&
+              (item.profileId ?? "default") === (args.profileId ?? "default"),
+          )
+        : [];
+      const matching = matchingPage(candidates, args.url) ?? (candidates.length === 1 ? candidates[0] : undefined);
       const target =
         matching ?? (args.tabId !== undefined || args.reuseExistingTab === true ? tab : undefined);
       const value = await invoke(name, {

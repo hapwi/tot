@@ -96,8 +96,6 @@ const DESKTOP_ATTACH_TIMEOUT = "10 seconds";
 const VIEWER_OUTPUT_LIMIT = 64;
 const RECORDING_SCREENCAST = { format: "jpeg", quality: 90, everyNthFrame: 1 } as const;
 const decodeViewportSetting = Schema.decodeUnknownSync(PreviewViewportSettingSchema);
-const AGENT_CURSOR_MOVE_MS = 160;
-const AGENT_CURSOR_CLICK_LEAD_MS = 40;
 
 const sleepUntil = (deadline: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now())));
@@ -1584,31 +1582,17 @@ const make = Effect.gen(function* () {
     async ({ x, y }, phase) => {
       const encoder = tab.recording?.encoder;
 
-      if (tab.viewers.size === 0 && !encoder && !tab.desktop) return;
-      const show = (next: "move" | "click") => {
-        const sequence = ++pointerSequence;
-        for (const viewer of tab.viewers)
-          viewer.push({ _tag: "pointer", phase: next, x, y, sequence });
-        if (tab.desktop)
-          runFork(
-            desktopChannel.pointer(
-              { threadId: tab.threadId, tabId: tab.tabId },
-              { phase: next, x, y },
-            ),
-          );
-        void encoder
-          ?.evaluate(
-            ([px, py, click]) =>
-              (globalThis as unknown as EncoderWindow).__t3Recorder?.cursor(px, py, click),
-            [x, y, next === "click"] as const,
-          )
-          .catch(constVoid);
-      };
-      show("move");
-      await sleepUntil(Date.now() + AGENT_CURSOR_MOVE_MS);
-      if (phase !== "click") return;
-      show("click");
-      await sleepUntil(Date.now() + AGENT_CURSOR_CLICK_LEAD_MS);
+      // Device-local views draw actual dispatched input in Electron.
+      if (tab.viewers.size === 0 && !encoder) return;
+      const sequence = ++pointerSequence;
+      for (const viewer of tab.viewers) viewer.push({ _tag: "pointer", phase, x, y, sequence });
+      void encoder
+        ?.evaluate(
+          ([px, py, click]) =>
+            (globalThis as unknown as EncoderWindow).__t3Recorder?.cursor(px, py, click),
+          [x, y, phase === "click"] as const,
+        )
+        .catch(constVoid);
     };
 
   const recordAction = <A>(tab: ServerTab, action: string, run: () => Promise<A>): Promise<A> => {
@@ -1956,7 +1940,7 @@ const make = Effect.gen(function* () {
         );
       case "scroll":
         return recordAction(tab, "scroll", () =>
-          ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput),
+          ServerBrowserPage.scroll(tab.page, input as PreviewAutomationScrollInput, pointerFor(tab)),
         );
       case "evaluate":
         return ServerBrowserPage.evaluate(

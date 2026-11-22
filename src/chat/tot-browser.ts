@@ -95,7 +95,7 @@ const descriptions: Record<string, string> = {
   preview_status:
     "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first when the user refers to the current tab or another existing tab. attached=false means the debugger is still disconnected.",
   preview_open:
-    "Open a URL in the background. Continue in the same owned tab for successive steps. By default an open reuses this task’s page on the same site, or creates its own tab. For a parallel check needing another tab, pass reuseExistingTab=false. Claim an existing tab only when you need that particular tab’s live state. Pass tabId or explicitly request reuse to continue an owned tab. Inspect the returned tabId directly when asked to check a page. Workers doing a separate check open the URL in their own tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. For responsive checks use tot_browser_resize in that tab.",
+    "Open a known entry URL in the background and keep the returned tabId for the whole task. Reuses your single owned tab by default and prefers a matching page when several exist. Pass reuseExistingTab=false only when you need to keep another page open for parallel work. For navigation within a site, take a fresh snapshot and use tot_browser_act to click the rendered controls. Claim an existing tab only when you need that particular tab’s live state. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve its sign-in. For responsive checks resize the same tab.",
   preview_navigate:
     "Load a known URL, such as the initial page or a supplied permalink. Pass exactly one of url, or target {kind:'environment-port',port}. To verify a site's navigation, follow the page's visible controls with tot_browser_act. Localhost means the browser's own computer.",
   preview_click:
@@ -139,7 +139,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
         ) {
           delete inputSchema.properties.reuseExistingTab.default;
           inputSchema.properties.reuseExistingTab.description =
-            "Omit to reuse this task’s tab on the same site. Set false for a separate parallel tab, or pass tabId to continue in a particular tab.";
+            "Omit to continue in this task’s single tab or a matching tab. Set false only when a separate tab must stay open, or pass the exact tabId.";
         }
         return {
           ...definition,
@@ -165,8 +165,14 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
 export function projectBrowserTools(tools: McpTool[]) {
   return totBrowserTools(tools).map((tool) => {
     if (!tool.name.startsWith(TOT_BROWSER_PREFIX)) return tool;
+    const guidance = tool.name === BROWSER_ACT
+      ? " This is the default tool for interacting with the visible interface. After each action, inspect the fresh screenshot and accessibility tree before choosing the next control. Success is the changed page state. Use observation.includeImage=false when text alone can confirm the result."
+      : tool.name === "tot_browser_snapshot"
+        ? " Start with a snapshot when the page state is unknown. Worker snapshots include a screenshot by default, including the rendered state of menus, dialogs and custom controls. Set includeImage=false for text-only reading."
+        : "";
     return {
       ...tool,
+      description: (tool.description ?? "") + guidance,
       inputSchema: {
         ...tool.inputSchema,
         properties: {

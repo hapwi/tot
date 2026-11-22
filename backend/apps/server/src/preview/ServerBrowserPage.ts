@@ -687,22 +687,23 @@ export const click = async (
   const timeout = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   const point = await targetPoint(page, locator, input, timeout);
-  await pointer(point, "click");
+  await pointer(point, "move");
   const options = { button: input.button ?? "left", clickCount: input.clickCount ?? 1 } as const;
-  const clicked =
-    locator === null
-      ? page.mouse.click(point.x, point.y, options)
-      : locator.click({ ...options, timeout: timeout() });
   let onDialog = constVoid;
   const dialogOpened = new Promise<"dialog">((resolve) => {
     onDialog = () => resolve("dialog");
     page.once("dialog", onDialog);
   });
   try {
+    const clicked =
+      locator === null
+        ? page.mouse.click(point.x, point.y, options)
+        : locator.click({ ...options, timeout: timeout() });
     if ((await Promise.race([clicked, dialogOpened])) === "dialog") void clicked.catch(constVoid);
   } finally {
     page.off("dialog", onDialog);
   }
+  await pointer(point, "click");
   return point;
 };
 
@@ -852,15 +853,48 @@ export const press = async (page: Page, input: PreviewAutomationPressInput) => {
   await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
 };
 
-export const scroll = async (page: Page, input: PreviewAutomationScrollInput) => {
-  const delta = [input.deltaX ?? 0, input.deltaY ?? 0] as const;
+const wheelSettled = `new Promise((resolve) => {
+  let quiet;
+  const finish = () => {
+    clearTimeout(quiet);
+    clearTimeout(deadline);
+    removeEventListener("scroll", moved, true);
+    resolve();
+  };
+  const moved = () => {
+    clearTimeout(quiet);
+    quiet = setTimeout(finish, 80);
+  };
+  const deadline = setTimeout(finish, 500);
+  addEventListener("scroll", moved, { capture: true, passive: true });
+  moved();
+})`;
+
+export const scroll = async (page: Page, input: PreviewAutomationScrollInput, pointer: PointerReporter = noPointer) => {
+  const deltaX = input.deltaX ?? 0;
+  const deltaY = input.deltaY ?? 0;
+  if (!deltaX && !deltaY) return;
   const locator = targetLocator(page, input);
-  if (locator === null) {
-    // Page-side code is passed as source: the server compiles without DOM types.
-    await page.evaluate(`scrollBy(${delta[0]}, ${delta[1]})`);
-    return;
+  if (locator) {
+    await locator.hover({ timeout: DEFAULT_TIMEOUT_MS });
+    if (pointer !== noPointer) {
+      const box = await locator.boundingBox({ timeout: 500 }).catch(() => null);
+      if (box) await pointer({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, "move");
+    }
+  } else {
+    const viewport = page.viewportSize() ?? await page.evaluate<{ width: number; height: number }>(
+      "({ width: innerWidth, height: innerHeight })",
+    );
+    const x = input.x ?? viewport.width / 2;
+    const y = input.y ?? viewport.height / 2;
+    if (x < 0 || x >= viewport.width || y < 0 || y >= viewport.height)
+      throw new ServerBrowserOperationError("PreviewAutomationInvalidSelectorError", "Scroll coordinates must be inside the current viewport. Take a fresh screenshot.");
+    await page.mouse.move(x, y);
+    await pointer({ x, y }, "move");
   }
-  await locator.evaluate((element, [x, y]) => element.scrollBy(x, y), delta);
+  await page.mouse.wheel(deltaX, deltaY);
+  // Wheel dispatch returns before compositor scrolling. Allow the updated UI to settle.
+  await page.evaluate(wheelSettled).catch(constVoid);
 };
 
 /**

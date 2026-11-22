@@ -1290,6 +1290,26 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
   }
 });
 
+test("concurrent worker opens reuse one tab and related steps can navigate to another origin", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const device = connect("worker-desktop");
+  const open = browsers.open.bind(browsers);
+  t.mock.method(browsers, "open", async (...args: Parameters<typeof browsers.open>) => {
+    const tab = await open(...args);
+    tab.attached = true;
+    return tab;
+  });
+  const invoke = async (_name: string, args: Record<string, unknown>) => ({
+    structuredContent: { tabId: args.tabId },
+  });
+  const go = (url: string) => browsers.call(device.clientId, "worker", "preview_open", { url }, invoke);
+  const results = await Promise.all(Array.from({ length: 4 }, () => go("https://example.com/start")));
+  assert.equal(browsers.tabs.size, 1);
+  for (const result of results) assert.deepEqual(result.structuredContent, results[0]?.structuredContent);
+  assert.deepEqual((await go("https://other.example/next")).structuredContent, results[0]?.structuredContent);
+  assert.equal(browsers.tabs.size, 1);
+});
+
 test("parallel host opens record only the returned tab for each task and preserve the current page", async (t) => {
   const { browsers } = fixture(t);
   const url = "https://preview.example/admin";
