@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- Linked PRs can settle their finished worker automatically after merge. Project bots and Tot’s main conversation stay available, and both worker routes use the same Hapmode and UI guidance.
-- Project bots steer related work back to its worker and check the live thread before settling it. Worker briefs lead with the change and include only useful context and checks.
-- Project workers keep related work with one owner, follow Hapmode's delegation rules, and report the workflow and check they actually used. UI assignments carry the user's design direction and ask workers to verify the rendered result.
+Candidate: 0.51.0
+
+The desktop browser gains ad blocking and floating pages, and Tot keeps related project work with its existing worker.
+
+- A linked PR can settle its finished worker automatically after merge. Project bots and the main Tot chat stay available.
+- Tot sends related fixes back to the worker that already has the work. Worker briefs put the change first and carry your design references and the checks that matter.
+- Workers in Tot chat and project bots follow the same UI and Hapmode guidance. They report which workflow they used and what they checked.
 - Hide the entire desktop browser toolbar and tab strip. Hover at the top edge to reveal them, or pin the toolbar back into place.
 - Desktop Browser blocks ads and trackers by default. Use the three-dot menu to allow them on a site.
 - Sign in privately on the current page without reloading it. Saved Tot accounts can fill email-first sign-in forms and the password step that follows.
