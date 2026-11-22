@@ -673,10 +673,19 @@ export class WorkerMcp {
       !freshResume &&
       (await verifyFreshTaskChange(store, worker, requestWorkId, referencedTask!)),
     );
-    if (launch && unfinishedReference && !freshResume && !freshChange)
-      throw new Error(
-        "This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.",
+    if (launch && unfinishedReference && !freshResume && !freshChange) {
+      const owners = store.get(`workers:${referencedTask}`, []).filter(
+        (worker) =>
+          worker.environmentId === environmentId &&
+          worker.projectId === projectId &&
+          !worker.delegatedFrom,
       );
+      throw new Error(
+        owners.length === 1
+          ? `This follow-up selected an unfinished task. Continue its accepted worker with worker_t3_thread_send (mode auto), threadId ${owners[0]!.threadId}. A new launch would duplicate the task.`
+          : "This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.",
+      );
+    }
     if (launch && selectedBrief?.projectId && selectedBrief.projectId !== args.projectId)
       throw new Error("The launch project differs from the selected request.");
     if (selectedBrief?.environmentId && selectedBrief.environmentId !== environmentId)

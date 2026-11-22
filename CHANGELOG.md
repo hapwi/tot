@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project bots steer related work back to its worker and check the live thread before settling it. Worker briefs lead with the change and include only useful context and checks.
 - Project workers keep related work with one owner, follow Hapmode's delegation rules, and report the workflow and check they actually used. UI assignments carry the user's design direction and ask workers to verify the rendered result.
 - Hide the entire desktop browser toolbar and tab strip. Hover at the top edge to reveal them, or pin the toolbar back into place.
 - Desktop Browser blocks ads and trackers by default. Use the three-dot menu to allow them on a site.
