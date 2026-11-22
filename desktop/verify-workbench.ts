@@ -226,6 +226,7 @@ export async function verifyWorkbench({
   assert.ok(captureName);
   await click("Hide work area");
   await wait(() => !tab.attached, "guest hidden on pane close");
+  assert.equal(tab.clip.getVisible(), false, "the hidden native layer cannot cover the shell");
   const replyButtons = await js<number>(
     `[...document.querySelectorAll('button')].filter(b=>(b.getAttribute('aria-label')||'').startsWith('Reply to Tot')).length`,
   );
@@ -240,6 +241,7 @@ export async function verifyWorkbench({
   const replyBefore = await js(`localStorage.getItem('tot:replyTo')`);
   await click("Show work area");
   await wait(() => tab.attached, "native guest restored");
+  assert.equal(tab.clip.getVisible(), true, "the native layer returns with the same tab");
   assert.equal(await same(), true);
   assert.equal(await js(`localStorage.getItem('tot:replyTo')`), replyBefore);
   assert.equal(await js(`document.querySelectorAll('[data-slot="composer-image"]').length`), 1);

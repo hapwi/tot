@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.52.1
+
+- Hover at the top edge of the desktop browser to reveal its toolbar. New tabs accept clicks, and closing the work area clears the webpage from the conversation.
+
 ## 0.52.0 - 2026-11-22
 
 Published as [`v0.52.0`](https://github.com/hapwi/tot/releases/tag/v0.52.0) from `66d65f0d767f199f0c5d551bbd6450c7447785f6`. GitHub release `454691247` was marked Latest stable with twelve verified assets.

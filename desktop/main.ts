@@ -271,6 +271,10 @@ function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.In
   if (!shortcut || (shortcut === "toggle-mini-chat" && !miniChatShortcutEnabled)) return false;
   event.preventDefault();
   if (window && !window.isDestroyed() && !(input.isAutoRepeat && shortcut !== "close-tab")) {
+    if (shortcut === "new-browser-tab" && activeTabId) {
+      const page = tabs.get(activeTabId);
+      if (page) hide(page);
+    }
     if (shortcut === "new-browser-tab" || shortcut === "toggle-mini-chat")
       window.webContents.focus();
     window.webContents.send("tot:workbench-shortcut", shortcut);
@@ -439,7 +443,13 @@ const hide = (tab: NativePreview) => {
   if (!tab.attached) return;
   cancelBrowserAnnotation(tab.view.webContents);
   tab.view.setVisible(false);
+  tab.clip.setVisible(false);
+  // Remove the entire native layer on macOS so an inactive tab can't cover or intercept the shell.
+  if (process.platform === "darwin" && window && !window.isDestroyed())
+    window.contentView.removeChildView(tab.clip);
   tab.attached = false;
+  if (tab.toolbarEdgeHovered) publishToolbarEdge(tab, false);
+  syncMacToolbarHover();
   syncBrowserShield();
   // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
   // as displayed so a second overlay cannot capture a resized or reflowed page.
@@ -630,6 +640,7 @@ async function createTab(
   const clip = new View();
   // Clip the live browser at the overlay edge without resizing its viewport.
   clip.setBorderRadius(1);
+  clip.setVisible(false);
   const pageBounds = { x: 0, y: 0, ...AUTOMATION_VIEWPORT };
   clip.setBounds(pageBounds);
   clip.addChildView(view);
@@ -664,8 +675,6 @@ async function createTab(
   };
   tabs.set(id, tab);
   view.setBackgroundColor("#1c1c1c");
-  // Retain the guest's native surface while hidden; reparenting it on each pane
-  // switch can leave a blank Wayland surface when the same guest returns.
   if (!window || window.isDestroyed()) {
     tabs.delete(id);
     view.webContents.close();
@@ -673,8 +682,8 @@ async function createTab(
   }
   view.setVisible(false);
   view.setBounds(pageBounds);
-  // Keep the focused composer in place when inserting a background browser surface.
-  window.contentView.addChildView(clip, 0);
+  // Wayland guests can return blank if their native surface is reparented.
+  if (process.platform !== "darwin") window.contentView.addChildView(clip, 0);
   if (requestId) {
     if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value!);
     previewReceipts.set(requestId, { url: input.url, projectId: input.projectId });
@@ -1072,8 +1081,18 @@ function closeNativeTab(tab: NativePreview) {
  * the two are told apart by route rather than by timing.
  */
 let browserShield: { view: WebContentsView; window: BrowserWindow } | null = null;
+let macToolbarHover: ReturnType<typeof setInterval> | undefined;
+
+function publishToolbarEdge(tab: NativePreview, hovered: boolean) {
+  if (tab.toolbarEdgeHovered === hovered) return;
+  tab.toolbarEdgeHovered = hovered;
+  if (window && !window.isDestroyed())
+    window.webContents.send("tot:browser-toolbar-edge", tab.state.id, hovered);
+}
+
 function updateToolbarEdge(tab: NativePreview, mouse: MouseInputEvent) {
   if (
+    process.platform === "darwin" ||
     !tab.attached ||
     tab.state.id !== activeTabId ||
     !tab.watchToolbarEdge ||
@@ -1082,10 +1101,52 @@ function updateToolbarEdge(tab: NativePreview, mouse: MouseInputEvent) {
     window.isDestroyed()
   )
     return;
-  const hovered = tab.toolbarInset === 0 && mouse.y >= 0 && mouse.y < 10;
-  if (tab.toolbarEdgeHovered === hovered) return;
-  tab.toolbarEdgeHovered = hovered;
-  window.webContents.send("tot:browser-toolbar-edge", tab.state.id, hovered);
+  publishToolbarEdge(tab, tab.toolbarInset === 0 && mouse.y >= 0 && mouse.y < 10);
+}
+
+function macToolbarTarget() {
+  const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+  if (
+    !window ||
+    window.isDestroyed() ||
+    !window.isFocused() ||
+    !tab?.attached ||
+    !tab.watchToolbarEdge ||
+    tab.floatingWindow
+  )
+    return;
+  return { owner: window, tab };
+}
+
+function syncMacToolbarHover() {
+  if (process.platform !== "darwin") return;
+  if (!macToolbarTarget()) {
+    clearInterval(macToolbarHover);
+    macToolbarHover = undefined;
+    return;
+  }
+  // macOS can route the pointer to the page, shell or title bar. Track the
+  // physical edge independently while a focused tab uses the floating toolbar.
+  macToolbarHover ??= setInterval(() => {
+    const target = macToolbarTarget();
+    if (!target) {
+      syncMacToolbarHover();
+      return;
+    }
+    const { owner, tab } = target;
+    const content = owner.getContentBounds();
+    const pointer = screen.getCursorScreenPoint();
+    const { x, y, width } = tab.pageBounds;
+    const left = content.x + x;
+    const top = content.y + y;
+    publishToolbarEdge(
+      tab,
+      pointer.x >= left &&
+        pointer.x < left + width &&
+        pointer.y >= top - 1 &&
+        pointer.y < top + Math.max(10, tab.toolbarInset),
+    );
+  }, 50);
 }
 
 function syncBrowserShield() {
@@ -1114,6 +1175,7 @@ function syncBrowserShield() {
     view.setBackgroundColor("#00000000");
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     view.webContents.on("will-navigate", (event) => event.preventDefault());
+    view.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
     view.webContents.on("before-mouse-event", (_event, mouse) => {
       const active = activeTabId ? tabs.get(activeTabId) : undefined;
       if (active && mouse.type === "mouseMove") updateToolbarEdge(active, mouse);
@@ -1213,10 +1275,13 @@ async function bounds(input: PreviewBounds) {
   const resuming = !tab.attached;
   if (!tab.attached) {
     tab.toolbarEdgeHovered = undefined;
+    if (process.platform === "darwin") window.contentView.addChildView(tab.clip, 0);
+    tab.clip.setVisible(true);
     tab.view.setVisible(true);
     tab.attached = true;
     tab.view.webContents.invalidate();
   }
+  syncMacToolbarHover();
   syncBrowserShield();
   await applyViewport(tab);
   if (!tab.attached || tab.state.id !== activeTabId) return;
@@ -1730,6 +1795,8 @@ async function start() {
     if (mainFrame && !inPlace) enableMiniChatShortcut(false);
   });
   window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
+  window.on("focus", syncMacToolbarHover);
+  window.on("blur", syncMacToolbarHover);
   if (process.platform === "darwin")
     window.on("swipe", (event, direction) => {
       const tab = activeTabId ? tabs.get(activeTabId) : undefined;
