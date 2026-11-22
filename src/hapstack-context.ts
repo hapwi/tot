@@ -7,7 +7,7 @@ import { join } from "node:path";
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 const workerRole =
   "Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Own the change and check it. Reuse the checkout, findings and decisions that still apply. Delegate only when the user requests it or an allowed workflow calls for it. Isolate concurrent writers and own integration. Write back in plain language. Say what changed, how you checked it and what still needs doing. Respect user stops, approval gates and read-only scope.";
-const workerUi =
+export const workerUiGuidance =
   "For UI work, start from the user's reference, the existing interface and its components. Choose the primary action and visual hierarchy first. Use one clear title and plain labels. Cut eyebrows, redundant subtitles, decorative badges and nested cards. Keep text that helps users navigate, act or recover. Inspect the changed surface at the relevant sizes when tools and scope permit; report what you actually saw or could not verify. Use your own Tot browser tab for requested visual checks and close it when finished.";
 const externalDelivery =
   "Tot owns delivery. Do not commit, push, release, settle threads or clean up worktrees.";
@@ -60,6 +60,13 @@ export function privateWorkflowGuidance(workflow: WorkflowPin) {
   return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Read ${bundle.entryPath}, its references/runtime.md and the applicable playbook. Use only this pin.${remote} If unavailable, continue without Hapstack. Routine commands and status checks need no workflow. User and repository permissions still apply.`;
 }
 
+export function workerHapmodeGuidance(workflow: WorkflowPin) {
+  const handoff = workflow.enabled
+    ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
+    : "";
+  return privateWorkflowGuidance(workflow) + handoff;
+}
+
 /** Accepted receipts establish initialization. The native worker retains its
  * full context through follow-ups; retain a compact engineering reminder while its pin stays the same.
  */
@@ -82,8 +89,5 @@ export function workerWorkflowContext(
     const reminder = `For engineering changes, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Routine commands need no workflow.`;
     return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
   }
-  const workflowHandoff = workflow.enabled
-    ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
-    : "";
-  return `${message}\n\n<tot-workflow-context>\n${privateWorkflowGuidance(workflow)}${workflowHandoff}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUi}`;
+  return `${message}\n\n<tot-workflow-context>\n${workerHapmodeGuidance(workflow)}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUiGuidance}`;
 }

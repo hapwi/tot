@@ -7,6 +7,7 @@ import { Store } from "../src/store.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { taskPullRequest, type OwnPullRequests } from "../src/task-pull-requests.ts";
+import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-pr-")),
@@ -167,4 +168,61 @@ test("Tot Chat lists its own thread's links and records a new one through T3's s
     [commands[0].type, commands[0].threadId, commands[0].number, commands[0].source],
     ["thread.pull-request.link", "tot-thread", 8, "agent"],
   );
+  f.store.put("work", {
+    id: "task",
+    project_id: "project",
+    coordinator_id: "tot",
+    request: "Fix the layout",
+    prompt: "",
+    status: "completed",
+    created_at: "2026-10-20",
+    updated_at: "2026-10-20",
+  });
+  f.store.set("workers:task", [
+    {
+      threadId: "worker",
+      runId: "done",
+      environmentId: "tot-env",
+      projectId: "project",
+      status: "completed",
+    },
+  ]);
+  const worker = nativeProjection({
+    thread: nativeThread("worker", { projectId: "project" }),
+    runs: [nativeRun("done", "worker", "completed")],
+  });
+  t.mock.method(f.coordinator.rpc, "request", async (_method: string, input: { threadId: string }) => {
+    assert.equal(input.threadId, "worker");
+    return worker;
+  });
+  const run = (action: "link" | "unlink", current = own) =>
+    taskPullRequest(f.store, { action, taskId: "task", url: url(7) }, current, async () => {});
+  const existingLink = { host: "github.com", repository: "owner/repo", number: 7, url: url(7) };
+  const existing = { ...own, list: async () => [existingLink] as never };
+  await run("link", existing);
+  assert.deepEqual(
+    [commands[1].type, commands[1].threadId, commands[1].number],
+    ["thread.pull-request.link", "worker", 7],
+  );
+  assert.deepEqual(f.store.get("task-pr-links", [])[0].workerLink, {
+    threadId: "worker",
+    environmentId: "tot-env",
+  });
+  await run("link", existing);
+  assert.equal(commands.length, 2);
+  await run("unlink", existing);
+  assert.deepEqual(
+    [commands[2].type, commands[2].threadId, commands[2].number],
+    ["thread.pull-request.unlink", "worker", 7],
+  );
+  worker.thread.pullRequests = [
+    { ...existingLink, source: "manual", linkedAt: "2026-10-20T00:00:00Z", snapshot: null, stack: null },
+  ];
+  await run("link", existing);
+  await run("unlink", existing);
+  assert.equal(commands.length, 3, "a native link created separately stays on the worker");
+  worker.runs.push(nativeRun("new-scope", "worker", "completed", { ordinal: 2 }));
+  worker.thread.pullRequests = [];
+  await run("link", existing);
+  assert.equal(commands.length, 3, "a newer unaccepted worker run does not get the old PR");
 });
