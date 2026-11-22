@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Tot and project bots attach requested browser screenshots directly in chat as each view is ready.
-- A hidden desktop browser toolbar leaves the full pane to the page. Hover at the top edge to use the toolbar over the live page.
+- A hidden desktop browser toolbar leaves the full pane to the page. Hover at the top edge to use the tabs, address bar, and browser controls over the live page.
+- Agent-controlled browser tabs show a readable Tot badge and stay in the tab strip when the work area is full.
 - Fixed a repeating “Reconnecting to host” notice on iPhone when the host sends desktop terminal updates.
 
 ## 0.51.0 - 2026-11-22

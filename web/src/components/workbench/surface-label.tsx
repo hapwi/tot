@@ -26,6 +26,7 @@ export type SurfaceLabel = {
   live?: boolean;
   /** A small muted mark after the label, such as the project a browser tab belongs to. */
   badge?: string;
+  agent?: "controlling" | "opened";
   /** Hover text with the detail the tab has no room for. */
   title?: string;
 };
@@ -62,19 +63,19 @@ function browserLabel(
 ): SurfaceLabel {
   const project = projects.find((item) => item.id === (tab?.projectId ?? surface.projectId));
   const held = tab?.controlledBy === "tot";
+  const agent =
+    !tab?.privateLogin && (held || tab?.origin === "tot")
+      ? held
+        ? "controlling"
+        : "opened"
+      : undefined;
+  const projectBadge = project && (isScratch(project) ? "Workspace" : project.title);
   return {
     label: tab ? tab.title.trim() || hostOf(tab.url) || "New tab" : "New tab",
     icon: <TabFavicon src={tab?.favicon} />,
     live: Boolean(tab?.loading),
-    badge: tab?.privateLogin
-      ? "Private"
-      : held || tab?.origin === "tot"
-        ? name
-        : project
-          ? isScratch(project)
-            ? "Workspace"
-            : project.title
-          : undefined,
+    agent,
+    badge: tab?.privateLogin ? "Private" : agent ? undefined : projectBadge,
     title:
       [
         held ? `Controlled by ${name}` : tab?.origin === "tot" ? `Opened by ${name}` : null,
