@@ -4,6 +4,7 @@
 
 - The desktop browser fills the rounded pane edge to edge when the toolbar is hidden. Hover at the top to reveal the controls.
 - Interacting with embedded content farther down the page keeps the hidden browser toolbar out of the way.
+- Thread headers span the work area, with a compact status line and model and pause controls grouped on the right.
 
 ## 0.53.0 - 2026-11-22
 

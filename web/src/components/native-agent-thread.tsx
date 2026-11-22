@@ -6,7 +6,6 @@ import { DirectTimeline } from "@/components/chat/timeline";
 import { ThreadConversationProvider } from "@/components/chat/chat-context";
 import { AgentElapsed } from "@/components/agent-task";
 import { LockIcon, PauseIcon, PlayIcon } from "@/components/icons";
-import { cn } from "@/lib/utils";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -106,14 +105,27 @@ export function NativeAgentThread({
   const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
+  const modelIdentity = nativeThreadModel(state.projection, projectionRun, agent);
   const model = useThreadModel(
     {
-      ...nativeThreadModel(state.projection, projectionRun, agent),
+      ...modelIdentity,
       reasoning: agent.reasoning,
       options: (projectionRun?.modelSelection ?? state.projection?.thread.modelSelection)?.options,
     },
     environmentId,
   );
+  const showControls = canControl && Boolean(paused || run);
+  const showModelPicker =
+    showControls && currentProjectWorker && currentProjectWorker.models.length > 1;
+  const modelShownInPicker =
+    showModelPicker &&
+    modelIdentity.model === nextModel &&
+    modelIdentity.providerInstanceId === currentProjectWorker.providerInstanceId;
+  const modelDetail = modelShownInPicker
+    ? null
+    : [model.modelName, model.reasoningLabel && `(${model.reasoningLabel})`]
+        .filter(Boolean)
+        .join(" ");
   const title = state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
@@ -182,110 +194,107 @@ export function NativeAgentThread({
         data-work-area-ready={Boolean(state.projection)}
         className="relative flex min-h-0 flex-1 flex-col"
       >
-        <header className="flex shrink-0 items-start gap-3 border-b border-border/60 bg-card/35 px-4 py-3 sm:px-5">
+        <header
+          data-slot="agent-thread-header"
+          className="grid min-h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 border-b border-border/60 px-3 py-1 sm:px-4"
+        >
           <span
             aria-hidden
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-border/60"
+            title={
+              [model.providerName, model.modelName, model.reasoningLabel]
+                .filter(Boolean)
+                .join(", ") || undefined
+            }
+            className="row-span-2 flex size-6 items-center justify-center text-muted-foreground"
           >
             <ProviderIcon driverKind={model.driverKind} className="size-4" />
           </span>
-          <div className="min-w-0 flex-1">
-            <h2
-              className="line-clamp-2 text-ui leading-5 font-semibold text-foreground"
-              title={title}
-            >
-              {title}
-            </h2>
-            {model.label && (
-              <p className="text-ui-xs leading-4 wrap-anywhere text-muted-foreground">
-                {model.label}
-              </p>
-            )}
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-xs leading-4 text-muted-foreground">
-              <span role="status" className="flex shrink-0 items-center gap-1.5">
-                <span
-                  aria-hidden
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    running
-                      ? "bg-(--tot-settled) motion-safe:animate-pulse"
-                      : "bg-muted-foreground/50",
-                  )}
-                />
-                <span className={running ? "text-foreground/80" : undefined}>{status}</span>
+          <h2
+            className="col-start-2 row-start-1 truncate text-ui leading-5 font-medium"
+            title={title}
+          >
+            {title}
+          </h2>
+          <div className="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-2.5 text-ui-xs leading-4 text-muted-foreground">
+            <span className="flex shrink-0 items-baseline gap-1.5">
+              <span role="status" className={running ? "text-foreground/80" : undefined}>
+                {status}
               </span>
               {running && (run || shellAgent.startedAt) && (
-                <span className="shrink-0 tabular-nums">
-                  <AgentElapsed
-                    status={run?.status ?? shellAgent.status}
-                    startedAt={
-                      run
-                        ? (run.startedAt ?? shellAgent.startedAt ?? run.requestedAt)
-                        : shellAgent.startedAt
-                    }
-                  />
-                </span>
+                <AgentElapsed
+                  status={run?.status ?? shellAgent.status}
+                  startedAt={
+                    run
+                      ? (run.startedAt ?? shellAgent.startedAt ?? run.requestedAt)
+                      : shellAgent.startedAt
+                  }
+                />
               )}
-              {agent.projectTitle && (
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span aria-hidden className="text-muted-foreground/50">
-                    ·
-                  </span>
-                  <span className="truncate">{agent.projectTitle}</span>
-                </span>
-              )}
-              <WorkerActivity />
-            </div>
-          </div>
-          {canControl && (paused || run) ? (
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-              {currentProjectWorker && currentProjectWorker.models.length > 1 && (
-                <Select
-                  value={typeof nextModel === "string" ? nextModel : undefined}
-                  onValueChange={(value) => void control("set-model", value)}
-                  disabled={controlPending || hasPendingDecision}
-                >
-                  <SelectTrigger
-                    aria-label="Worker model for the next turn"
-                    size="sm"
-                    className="max-w-36 max-sm:max-w-24"
-                  >
-                    <SelectValue placeholder="Model" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {currentProjectWorker.models.map((choice) => (
-                      <SelectItem key={choice.id} value={choice.id}>
-                        {choice.label ?? choice.id}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                title={paused ? "Resume worker" : "Pause worker"}
-                aria-label={paused ? "Resume worker" : "Pause worker"}
-                disabled={controlPending || pausing || hasPendingDecision}
-                onClick={() => void control(paused ? "resume" : "pause")}
-              >
-                {paused ? <PlayIcon /> : <PauseIcon />}
-              </Button>
-            </div>
-          ) : (
-            <span
-              title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
-              className="flex h-6 shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
-            >
-              <LockIcon aria-hidden />
-              <span className="max-sm:sr-only">Read-only</span>
             </span>
-          )}
-          {!embedded && onBack && (
-            <Button variant="ghost" size="xs" onClick={onBack}>
-              Back to {totName}
-            </Button>
-          )}
+            <WorkerActivity />
+            {agent.projectTitle && (
+              <span className="truncate" title={agent.projectTitle}>
+                {agent.projectTitle}
+              </span>
+            )}
+            {modelDetail && (
+              <span className="truncate" title={modelDetail}>
+                {modelDetail}
+              </span>
+            )}
+          </div>
+          <div className="col-start-3 row-start-1 flex items-center gap-1">
+            {showControls ? (
+              <>
+                {showModelPicker && (
+                  <Select
+                    value={typeof nextModel === "string" ? nextModel : undefined}
+                    onValueChange={(value) => void control("set-model", value)}
+                    disabled={controlPending || hasPendingDecision}
+                  >
+                    <SelectTrigger
+                      aria-label="Worker model for the next turn"
+                      title="Model for the next turn"
+                      size="sm"
+                      className="max-w-36 text-xs data-[size=sm]:h-6 max-sm:max-w-28"
+                    >
+                      <SelectValue placeholder="Model" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {currentProjectWorker.models.map((choice) => (
+                        <SelectItem key={choice.id} value={choice.id}>
+                          {choice.label ?? choice.id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title={paused ? "Resume worker" : "Pause worker"}
+                  aria-label={paused ? "Resume worker" : "Pause worker"}
+                  disabled={controlPending || pausing || hasPendingDecision}
+                  onClick={() => void control(paused ? "resume" : "pause")}
+                >
+                  {paused ? <PlayIcon /> : <PauseIcon />}
+                </Button>
+              </>
+            ) : (
+              <span
+                title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
+                className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground [&_svg]:size-3"
+              >
+                <LockIcon aria-hidden />
+                <span className="max-sm:sr-only">Read-only</span>
+              </span>
+            )}
+            {!embedded && onBack && (
+              <Button variant="ghost" size="xs" onClick={onBack}>
+                Back to {totName}
+              </Button>
+            )}
+          </div>
         </header>
         {controlError && (
           <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">

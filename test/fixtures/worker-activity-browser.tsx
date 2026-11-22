@@ -7,6 +7,9 @@ import { ChatSession } from "../../web/src/lib/chat/session";
 import { nativeThreadSessions } from "../../web/src/lib/native-thread-sessions";
 import { nativeProjection, nativeRun, nativeThread } from "./native-projection";
 import type { ChatRun } from "../../src/chat/contracts";
+import type { Agent } from "../../web/src/lib/api";
+import { WorkbenchPanel } from "../../web/src/components/workbench/workbench-panel";
+import { initialWorkbench, surfaces, workbenchReducer } from "../../web/src/lib/workbench";
 import "../../web/src/index.css";
 
 const session = new ChatSession(
@@ -117,25 +120,47 @@ const shell = {
   },
 };
 store.getState = () => shell as unknown as ReturnType<TotStore["getState"]>;
+const agent = {
+  threadId: "thread",
+  title: "Worker activity fixture",
+  projectTitle: "Tot",
+  providerInstanceId: "fixture-provider",
+  model: "Fixture",
+  driverKind: "codex",
+  ownedByTot: true,
+} as Agent;
+const workbench = workbenchReducer(initialWorkbench, {
+  type: "open",
+  surface: surfaces.agent(agent),
+});
+const thread = <NativeAgentThread embedded environmentId="fixture" agent={agent} />;
 createRoot(document.getElementById("root")!).render(
   <TotStoreContext.Provider value={store}>
     <PreferencesProvider saved={{ theme: "dark" }}>
       <TooltipProvider>
-        <main className="flex h-dvh flex-col">
-          <NativeAgentThread
-            embedded
-            environmentId="fixture"
-            agent={
-              {
-                threadId: "thread",
-                title: "Worker activity fixture",
-                projectTitle: "Tot",
-                model: "Fixture",
-                driverKind: "codex",
-                ownedByTot: true,
-              } as never
-            }
-          />
+        <main className="relative flex h-dvh flex-col">
+          {new URLSearchParams(location.search).has("workbench") ? (
+            <WorkbenchPanel
+              state={workbench}
+              dispatch={() => {}}
+              overlay
+              narrow={innerWidth < 640}
+              composerInset={0}
+              composerHidden={false}
+              add={{
+                open() {},
+                newBrowser() {},
+                desktop: true,
+                connected: true,
+                filesReason: null,
+              }}
+              renderSurface={() => thread}
+              onCloseSurface={() => {}}
+              onReturnToComposer={() => {}}
+            />
+          ) : (
+            thread
+          )}
         </main>
       </TooltipProvider>
     </PreferencesProvider>

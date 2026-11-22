@@ -480,7 +480,7 @@ export function WorkbenchPanel({
       <div
         className={cn(
           "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
-          current.kind === "browser" && "p-0",
+          (current.kind === "browser" || current.kind === "agent") && "p-0",
           floatingToolbar && "rounded-t-(--tot-browser-radius)",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
