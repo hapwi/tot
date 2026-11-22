@@ -22,7 +22,7 @@ import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { StateProjector } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
-import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
+import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import {
@@ -551,12 +551,18 @@ test("a project bot delegates in its project and keeps authority when the native
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
   assert.equal(isTotConversationThread(threadId, root), true);
   assert.match(totChatApplicationInstructions(root, threadId), /persistent lead for this project/);
-  assert.match(totChatApplicationInstructions(root, threadId), /Delegate implementation, including small fixes/);
+  assert.match(totChatApplicationInstructions(root, threadId), /Steer the current worker for related changes/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
   const workerPath = join(f.directory, "worker");
   git("worktree", "add", "-qb", "calendar-worker", workerPath);
+  const workerProjection = nativeProjection({
+    thread: nativeThread("prior-thread", { projectId: "project", worktreePath: workerPath }),
+    runs: [nativeRun("worker-result", "prior-thread", "completed")],
+  });
+  workerProjection.thread.lineage.parentThreadId = threadId;
+  f.projections.set("prior-thread", workerProjection);
   t.mock.method(f.chat.rpc, "descriptor", async () => ({
     capabilities: { totProjectBotWorktreeCleanup: true },
   }));
@@ -612,26 +618,40 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
-  const delegated = await f.invoke(
+  const nativeCallCount = f.nativeCalls.length;
+  const duplicate = await f.invoke(
     "delegate_task",
     { task: "Fix the remaining layout issue." },
     claims,
   );
-  assert.ok(!delegated.result.isError, JSON.stringify(delegated.result));
-  assert.equal(delegated.result.structuredContent.isolation, "worktree");
-  assert.match(delegated.result.structuredContent.task, /project bot owns integration/);
+  assert.equal(duplicate.result.isError, true);
+  assert.match(duplicate.result.content[0].text, /t3_thread_send.*prior-thread/);
+  assert.equal(f.nativeCalls.length, nativeCallCount);
+  const correction = await f.invoke(
+    "t3_thread_send",
+    { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },
+    claims,
+  );
+  assert.ok(!correction.result.isError, JSON.stringify(correction.result));
+  assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
+  assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
-    actingFor(f.store, { environmentId: "native", threadId: "child" })?.originId,
+    actingFor(f.store, {
+      environmentId: "native",
+      threadId: "prior-thread",
+      runId: "child-send-run",
+    })?.originId,
     "calendar-request",
   );
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
   const independent = await f.invoke(
     "delegate_task",
-    { task: "Make an independent change on committed source." },
+    { task: "Make an independent change on committed source.", isolation: "worktree" },
     claims,
   );
   assert.equal(independent.result.structuredContent.isolation, "worktree");
-  assert.match(independent.result.structuredContent.task, /needs unpublished changes/);
+  assert.match(independent.result.structuredContent.task, /If you need unpublished changes/);
+  assert.match(independent.result.structuredContent.task, /Hapstack is ON.*hap-mode\/SKILL\.md/);
   const shared = await f.invoke(
     "delegate_task",
     { task: "Work with the uncommitted preview.", isolation: "shared" },
@@ -644,10 +664,27 @@ test("a project bot delegates in its project and keeps authority when the native
     claims,
   );
   assert.equal(review.result.structuredContent.isolation, undefined);
-  assert.ok(
-    !(await f.invoke("t3_thread_organize", { action: "settle", threadId: "prior-thread" }, claims))
-      .result.isError,
-  );
+  const settleArgs = { action: "settle", threadId: "prior-thread" };
+  const settlements: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    settlements.push(command);
+    assert.equal(command.type, "thread.auto-settle");
+    assert.equal(command.snapshotAt, workerProjection.thread.updatedAt);
+    workerProjection.thread.settledAt = "2026-10-21T00:00:00Z";
+    return { sequence: 1 };
+  });
+  workerProjection.runs.push(nativeRun("child-send-run", "prior-thread", "running"));
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.isError, true);
+  workerProjection.runs.at(-1)!.status = "completed";
+  workerProjection.thread.pinnedAt = "2026-10-21T00:00:00Z";
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.isError, true);
+  assert.equal(settlements.length, 0);
+  workerProjection.thread.pinnedAt = null;
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.structuredContent.status, "settled");
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.structuredContent.status, "settled");
+  assert.equal(settlements.length, 1);
+  const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
+  assert.equal(fresh.result.structuredContent.isolation, "worktree");
   assert.equal(
     (await f.invoke("t3_thread_organize", { action: "settle", threadId: "thread" }, claims)).result
       .isError,

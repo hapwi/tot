@@ -113,7 +113,7 @@ test("a historical task-reference steer cannot disconnect current-session contro
     "the model receives a brief reference, not its serialized contract",
   );
   const saved = preparedBriefForId(store, (brief as any).briefId);
-  assert.match(saved.message, /Acceptance criteria\n- Retain exact ownership/);
+  assert.match(saved.message, /Done when\n- Retain exact ownership/);
   assert.equal(preparedBriefForMessage(store, saved.message)?.content, saved.message);
   await assert.rejects(
     chat.tool("session", "tot_outcome", {

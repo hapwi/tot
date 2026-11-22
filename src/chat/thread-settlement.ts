@@ -8,9 +8,36 @@ import { userTaskAcceptance } from "../task-acceptance.ts";
 import { isRecord } from "../shared/json.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { pendingReconciliation } from "./requests.ts";
+import type { ChatProjection } from "./contracts.ts";
 
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export function nativeSettlementState({
+  thread,
+  runs,
+  runtimeRequests,
+  subagents,
+  providerThreads,
+}: ChatProjection) {
+  if (thread.archivedAt || thread.settledAt || thread.settledOverride === "settled")
+    return "settled";
+  if (
+    thread.deletedAt ||
+    !runs.length ||
+    runs.some((run) => !terminal.has(run.status)) ||
+    thread.pinnedAt ||
+    thread.autoSettleDisabledAt ||
+    thread.settledOverride ||
+    (thread.snoozedAt &&
+      (!thread.snoozedUntil || Date.parse(thread.snoozedUntil) > Date.now())) ||
+    runtimeRequests.some((request) => request.status === "pending") ||
+    subagents.some((child) => !terminal.has(child.status)) ||
+    providerThreads.some((provider) => provider.pendingBackgroundTasks?.length)
+  )
+    return "deferred";
+  return "ready";
+}
+
 export type ThreadSettlementReceipt = {
   fingerprint: string;
   phase: "settled" | "deferred";
@@ -278,25 +305,18 @@ export class PrivateThreadSettlement {
       return;
     if (!clear() || this.chat.session()?.environmentId !== session.environmentId || this.closed)
       return;
-    if (thread.archivedAt || thread.settledAt || thread.settledOverride === "settled") {
+    const state = nativeSettlementState(projection);
+    if (state === "settled") {
       save("settled");
       return;
     }
     const latest = projection.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
     if (
+      state !== "ready" ||
       !latest ||
       (resultRetainedAt &&
         (!latest.completedAt || Date.parse(latest.completedAt) > Date.parse(resultRetainedAt))) ||
-      (expectedRun && latest.id !== expectedRun) ||
-      projection.runs.some((run) => !terminal.has(run.status)) ||
-      thread.pinnedAt ||
-      thread.autoSettleDisabledAt ||
-      thread.settledOverride ||
-      (thread.snoozedAt &&
-        (!thread.snoozedUntil || Date.parse(thread.snoozedUntil) > Date.now())) ||
-      projection.runtimeRequests.some((request) => request.status === "pending") ||
-      projection.subagents.some((child) => !terminal.has(child.status)) ||
-      projection.providerThreads.some((provider) => provider.pendingBackgroundTasks?.length)
+      (expectedRun && latest.id !== expectedRun)
     ) {
       save("deferred", "Native work, a decision, snooze or keep-active control remains.");
       return;

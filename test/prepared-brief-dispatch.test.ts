@@ -730,10 +730,7 @@ test("a brief offers typed reporting where it can be used, with a capability for
     assert.match(message, /handoff-ready/);
     assert.match(message, /put the result and reporting error in your final message/);
     assert.doesNotMatch(message, /Task contract \(requirements/);
-    assert.match(
-      message,
-      /Preserve accepted user scope, repository rules, stops and action-specific authority/,
-    );
+    assert.doesNotMatch(message, /Constraints\n/);
     assert.match(message, /Omit threadId unless it was supplied/);
     assert.equal(
       message.split("Worker handoff\n").length - 1,
@@ -741,6 +738,11 @@ test("a brief offers typed reporting where it can be used, with a capability for
       "handoff policy is added once at actual worker initialization",
     );
   }
+  assert.match(mcp.message, /^Configure Hapstack once\.\n\nContext\n/);
+  assert.match(mcp.message, /Done when\n- Retain task pin and exact accepted assignment\./);
+  assert.deepEqual(mcp.contract?.constraints, [
+    "Preserve accepted user scope, repository rules, stops and action-specific authority.",
+  ]);
   assert.equal(
     f.store.get<{ workId: string }>(
       `worker-capability:${createHash("sha256").update(token).digest("hex")}`,

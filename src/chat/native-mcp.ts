@@ -38,6 +38,7 @@ import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { hasCommittedSource } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
+import { nativeSettlementState } from "./thread-settlement.ts";
 
 type Invocation = {
   claims: unknown;
@@ -197,7 +198,7 @@ export class NativeMcp {
           {
             name: "t3_thread_organize",
             description:
-              "Settle a finished worker you delegated, or pin it when the user says to keep its worktree. Pass the exact child threadId.",
+              "Settle an idle worker after its assignment and integration are done, or pin it at the user's request. Use its exact child threadId.",
             inputSchema: {
               type: "object",
               properties: { action: { enum: ["settle", "pin"] }, threadId: { type: "string" } },
@@ -728,6 +729,48 @@ export class NativeMcp {
       );
       if (!["settle", "pin"].includes(String(args.action)) || !child)
         throw new Error("Choose a finished worker thread delegated by this project bot.");
+      if (args.action === "settle") {
+        const bot = this.chat.personaCollaboration.owner(
+          claims as Record<string, unknown>,
+          projection,
+        );
+        const origin = projectBotOriginRun(projection, bot.run.id);
+        if (
+          !origin ||
+          !bot.sourceWorkId ||
+          continuationGate(this.chat.store, bot.sourceWorkId) ||
+          !projectBotRuns(projection, origin.id).some((run) => run.id === child.runId)
+        )
+          throw new Error("Settle only a worker from the active, unstopped project assignment.");
+        const threadId = child.childThreadId!;
+        const current = await this.chat.rpc.request("orchestration.getThreadProjection", {
+          threadId,
+        });
+        if (
+          current.thread.id !== threadId ||
+          current.thread.projectId !== projection.thread.projectId ||
+          current.thread.lineage.parentThreadId !== projection.thread.id
+        )
+          throw new Error("The live thread is outside this project assignment.");
+        const state = nativeSettlementState(current);
+        if (state === "deferred")
+          throw new Error("Keep this worker open while it has work, a pending decision, or a keep-active setting.");
+        assertCurrent();
+        if (continuationGate(this.chat.store, bot.sourceWorkId))
+          throw new Error("The project assignment changed before settlement.");
+        if (state === "ready")
+          await this.chat.command({
+            type: "thread.auto-settle",
+            commandId: `tot:project-bot-settle:${threadId}:${current.thread.updatedAt}`,
+            threadId,
+            snapshotAt: current.thread.updatedAt,
+            settledAt: new Date().toISOString(),
+          });
+        return {
+          structuredContent: { threadId, status: "settled" },
+          content: [{ type: "text", text: "Worker thread settled." }],
+        };
+      }
       if (!(await this.tools(claims)).some((tool) => tool.name === name))
         throw new Error("This provider session does not advertise thread settlement.");
       assertCurrent();
@@ -774,6 +817,39 @@ export class NativeMcp {
         isolation === undefined &&
         !["research", "review"].includes(String(args.role))
       ) {
+        const wake = projection.messages.find((message) => message.id === bot?.run.userMessageId)
+          ?.delegatedCompletion;
+        const returning = projection.subagents.filter(
+          (child) =>
+            child.origin === "app_owned" &&
+            child.childThreadId &&
+            child.status === "completed" &&
+            child.runId === wake?.parentRunId &&
+            wake?.taskIds.includes(child.id),
+        );
+        const reusable = await Promise.all(
+          returning.map(async (child) => {
+            const { thread } = await this.chat.rpc.request("orchestration.getThreadProjection", {
+              threadId: child.childThreadId!,
+            });
+            if (
+              thread.id === child.childThreadId &&
+              thread.projectId === projection.thread.projectId &&
+              thread.lineage.parentThreadId === projection.thread.id &&
+              !thread.archivedAt &&
+              !thread.deletedAt &&
+              !thread.settledAt &&
+              thread.settledOverride !== "settled"
+            )
+              return thread.id;
+            return null;
+          }),
+        );
+        const owners = reusable.filter(Boolean);
+        if (owners.length)
+          throw new Error(
+            `Continue related work with t3_thread_send (mode auto) to its existing worker: ${owners.join(", ")}. Choose isolation explicitly for a genuinely independent assignment.`,
+          );
         const project = (await this.chat.rpc.projectSnapshot()).find(
           (candidate) => candidate.id === projection.thread.projectId,
         );
@@ -782,12 +858,15 @@ export class NativeMcp {
         isolation = (await hasCommittedSource(root)) ? "worktree" : "shared";
       }
       assertCurrent();
+      const workflow = delegate && bot?.sourceWorkId
+        ? privateWorkflowGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
+        : null;
       const forwarded =
         delegate && typeof args.task === "string"
           ? {
               ...args,
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task}\n\nYou work for this project's bot. Own this exact assignment in your bound project checkout. Follow its repository instructions, honor the user's scope and stops, avoid other writers' files, verify your part, and report the outcome and remaining work to the project bot. The project bot owns integration and the user's final result.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If this assignment needs unpublished changes missing from it, report the exact dependency to the project bot before making edits." : ""}`,
+              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Tell the project bot what changed, how you checked it and what still needs doing. The bot owns integration and the user's final reply.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}`,
             }
           : args;
       const result = await this.client(claims).rpc(
