@@ -747,15 +747,19 @@ async function createTab(
       passwords.rememberUsername(wc, username);
   });
   wc.on("context-menu", (_event, params) => {
-    if (!tab.state.privateLogin || !params.isEditable || !window || window.isDestroyed()) return;
-    if (tab.state.passwordField && browserPasswordOrigin(wc.getURL())) {
+    if (!window || window.isDestroyed()) return;
+    const privateField = tab.state.privateLogin && params.isEditable;
+    if (privateField && tab.state.passwordField && browserPasswordOrigin(wc.getURL())) {
       void command({ type: "passwords", tabId: id }).catch(() => {});
-    } else {
+    } else if (privateField || tab.watchToolbarEdge) {
       Menu.buildFromTemplate([
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" },
+        ...(tab.watchToolbarEdge
+          ? [{ label: "Show Browser Toolbar", click: showBrowserToolbar }]
+          : []),
+        ...(privateField ? ([
+          ...(tab.watchToolbarEdge ? [{ type: "separator" as const }] : []),
+          { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" },
+        ] satisfies Electron.MenuItemConstructorOptions[]) : []),
       ]).popup({ window });
     }
   });
@@ -1090,6 +1094,12 @@ function closeNativeTab(tab: NativePreview) {
  */
 let browserShield: { view: WebContentsView; window: BrowserWindow } | null = null;
 let macToolbarHover: ReturnType<typeof setInterval> | undefined;
+let macBrowserButtonsHidden = false;
+
+function showBrowserToolbar() {
+  if (window && !window.isDestroyed())
+    window.webContents.send("tot:workbench-shortcut", "show-browser-toolbar");
+}
 
 function publishToolbarEdge(tab: NativePreview, hovered: boolean) {
   if (tab.toolbarEdgeHovered === hovered) return;
@@ -1109,7 +1119,7 @@ function updateToolbarEdge(tab: NativePreview, mouse: MouseInputEvent) {
     window.isDestroyed()
   )
     return;
-  publishToolbarEdge(tab, tab.toolbarInset === 0 && mouse.y >= 0 && mouse.y < 10);
+  publishToolbarEdge(tab, tab.toolbarInset < 18 && mouse.y >= 0 && mouse.y < 18);
 }
 
 function macToolbarTarget() {
@@ -1117,7 +1127,8 @@ function macToolbarTarget() {
   if (
     !window ||
     window.isDestroyed() ||
-    !window.isFocused() ||
+    !window.isVisible() ||
+    window.isMinimized() ||
     !tab?.attached ||
     !tab.watchToolbarEdge ||
     tab.floatingWindow
@@ -1151,8 +1162,8 @@ function syncMacToolbarHover() {
       tab,
       pointer.x >= left &&
         pointer.x < left + width &&
-        pointer.y >= top - 1 &&
-        pointer.y < top + Math.max(10, tab.toolbarInset),
+        pointer.y >= top - 8 &&
+        pointer.y < top + Math.max(18, tab.toolbarInset),
     );
   }, 50);
 }
@@ -1160,6 +1171,13 @@ function syncMacToolbarHover() {
 function syncBrowserShield() {
   if (!window || window.isDestroyed()) return;
   const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+  if (process.platform === "darwin" && !window.isFullScreen()) {
+    const hidden = Boolean(tab?.attached && tab.hideBrowserWindowControls);
+    if (macBrowserButtonsHidden !== hidden) {
+      window.setWindowButtonVisibility(!hidden);
+      macBrowserButtonsHidden = hidden;
+    }
+  }
   const cover =
     tab?.attached &&
     tab.view.webContents &&
@@ -1279,6 +1297,7 @@ async function bounds(input: PreviewBounds) {
   const watch = Boolean(input.toolbar);
   if (watch !== tab.watchToolbarEdge) tab.toolbarEdgeHovered = undefined;
   tab.watchToolbarEdge = watch;
+  tab.hideBrowserWindowControls = input.toolbar?.hideWindowControls === true;
   layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
   const resuming = !tab.attached;
   if (!tab.attached) {
@@ -1740,10 +1759,7 @@ async function start() {
       new MenuItem({
         label: "Show Browser Toolbar",
         accelerator: "CommandOrControl+Shift+L",
-        click: () => {
-          if (window && !window.isDestroyed())
-            window.webContents.send("tot:workbench-shortcut", "show-browser-toolbar");
-        },
+        click: showBrowserToolbar,
       }),
     );
     view.insert(1, new MenuItem({ type: "separator" }));
@@ -1823,6 +1839,7 @@ async function start() {
   });
   window.webContents.on("render-process-gone", retainBrowserTabsOnShellReload);
   window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
+  window.on("leave-full-screen", syncBrowserShield);
   window.on("focus", syncMacToolbarHover);
   window.on("blur", syncMacToolbarHover);
   if (process.platform === "darwin")

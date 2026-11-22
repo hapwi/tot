@@ -46,7 +46,7 @@ const composerStyleOnly = process.argv.includes("--composer-style");
 const miniChatOnly = composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 try {
-  for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "mac"] : [
+  for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -135,7 +135,7 @@ try {
       return route.fulfill({ json });
     });
     if (browserToolbarOnly) {
-      await page.goto("http://127.0.0.1:5201/__pane");
+      await page.goto(`http://127.0.0.1:5201/__pane${expanded ? "?expanded" : ""}`);
       if (mac) await page.addStyleTag({ content: macWindowChromeCss });
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
@@ -147,14 +147,25 @@ try {
         return typeof inset === "number" && inset >= min && inset <= max;
       }, { min, max });
       await waitForInset(6, 6);
+      await page.waitForFunction((expanded) => {
+        const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
+        return shown.at(-1)?.toolbar?.hideWindowControls === expanded;
+      }, expanded);
       const rect = await edge.boundingBox();
       assert.equal(rect?.height, 6);
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
       await waitForInset(51, 200);
+      await page.waitForFunction(() => {
+        const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
+        return shown.at(-1)?.toolbar?.hideWindowControls === false;
+      });
       await chrome.getByRole("button", { name: "Show browser toolbar" }).click();
       assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      await page.keyboard.press("Control+Shift+L");
+      await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       await page.evaluate(() => (window as any).paneFixture.shortcut("show-browser-toolbar"));
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();

@@ -39,7 +39,7 @@ test("icons are fetched once per project and asset, and never shared across proj
     assert.equal(peekProjectIcon(bare).status, "missing");
 
     const moved = { ...a, faviconPath: "/a/new.png" };
-    assert.equal(peekProjectIcon(moved).status, "loading");
+    assert.equal(urlOf(peekProjectIcon(moved)), urlOf(peekProjectIcon(a)));
     prefetchProjectIcons([moved]);
     await settle();
     assert.equal(calls.length, 4);
@@ -214,7 +214,7 @@ test("versioned logos coalesce across consumers and partition browser reuse by h
     assert.equal(calls.length, 1, "ready bytes are reused throughout the app");
 
     const changed = { ...a, faviconVersion: "v2" };
-    assert.equal(icons.peekProjectIcon(changed).status, "loading");
+    assert.equal(urlOf(icons.peekProjectIcon(changed)), first);
     icons.prefetchProjectIcons([changed]);
     await finish();
     assert.notEqual(urlOf(icons.peekProjectIcon(changed)), first);

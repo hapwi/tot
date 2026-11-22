@@ -125,8 +125,8 @@ export function usePreviewBounds(
     const current = ++generation.current;
     let disposed = false;
     const id = tabId;
-    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0, inset?: number) => {
-      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}:${inset ?? ""}`;
+    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0, inset?: number, hideWindowControls = false) => {
+      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}:${inset ?? ""}:${hideWindowControls}`;
       if (sent.current.get(id) === key)
         return pendingBounds.current.get(id) ?? Promise.resolve(false);
       sent.current.set(id, key);
@@ -136,7 +136,7 @@ export function usePreviewBounds(
           visible,
           bounds,
           cornerRadius,
-          ...(inset === undefined ? {} : { toolbar: { inset } }),
+          ...(inset === undefined ? {} : { toolbar: { inset, hideWindowControls } }),
         })
         .then(
           () => true,
@@ -219,6 +219,7 @@ export function usePreviewBounds(
           bounds,
           parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0,
           inset,
+          toolbar?.current?.dataset.hideWindowControls === "true",
         ).then((updated) => {
           if (!updated || disposed) return;
           // Keep the captured page behind the guest until its restored surface can paint.

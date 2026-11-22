@@ -10,6 +10,8 @@ Candidate: 0.53.0
 - Tot and project bots can send a follow-up with a chosen model in the existing worker thread.
 - Resuming a worker releases the messages held by its pause. Held follow-ups report that they are waiting.
 - Corrections to the current project worker steer its active run when it can accept them.
+- Direct messages to a busy project bot can steer its current turn and keep their own request receipts.
+- Restore the hidden browser toolbar from the top edge, the keyboard, or the page's context menu. In expanded view on Mac, the window buttons move out of the way of the page.
 - Project icons stay visible while their replacements load.
 
 ## 0.52.2 - 2026-11-22

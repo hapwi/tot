@@ -216,7 +216,12 @@ export class PersonaTotMessages {
         : `persona-follow-through:${input.threadId}`;
     const chain = input.userRequest ? 0 : (this.chat.store.get<number>(chainKey) ?? 0);
     if (chain >= MAX_FOLLOW_THROUGH) return false;
-    const id = hash([session.id, session.epoch, input.runId, "followthrough"]);
+    const id = hash([
+      session.id, session.epoch, input.runId, "followthrough",
+      ...(input.threadId.startsWith("tot-project-bot:") && input.sourceWorkId
+        ? [input.sourceWorkId]
+        : []),
+    ]);
     if (this.chat.store.get(`${KEY}${id}`)) return false;
     this.chat.store.transaction(() => {
       this.chat.store.set(chainKey, chain + 1);

@@ -13,7 +13,7 @@ import { nativeModelSelection, type ChatThread } from "./contracts.ts";
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "List active workers on Tot's host, optionally by projectId. Read the exact thread and run before changing it. Use follow-up with message and a stable clientRequestId to send new instructions to this same worker. Optional modelSelection {instanceId, model, options?} selects the model for that message; a different model waits for the current turn. Use resume with an optional follow-up message and model to continue a deliberately paused worker. Check delivery, queue and blockers before telling the user what happened. Pass the user's exact words as evidence for any change.",
+    "List active workers on Tot's host, optionally by projectId. Read the exact thread and run before changing it. Send follow-up with message and a stable clientRequestId. Use auto for related work, steer when it must reach the active turn, and queue for a separate turn. Optional modelSelection {instanceId, model, options?} selects the next model. A different model needs its own turn. Use resume with an optional message and model for a paused worker. Check the delivery receipt and report any hold. Pass the user's exact words as evidence for a change.",
   inputSchema: {
     type: "object",
     properties: {
@@ -24,6 +24,7 @@ export const projectWorkerControlTool: McpTool = {
       runId: { type: "string" },
       modelSelection: { type: "object" },
       message: { type: "string" },
+      mode: { enum: ["auto", "steer", "queue"] },
       clientRequestId: { type: "string" },
       evidence: { type: "string" },
     },
@@ -160,9 +161,13 @@ export async function controlProjectWorker(
     .update(JSON.stringify([environmentId, threadId, runId, input.clientRequestId ?? null]))
     .digest("hex");
   const followupKey = `worker-follow-up:${commandKey}` as const;
+  const deliveryMode = input.mode ?? "auto";
+  if (action === "follow-up" && deliveryMode !== "auto" && deliveryMode !== "steer" && deliveryMode !== "queue")
+    throw new Error("Choose auto, steer, or queue for this follow-up.");
+  const request = JSON.stringify([input.message, input.modelSelection, deliveryMode]);
   const followup = action === "follow-up" ? store.get(followupKey) : null;
   if (followup) {
-    if (followup.input !== JSON.stringify([input.message, input.modelSelection]))
+    if (followup.input !== request && (deliveryMode !== "auto" || followup.input !== JSON.stringify([input.message, input.modelSelection])))
       throw new Error("This follow-up ID already belongs to another message.");
     return followup.accepted;
   }
@@ -294,6 +299,13 @@ export async function controlProjectWorker(
       selected.model !== activeSelection.model ||
       (requestedModel !== undefined &&
         JSON.stringify(selected.options) !== JSON.stringify(activeSelection.options)));
+  if (action === "follow-up" && deliveryMode === "steer" && requestedModel && changesActiveModel)
+    throw new Error("Steering keeps the active model. Choose auto for a different model, or pause and resume with it.");
+  const mode = action === "follow-up" && deliveryMode === "steer"
+    ? "steer"
+    : action === "follow-up" && (deliveryMode === "queue" || changesActiveModel)
+      ? "queue"
+      : "auto";
   const accepted = await rpc.request(
     "orchestration.sendToThread",
     {
@@ -310,7 +322,7 @@ export async function controlProjectWorker(
               .filter(Boolean)
               .join("\n\n")
           : message,
-      mode: changesActiveModel ? "queue" : "auto",
+      mode,
       ...(requestedModel ? { modelSelection: requestedModel } : {}),
       ...(thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
       ...(action === "resume"
@@ -328,10 +340,7 @@ export async function controlProjectWorker(
     if (action === "resume") {
       store.set(resumeKey, { ...target, runId, clientRequestId: commandId, accepted });
     } else {
-      store.set(followupKey, {
-        input: JSON.stringify([input.message, input.modelSelection]),
-        accepted,
-      });
+      store.set(followupKey, { input: request, accepted });
     }
     bindActingFor(store, {
       ...owner,

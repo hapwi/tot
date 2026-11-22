@@ -620,9 +620,9 @@ export class PersonaThreads {
       const peers = options.participants?.length
         ? `\n\nThe user attached these personas to this request: ${JSON.stringify(options.participants.map(({ id, name, description }) => ({ id, name, description })))}. Use tot_personas to bring them into the work while keeping this project's result in your thread.`
         : "";
-      // A project bot needs one result per request. Steering can merge several inputs
-      // into a single run whose final message is then shared by all those inputs.
-      const queue = Boolean(options.jobKey || persona.projectBot);
+      // Direct messages steer when the provider can take input. Scheduled work and internal
+      // follow-through each keep their own reply. A steered input still has its own receipt.
+      const queue = Boolean(options.jobKey || options.continuation);
       const command =
         previous?.dispatch?.command ??
         ({

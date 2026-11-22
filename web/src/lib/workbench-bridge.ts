@@ -139,7 +139,7 @@ export type PreviewBounds = {
   cornerRadius?: number;
   visible: boolean;
   bounds: { x: number; y: number; width: number; height: number };
-  toolbar?: { inset: number };
+  toolbar?: { inset: number; hideWindowControls?: boolean };
 };
 export type DesktopBridge = {
   subscribeBrowserToolbarEdge?(listener: (tabId: string, hovered: boolean) => void): () => void;

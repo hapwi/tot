@@ -57,6 +57,7 @@ export type NativePreview = {
   pageBounds: Rectangle;
   toolbarInset: number;
   watchToolbarEdge: boolean;
+  hideBrowserWindowControls?: boolean;
   toolbarEdgeHovered?: boolean;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
   backgroundAgent?: boolean;
