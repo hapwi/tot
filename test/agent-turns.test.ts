@@ -2,6 +2,26 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { agentTurns } from "../web/src/lib/agent-turns.ts";
 
+test("published worker visuals stay visible between collapsed work and the reply", () => {
+  const items = ["user_message", "command_execution", "dynamic_tool", "assistant_message"].map(
+    (type, position) => ({
+      type,
+      position,
+      itemId: String(position),
+      runId: "a",
+      status: "completed",
+      text: type,
+    }),
+  );
+  const artifact = { id: "chart", itemId: "2", title: "Usage", height: 400 };
+  const rows = agentTurns(items, [artifact], [{ runId: "a", status: "completed" }]);
+  assert.deepEqual(
+    rows.map((row) => row.kind),
+    ["message", "turn", "visual", "message"],
+  );
+  assert.deepEqual(rows[2], { kind: "visual", key: "chart", artifact });
+});
+
 test("T3-style turn folds keep one work section, source messages, final replies and truthful historical status", () => {
   const item = (id: string, type: string, extra = {}) => ({
     itemId: id,

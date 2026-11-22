@@ -196,12 +196,33 @@ final class ConversationSocket {
 
     /// Reads the detail for a user-facing card on the existing authenticated conversation socket.
     func readTurnItem(_ lookup: ConversationVisual.Lookup) async throws -> Data {
+        try await read("orchestration.getTurnItem", payload: ["threadId": lookup.threadId, "itemId": lookup.itemId])
+    }
+
+    func visualURL(_ reference: HTMLVisualReference) async throws -> URL {
+        struct Asset: Decodable { let relativeUrl: String }
+        let data = try await read("assets.createUrl", payload: ["resource": [
+            "_tag": "attachment", "attachmentId": reference.attachmentId, "fileName": "visual.html",
+            "mimeType": "text/html", "disposition": "inline"
+        ]])
+        let path = try JSONDecoder().decode(Asset.self, from: data).relativeUrl
+        let origin = try ConnectionRecord.secureOrigin(api.record.endpoint)
+        guard path.hasPrefix("/api/assets/"),
+              let url = URL(string: path, relativeTo: origin)?.absoluteURL,
+              url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
+              url.user == nil, url.password == nil, url.fragment == nil,
+              url.standardized.path.hasPrefix("/api/assets/") else {
+            throw TotError.message("The visual's attachment address is invalid.")
+        }
+        return url
+    }
+
+    private func read(_ method: String, payload: [String: Any]) async throws -> Data {
         let channel = try await connect()
         try Task.checkCancellation()
         let id = nextRequestId()
         let bytes = try JSONSerialization.data(withJSONObject: [
-            "_tag": "Request", "id": id, "tag": "orchestration.getTurnItem", "headers": [],
-            "payload": ["threadId": lookup.threadId, "itemId": lookup.itemId]
+            "_tag": "Request", "id": id, "tag": method, "headers": [], "payload": payload
         ])
         let (receipt, continuation) = ItemReceipt.makeStream()
         itemReads[id] = continuation

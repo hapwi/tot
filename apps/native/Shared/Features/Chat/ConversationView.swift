@@ -414,7 +414,7 @@ private struct DockLayout: Equatable {
     let personas: [String]
     let requests: [String]
     @MainActor init(store: TotStore, requests: [DockedRequest]) {
-        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil || !store.delegatedChildren.isEmpty
+        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil
         reconnecting = store.reconnectingConversation
         personas = store.personaActivity.map(\.id)
         self.requests = requests.map(\.id)

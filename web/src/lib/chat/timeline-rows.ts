@@ -11,6 +11,7 @@ import { imageGenerationState, type ImageGenerationState } from "./image-generat
 import { isActivityItem } from "./activity";
 import { isUsageVisualItem } from "./usage-visual";
 import { isRoutineVisualItem } from "./routine-visual";
+import { isPublishedHtmlItem } from "./visual";
 export type ProjectedItem = Projection["visibleTurnItems"][number];
 export type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
@@ -109,13 +110,7 @@ export function directTimelineRows(
         kind: "image-generation",
         state: image,
       });
-    } else if (
-      (item.type === "dynamic_tool" &&
-        /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
-        item.status === "completed") ||
-      isUsageVisualItem(item) ||
-      isRoutineVisualItem(item)
-    ) {
+    } else if (isPublishedHtmlItem(item) || isUsageVisualItem(item) || isRoutineVisualItem(item)) {
       rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
     } else if (
       item.type === "user_message" ||

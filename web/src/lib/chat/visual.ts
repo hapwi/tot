@@ -1,6 +1,24 @@
 // Adapted from T3 Code (MIT), revision 16918b57d6754d6f145e9b6367c825aa31a740da.
 // Copyright (c) 2026 T3 Tools Inc. See LICENSE.t3.
+import { isHtmlRenderTool } from "../../../../src/shared/visual-tool.ts";
+
 export const HTML_RENDER_TOOL_NAME = "html_render";
+
+export function isPublishedHtmlItem(item: {
+  type: string;
+  status?: string | null;
+  toolName?: string | null;
+  output?: unknown;
+  outputOmitted?: boolean | null;
+}) {
+  return (
+    item.type === "dynamic_tool" &&
+    item.status === "completed" &&
+    isHtmlRenderTool(item.toolName) &&
+    (publishedHtmlReference(item.output) !== undefined ||
+      (item.outputOmitted === true && item.output == null))
+  );
+}
 
 /** Read only the published html_render envelope, never arbitrary assistant text. */
 export function publishedHtmlReference(value: unknown, depth = 0): HtmlRenderReference | undefined {
@@ -13,15 +31,21 @@ export function publishedHtmlReference(value: unknown, depth = 0): HtmlRenderRef
     }
   }
   if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const block of value.slice(0, 100)) {
+      if (block?.type !== "text") continue;
+      const reference = publishedHtmlReference(block.text, depth + 1);
+      if (reference) return reference;
+    }
+    return;
+  }
   const data = value as Record<string, unknown>;
+  if (data.isError === true) return;
   const direct = readHtmlRenderReference(data.htmlRender);
   if (direct) return direct;
   const structured = publishedHtmlReference(data.structuredContent, depth + 1);
   if (structured) return structured;
-  for (const item of Array.isArray(data.content) ? data.content.slice(0, 100) : []) {
-    const reference = publishedHtmlReference(item?.text, depth + 1);
-    if (reference) return reference;
-  }
+  if (Array.isArray(data.content)) return publishedHtmlReference(data.content, depth + 1);
 }
 export const HTML_RENDER_MIN_HEIGHT = 80;
 export const HTML_RENDER_MAX_HEIGHT = 2000;

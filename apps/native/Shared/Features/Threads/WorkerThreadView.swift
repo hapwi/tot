@@ -53,13 +53,16 @@ struct WorkerThreadView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId)
+            let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
+                                             artifacts: page?.artifacts ?? [])
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         historyHeader
                         ForEach(rows) { row in rowView(row).id(row.id) }
-                        ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
+                        ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
+                            InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
+                        }
                     }
                     .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
                     Color.clear.frame(height: 16).id(latestAnchor)
@@ -222,6 +225,7 @@ struct WorkerThreadView: View {
     private func rowView(_ row: WorkerTranscript.Row) -> some View {
         switch row {
         case .message(let item): itemView(item)
+        case .visual(let publication): InlineHTMLVisual(reference: publication.visual, storedArtifact: true)
         case .turn(let key, let turnItems, let label, let active, let failed):
             VStack(alignment: .leading, spacing: 8) {
                 Button { toggle(key) } label: {
@@ -254,7 +258,6 @@ struct WorkerThreadView: View {
 
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
-        ForEach((page?.artifacts ?? []).filter { $0.itemId != nil && $0.itemId == item.itemId }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if item.isUser {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
