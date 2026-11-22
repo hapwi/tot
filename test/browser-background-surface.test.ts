@@ -1,4 +1,3 @@
-import { closeViewContents } from "../desktop/lifecycle.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -130,11 +129,15 @@ test("covering a page preserves its bounds and emulation without selecting or sh
   }
 });
 
-test("only popups from a visible user-controlled tab open in the foreground", () => {
+test("user popups stay foreground and worker links can reuse the current tab", () => {
   const start = source.indexOf("const acceptsUserFocus = ");
-  const until = source.indexOf('wc.on("before-input-event"', start);
-  const handler = source.indexOf("wc.setWindowOpenHandler(({ url: target }) => {", until);
-  assert.ok(start >= 0 && until > start && handler > until);
+  const until = source.indexOf('wc.ipc.on("tot:browser-password-field"', start);
+  const handler = source.indexOf("wc.setWindowOpenHandler(", until);
+  const focusStart = source.indexOf("function canUseBrowserHistory(");
+  const focusEnd = source.indexOf("const recentHistoryInput", focusStart);
+  assert.ok(
+    start >= 0 && until > start && handler > until && focusStart >= 0 && focusEnd > focusStart,
+  );
   const bind = new Function(
     "wc",
     "create",
@@ -143,40 +146,74 @@ test("only popups from a visible user-controlled tab open in the foreground", ()
     "id",
     "browserAutomation",
     "randomUUID",
-    source.slice(start, until) +
+    "navigate",
+    "privateLogin",
+    source.slice(focusStart, focusEnd) +
+      source.slice(start, until) +
       source.slice(handler, source.indexOf('wc.on("did-fail-load"', handler)),
   );
-  for (const [attached, selected, controller, foreground] of [
-    [false, false, "tot", false],
-    [true, true, "tot", false],
-    [true, false, null, false],
-    [true, true, "you", true],
-    [true, true, null, true],
+  for (const [attached, selected, controller, sourceUrl, foreground, reuse] of [
+    [false, false, "tot", "https://other.example", false, false],
+    [true, true, "tot", "https://example.com/earlier", false, true],
+    [true, false, null, "https://example.com/earlier", false, false],
+    [true, true, "you", "https://example.com/earlier", true, false],
+    [true, true, null, "https://other.example", true, false],
   ] as const) {
     const opens: Record<string, unknown>[] = [];
+    const navigations: unknown[] = [];
+    const referrer = { url: sourceUrl, policy: "default" };
     bind(
       {
-        setWindowOpenHandler(open: (args: { url: string }) => unknown) {
-          assert.deepEqual(open({ url: "https://example.com" }), { action: "deny" });
+        getURL: () => sourceUrl,
+        setWindowOpenHandler(open: (args: object) => unknown) {
+          assert.deepEqual(
+            open({ url: "https://example.com", disposition: "foreground-tab", referrer }),
+            { action: "deny" },
+          );
         },
       },
       async (input: Record<string, unknown>) => opens.push(input),
-      { attached, state: { projectId: null } },
+      { attached, state: { id: "tab", projectId: null } },
       selected ? "tab" : "other",
       "tab",
       { controlOf: () => controller },
       () => "popup-request-identity",
+      async (_tab: unknown, url: string, options: unknown) => navigations.push([url, options]),
+      false,
     );
-    assert.deepEqual(opens, [
-      {
-        url: "https://example.com",
-        projectId: null,
-        origin: foreground ? "popup" : "tot",
-        activate: foreground,
-        ...(foreground ? {} : { requestId: "popup-request-identity" }),
-      },
-    ]);
+    assert.deepEqual(navigations, reuse ? [["https://example.com", referrer]] : []);
+    assert.deepEqual(
+      opens,
+      reuse
+        ? []
+        : [
+            {
+              url: "https://example.com",
+              projectId: null,
+              origin: foreground ? "popup" : "tot",
+              activate: foreground,
+              ...(foreground ? {} : { requestId: "popup-request-identity" }),
+            },
+          ],
+    );
   }
+});
+
+test("full agent tab capacity leaves room for a personal browser tab", () => {
+  const start = source.indexOf("const backgroundAgent = Boolean(browserKey");
+  const end = source.indexOf("const id =", start);
+  assert.ok(start >= 0 && end > start);
+  const check = new Function(
+    "tabs",
+    "browserKey",
+    "input",
+    "MAX_AGENT_TABS",
+    "MAX_BROWSER_TABS",
+    source.slice(start, end),
+  );
+  const tabs = new Map(Array.from({ length: 8 }, (_, id) => [id, { backgroundAgent: true }]));
+  assert.doesNotThrow(() => check(tabs, undefined, {}, 8, 24));
+  assert.throws(() => check(tabs, {}, { origin: "tot" }, 8, 24), /eight background tabs/);
 });
 
 test("hidden manual tabs emulate the default canvas, while visible manual tabs regain normal sizing", async () => {
@@ -369,34 +406,49 @@ test("browser annotation starts in the page and delivers the result without togg
 
 test("closing the hosting window closes native pages and starts a new work-area session", () => {
   const closed: string[] = [],
-    removed: unknown[] = [];
+    removed: unknown[] = [],
+    floatingClosed: string[] = [];
   const tabs = new Map(
     ["first", "second"].map((id) => [
       id,
-      { view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } } },
+      {
+        state: { id },
+        view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } },
+        ...(id === "second" && {
+          floatingWindow: {
+            window: { isDestroyed: () => false, close: () => floatingClosed.push(id) },
+          },
+        }),
+      },
     ]),
   );
   const start = source.indexOf("function closeWorkArea()");
   const fn = source.slice(start, source.indexOf("function current(", start));
+  const closeStart = source.indexOf("function forgetNativeTab(");
+  const close = source.slice(closeStart, source.indexOf("/**", closeStart));
   const run = new Function(
-    "closeViewContents",
     "tabs",
     "window",
     "hide",
     "randomUUID",
     "emit",
-    `let activeTabId = "first";let workAreaSessionId = "old";${fn};closeWorkArea();return {activeTabId,workAreaSessionId}`,
+    "syncBrowserShield",
+    `let activeTabId = "first";let workAreaSessionId = "old";${fn}${close};closeWorkArea();return {activeTabId,workAreaSessionId}`,
   );
   const state = run(
-    closeViewContents,
     tabs,
-    { contentView: { removeChildView: (view: unknown) => removed.push(view) } },
+    {
+      isDestroyed: () => false,
+      contentView: { removeChildView: (view: unknown) => removed.push(view) },
+    },
     () => {},
     () => "new",
     () => {},
+    () => {},
   );
   assert.deepEqual(closed, ["first", "second"]);
-  assert.equal(removed.length, 2);
+  assert.equal(removed.length, 1);
+  assert.deepEqual(floatingClosed, ["second"]);
   assert.equal(tabs.size, 0);
   assert.deepEqual(state, { activeTabId: null, workAreaSessionId: "new" });
 });

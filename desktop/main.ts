@@ -458,7 +458,8 @@ function navigateHistory(tab: NativePreview, direction: "back" | "forward") {
 }
 function canUseBrowserHistory(tab: NativePreview) {
   return (
-    ((tab.attached && activeTabId === tab.state.id) || tab.floatingWindow?.window.isFocused()) &&
+    ((tab.attached && activeTabId === tab.state.id) ||
+      tab.floatingWindow?.window.isFocused() === true) &&
     browserAutomation?.controlOf(tab.state.id) !== "tot"
   );
 }
