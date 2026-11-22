@@ -14,7 +14,9 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
 
     struct Worker: Decodable, Equatable, Identifiable, Sendable {
         let threadId, title, status: String
+        let startedAt: String?
         var id: String { threadId }
+        var isWorking: Bool { ProjectActivity.activeStates.contains(status) }
     }
 
     let id: String
@@ -22,8 +24,10 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
     let threads: [Thread]
     var workers: [Worker] = []
     var needsInput: Bool { threads.contains(where: \.needsInput) }
+    var isWorking: Bool { threads.contains(where: \.isWorking) || workers.contains(where: \.isWorking) }
     var startedAt: Date? {
-        threads.filter(\.isWorking).compactMap { $0.startedAt.flatMap(NativeTimestampParser.parse) }.min()
+        let starts = threads.filter(\.isWorking).map(\.startedAt) + workers.filter(\.isWorking).map(\.startedAt)
+        return starts.compactMap { $0.flatMap(NativeTimestampParser.parse) }.min()
     }
 
     /// Follow the same parent links as the desktop card, within the persona's own environment.

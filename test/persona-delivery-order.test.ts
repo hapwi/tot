@@ -347,6 +347,43 @@ test("selected personas reuse their own threads inside the attached project", as
   assert.notEqual(ordinary.threadId, review.threadId);
 });
 
+test("native project workers stay visible while the lead is idle and clear on completion", (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const leadId = "tot-project-bot:calendar";
+  f.actAs.bindThread(bot.id, leadId);
+  const observe = (event: unknown) =>
+    (f.threads as unknown as { observeProjectWorkerActivity(event: unknown): void })
+      .observeProjectWorkerActivity(event);
+  const worker = {
+    id: "calendar-worker",
+    projectId: "calendar",
+    title: "Check the calendar",
+    status: "running",
+    activeRunId: "worker-run",
+    activityRunStartedAt: "2026-11-22T20:00:00.000Z",
+    lineage: { parentThreadId: leadId, relationshipToParent: "subagent" },
+  };
+  observe({
+    kind: "snapshot",
+    snapshot: { threads: [worker, { ...worker, id: "foreign", projectId: "shop" }] },
+  });
+  assert.equal(f.threads.activity(bot.id).working, false);
+  assert.deepEqual(f.threads.activity(bot.id).workers, [{
+    threadId: worker.id,
+    title: worker.title,
+    status: worker.status,
+    runId: worker.activeRunId,
+    startedAt: worker.activityRunStartedAt,
+  }]);
+  observe({
+    kind: "thread.updated",
+    location: "active",
+    thread: { ...worker, status: "completed", activeRunId: null },
+  });
+  assert.deepEqual(f.threads.activity(bot.id).workers, []);
+});
+
 test("a lost acknowledgement and removed persona still relay an accepted result exactly once", async (t) => {
   const f = fixture(t);
   f.loseAcceptance();

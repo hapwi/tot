@@ -301,7 +301,8 @@ final class TotStore {
         let agents = agents
         guard !personaActivity.isEmpty, let environment = personaEnvironment else { return ProjectActivity.groups(agents) }
         let personaThreads = Set(personaActivity.flatMap { persona in
-            persona.threads.map(\.id) + persona.children(in: agents, environment: environment).map(\.threadId)
+            persona.threads.map(\.id) + persona.workers.map(\.id) +
+                persona.children(in: agents, environment: environment).map(\.threadId)
         })
         return ProjectActivity.groups(agents.filter { $0.environmentId != environment || !personaThreads.contains($0.threadId) })
     }
@@ -861,10 +862,11 @@ final class TotStore {
                 let recipients = catalog.personas + (catalog.projectBots ?? [])
                 activePersonas = recipients.compactMap { persona in
                     let threads = persona.activeThreads
-                    return threads.isEmpty ? nil : PersonaActivity(id: persona.id, name: persona.name, threads: threads, workers: persona.workers ?? [])
+                    let activity = PersonaActivity(id: persona.id, name: persona.name, threads: threads, workers: persona.workers ?? [])
+                    return activity.isWorking || activity.needsInput ? activity : nil
                 }
                 personaWaiting = activePersonas.contains(where: \.needsInput)
-                personaWorking = activePersonas.contains { $0.threads.contains(where: \.isWorking) } ||
+                personaWorking = activePersonas.contains(where: \.isWorking) ||
                     recipients.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
                 personaRevision = next.personasRevision
                 loadedPersonas = true

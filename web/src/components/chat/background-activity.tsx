@@ -42,7 +42,7 @@ import { chatWorking } from "@/lib/chat/session";
 import { WorkingCard, useLingeringCard, useSteadyStart } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
-import { personaActivityThreads } from "@/lib/persona-presentation";
+import { personaActivityThreads, personaActivityWorkers } from "@/lib/persona-presentation";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -144,9 +144,14 @@ function PersonaActivityCard({
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
   const roots = personaActivityThreads(persona);
-  const working = roots.length > 0;
+  const activeWorkers = personaActivityWorkers(persona.workers);
+  const working = roots.length > 0 || activeWorkers.length > 0;
   const card = useLingeringCard(working, animate);
-  const since = useSteadyStart(working && !persona.attention, persona.startedAt, true);
+  const since = useSteadyStart(
+    working && !persona.attention,
+    persona.startedAt ?? activeWorkers.find((worker) => worker.startedAt)?.startedAt,
+    true,
+  );
   if (!card.mounted) return null;
   const children = environmentId
     ? [
@@ -168,14 +173,25 @@ function PersonaActivityCard({
   const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
   const visit = (threadId: string) => {
     setOpen(false);
-    const agent =
-      children.find((agent) => agent.threadId === threadId) ??
-      (environmentId && !workers.has(threadId)
-        ? personaThreadAgent(
-            { ...persona, ...roots.find((root) => root.threadId === threadId), threadId },
-            environmentId,
-          )
-        : undefined);
+    const worker = workers.get(threadId);
+    const fallback = environmentId
+      ? personaThreadAgent(
+          { ...persona, ...roots.find((root) => root.threadId === threadId), threadId },
+          environmentId,
+        )
+      : undefined;
+    const agent = children.find((agent) => agent.threadId === threadId) ??
+      (fallback && worker
+        ? {
+            ...fallback,
+            title: worker.title,
+            status: worker.status,
+            projectId: persona.projectId ?? null,
+            projectTitle: persona.name,
+            startedAt: worker.startedAt ?? null,
+            runId: worker.runId ?? null,
+          }
+        : fallback);
     navigation?.thread(threadId, environmentId, agent);
   };
   return (
@@ -193,7 +209,7 @@ function PersonaActivityCard({
               type="button"
               aria-label={`View ${persona.name} threads`}
               tabIndex={card.open ? undefined : -1}
-              disabled={!roots.length || !environmentId || !navigation}
+              disabled={!working || !environmentId || !navigation}
               className="tot-card inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <PersonaIcon persona={persona} className="ml-px size-5 rounded-md" />
