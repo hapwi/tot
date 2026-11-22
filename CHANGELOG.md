@@ -2,12 +2,15 @@
 
 ## Unreleased
 
+Candidate: 0.52.0
+
+Tot adds built-in shadcn tools and makes it easier to follow work from project bots and the desktop browser.
+
 - Tot and its project workers can browse and inspect the public shadcn/ui registry through built-in tools.
 - Tot-managed workers use a private temp directory on the host data filesystem so package runners can keep working when the system temp mount hits its quota.
 - Tot includes the official shadcn/ui skill. Ask for it directly, or use Tot for UI work in a project already configured with shadcn.
 - Follow-ups to a project bot keep their own reply in the same project conversation. When a reply leaves work unfinished, Tot checks what remains against the original request.
 - Project bots send implementation to worker threads and stay available for conversation. They check which workers are running and route related follow-ups to the worker already doing the work.
-
 - Tot and project bots attach requested browser screenshots directly in chat as each view is ready.
 - A hidden desktop browser toolbar leaves the full pane to the page. Hover at the top edge to use the tabs, address bar, and browser controls over the live page.
 - Agent-controlled browser tabs show a readable Tot badge and stay in the tab strip when the work area is full.
