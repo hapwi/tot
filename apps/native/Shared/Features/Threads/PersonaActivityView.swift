@@ -11,16 +11,19 @@ struct PersonaActivityView: View {
         let children = current?.children(in: store.agents, environment: environment) ?? []
         let liveIDs = Set(children.map(\.threadId))
         let retained = (current ?? persona).workers.filter { !liveIDs.contains($0.id) }
+        let threads = current?.threads ?? persona.threads
         List {
-            Section {
-                ForEach(current?.threads ?? persona.threads) { thread in
-                    let title = thread.title ?? persona.name
-                    let status = thread.needsInput ? "waiting" : thread.isWorking ? "running" : "completed"
-                    NavigationLink(value: WorkerReference(threadId: thread.id, environmentId: environment, title: title, status: status)) {
-                        threadLabel(title, status: current == nil ? "Open conversation" : threadStatus(thread))
+            if !threads.isEmpty {
+                Section {
+                    ForEach(threads) { thread in
+                        let title = thread.title ?? persona.name
+                        let status = thread.needsInput ? "waiting" : thread.isWorking ? "running" : "completed"
+                        NavigationLink(value: WorkerReference(threadId: thread.id, environmentId: environment, title: title, status: status)) {
+                            threadLabel(title, status: current == nil ? "Open conversation" : threadStatus(thread))
+                        }
                     }
-                }
-            } header: { Text("Conversations") }
+                } header: { Text("Conversations") }
+            }
             if !children.isEmpty || !retained.isEmpty {
                 Section {
                     ForEach(children) { child in

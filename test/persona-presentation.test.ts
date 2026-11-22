@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { personaActivityThreads, personaStatus } from "../web/src/lib/persona-presentation.ts";
+import { personaActivityThreads, personaActivityWorkers, personaStatus } from "../web/src/lib/persona-presentation.ts";
 
 test("live persona menus hide idle history and retain active conversations and pending responses", () => {
   const persona = {
@@ -36,6 +36,17 @@ test("an idle saved conversation is ready rather than still running", () => {
     label: "Ready",
     detail: null,
   });
+});
+
+test("running workers keep the activity card alive independently of the lead", () => {
+  const worker = { threadId: "worker", title: "Check the calendar", status: "running" };
+  const idleLead = { working: false, threads: [{ working: false }] };
+  assert.deepEqual(personaActivityWorkers([worker, { ...worker, status: "completed" }]), [worker]);
+  assert.equal(personaStatus({ ...idleLead, workers: [worker] }).state, "working");
+  assert.equal(personaStatus({
+    ...idleLead,
+    workers: [{ ...worker, status: "completed" }],
+  }).state, "ready");
 });
 test("persona status retains concurrent working threads", () => {
   assert.equal(

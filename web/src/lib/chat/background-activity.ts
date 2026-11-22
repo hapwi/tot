@@ -2,6 +2,7 @@ import type { ChatThreadState } from "./thread.ts";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { Agent, Project } from "../api.ts";
 import type { PersonaSummary } from "../act-as.ts";
+import { personaActivityWorkers } from "../persona-presentation.ts";
 
 export type BackgroundActivityItem = {
   id: string;
@@ -23,14 +24,15 @@ export type BackgroundActivityItem = {
 export function activityWorking(input: {
   foregroundWorking: boolean;
   rows: readonly BackgroundActivityItem[];
-  personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads">[];
+  personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads" | "workers">[];
 }) {
   return {
     tot: input.foregroundWorking,
     personas: input.personas.some((persona) =>
-      persona.threads?.length
+      personaActivityWorkers(persona.workers).length > 0 ||
+      (persona.threads?.length
         ? persona.threads.some((thread) => thread.working && !thread.attention)
-        : persona.working && !persona.attention,
+        : persona.working && !persona.attention),
     ),
   };
 }

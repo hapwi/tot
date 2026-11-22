@@ -1,4 +1,8 @@
-import type { PersonaSummary, PersonaThreadSummary } from "./act-as.ts";
+import type { PersonaSummary, PersonaThreadSummary, PersonaWorkerSummary } from "./act-as.ts";
+
+const activeWorkerStates = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
+export const personaActivityWorkers = (workers: readonly PersonaWorkerSummary[] = []) =>
+  workers.filter((worker) => activeWorkerStates.has(worker.status));
 
 /** Saved idle conversations belong in history, not the live activity menu. */
 export function personaActivityThreads(
@@ -16,11 +20,12 @@ export type PersonaActivity = {
   working?: boolean;
   attention?: "approval" | "question";
   threads?: readonly { working?: boolean; attention?: "approval" | "question" }[];
+  workers?: readonly PersonaWorkerSummary[];
 };
 
 export function personaStatus(persona: PersonaActivity) {
-  const working =
-    persona.threads?.filter((thread) => thread.working && !thread.attention).length ?? 0;
+  const working = (persona.threads?.filter((thread) => thread.working && !thread.attention).length ?? 0) +
+    personaActivityWorkers(persona.workers).length;
   const attention = persona.threads?.length
     ? persona.threads.find((thread) => thread.attention)?.attention
     : persona.attention;
