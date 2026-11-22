@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.52.2
+## 0.52.2 - 2026-11-22
+
+Published as [`v0.52.2`](https://github.com/hapwi/tot/releases/tag/v0.52.2) from `8ca0b70045b1b405e7a93aa7c34d57ad92341d7c`. GitHub release `454745317` was marked Latest stable with twelve verified assets.
 
 - Project workers stay listed above the composer while they run, even after the project bot finishes replying.
 - The browser toolbar can be restored from its top edge or from View → Show Browser Toolbar. Refreshing Tot clears the webpage from the conversation and keeps the tab available in the work area.
