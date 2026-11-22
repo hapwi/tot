@@ -43,7 +43,8 @@ await mkdir(output, { recursive: true });
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
 const composerStyleOnly = process.argv.includes("--composer-style");
-const miniChatOnly = composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
+const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 try {
   for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "mac", "mac-expanded"] : [
@@ -559,7 +560,8 @@ try {
       await page.keyboard.press("Control+m");
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
-    await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
+    if (!browserOverlayOnly)
+      await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
     const composerStyle = (node: Element) => {
       const style = getComputedStyle(node);
       const editor = node.querySelector('textarea[data-slot="input-group-control"]')!;
@@ -574,7 +576,6 @@ try {
     const mainTray = page.locator(".tot-composer-tray");
     await mainTray.locator('textarea[data-slot="input-group-control"]').waitFor();
     const mainComposerStyle = await mainTray.evaluate(composerStyle);
-    await openFullscreen();
     const chat = page.getByRole("region", { name: "Mini chat" });
     const assertComposerStyle = async (mini: typeof chat) => {
       const tray = mini.locator(".tot-composer-tray");
@@ -585,19 +586,6 @@ try {
         "the mini chat and main composer share the same styling",
       );
     };
-    await assertComposerStyle(chat);
-    if (composerStyleOnly) {
-      await chat.getByRole("button", { name: "Minimize mini chat" }).click();
-      await assertComposerStyle(chat);
-      console.log("PASS: main, expanded PiP and compact PiP composer styles match");
-      await context.close();
-      break miniChatChecks;
-    }
-    const message = chat.getByText("Changes ready to review.");
-    const request = chat.locator("[data-question-card]");
-    await request.waitFor();
-    const editor = chat.locator("[data-mini-chat-input] textarea");
-    await message.waitFor();
     const readHistory = async (target: typeof page, mini: typeof chat) => {
       await mini.locator("[data-mini-chat-stage]").hover();
       await target.mouse.wheel(0, -650);
@@ -615,8 +603,6 @@ try {
         return list && list.scrollHeight - list.clientHeight - list.scrollTop < 4;
       });
     };
-    await atLatest(page);
-    await readHistory(page, chat);
     const checkPinnedComposer = async (target: typeof page, mini: typeof chat) => {
       const input = mini.locator("[data-mini-chat-input] textarea");
       await assertComposerStyle(mini);
@@ -650,34 +636,6 @@ try {
       await mini.getByRole("button", { name: "Remove expanded.png" }).click();
       await input.fill("");
     };
-    await checkPinnedComposer(page, chat);
-    await page.setViewportSize({ width: 1200, height: 390 });
-    await page.waitForFunction(() =>
-      (document.querySelector(".tot-mini-chat")?.clientHeight ?? 460) < 330,
-    );
-    await checkPinnedComposer(page, chat);
-    await page.setViewportSize({ width: 1200, height: 800 });
-    await page.waitForFunction(() =>
-      (document.querySelector(".tot-mini-chat")?.clientHeight ?? 0) > 400,
-    );
-    await editor.fill("Draft to keep");
-    const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
-    await moveHandle.press("ArrowUp");
-    const expanded = (await chat.boundingBox())!;
-    const minimize = chat.getByRole("button", { name: "Minimize mini chat" });
-    assert.equal(
-      await minimize.evaluate((button) => getComputedStyle(button).backgroundColor),
-      await chat.getByRole("button", { name: "Hide mini chat" }).evaluate((button) =>
-        getComputedStyle(button).backgroundColor,
-      ),
-    );
-    await minimize.click();
-    assert.ok(!(await message.isVisible()));
-    assert.ok(!(await chat.locator('[data-slot="work-summary"]').isVisible()));
-    assert.ok(!(await request.isVisible()), "pending card is hidden while compact");
-    const compact = (await chat.boundingBox())!;
-    assert.ok(compact.height < expanded.height / 2);
-    assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
     const checkCompactAttachment = async (target: typeof page, mini: typeof chat) => {
       const frame = (await mini.boundingBox())!;
       const upload = mini.getByLabel("Upload photos or files");
@@ -726,36 +684,91 @@ try {
       await waitForAnchor();
       assert.deepEqual(await mini.boundingBox(), frame, "removing the last file restores the footprint");
     };
-    await checkCompactAttachment(page, chat);
-    await moveHandle.press("ArrowUp");
-    assert.equal(await editor.inputValue(), "Draft to keep");
-    await chat.getByRole("button", { name: "Expand mini chat" }).click();
-    await message.waitFor();
-    await atLatest(page);
-    assert.ok(await request.isVisible(), "expanding restores the pending card");
-    await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
-    const moved = (await chat.boundingBox())!;
-    assert.equal(moved.x, expanded.x - 16);
-    assert.equal(moved.y, expanded.y - 16);
-    await editor.press("Control+Shift+m");
-    assert.ok(await chat.isVisible(), "retired shortcut leaves PiP alone");
-    await editor.press("Control+m");
-    await chat.waitFor({ state: "hidden" });
-    await page.keyboard.press("Control+m");
-    await atLatest(page);
-    await readHistory(page, chat);
-    await editor.press("Control+m");
-    await chat.waitFor({ state: "hidden" });
-    await page.keyboard.press("Control+m");
-    await atLatest(page);
-    await page.reload();
-    await openFullscreen();
-    await chat.waitFor();
-    assert.deepEqual(await chat.boundingBox(), moved);
-    assert.equal(await editor.inputValue(), "Draft to keep");
-    console.log(
-      "PASS: fullscreen mini chat, minimize/expand, keyboard toggle, retained draft and position",
-    );
+
+    if (!browserOverlayOnly) {
+      await openFullscreen();
+      await assertComposerStyle(chat);
+      if (composerStyleOnly) {
+        await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+        await assertComposerStyle(chat);
+        console.log("PASS: main, expanded PiP and compact PiP composer styles match");
+        await context.close();
+        break miniChatChecks;
+      }
+      const message = chat.getByText("Changes ready to review.");
+      const request = chat.locator("[data-question-card]");
+      await request.waitFor();
+      const editor = chat.locator("[data-mini-chat-input] textarea");
+      await message.waitFor();
+      await atLatest(page);
+      await readHistory(page, chat);
+      await checkPinnedComposer(page, chat);
+      await page.setViewportSize({ width: 1200, height: 390 });
+      await page.waitForFunction(() =>
+        (document.querySelector(".tot-mini-chat")?.clientHeight ?? 460) < 330,
+      );
+      await checkPinnedComposer(page, chat);
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.waitForFunction(() =>
+        (document.querySelector(".tot-mini-chat")?.clientHeight ?? 0) > 400,
+      );
+      await editor.fill("Draft to keep");
+      const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
+      await moveHandle.press("ArrowUp");
+      const expanded = (await chat.boundingBox())!;
+      const minimize = chat.getByRole("button", { name: "Minimize mini chat" });
+      assert.equal(
+        await minimize.evaluate((button) => getComputedStyle(button).backgroundColor),
+        await chat.getByRole("button", { name: "Hide mini chat" }).evaluate((button) =>
+          getComputedStyle(button).backgroundColor,
+        ),
+      );
+      await minimize.click();
+      assert.ok(!(await message.isVisible()));
+      assert.ok(!(await chat.locator('[data-slot="work-summary"]').isVisible()));
+      assert.ok(!(await request.isVisible()), "pending card is hidden while compact");
+      const compact = (await chat.boundingBox())!;
+      assert.ok(compact.height < expanded.height / 2);
+      assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
+      await checkCompactAttachment(page, chat);
+      await moveHandle.press("ArrowUp");
+      assert.equal(await editor.inputValue(), "Draft to keep");
+      await chat.getByRole("button", { name: "Expand mini chat" }).click();
+      await message.waitFor();
+      await atLatest(page);
+      assert.ok(await request.isVisible(), "expanding restores the pending card");
+      await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
+      const moved = (await chat.boundingBox())!;
+      assert.equal(moved.x, expanded.x - 16);
+      assert.equal(moved.y, expanded.y - 16);
+      await editor.press("Control+Shift+m");
+      assert.ok(await chat.isVisible(), "retired shortcut leaves PiP alone");
+      await editor.press("Control+m");
+      await chat.waitFor({ state: "hidden" });
+      await page.keyboard.press("Control+m");
+      await atLatest(page);
+      await readHistory(page, chat);
+      await editor.press("Control+m");
+      await chat.waitFor({ state: "hidden" });
+      await page.keyboard.press("Control+m");
+      await atLatest(page);
+      await page.reload();
+      await openFullscreen();
+      await chat.waitFor();
+      assert.deepEqual(await chat.boundingBox(), moved);
+      assert.equal(await editor.inputValue(), "Draft to keep");
+      console.log(
+        "PASS: fullscreen mini chat, minimize/expand, keyboard toggle, retained draft and position",
+      );
+    }
+
+    if (browserOverlayOnly) {
+      const mainEditor = mainTray.locator("[data-tot-composer-editor]");
+      await mainEditor.fill("Main composer draft");
+      const mainSendIcon = mainTray.locator('[data-action="send"] svg path').first();
+      assert.match((await mainSendIcon.getAttribute("d")) ?? "", /^M8\.87038/);
+      await mainEditor.fill("");
+    }
 
     const native = await context.newPage();
     await native.addInitScript((image) => {
@@ -764,7 +777,7 @@ try {
         revision: 1,
         platform: "linux",
         nativePreview: true,
-        capabilities: ["composerOverlay", "totControl"],
+        capabilities: ["composerOverlay", "totControl", "capture", "annotate", "browserMenu"],
         activeTabId: "native",
         tabs: [
           {
@@ -781,8 +794,10 @@ try {
         ],
       };
       const composerPlacements: boolean[] = [];
+      const browserMenuRequests: string[] = [];
       Object.assign(window, {
         composerPlacements,
+        browserMenuRequests,
         totDesktop: {
           getState: async () => snapshot,
           subscribe: () => () => {},
@@ -837,7 +852,15 @@ try {
             return snapshot;
           },
           setPreviewBounds: async () => {},
-          capturePreview: async () => ({ dataUrl: "data:image/png;base64," + image }),
+          openBrowserMenu: async ({ tabId }: { tabId: string }) => {
+            browserMenuRequests.push(tabId);
+            return null;
+          },
+          capturePreview: async () => ({
+            dataUrl: "data:image/png;base64," + image,
+            url: "https://example.test",
+          }),
+          pickPreview: async () => null,
           setComposerOverlay: async ({ visible }: { visible: boolean }) => {
             composerPlacements.push(visible);
           },
@@ -876,6 +899,61 @@ try {
 
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor();
+    const guestChat = guest.getByRole("region", { name: "Mini chat" });
+    if (browserOverlayOnly) {
+      await guestEditor.fill("Draft while using browser controls");
+      const draftEditor = await guestEditor.elementHandle();
+      await native.waitForFunction(() =>
+        (window as unknown as { composerPlacements: boolean[] }).composerPlacements.at(-1),
+      );
+      const beforeToolbar = await native.evaluate(placements);
+      const sendIcon = guestChat
+        .getByRole("button", { name: "Send message", exact: true })
+        .locator("svg path")
+        .first();
+      assert.match((await sendIcon.getAttribute("d")) ?? "", /^M8\.87038/);
+      await native.getByRole("button", { name: "More browser controls", exact: true }).click();
+      await native.waitForFunction(() =>
+        (window as unknown as { browserMenuRequests: string[] }).browserMenuRequests.includes("native"),
+      );
+      for (const [trigger, item] of [
+        ["Add to work area", "Browser"],
+        ["Screenshot options", "Attach to composer"],
+      ]) {
+        await native.getByRole("button", { name: trigger, exact: true }).click();
+        await native.getByRole("menuitem", { name: item, exact: true }).waitFor();
+        assert.equal(await native.locator(".tot-mini-chat").count(), 0);
+        assert.ok(await draftEditor!.evaluate((node) => node.isConnected), trigger);
+        if (trigger === "Screenshot options") {
+          await native.getByRole("menuitem", { name: item, exact: true }).click();
+          await guestChat.getByRole("img", { name: /^preview-example\.test-/ }).waitFor();
+        } else await native.keyboard.press("Escape");
+        await native.getByRole("menuitem", { name: item, exact: true }).waitFor({ state: "hidden" });
+      }
+      await native
+        .getByRole("button", { name: "Annotate elements, regions, and drawings", exact: true })
+        .click();
+      assert.ok(await draftEditor!.evaluate((node) => node.isConnected));
+      assert.deepEqual(await native.evaluate(placements), beforeToolbar);
+      assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
+      await guestChat.getByRole("button", { name: /^Remove preview-example\.test-/ }).click();
+      console.log("PASS: browser, add, screenshot and annotation controls retain floating chat ownership");
+      await native.evaluate(() => {
+        const dialog = document.createElement("div");
+        dialog.id = "fixture-overlapping-dialog";
+        dialog.setAttribute("role", "dialog");
+        dialog.setAttribute("aria-modal", "true");
+        document.body.append(dialog);
+      });
+      await guestEditor.waitFor({ state: "detached" });
+      await native.locator(".tot-mini-chat [data-tot-composer-editor]").waitFor();
+      await native.locator("#fixture-overlapping-dialog").evaluate((dialog) => dialog.remove());
+      await guestEditor.waitFor();
+      assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
+      console.log("PASS: a modal can cover the floating chat without losing the draft");
+      await context.close();
+      break miniChatChecks;
+    }
     await atLatest(guest);
     await readHistory(guest, guest.getByRole("region", { name: "Mini chat" }));
     await guestEditor.fill("Draft from the native overlay");
@@ -897,7 +975,6 @@ try {
     assert.equal(await guestEditor.inputValue(), "Draft from the native overlay");
     assert.equal(await stage.getAttribute("data-original-stage"), "");
     assert.ok((await native.evaluate(placements)).includes(true), "the native overlay was revealed");
-    const guestChat = guest.getByRole("region", { name: "Mini chat" });
     const card = guestChat.getByRole("button", { name: /Working in Fixture project/i });
     const placementsBeforeCard = await native.evaluate(placements);
     const latestBeforeCard = await stagedMessage.elementHandle();
@@ -957,19 +1034,6 @@ try {
     assert.ok(await latestBeforeCard!.evaluate((node) => node.isConnected));
     console.log("PASS: model picker and toolbar hovers preserve mini chat and the native preview");
     await checkPinnedComposer(guest, guestChat);
-    await guestEditor.fill("Draft while using browser controls");
-    await native.getByRole("button", { name: "More browser controls" }).click();
-    await native.getByRole("menuitem", { name: "Hard reload" }).waitFor();
-    const menuChat = native.locator(".tot-mini-chat");
-    await menuChat.waitFor();
-    assert.equal(
-      await menuChat.locator("[data-mini-chat-input] textarea").inputValue(),
-      "Draft while using browser controls",
-    );
-    await native.keyboard.press("Escape");
-    await guestEditor.waitFor();
-    assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
-    console.log("PASS: pinned mini-chat controls and retained chat beside the browser menu");
     const guestExpanded = (await guestChat.boundingBox())!;
     await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
     await guestChat.getByRole("button", { name: "Expand mini chat" }).waitFor();

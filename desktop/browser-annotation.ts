@@ -68,7 +68,7 @@ export function pickBrowserAnnotation(
       capturing = true;
       const annotation: PreviewAnnotationPayload = { ...value, screenshot: null };
       try {
-        const image = await capturePage(wc, () => !settled);
+        const image = await capturePage(wc, () => !settled, { stayHidden: true });
         if (settled || wc.isDestroyed()) return;
         const size = image.getSize();
         const rect = rawRect as { x?: number; y?: number; width?: number; height?: number } | null;
