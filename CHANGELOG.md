@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.53.0
+## 0.53.0 - 2026-11-22
+
+Published as [`v0.53.0`](https://github.com/hapwi/tot/releases/tag/v0.53.0) from `8e83b4707a7af60841ee3d3cb781ffd25d088333`. GitHub release `454778679` was marked Latest stable with twelve verified assets.
 
 - New project workers default to GPT-6.2 Sol when it is available. Explicit model choices still apply.
 - Long shell commands in worker activity shorten to fit and keep the activity label on one line.
