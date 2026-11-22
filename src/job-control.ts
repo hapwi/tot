@@ -324,7 +324,7 @@ export function recordAgentResume(
           : worker,
       ),
     );
-    if (JSON.stringify(store.get(`stopped-run:${runId}`)) === JSON.stringify(stop))
+    if (stop && JSON.stringify(store.get(`stopped-run:${runId}`)) === JSON.stringify(stop))
       store.set(`stop:${work.id}`, null);
     store.set(`continued-workers:${work.id}`, true);
     store.set(`waiting-workers:${work.id}:${work.run_id}`, true);

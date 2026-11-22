@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+Candidate: 0.53.0
+
 - New project workers default to GPT-6.2 Sol when it is available. Explicit model choices still apply.
 - Long shell commands in worker activity shorten to fit and keep the activity label on one line.
 - Pause a worker, change its next model, and resume it in the same Tot thread.
+- Tot and project bots can send a follow-up with a chosen model in the existing worker thread.
+- Resuming a worker releases the messages held by its pause. Held follow-ups report that they are waiting.
 - Corrections to the current project worker steer its active run when it can accept them.
 - Project icons stay visible while their replacements load.
 

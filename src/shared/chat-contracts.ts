@@ -5719,6 +5719,9 @@ type ChatRecord335 = {
   text: string;
   mode: "auto" | "queue" | "steer" | "restart";
   resumeRunId?: string | null;
+  resumeQueuedRunIds?: string[];
+  senderThreadId?: string;
+  modelSelection?: ChatRecord31;
 };
 type ChatRecord336 = {
   [key: string]: unknown;
@@ -5738,6 +5741,7 @@ type ChatRecord336 = {
     | "rolled_back";
   delivery: "started" | "queued" | "steered" | "restarted";
   taskId?: string | null;
+  queueHeld?: boolean;
 };
 type ChatRecord337 = {
   [key: string]: unknown;

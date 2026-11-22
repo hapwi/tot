@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { mergeRetained } from "../accepted-runs.ts";
 import { normalizeModelSelection } from "../model-options.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { isRecord } from "../shared/json.ts";
@@ -12,16 +13,18 @@ import { nativeModelSelection, type ChatThread } from "./contracts.ts";
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "List running and paused workers on Tot's host, optionally by projectId. Read an exact worker by threadId, then use its runId for changes. Pause on explicit user instruction. set-model saves the model for the next turn in the same thread; pass modelSelection {instanceId, model, options?} from the catalog. Resume on explicit instruction, keeping the checkout and remaining work. Pass the user's exact words as evidence for a change. Use this native tool for worker changes.",
+    "List active workers on Tot's host, optionally by projectId. Read the exact thread and run before changing it. Use follow-up with message and a stable clientRequestId to send new instructions to this same worker. Optional modelSelection {instanceId, model, options?} selects the model for that message; a different model waits for the current turn. Use resume with an optional follow-up message and model to continue a deliberately paused worker. Check delivery, queue and blockers before telling the user what happened. Pass the user's exact words as evidence for any change.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { enum: ["list", "read", "pause", "set-model", "resume"] },
+      action: { enum: ["list", "read", "pause", "set-model", "resume", "follow-up"] },
       environmentId: { type: "string" },
       projectId: { type: "string" },
       threadId: { type: "string" },
       runId: { type: "string" },
       modelSelection: { type: "object" },
+      message: { type: "string" },
+      clientRequestId: { type: "string" },
       evidence: { type: "string" },
     },
     required: ["action"],
@@ -76,7 +79,7 @@ export async function controlProjectWorker(
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
-  if (!["list", "read", "pause", "set-model", "resume"].includes(String(action)))
+  if (!["list", "read", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
     throw new Error("Choose a supported worker action.");
   const { store, rpc } = chat;
   const session = chat.requireSession();
@@ -102,7 +105,11 @@ export async function controlProjectWorker(
       const paused =
         typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
       const status = thread.activityRunStatus ?? thread.status;
-      if (!thread.activeRunId && !(paused && ["interrupted", "cancelled"].includes(status)))
+      if (
+        !thread.activeRunId &&
+        thread.status !== "queued" &&
+        !(paused && ["interrupted", "cancelled"].includes(status))
+      )
         return [];
       return [
         {
@@ -132,17 +139,33 @@ export async function controlProjectWorker(
     typeof stop === "object" && stop?.threadId === threadId && stop.stopMode === "pause";
   const active = !terminalRunStatuses.has(run.status);
   const interrupted = ["interrupted", "cancelled"].includes(run.status);
+  const queue = runs
+    .filter((item) => item.status === "queued")
+    .map((item) => ({
+      runId: item.id,
+      held: item.queueHeld === true,
+      modelSelection: item.modelSelection,
+    }));
   const view = {
     ...target,
     runId: run.id,
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
+    ...(queue.length ? { queue } : {}),
   };
   if (action === "read") return view;
+  if (typeof runId !== "string" || !runId) throw new Error("Choose the exact worker run.");
 
   const commandKey = createHash("sha256")
-    .update(JSON.stringify([environmentId, threadId, runId]))
+    .update(JSON.stringify([environmentId, threadId, runId, input.clientRequestId ?? null]))
     .digest("hex");
+  const followupKey = `worker-follow-up:${commandKey}` as const;
+  const followup = action === "follow-up" ? store.get(followupKey) : null;
+  if (followup) {
+    if (followup.input !== JSON.stringify([input.message, input.modelSelection]))
+      throw new Error("This follow-up ID already belongs to another message.");
+    return followup.accepted;
+  }
   const resumeKey = `resume-run:${runId}` as const;
   const resumed = action === "resume" ? store.get(resumeKey) : null;
   if (
@@ -152,28 +175,40 @@ export async function controlProjectWorker(
     (run.id === runId || run.id === resumed.accepted.runId)
   )
     return resumed.accepted;
-  if (run.id !== runId) throw new Error("The worker moved to another run. Read its current state.");
+  const followupCommand = `tot-worker-follow-up:${commandKey}`;
+  const replay =
+    action === "follow-up" && projection.messages.some((message) => message.id === followupCommand);
+  if (run.id !== runId && !replay)
+    throw new Error("The worker moved to another run. Read its current state.");
   if (owner.stopped) throw new Error("The user stopped this worker's original request.");
   if (projection.runtimeRequests.some((request) => request.status === "pending"))
     throw new Error("The worker has a pending decision.");
   const savedModel = nativeModelSelection(thread.modelSelection);
 
+  const requestedModel =
+    input.modelSelection === undefined
+      ? undefined
+      : (() => {
+          const catalog = chat.composerCatalog();
+          const modelSelection = normalizeModelSelection(input.modelSelection, catalog);
+          const provider = catalog?.providers.find(
+            (item) => item.providerInstanceId === modelSelection.instanceId,
+          );
+          if (!provider?.canRunChildTask) throw new Error("Choose an available worker model.");
+          return modelSelection;
+        })();
+
   if (action === "set-model") {
-    const catalog = chat.composerCatalog();
-    const modelSelection = normalizeModelSelection(input.modelSelection, catalog);
-    const provider = catalog?.providers.find(
-      (item) => item.providerInstanceId === modelSelection.instanceId,
-    );
-    if (!provider?.canRunChildTask || modelSelection.instanceId !== savedModel.instanceId)
+    if (!requestedModel || requestedModel.instanceId !== savedModel.instanceId)
       throw new Error("Choose an available model from this worker's current provider.");
     current();
     await chat.command({
       type: "thread.model-selection.set",
       commandId: `tot-worker-model:${commandKey}:${randomUUID()}`,
       threadId,
-      modelSelection,
+      modelSelection: requestedModel,
     });
-    return { ...view, modelSelection };
+    return { ...view, modelSelection: requestedModel };
   }
   if (action === "pause") {
     if (!active && !(paused && interrupted)) throw new Error("This run already finished.");
@@ -183,7 +218,10 @@ export async function controlProjectWorker(
       store.set(`stopped-run:${runId}`, {
         threadId,
         stopMode: "pause",
-        requestedAt: new Date().toISOString(),
+        requestedAt: paused ? stop.requestedAt : new Date().toISOString(),
+        pausedQueueRunIds: paused
+          ? stop.pausedQueueRunIds
+          : queue.filter((item) => !item.held).map((item) => item.runId),
       });
       await chat.command({
         type: "run.interrupt",
@@ -222,7 +260,18 @@ export async function controlProjectWorker(
     };
   }
 
-  if (!paused || !interrupted) throw new Error("Wait for the exact paused run before resuming.");
+  if (action === "resume" && (!paused || !interrupted))
+    throw new Error("Wait for the exact paused run before resuming.");
+  if (action === "follow-up" && !replay && (stop || interrupted || queue.some((item) => item.held)))
+    throw new Error(
+      "This worker is paused, stopped or has held messages. Resolve that before sending a follow-up.",
+    );
+  const message = typeof input.message === "string" ? input.message.trim() : "";
+  if (
+    action === "follow-up" &&
+    (!message || typeof input.clientRequestId !== "string" || !input.clientRequestId.trim())
+  )
+    throw new Error("A follow-up needs its message and a stable clientRequestId.");
   if (
     store
       .get("ordered-work")
@@ -236,7 +285,15 @@ export async function controlProjectWorker(
   )
     throw new Error("This request is still on hold.");
   current();
-  const commandId = `tot-worker-resume:${commandKey}`;
+  const commandId = action === "resume" ? `tot-worker-resume:${commandKey}` : followupCommand;
+  const selected = requestedModel ?? savedModel;
+  const activeSelection = nativeModelSelection(run.modelSelection);
+  const changesActiveModel =
+    active &&
+    (selected.instanceId !== activeSelection.instanceId ||
+      selected.model !== activeSelection.model ||
+      (requestedModel !== undefined &&
+        JSON.stringify(selected.options) !== JSON.stringify(activeSelection.options)));
   const accepted = await rpc.request(
     "orchestration.sendToThread",
     {
@@ -244,30 +301,70 @@ export async function controlProjectWorker(
       threadId,
       commandId,
       messageId: commandId,
-      text: "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.",
-      mode: "auto",
-      resumeRunId: runId,
+      text:
+        action === "resume"
+          ? [
+              "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.",
+              message,
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : message,
+      mode: changesActiveModel ? "queue" : "auto",
+      ...(requestedModel ? { modelSelection: requestedModel } : {}),
+      ...(thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
+      ...(action === "resume"
+        ? {
+            resumeRunId: runId,
+            resumeQueuedRunIds: paused ? (stop.pausedQueueRunIds ?? []) : [],
+          }
+        : {}),
     },
     { mutation: true },
   );
   if (accepted.threadId !== threadId || accepted.messageId !== commandId)
     throw new Error("The worker continuation could not be verified.");
   store.transaction(() => {
-    store.set(resumeKey, { ...target, runId, clientRequestId: commandId, accepted });
+    if (action === "resume") {
+      store.set(resumeKey, { ...target, runId, clientRequestId: commandId, accepted });
+    } else {
+      store.set(followupKey, {
+        input: JSON.stringify([input.message, input.modelSelection]),
+        accepted,
+      });
+    }
     bindActingFor(store, {
       ...owner,
       runId: accepted.runId,
       dispatch: commandId,
       boundAt: undefined,
     });
-    recordAgentResume(
-      store,
-      { ...target, pausedEnvironmentId: environmentId },
-      runId,
-      accepted,
-      stop,
-      savedModel,
-    );
+    if (owner.route === "worker" && accepted.runId !== runId) {
+      for (const work of store.all("work")) {
+        const prior = store
+          .get(`workers:${work.id}`, [])
+          .filter(
+            (item) =>
+              item.environmentId === environmentId &&
+              item.threadId === threadId &&
+              item.runId === runId,
+          );
+        if (prior.length)
+          store.set(
+            `accepted-runs:${work.id}`,
+            mergeRetained(store.get(`accepted-runs:${work.id}`, []), prior),
+          );
+      }
+    }
+    if (action === "resume" || (owner.route === "worker" && accepted.runId !== runId))
+      recordAgentResume(
+        store,
+        { ...target, pausedEnvironmentId: environmentId },
+        runId,
+        accepted,
+        stop,
+        selected,
+      );
   });
   chat.notify(["agents", "work"]);
   return accepted;

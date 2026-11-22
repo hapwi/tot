@@ -499,6 +499,10 @@ export interface Settings {
     clientRequestId: string;
     accepted?: T3ToolOutput<"t3_thread_send">;
   };
+  [key: `worker-follow-up:${string}`]: {
+    input: string;
+    accepted: T3ToolOutput<"t3_thread_send">;
+  };
   [key: `push-run:${string}`]: {
     status: string;
     done?: boolean;
@@ -849,6 +853,7 @@ export interface Settings {
         reason?: string;
         threadId?: string;
         stopMode?: "pause" | "stop";
+        pausedQueueRunIds?: string[];
       }
     | boolean;
   [key: `release-required:${string}`]: boolean;

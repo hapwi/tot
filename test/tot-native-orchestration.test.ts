@@ -875,7 +875,10 @@ test("native worker controls pause, save Sol and resume the same thread without 
   const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [] };
   const worker = nativeProjection({
     thread: nativeThread(threadId, { projectId: "project", modelSelection: terra }),
-    runs: [first],
+    runs: [first,
+      nativeRun("queued-by-pause", threadId, "queued"),
+      nativeRun("held-before-pause", threadId, "queued", { queueHeld: true }),
+    ],
   });
   f.projections.set(threadId, worker);
   bindActingFor(f.store, {
@@ -901,10 +904,20 @@ test("native worker controls pause, save Sol and resume the same thread without 
     return { sequence: commands.length };
   });
   const request = f.chat.rpc.request.bind(f.chat.rpc);
+  let sentFollowups = 0;
   t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
     if (method !== "orchestration.sendToThread") return request(method as never, input as never);
     assert.equal(input.threadId, threadId);
+    if (!input.resumeRunId) {
+      sentFollowups++;
+      assert.deepEqual(input.modelSelection, sol);
+      assert.equal(input.mode, "queue");
+      assert.equal(input.text, "Apply the current reference.");
+      return { threadId, messageId: input.messageId, runId: "queued-sol", delivery: "queued", status: "queued" };
+    }
     assert.equal(input.resumeRunId, first.id);
+    assert.deepEqual(input.resumeQueuedRunIds, ["queued-by-pause"]);
+    assert.match(input.text, /Apply the reference/);
     assert.deepEqual(worker.thread.modelSelection, sol);
     return { threadId, messageId: input.messageId, runId: "resumed", delivery: "started", status: "running" };
   });
@@ -921,9 +934,20 @@ test("native worker controls pause, save Sol and resume the same thread without 
     status: "running", modelSelection: terra,
   }]);
   await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "pause", runId: "stale" }), /moved to another run/);
+  await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "follow-up", message: "Continue", clientRequestId: "held" }), /held messages/);
+  worker.runs[2]!.queueHeld = false;
+  const followUp = {
+    ...run, action: "follow-up", message: "Apply the current reference.",
+    modelSelection: sol, clientRequestId: "sol-follow-up", evidence: "Ask Grok to research this",
+  };
+  const accepted = await f.invoke("tot_worker_control", followUp);
+  assert.equal(JSON.parse(accepted.result.content[0].text).delivery, "queued");
+  await f.invoke("tot_worker_control", followUp);
+  assert.equal(sentFollowups, 1);
+  worker.runs[2]!.queueHeld = true;
   assert.equal((await controlProjectWorker(f.chat, { ...run, action: "pause" })).status, "paused");
   await controlProjectWorker(f.chat, { ...run, action: "set-model", modelSelection: sol });
-  const resumed = await controlProjectWorker(f.chat, { ...run, action: "resume" });
+  const resumed = await controlProjectWorker(f.chat, { ...run, action: "resume", message: "Apply the reference." });
   assert.ok("runId" in resumed);
   assert.equal(resumed.runId, "resumed");
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "resumed" })?.originId, "input");
