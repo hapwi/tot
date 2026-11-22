@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The desktop browser keeps its rounded frame and fills the pane when the toolbar is hidden.
+- The desktop browser fills the rounded pane edge to edge when the toolbar is hidden. Hover at the top to reveal the controls.
 
 ## 0.53.0 - 2026-11-22
 

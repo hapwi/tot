@@ -153,32 +153,42 @@ try {
       }, expanded);
       const rect = await edge.boundingBox();
       assert.equal(rect?.height, 6);
+      assert.deepEqual(await edge.evaluate((element) => ({
+        background: getComputedStyle(element).backgroundColor,
+        grip: getComputedStyle(element, "::after").content,
+      })), { background: "rgba(0, 0, 0, 0)", grip: "none" }, "the hover target is invisible");
       const pane = page.locator(".tot-workbench");
       const pageSurface = page.getByLabel("Native page preview", { exact: true });
-      const paneTop = await pane.evaluate((element) => element.getBoundingClientRect().top + element.clientTop);
-      const pageBounds = await pageSurface.boundingBox();
-      assert.equal(pageBounds?.y, paneTop, "hidden toolbar leaves no gap at the top");
+      assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "0px");
+      const hiddenPageBounds = await pageSurface.boundingBox();
+      assert.deepEqual(hiddenPageBounds, await pane.boundingBox(), "the page fills the borderless pane");
       assert.equal(
         await pane.locator(".tot-workbench-content").evaluate((el) => getComputedStyle(el).borderTopLeftRadius),
-        "11px",
+        "12px",
         "the pane clips its full-height browser at the rounded top edge",
       );
       assert.equal(
         await page.evaluate(() => (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1)?.cornerRadius),
-        11,
+        12,
         "the native surface keeps the same rounded corners when the toolbar is hidden",
       );
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
+      await pageSurface.hover();
+      await chrome.waitFor({ state: "hidden" });
+      await waitForInset(0, 0);
+      await edge.hover();
+      await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
       await waitForInset(51, 200);
-      assert.deepEqual(await pageSurface.boundingBox(), pageBounds, "hover chrome floats over the page");
+      assert.deepEqual(await pageSurface.boundingBox(), hiddenPageBounds, "hover chrome floats over the page");
       await page.waitForFunction(() => {
         const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
         return shown.at(-1)?.toolbar?.hideWindowControls === false;
       });
       await chrome.getByRole("button", { name: "Show browser toolbar" }).click();
       assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       await page.keyboard.press("Control+Shift+L");
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();

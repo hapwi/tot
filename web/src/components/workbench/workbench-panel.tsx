@@ -353,6 +353,7 @@ export function WorkbenchPanel({
       id="workbench"
       aria-label="Work area"
       data-overlay={overlay || undefined}
+      data-browser-borderless={floatingToolbar || undefined}
       data-composer-floating={(overlay && composerInset > 0 && !composerReserved) || undefined}
       onKeyDown={onPanelKey}
       style={
@@ -406,7 +407,7 @@ export function WorkbenchPanel({
             aria-controls="workbench-browser-chrome"
             tabIndex={revealed ? -1 : 0}
             className={cn(
-              "block h-1.5 w-full rounded-t-(--tot-browser-radius) after:absolute after:top-0.5 after:left-1/2 after:h-0.5 after:w-7 after:-translate-x-1/2 after:rounded-full after:bg-muted-foreground/55 focus-visible:bg-ring",
+              "block h-1.5 w-full rounded-t-(--tot-browser-radius) focus-visible:bg-ring",
               floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
               revealed && "opacity-0 focus-visible:opacity-100",
             )}
