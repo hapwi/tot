@@ -29,6 +29,7 @@ type Tab = DesktopBrowserKey & {
   claimPending?: boolean;
 };
 type Client = { id: string; device: string; response?: BrowserSink; label: string };
+const DEVICE_TAB_LIMIT = 128;
 /** Application-level liveness, so a device notices a path the host already dropped. */
 const SOCKET_HEARTBEAT_MS = 15000;
 function ready(socket: WebSocket) {
@@ -608,7 +609,6 @@ export class DesktopBrowsers {
     const client = this.connected(clientId);
     if (input.profileId && input.profileId !== "default")
       throw new Error("Device-local tabs use this computer's Tot browser logins.");
-    if (this.tabs.size >= 128) throw new Error("Close unused browser tabs before opening more.");
     if (identity(input.localTabId)) {
       const old = [...this.tabs.values()].find(
         (tab) =>
@@ -621,6 +621,18 @@ export class DesktopBrowsers {
         if (list.sessions.some((tab) => tab.tabId === old.tabId)) return old;
         this.tabs.delete(desktopBrowserKey(old));
       }
+    }
+    const deviceTabCount = () =>
+      [...this.tabs.values()].filter((tab) => tab.clientId === clientId && !tab.closed).length;
+    if (deviceTabCount() >= DEVICE_TAB_LIMIT) {
+      const channel = client.response!;
+      const runtime = this.runtime;
+      await this.listDeviceTabs(clientId, channel, () => {
+        if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+          throw this.connectionChanged();
+      });
+      if (deviceTabCount() >= DEVICE_TAB_LIMIT)
+        throw new Error("Close unused browser tabs on this computer before opening more.");
     }
     const snapshot = await this.chat.rpc.request("preview.open", {
       threadId,
@@ -698,6 +710,47 @@ export class DesktopBrowsers {
     }
     return reply;
   }
+  private async listDeviceTabs(clientId: string, channel: BrowserSink, current: () => void) {
+    const saved = [...this.tabs.values()].filter(
+      (tab) => tab.clientId === clientId && !tab.attached && identity(tab.localTabId),
+    );
+    const reply = await this.requestTab(clientId, channel, current, { operation: "list" });
+    if (!Array.isArray(reply.tabs) || reply.tabs.length > DEVICE_TAB_LIMIT)
+      throw new Error("Invalid desktop tab listing.");
+    const rows = reply.tabs.map((row: unknown) => {
+      if (
+        !isRecord(row) ||
+        !identity(row.localTabId) ||
+        typeof row.url !== "string" ||
+        row.url.length > 16384
+      )
+        throw new Error("Invalid desktop tab identity.");
+      return { localTabId: row.localTabId, url: row.url, selected: row.selected, binding: row.binding };
+    });
+    const livePages = new Set(rows.map((row) => row.localTabId));
+    const forgotten: DesktopBrowserKey[] = [];
+    for (const tab of saved) {
+      const { threadId, tabId, localTabId } = tab;
+      const key = desktopBrowserKey(tab);
+      if (
+        !localTabId ||
+        livePages.has(localTabId) ||
+        this.tabs.get(key) !== tab ||
+        tab.attached ||
+        tab.claimPending ||
+        tab.pendingRelease
+      )
+        continue;
+      // Only this device's complete listing proves a detached local page is gone.
+      tab.closed = true;
+      this.tabs.delete(key);
+      this.waiting.get(key)?.reject(new Error("This browser tab closed on the requesting computer."));
+      forgotten.push({ threadId, tabId });
+    }
+    if (forgotten.length) this.save();
+    for (const key of forgotten) void this.chat.rpc.request("preview.close", key).catch(() => {});
+    return rows;
+  }
   async manage(
     clientId: string | null,
     threadId: string,
@@ -723,17 +776,13 @@ export class DesktopBrowsers {
       this.requestTab(clientId, channel, current, command);
     if (operation === "preview_list") {
       if (Object.keys(args).length) throw new Error("Tab listing takes no arguments.");
-      const reply = await request({ operation: "list" });
-      if (!Array.isArray(reply.tabs) || reply.tabs.length > 128)
-        throw new Error("Invalid desktop tab listing.");
+      const rows = await this.listDeviceTabs(clientId, channel, current);
       for (const [key, ref] of this.tabReferences)
         if (ref.clientId === clientId && ref.threadId === threadId && ref.scopeId === scopeId)
           this.tabReferences.delete(key);
       // A fresh device inventory resolves uncertain claims without replaying a transfer.
-      for (const row of reply.tabs) {
+      for (const row of rows) {
         if (
-          !isRecord(row) ||
-          !identity(row.localTabId) ||
           !isRecord(row.binding) ||
           !identity(row.binding.threadId) ||
           !identity(row.binding.tabId)
@@ -759,14 +808,7 @@ export class DesktopBrowsers {
           await this.confirmBinding(tab);
         }
       }
-      const tabs = reply.tabs.map((row: unknown) => {
-        if (
-          !isRecord(row) ||
-          !identity(row.localTabId) ||
-          typeof row.url !== "string" ||
-          row.url.length > 16384
-        )
-          throw new Error("Invalid desktop tab identity.");
+      const tabs = rows.map((row) => {
         const tabRef = randomUUID();
         this.tabReferences.set(tabRef, {
           clientId,
