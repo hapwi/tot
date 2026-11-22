@@ -182,6 +182,49 @@ const threadState = (threadId: ThreadId) =>
     };
   });
 
+it.effect("resuming with a new model releases only the follow-ups held by that pause", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const threadId = ThreadId.make("thread:resume-paused-queue");
+    yield* createWatchingThread(threadId, 71);
+    yield* send(threadId, "active", "start_immediately");
+    yield* send(threadId, "approved follow-up", "queue_after_active");
+    yield* send(threadId, "separately held follow-up", "queue_after_active");
+    const [active, followUp, separatelyHeld] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+    yield* orchestrator.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("pause-queue"),
+      threadId,
+      runId: active!.id,
+      holdQueue: true,
+    });
+    assert.deepEqual((yield* threadState(threadId)).runs, [
+      "interrupted", "queued:held", "queued:held",
+    ]);
+    const sol = { instanceId, model: "gpt-6.2-sol" };
+    const resumed = yield* threads.sendToThread({
+      projectId: ProjectId.make("project:thread-stop"),
+      commandId: CommandId.make("resume-queue"),
+      threadId,
+      messageId: MessageId.make("resume-queue"),
+      text: "Continue and apply the new reference.",
+      attachments: [],
+      modelSelection: sol,
+      mode: "auto",
+      resumeRunId: active!.id,
+      resumeQueuedRunIds: [followUp!.id],
+      createdBy: "user",
+      creationSource: "server",
+    });
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(resumed.run.modelSelection, sol);
+    assert.equal(resumed.delivery, "started");
+    assert.equal(projection.runs.find((run) => run.id === followUp!.id)?.queueHeld, false);
+    assert.equal(projection.runs.find((run) => run.id === separatelyHeld!.id)?.queueHeld, true);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("Stop ends watches, holds queues, and stops the delegated tasks under the thread", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

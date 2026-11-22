@@ -4572,6 +4572,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "This thread can no longer be resumed from that run.",
           });
         }
+        const resumeQueue = new Set(command.resumeQueuedRunIds);
+        for (const queued of projection.runs) {
+          if (queued.status !== "queued" || queued.queueHeld !== true || !resumeQueue.has(queued.id))
+            continue;
+          yield* emit(events, command)({
+            type: "run.updated",
+            threadId: command.threadId,
+            runId: queued.id,
+            providerInstanceId: queued.providerInstanceId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...queued, queueHeld: false },
+          });
+        }
+        if (resumeQueue.size > 0)
+          projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
       }
       if (command.usageLimitContinuationOfRunId !== undefined) {
         const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
@@ -11392,10 +11407,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // child lock here would invert that order, and the keyed executor's
       // semaphores are neither reentrant nor deadlock-aware.
       if (stored.event.type === "run.updated") {
-        yield* threadDispatch.withLock(
-          threadId,
-          finalizeDelegatedCompletionDelivery(threadId, stored.event.payload.id),
-        );
+        yield* threadDispatch
+          .withLock(threadId, finalizeDelegatedCompletionDelivery(threadId, stored.event.payload.id))
+          .pipe(Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to finalize the previous delegated result", { threadId, cause }),
+          ));
       }
       yield* threadDispatch
         .withLock(

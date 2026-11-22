@@ -120,6 +120,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
 
 export interface ThreadManagementSendInput {
   readonly resumeRunId?: RunId | undefined;
+  readonly resumeQueuedRunIds?: ReadonlyArray<RunId>;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -784,6 +785,7 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         messageId: input.messageId,
         ...(input.resumeRunId === undefined ? {} : { manualContinuationOfRunId: input.resumeRunId }),
+        ...(input.resumeQueuedRunIds === undefined ? {} : { resumeQueuedRunIds: input.resumeQueuedRunIds }),
         ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
         ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
         text: input.text,
