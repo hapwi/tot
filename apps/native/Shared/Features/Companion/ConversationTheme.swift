@@ -11,6 +11,9 @@ struct ConversationTheme {
         roles = Self.themes[palette]?[dark ? "dark" : "light"] ?? [:]
     }
     private func color(_ role: String, _ fallback: Color) -> Color { roles[role].map(Color.init(hex:)) ?? fallback }
+    var visualColors: [String: String] {
+        roles.filter { $0.key.hasPrefix("--") }.mapValues { String(format: "#%06X", $0) }
+    }
     var background: Color { color("canvas", TotPalette.background) }
     var foreground: Color { color("text", TotPalette.foreground) }
     var mutedForeground: Color { color("mutedForeground", TotPalette.mutedForeground) }
