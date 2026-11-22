@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.52.2
+
 - Project workers stay listed above the composer while they run, even after the project bot finishes replying.
 - The browser toolbar can be restored from its top edge or from View → Show Browser Toolbar. Refreshing Tot clears the webpage from the conversation and keeps the tab available in the work area.
 
