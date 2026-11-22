@@ -13,7 +13,21 @@ export function personaActivityThreads(
     : persona.threadId
       ? [{ ...persona, threadId: persona.threadId, title: "Main conversation" }]
       : [];
-  return threads.filter((thread) => thread.working || thread.attention);
+  return threads.filter((thread) => thread.working || thread.waitingForWorkers || thread.attention);
+}
+
+export function personaActivityPill(
+  roots: readonly PersonaThreadSummary[],
+  workers: readonly PersonaWorkerSummary[],
+) {
+  const workingRoots = roots.filter((root) => root.working && !root.attention);
+  const needsInput = roots.some((root) => root.attention);
+  const waiting = !workingRoots.length && roots.some((root) => root.waitingForWorkers);
+  const count = workingRoots.length + workers.length;
+  const singleStartedAt = !needsInput && count === 1
+    ? workingRoots[0]?.startedAt ?? (workers[0]?.status === "running" ? workers[0].startedAt : null)
+    : null;
+  return { needsInput, waiting, count, singleStartedAt };
 }
 
 export type PersonaActivity = {

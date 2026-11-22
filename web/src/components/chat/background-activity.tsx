@@ -10,7 +10,7 @@ import {
 } from "react";
 import { usePersonas, type PersonaSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
-import { PauseIcon, PlayIcon } from "@/components/icons";
+import { MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { useWarmThread } from "@/hooks/use-native-thread";
@@ -39,10 +39,10 @@ import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
-import { WorkingCard, useLingeringCard, useSteadyStart } from "./working-indicator";
+import { WorkingCard, useLingeringCard } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
-import { personaActivityThreads, personaActivityWorkers } from "@/lib/persona-presentation";
+import { personaActivityPill, personaActivityThreads, personaActivityWorkers } from "@/lib/persona-presentation";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -129,7 +129,9 @@ export function BackgroundActivity() {
   );
 }
 
-/** A working persona's card behaves like Tot's: it rides out brief gaps, slides in and out, and its timer never jumps back. */
+const personaThreadRow =
+  "flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+
 function PersonaActivityCard({
   persona,
   agents,
@@ -145,14 +147,6 @@ function PersonaActivityCard({
   const [open, setOpen] = useState(false);
   const roots = personaActivityThreads(persona);
   const activeWorkers = personaActivityWorkers(persona.workers);
-  const working = roots.length > 0 || activeWorkers.length > 0;
-  const card = useLingeringCard(working, animate);
-  const since = useSteadyStart(
-    working && !persona.attention,
-    persona.startedAt ?? activeWorkers.find((worker) => worker.startedAt)?.startedAt,
-    true,
-  );
-  if (!card.mounted) return null;
   const children = environmentId
     ? [
         ...new Map(
@@ -162,15 +156,21 @@ function PersonaActivityCard({
         ).values(),
       ]
     : [];
-  const workers = new Map(persona.workers?.map((worker) => [worker.threadId, worker]));
+  const workers = new Map(activeWorkers.map((worker) => [worker.threadId, worker]));
   for (const agent of children)
     workers.set(agent.threadId, {
       threadId: agent.threadId,
       title: agent.title,
       status: agent.status,
+      runId: agent.runId ?? workers.get(agent.threadId)?.runId,
+      startedAt: agent.startedAt ?? workers.get(agent.threadId)?.startedAt,
+      driverKind: agent.driverKind ?? workers.get(agent.threadId)?.driverKind,
     });
-  const needsInput = roots.some((root) => root.attention);
-  const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
+  const { needsInput, waiting, count, singleStartedAt } = personaActivityPill(roots, [...workers.values()]);
+  const working = roots.length > 0 || workers.size > 0;
+  const card = useLingeringCard(working, animate);
+  if (!card.mounted) return null;
+  const label = `${persona.name} ${needsInput ? "needs you" : waiting ? "is waiting for workers" : "is working"}`;
   const visit = (threadId: string) => {
     setOpen(false);
     const worker = workers.get(threadId);
@@ -219,50 +219,65 @@ function PersonaActivityCard({
               >
                 {label}
               </span>
-              {!needsInput && since !== null && (
-                <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />
+              {singleStartedAt && (
+                <AgentElapsed status="running" startedAt={singleStartedAt} />
               )}
-              {workers.size + roots.length > 1 && (
+              {count > 1 && (
                 <span className="text-muted-foreground tabular-nums">
-                  {workers.size + roots.length}
+                  {count}
                 </span>
               )}
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" side="top" className="max-h-72 gap-1 overflow-y-auto">
+          <PopoverContent align="start" side="top" className="w-72 max-w-[calc(100vw-2rem)] max-h-72 gap-1 overflow-y-auto p-1.5" aria-label={`${persona.name} threads`}>
             {roots.map((root) => (
               <button
                 key={root.threadId}
                 type="button"
                 onClick={() => visit(root.threadId)}
-                className="rounded-lg px-2 py-2 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className={cn(personaThreadRow, persona.projectBot && "border-b border-border/60")}
               >
-                <span className="block line-clamp-2 text-sm font-medium">
-                  {root.title || persona.name}
-                </span>
-                <span
-                  className={cn(
-                    "text-xs",
-                    root.attention ? "text-(--tot-waiting)" : "text-muted-foreground",
-                  )}
-                >
-                  {root.attention ? "Waiting for your response" : root.working ? "Working" : "Idle"}
+                <PersonaIcon persona={persona} className="size-6 shrink-0 rounded-md" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-ui font-medium" title={root.title || persona.name}>
+                      {persona.projectBot ? persona.name : root.title || persona.name}
+                    </span>
+                    {persona.projectBot && <span className="shrink-0 text-ui-xs text-muted-foreground">Project bot</span>}
+                  </span>
+                  <span className={cn("flex items-baseline gap-2 text-ui-xs", root.attention ? "text-(--tot-waiting)" : "text-muted-foreground")}>
+                    {root.attention ? "Waiting for your response" : root.waitingForWorkers ? "Waiting for worker results" : "Working"}
+                    {root.working && !root.attention && root.startedAt && (
+                      <AgentElapsed status="running" startedAt={root.startedAt} />
+                    )}
+                  </span>
                 </span>
               </button>
             ))}
-            {[...workers.values()].map((agent) => (
+            {[...workers.values()].map((worker) => {
+              const driver = worker.driverKind;
+              return (
               <button
-                key={agent.threadId}
+                key={worker.threadId}
                 type="button"
-                onClick={() => visit(agent.threadId)}
-                className="rounded-lg px-2 py-2 text-left hover:bg-accent"
+                onClick={() => visit(worker.threadId)}
+                className={personaThreadRow}
               >
-                <span className="block truncate text-sm">{agent.title}</span>
-                <span className="text-xs text-muted-foreground">
-                  {agent.status === "completed" ? "Finished" : agent.status}
+                <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
+                  {driver ? <ProviderIcon driverKind={driver} label={providerLabel(driver)} /> : <MessageCircleIcon aria-hidden className="size-4" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-ui" title={worker.title}>{worker.title}</span>
+                  <span className="flex items-baseline gap-2 text-ui-xs capitalize text-muted-foreground">
+                    {worker.status}
+                    {worker.status === "running" && worker.startedAt && (
+                      <AgentElapsed status={worker.status} startedAt={worker.startedAt} />
+                    )}
+                  </span>
                 </span>
               </button>
-            ))}
+              );
+            })}
           </PopoverContent>
         </Popover>
       </div>
@@ -428,15 +443,6 @@ function ActivityCard({
       )}
     </li>
   );
-}
-
-/** When the earliest still-running thread in a pill started, so a group times its whole run. */
-function workingSince(members: BackgroundActivityItem[]) {
-  const starts = members
-    .filter((member) => member.spinning && member.startedAt)
-    .map((member) => Date.parse(member.startedAt!))
-    .filter(Number.isFinite);
-  return starts.length ? Math.min(...starts) : null;
 }
 
 function elapsedLabel(since: number) {
@@ -727,11 +733,13 @@ function ActivityCardElapsedTime({
   };
 }) {
   const { row, members, animate } = sectionState;
+  if (members.length !== 1) return null;
+  const since = row.startedAt ? Date.parse(row.startedAt) : NaN;
   return (
     row.project &&
-    (row.attention || members.some((member) => member.spinning)) &&
-    (!row.attention && workingSince(members) ? (
-      <ElapsedTime since={workingSince(members)!} />
+    (row.attention || row.spinning) &&
+    (!row.attention && Number.isFinite(since) ? (
+      <ElapsedTime since={since} />
     ) : (
       <span
         aria-hidden

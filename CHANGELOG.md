@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project bots show when they are waiting for workers. The activity popover distinguishes the project bot from its workers and shows each thread’s own timer.
 - The desktop browser fills the rounded pane edge to edge when the toolbar is hidden. Hover at the top to reveal the controls.
 - Interacting with embedded content farther down the page keeps the hidden browser toolbar out of the way.
 - Thread headers span the work area, with a compact status line and model and pause controls grouped on the right.

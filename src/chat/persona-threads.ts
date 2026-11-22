@@ -1,4 +1,4 @@
-import { terminalRunStatuses } from "../shared/live-thread.ts";
+import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
 import type { Persona } from "../act-as.ts";
@@ -98,6 +98,7 @@ type LiveProjectWorker = {
   status: string;
   runId: string | null;
   startedAt: string | null;
+  driverKind: string | null;
 };
 
 function publicReplies(
@@ -157,11 +158,12 @@ export class PersonaThreads {
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
   private attention = new Map<string, "approval" | "question">();
+  private projectBotPhases = new Map<string, "working" | "waiting" | "idle">();
   // The engine names each thread the way T3 Code's sidebar does; the menu shows those names.
   private titles = new Map<string, string>();
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
-  private projectWorkers = new Map<string, { threadId: string; title: string; status: string }[]>();
+  private projectWorkers = new Map<string, Pick<LiveProjectWorker, "threadId" | "title" | "status" | "startedAt" | "driverKind">[]>();
   private liveProjectWorkers: Map<string, LiveProjectWorker> | null = null;
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
@@ -180,6 +182,7 @@ export class PersonaThreads {
     if (this.soon) clearTimeout(this.soon);
     this.soon = null;
     this.imageGenerations.clear();
+    this.projectBotPhases.clear();
     this.projectWorkers.clear();
     this.liveProjectWorkers = null;
   }
@@ -244,8 +247,8 @@ export class PersonaThreads {
     const workers = this.liveProjectWorkers
       ? [...this.liveProjectWorkers.values()]
           .filter((worker) => rootIds.has(worker.parentThreadId))
-          .map(({ threadId, title, status, runId, startedAt }) => ({
-            threadId, title, status, runId, startedAt,
+          .map(({ threadId, title, status, runId, startedAt, driverKind }) => ({
+            threadId, title, status, runId, startedAt, driverKind,
           }))
       : [
           ...new Map(
@@ -256,6 +259,11 @@ export class PersonaThreads {
             ),
           ).values(),
         ];
+    const waitingParents = new Set(this.liveProjectWorkers
+      ? [...this.liveProjectWorkers.values()].map((worker) => worker.parentThreadId)
+      : pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
+          (worker) => ACTIVE.includes(worker.status),
+        )).map((item) => item.threadId));
     return {
       working: this.working(id),
       startedAt: pending.find((item) => item.startedAt)?.startedAt ?? null,
@@ -263,7 +271,13 @@ export class PersonaThreads {
         (item) => this.imageGenerations.get(`${id}:${item.messageId}`) ?? [],
       ),
       workers,
-      threads,
+      threads: threads.map((thread) => {
+        const phase = this.projectBotPhases.get(thread.threadId);
+        const waiting = (thread.working && phase === "waiting") ||
+          (waitingParents.has(thread.threadId) && (phase === "idle" || !thread.working));
+        if (!waiting) return thread;
+        return { ...thread, working: false, waitingForWorkers: true };
+      }),
       threadIds: threads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
     };
@@ -773,6 +787,9 @@ export class PersonaThreads {
       status,
       runId: thread.activeRunId,
       startedAt: thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
+      driverKind: this.main.store.get("chat-catalog")?.providers.find(
+        (provider) => provider.instanceId === thread.providerInstanceId,
+      )?.driver ?? null,
     };
   }
 
@@ -903,6 +920,14 @@ export class PersonaThreads {
           const projection = await reading;
           if (this.closed) return;
           if (!projection) continue;
+          if (pending.threadId.startsWith("tot-project-bot:")) {
+            const active = projection.runs.filter((item) => ACTIVE.includes(item.status) && item.status !== "queued");
+            const phase = !active.length ? "idle" : active.every(waitingForDelegation) ? "waiting" : "working";
+            if (phase !== this.projectBotPhases.get(pending.threadId)) {
+              this.projectBotPhases.set(pending.threadId, phase);
+              this.actAs.changed();
+            }
+          }
           const runs = runsOf(projection);
           const messageRunId = projection.messages?.find(
             (message) => message.id === pending.messageId && message.role === "user",
@@ -975,6 +1000,8 @@ export class PersonaThreads {
                       threadId: child.childThreadId,
                       title: child.title || "Worker thread",
                       status: child.status,
+                      startedAt: child.startedAt ?? null,
+                      driverKind: child.driver ?? null,
                     },
                   ]
                 : [],

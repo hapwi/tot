@@ -12,7 +12,7 @@ const { chromium } = createRequire(
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
-  cacheDir: resolve("/tmp/tot-activity-cards-vite"),
+  cacheDir: resolve(process.env.TOT_ACTIVITY_FIXTURE_CACHE ?? "/tmp/tot-activity-cards-vite"),
   optimizeDeps: { entries: ["test/fixtures/ui-redesign-browser.tsx"] },
   define: { "import.meta.env.DEV": "false" },
   plugins: [
@@ -40,6 +40,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
 try {
   const page = await browser.newPage();
+  const projectBotOnly = process.argv.includes("--project-bot");
   const errors: string[] = [];
   const pauses: unknown[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -50,13 +51,48 @@ try {
     }
     return route.fulfill({ json: { personas: [], entries: [] } });
   });
-  const artifacts = resolve("/tmp/tot-activity-cards");
+  if (projectBotOnly) {
+    const at = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 10_000).toISOString();
+    await page.route("**/api/act-as", (route) => route.fulfill({ json: {
+      personas: [],
+      projectBots: [{
+        id: "project-bot", name: "Fixture lead", projectBot: true,
+        threads: [{ threadId: "lead", title: "Lead conversation", waitingForWorkers: true }],
+        workers: [
+          { threadId: "build", title: "Build customer view", startedAt: at(2), status: "running", driverKind: "codex" },
+          { threadId: "review", title: "Review layout", startedAt: at(4), status: "running" },
+        ],
+      }],
+    } }));
+    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active");
+    const pill = page.getByRole("button", { name: "View Fixture lead threads" });
+    await pill.getByText("Fixture lead is waiting for workers", { exact: true }).waitFor();
+    assert.doesNotMatch(await pill.innerText(), /\d+m/);
+    await pill.click();
+    const menu = page.getByRole("dialog", { name: "Fixture lead threads" });
+    await menu.getByText("Waiting for worker results", { exact: true }).waitFor();
+    await menu.getByText("Project bot", { exact: true }).waitFor();
+    const build = menu.getByRole("button", { name: /Build customer view/ });
+    assert.match(await build.innerText(), /2m \d+s/);
+    await build.getByRole("img", { name: "Codex" }).waitFor();
+    const background = await build.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await build.hover();
+    await page.waitForFunction((background) => {
+      const hovered = document.querySelector("[role=dialog] button:hover");
+      return hovered && getComputedStyle(hovered).backgroundColor !== background;
+    }, background);
+    assert.match(await menu.getByRole("button", { name: /Review layout/ }).innerText(), /4m \d+s/);
+    assert.deepEqual(errors, []);
+    console.log("PASS project bot waits and each worker has its own timer");
+  }
+  const artifacts = resolve(process.env.TOT_ACTIVITY_FIXTURE_OUTPUT ?? "/tmp/tot-activity-cards");
   await mkdir(artifacts, { recursive: true });
-  for (const [name, width, height] of [
+  const layouts = [
     ["desktop", 1440, 920],
     ["phone", 390, 844],
     ["narrow", 320, 568],
-  ] as const) {
+  ] as const;
+  for (const [name, width, height] of projectBotOnly ? [] : layouts) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active&cold");
