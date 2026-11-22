@@ -21,12 +21,13 @@ const OVERLAYS = [
 
 // A closing overlay still covers the page until its exit animation ends and it unmounts; one left
 // mounted closed, without an animation, does not.
-const overlayPresent = () =>
+const overlayPresent = (covers?: (element: Element) => boolean) =>
   Array.from(document.body.querySelectorAll(OVERLAYS)).some(
     (element) =>
       !element.closest(".tot-mini-chat") &&
       (element.getAttribute("data-state") !== "closed" ||
-        element.getAnimations().some((animation) => animation.playState === "running")),
+        element.getAnimations().some((animation) => animation.playState === "running")) &&
+      (!covers || covers(element)),
   );
 
 // One count for every mounted watcher. Cleanup clears the barrier only at zero.
@@ -36,17 +37,17 @@ const overlayWatchers = createOverlayWatcherCount(() => nativeOverlayBarrier.set
  * Whether a menu or dialog covers the page. Disabled, it watches nothing and reports false, so a
  * caller that only needs the answer sometimes does not re-render each time a dialog opens.
  */
-export function useOverlayOpen(enabled = true) {
-  const [open, setOpen] = useState(() => enabled && overlayPresent());
+export function useOverlayOpen(enabled = true, covers?: (element: Element) => boolean) {
+  const [open, setOpen] = useState(() => enabled && overlayPresent(covers));
 
   useEffect(() => {
     if (!enabled) return;
-    const release = overlayWatchers.start();
+    const release = covers ? undefined : overlayWatchers.start();
     let frame = 0;
     const check = () => {
       frame = 0;
-      const next = overlayPresent();
-      nativeOverlayBarrier.setOpen(next);
+      const next = overlayPresent(covers);
+      if (!covers) nativeOverlayBarrier.setOpen(next);
       setOpen(next);
     };
     const schedule = () => {
@@ -58,7 +59,9 @@ export function useOverlayOpen(enabled = true) {
       if (
         records.some(
           (record) =>
-            record.type === "attributes" ||
+            (record.type === "attributes" &&
+              (record.attributeName === "data-state" ||
+                (record.target instanceof Element && record.target.matches(OVERLAYS)))) ||
             [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element),
         )
       )
@@ -68,21 +71,23 @@ export function useOverlayOpen(enabled = true) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-state"],
+      attributeFilter: covers ? ["data-state", "style"] : ["data-state"],
     });
     document.addEventListener("animationend", schedule, true);
     document.addEventListener("animationcancel", schedule, true);
+    if (covers) window.addEventListener("resize", schedule);
     check();
     return () => {
       observer.disconnect();
       document.removeEventListener("animationend", schedule, true);
       document.removeEventListener("animationcancel", schedule, true);
+      if (covers) window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
       // This watcher may be the one that opened the barrier, or it may not. Either way the
       // barrier stays up until the last mounted watcher leaves.
-      release();
+      release?.();
     };
-  }, [enabled]);
+  }, [enabled, covers]);
 
   return enabled && open;
 }

@@ -94,6 +94,7 @@ import {
   RotateCwIcon as RotateCwIconData,
   ScrollTextIcon as ScrollTextIconData,
   SearchIcon as SearchIconData,
+  SendIcon as SendIconData,
   ServerCogIcon as ServerCogIconData,
   ServerIcon as ServerIconData,
   Settings2 as Settings2Data,
@@ -282,6 +283,7 @@ export const TrendingUpIcon = /* @__PURE__ */ icon(TrendingUpIconData, "Trending
 export const RotateCwIcon = /* @__PURE__ */ icon(RotateCwIconData, "RotateCwIcon");
 export const ScrollTextIcon = /* @__PURE__ */ icon(ScrollTextIconData, "ScrollTextIcon");
 export const SearchIcon = /* @__PURE__ */ icon(SearchIconData, "SearchIcon");
+export const SendIcon = /* @__PURE__ */ icon(SendIconData, "SendIcon");
 export const ServerCogIcon = /* @__PURE__ */ icon(ServerCogIconData, "ServerCogIcon");
 export const ServerIcon = /* @__PURE__ */ icon(ServerIconData, "ServerIcon");
 export const Settings2Icon = /* @__PURE__ */ icon(Settings2Data, "Settings2Icon");

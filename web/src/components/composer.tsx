@@ -15,7 +15,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { ArrowUpIcon, LayersIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "@/components/icons";
+import { LayersIcon, PaperclipIcon, ReplyIcon, SendIcon, SquareIcon, XIcon } from "@/components/icons";
 
 import { post, type ReplyScope, type Photo } from "@/lib/api";
 import { useComposerGate, useChatModelMeta, useStoreSelector } from "@/state/selectors";
@@ -321,7 +321,7 @@ function ComposerSendButton({
       ) : stopAction ? (
         <SquareIcon className="size-3! fill-current" />
       ) : (
-        <ArrowUpIcon strokeWidth={2.25} />
+        <SendIcon strokeWidth={1.9} />
       )}
     </InputGroupButton>
   );
