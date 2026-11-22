@@ -170,9 +170,9 @@ test("project bot delivery stays in one project across retries, restart, and mod
     participants: [f.actAs.get("reviewer")],
   });
   assert.match(first.threadId!, /^tot-project-bot:/);
-  assert.match(f.messages[0]?.text ?? "", /persistent project bot for "Calendar"/);
-  assert.match(f.messages[0]?.text ?? "", /checkout the preview actually serves/);
-  assert.match(f.messages[0]?.text ?? "", /tot_worktree_cleanup to offer the user a Yes\/No card/);
+  assert.match(f.messages[0]?.text ?? "", /You lead "Calendar"/);
+  assert.match(f.messages[0]?.text ?? "", /Run previews in the checkout they serve/);
+  assert.match(f.messages[0]?.text ?? "", /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(f.messages[0]?.text ?? "", /Code Reviewer/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
   assert.equal(f.actAs.threadOwner(first.threadId!)?.id, calendar.id);
