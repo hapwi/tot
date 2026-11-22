@@ -92,7 +92,6 @@ export function WorkbenchPanel({
   const panel = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
-  const chrome = useRef<HTMLDivElement>(null);
   const [toolbarHidden, setToolbarHidden] = useState(() => {
     try {
       return localStorage.getItem(toolbarPreference) === "true";
@@ -106,6 +105,11 @@ export function WorkbenchPanel({
   const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const showToolbar = useCallback(() => setRevealed(true), []);
+  const pinToolbar = useCallback(() => {
+    setRevealed(false);
+    setKeyboardFocused(false);
+    setToolbarHidden(false);
+  }, []);
   const current = activeSurface(state);
   const nativeBrowser =
     add.desktop &&
@@ -118,13 +122,19 @@ export function WorkbenchPanel({
   const browserToolbar = useMemo(
     () => ({
       target: toolbarSlot,
-      overlay: floatingToolbar ? chrome : null,
+      overlay: floatingToolbar ? toolbar : null,
       show: showToolbar,
       setMenuOpen,
     }),
     [toolbarSlot, floatingToolbar, showToolbar],
   );
   const browserTabId = current?.kind === "browser" ? current.tabId : null;
+  useEffect(() => {
+    if (!autoHide) return;
+    return bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
+      if (shortcut === "show-browser-toolbar") pinToolbar();
+    });
+  }, [autoHide, bridge, pinToolbar]);
   useEffect(() => {
     if (!floatingToolbar) return;
     return bridge?.subscribeBrowserToolbarEdge?.((tabId, inside) => {
@@ -383,18 +393,19 @@ export function WorkbenchPanel({
             aria-label="Reveal browser toolbar"
             aria-expanded={revealed}
             aria-controls="workbench-browser-chrome"
+            tabIndex={revealed ? -1 : 0}
             className={cn(
-              "block h-1 w-full focus-visible:bg-ring",
-              (floatingToolbar || revealed) && "absolute inset-x-0 top-0",
+              "block h-1.5 w-full bg-background after:absolute after:top-0.5 after:left-1/2 after:h-0.5 after:w-7 after:-translate-x-1/2 after:rounded-full after:bg-muted-foreground/55 focus-visible:bg-ring",
+              revealed ? "pointer-events-none absolute inset-x-0 top-0 opacity-0 focus-visible:opacity-100" : "relative",
             )}
-            onClick={() => {
+            onPointerEnter={() => {
+              setHovered(true);
               showToolbar();
-              focusTab(current.id);
             }}
+            onClick={pinToolbar}
           />
         )}
         <div
-          ref={chrome}
           id="workbench-browser-chrome"
           hidden={autoHide && !revealed}
           className={cn(floatingToolbar && "bg-background sm:rounded-t-[11px]")}
@@ -424,9 +435,12 @@ export function WorkbenchPanel({
                 aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
                 title={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
                 onClick={() => {
-                  setRevealed(false);
-                  setKeyboardFocused(false);
-                  setToolbarHidden(!toolbarHidden);
+                  if (toolbarHidden) pinToolbar();
+                  else {
+                    setRevealed(false);
+                    setKeyboardFocused(false);
+                    setToolbarHidden(true);
+                  }
                 }}
               >
                 {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}

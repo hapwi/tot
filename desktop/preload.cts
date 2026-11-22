@@ -23,6 +23,7 @@ const bridge: DesktopBridge = {
       if (
         shortcut === "close-tab" ||
         shortcut === "new-browser-tab" ||
+        shortcut === "show-browser-toolbar" ||
         shortcut === "toggle-mini-chat" ||
         shortcut === "open"
       )

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
+import type { PreviewTab } from "../web/src/lib/workbench-bridge.ts";
 import {
   MAX_TABS,
   initialWorkbench,
@@ -41,7 +42,10 @@ test("automation tabs register without revealing or switching the work area", ()
     .replace("export function", "function");
   let state = initialWorkbench;
   const actions: WorkbenchAction[] = [];
-  const snapshot = {
+  const snapshot: {
+    workAreaSessionId: string;
+    tabs: Pick<PreviewTab, "id" | "origin" | "projectId" | "retainedOnReload">[];
+  } = {
     workAreaSessionId: "first-session",
     tabs: [{ id: "automation", origin: "tot", projectId: null }],
   };
@@ -76,6 +80,15 @@ test("automation tabs register without revealing or switching the work area", ()
   snapshot.tabs.push({ id: "user-popup", origin: "popup", projectId: null });
   apply(dispatch);
   assert.equal(state.activeId, "browser:user-popup");
+  state = initialWorkbench;
+  seen.current.clear();
+  snapshot.tabs = [
+    { id: "personal", origin: "user", projectId: null, retainedOnReload: true },
+    { id: "user-popup", origin: "popup", projectId: null, retainedOnReload: true },
+  ];
+  apply(dispatch);
+  assert.equal(state.open, false, "restored tabs do not reopen the work area");
+  assert.deepEqual(state.surfaces.map((item) => item.id), ["browser:personal", "browser:user-popup"]);
   snapshot.tabs = [];
   snapshot.workAreaSessionId = "next-session";
   apply(dispatch);
@@ -85,6 +98,27 @@ test("automation tabs register without revealing or switching the work area", ()
     [],
     "closing the desktop work area also removes project and agent surfaces",
   );
+});
+
+test("reloading the shell hides its browser layers and retains their tabs", () => {
+  const a = { state: { id: "tab-a" } };
+  const b = { state: { id: "tab-b" } };
+  const tabs = new Map([[a.state.id, a], [b.state.id, b]]);
+  const hidden: string[] = [];
+  const start = source.indexOf("function retainBrowserTabsOnShellReload()");
+  assert.notEqual(start, -1);
+  const retain = new Function(
+    "tabs",
+    "hide",
+    source.slice(start, source.indexOf("function current(", start)) +
+      "; return retainBrowserTabsOnShellReload;",
+  )(tabs, (tab: typeof a) => hidden.push(tab.state.id));
+  retain();
+  assert.deepEqual(hidden, ["tab-a", "tab-b"]);
+  assert.deepEqual([...tabs.values()].map((tab) => tab.state), [
+    { id: "tab-a", retainedOnReload: true },
+    { id: "tab-b", retainedOnReload: true },
+  ]);
 });
 
 test("a full work area keeps native browser tabs reachable as more surfaces open", () => {
