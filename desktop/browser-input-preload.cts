@@ -334,16 +334,33 @@ window.addEventListener("mouseup", requestNavigationForButton, true);
 window.addEventListener("auxclick", suppressNavigationButton, true);
 
 if (process.isMainFrame && location.protocol === "https:") {
+  let privateSignIn = false;
+  ipcRenderer.on("tot:browser-private-sign-in", () => {
+    privateSignIn = true;
+  });
+  const usernameField = (input: EventTarget | null): input is HTMLInputElement =>
+    input instanceof HTMLInputElement &&
+    /^(text|email|tel)$/.test(input.type) &&
+    (input.type === "email" ||
+      input.name === "identifier" ||
+      input.autocomplete.split(/\s+/).some((value) => value === "username" || value === "email"));
   const passwordFocus = () => {
     const input = document.activeElement;
     ipcRenderer.send(
       "tot:browser-password-field",
-      input instanceof HTMLInputElement &&
-        (input.type === "password" || input.autocomplete.split(" ").includes("username")),
+      (input instanceof HTMLInputElement && input.type === "password") || usernameField(input),
     );
   };
   window.addEventListener("focusin", passwordFocus, true);
-  window.addEventListener("focusout", () => queueMicrotask(passwordFocus), true);
+  window.addEventListener(
+    "focusout",
+    (event) => {
+      if (privateSignIn && event.isTrusted && usernameField(event.target) && event.target.value)
+        ipcRenderer.send("tot:browser-sign-in-username", event.target.value);
+      queueMicrotask(passwordFocus);
+    },
+    true,
+  );
 }
 
 // Trackpads can deliver a swipe as pixel wheel input. Leave horizontal carousels,

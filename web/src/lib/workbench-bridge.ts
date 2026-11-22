@@ -24,9 +24,27 @@ export type BridgeCapability =
   | "setProject"
   | "totControl"
   | "browserPasswords"
+  | "browserMenu"
   | "idempotentCreate";
 export type ColorScheme = "system" | "light" | "dark";
 export type PreviewOrigin = "user" | "tot" | "popup";
+export type BrowserMenuAction =
+  | "passwords"
+  | "pip"
+  | "feed"
+  | "page"
+  | "device"
+  | "adBlocking"
+  | "hardReload"
+  | "devtools"
+  | "zoomIn"
+  | "zoomOut"
+  | "zoomReset"
+  | "system"
+  | "light"
+  | "dark"
+  | "cookies"
+  | "cache";
 
 export type PreviewTab = {
   id: string;
@@ -95,6 +113,7 @@ export type PreviewCommand =
         | "hardReload"
         | "devtools"
         | "passwords"
+        | "adBlocking"
         | "takeOver"
         | "handBack";
       tabId: string;
@@ -121,6 +140,12 @@ export type PreviewBounds = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 export type DesktopBridge = {
+  openBrowserMenu?(input: {
+    tabId: string;
+    x: number;
+    y: number;
+  }): Promise<BrowserMenuAction | null>;
+  setFloatingPageCovered?(covered: boolean): Promise<void>;
   chooseProjectFolder?(): Promise<string | null>;
   browserLogin?: {
     (input: {

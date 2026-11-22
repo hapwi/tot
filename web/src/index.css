@@ -904,7 +904,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   .tot-workbench {
     --tot-bench: var(--background);
   }
-  .tot-workbench > [data-slot="workbench-header"] {
+  .tot-workbench [data-slot="workbench-header"] {
     border-radius: 11px 11px 0 0;
   }
   .tot-workbench-content {
@@ -916,7 +916,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     .tot-workbench {
       --tot-bench: var(--background);
     }
-    .tot-workbench > [data-slot="workbench-header"],
+    .tot-workbench [data-slot="workbench-header"],
     .tot-workbench-content {
       border-radius: 0;
     }

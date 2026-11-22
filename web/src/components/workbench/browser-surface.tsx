@@ -10,6 +10,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -33,6 +34,7 @@ import {
   desktopBridge,
   hasCapability,
   type BridgeCapability,
+  type BrowserMenuAction,
   type DesktopBridge,
   type DesktopSnapshot,
   type PreviewCommand,
@@ -589,6 +591,7 @@ export function BrowserMenu({
   command,
   onToggleDeviceToolbar,
   onToggleVideoPictureInPicture,
+  onOpenNative,
 }: {
   tab: PreviewTab;
   web: boolean;
@@ -596,11 +599,27 @@ export function BrowserMenu({
   command: (input: PreviewCommand) => void;
   onToggleDeviceToolbar?: () => void;
   onToggleVideoPictureInPicture?: (mode?: "feed" | "page") => void;
+  onOpenNative?: (x: number, y: number) => void;
 }) {
   const control = (capability: BridgeCapability) => ({
     disabled: unavailable(capability),
     title: unavailable(capability) ? unadvertised : undefined,
   });
+  if (onOpenNative)
+    return (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="More browser controls"
+        aria-haspopup="menu"
+        onClick={(event) => {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          onOpenNative(bounds.left, bounds.bottom + 3);
+        }}
+      >
+        <MoreHorizontalIcon />
+      </Button>
+    );
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -727,6 +746,7 @@ function BrowserToolbar({
   onToggleDeviceToolbar: () => void;
   onVideoMessage: (message: string) => void;
 }) {
+  const { setMenuOpen } = useContext(BrowserToolbarContext);
   const [picking, setPicking] = useState(false);
   const cancelPicking = () =>
     run(async (api) => {
@@ -747,6 +767,52 @@ function BrowserToolbar({
   const unavailable = (capability: BridgeCapability) => !hasCapability(snapshot, capability);
   const web = /^https?:\/\//i.test(tab.url);
   const stopUnavailable = tab.loading && unavailable("stop");
+  const toggleVideo = (mode?: "feed" | "page") =>
+    void run(async (api) => {
+      const result = await api.toggleVideoPictureInPicture?.({
+        tabId: tab.id,
+        ...(mode === "feed" ? { feed: true } : mode === "page" ? { page: true } : {}),
+      });
+      onVideoMessage(
+        result === "unavailable"
+          ? "Play a video to float the feed."
+          : result === "blocked"
+            ? "This page couldn’t open in picture-in-picture."
+            : "",
+      );
+    }, tab.id);
+  const selectMenuAction = (action: BrowserMenuAction | null | undefined) => {
+    const tabId = tab.id;
+    switch (action) {
+      case "pip":
+        return toggleVideo();
+      case "page":
+      case "feed":
+        return toggleVideo(action);
+      case "device":
+        return onToggleDeviceToolbar();
+      case "system":
+      case "light":
+      case "dark":
+        return command({ type: "colorScheme", tabId, value: action });
+      case "zoomIn":
+      case "zoomOut":
+      case "zoomReset":
+        return command({
+          type: "zoom",
+          tabId,
+          value: action === "zoomIn" ? "in" : action === "zoomOut" ? "out" : "reset",
+        });
+      case "cache":
+      case "cookies":
+        return command({ type: "clearData", tabId, data: action });
+      case "passwords":
+      case "adBlocking":
+      case "hardReload":
+      case "devtools":
+        return command({ type: action, tabId });
+    }
+  };
   return (
     <BrowserChrome
       navigation={{
@@ -851,25 +917,23 @@ function BrowserToolbar({
         unavailable={unavailable}
         command={command}
         onToggleDeviceToolbar={onToggleDeviceToolbar}
+        onOpenNative={
+          unavailable("browserMenu")
+            ? undefined
+            : (x, y) => {
+                const open = desktopBridge()?.openBrowserMenu;
+                if (!open) return;
+                setMenuOpen(true);
+                void open({ tabId: tab.id, x, y })
+                  .then(selectMenuAction)
+                  .catch(() => {})
+                  .finally(() => setMenuOpen(false));
+              }
+        }
         onToggleVideoPictureInPicture={
           unavailable("videoPictureInPicture") || tab.privateLogin || tab.controlledBy === "tot"
             ? undefined
-            : (mode) =>
-                void run(async (api) => {
-                  const result = await api.toggleVideoPictureInPicture?.({
-                    tabId: tab.id,
-                    ...(mode === "feed" ? { feed: true } : mode === "page" ? { page: true } : {}),
-                  });
-                  onVideoMessage(
-                    result === "unavailable"
-                      ? "Play a video to use picture-in-picture."
-                      : result === "blocked"
-                        ? mode !== "feed" && !unavailable("floatingPage")
-                          ? "This page couldn’t open in a floating window."
-                          : "This video can’t open in picture-in-picture."
-                        : "",
-                  );
-                }, tab.id)
+            : toggleVideo
         }
       />
     </BrowserChrome>
@@ -1180,7 +1244,7 @@ export function BrowserControlBar({
   return (
     <div
       role="status"
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground"
     >
       <span>
         {tot
@@ -1221,7 +1285,7 @@ function OpenBrowser({
   onOpenOwnTab?: () => void;
 }) {
   const active = useSurfaceActive();
-  const { hidden: hideToolbar } = useContext(BrowserToolbarContext);
+  const { target: toolbarTarget } = useContext(BrowserToolbarContext);
   const floating = Boolean(tab.floatingVideo || tab.floatingPage);
   const host = useRef<HTMLDivElement>(null);
   const viewportArea = useRef<HTMLDivElement>(null);
@@ -1277,20 +1341,18 @@ function OpenBrowser({
     );
     void changeViewport(tab.viewport ? null : { width, height });
   };
-  return (
-    <section className="flex h-full min-h-0 flex-col">
-      <div hidden={hideToolbar && !blank}>
-        <BrowserToolbar
-          tab={tab}
-          snapshot={snapshot}
-          run={runForTab}
-          command={command}
-          onOpen={navigate}
-          onCapture={onCapture}
-          onToggleDeviceToolbar={toggleDeviceToolbar}
-          onVideoMessage={(text) => setVideoMessage({ url: tab.url, text })}
-        />
-      </div>
+  const toolbar = (
+    <>
+      <BrowserToolbar
+        tab={tab}
+        snapshot={snapshot}
+        run={runForTab}
+        command={command}
+        onOpen={navigate}
+        onCapture={onCapture}
+        onToggleDeviceToolbar={toggleDeviceToolbar}
+        onVideoMessage={(text) => setVideoMessage({ url: tab.url, text })}
+      />
       {videoMessage?.url === tab.url && videoMessage.text && (
         <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground">
           {videoMessage.text}
@@ -1304,7 +1366,7 @@ function OpenBrowser({
           onOpenOwnTab={onOpenOwnTab}
         />
       )}
-      {tab.viewport && !hideToolbar && (
+      {tab.viewport && (
         <DeviceToolbar
           viewport={viewport!}
           onChange={changeViewport}
@@ -1312,6 +1374,11 @@ function OpenBrowser({
           onLockChange={setAspectLocked}
         />
       )}
+    </>
+  );
+  return (
+    <section className="flex h-full min-h-0 flex-col">
+      {toolbarTarget ? createPortal(toolbar, toolbarTarget) : toolbar}
       {error && <SurfaceState kind="error" message={error} />}
       {tab.error && (
         <SurfaceState

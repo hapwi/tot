@@ -45,7 +45,7 @@ Electron's [safeStorage documentation](https://www.electronjs.org/docs/latest/ap
 
 ## Passkeys and password managers
 
-Choose **Sign in privately** from the Browser menu or the lock button that appears on a sign-in field. In the new tab, use **Saved passwords** to save the password currently in the form or fill a saved account. Tot matches the exact HTTPS origin and lets you remove saved passwords from the same menu. Passwords stay encrypted on this desktop. Tot's browser automation cannot attach to the private sign-in tab. The browser shares its resulting login session with your other Tot tabs.
+Choose **Sign in privately** from the Browser menu or the lock button that appears on a sign-in field. The current page stays open in the same tab and Tot disconnects automation from it. Use **Saved passwords** to fill a saved email or username, then use the menu again on the password step. To save a new account, choose **Save password from this form** before submitting it. Tot matches the exact HTTPS origin and lets you remove saved passwords from the same menu. Passwords stay encrypted on this desktop. Tot's browser automation cannot attach to the private sign-in tab. The browser shares its resulting login session with your other Tot tabs.
 
 This fills passwords saved in Tot. Apple Passwords and third-party password vaults continue to own the credentials they manage.
 

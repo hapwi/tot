@@ -49,6 +49,8 @@ import {
   restoreBrowserUpdate,
 } from "./browser-profile.ts";
 import { BrowserPasswords, browserPasswordOrigin } from "./browser-passwords.ts";
+import { openBrowserMenu } from "./browser-menu.ts";
+import { BrowserAdBlocker } from "./browser-ad-blocker.ts";
 import { capturePage } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
@@ -207,6 +209,10 @@ mkdirSync(userData, { recursive: true, mode: 0o700 });
 app.setPath("userData", userData);
 const updateCookiesFile = join(userData, "browser-update-cookies");
 const passwords = new BrowserPasswords(join(userData, "browser-passwords"), safeStorage);
+const adBlocker = new BrowserAdBlocker(
+  join(userData, "browser-ad-blocking-exceptions"),
+  safeStorage,
+);
 const getBrowserSession = () => session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
 async function preserveBrowserUpdate(version: string) {
   if (browserStorage.status !== "protected") return;
@@ -374,6 +380,7 @@ const tabs = new Map<string, NativePreview>();
 const MAX_BROWSER_TABS = 24;
 const MAX_AGENT_TABS = 8;
 let activeTabId: string | null = null;
+let floatingPageCovered = false;
 let workAreaSessionId = randomUUID();
 let browserAutomation: DeviceBrowser | undefined;
 let revision = 1;
@@ -397,6 +404,7 @@ const capabilities: BridgeCapability[] = [
   "idempotentCreate",
   "totControl",
   "browserPasswords",
+  "browserMenu",
 ];
 const snapshot = (): DesktopSnapshot => ({
   version: 2,
@@ -458,8 +466,7 @@ function navigateHistory(tab: NativePreview, direction: "back" | "forward") {
 }
 function canUseBrowserHistory(tab: NativePreview) {
   return (
-    ((tab.attached && activeTabId === tab.state.id) ||
-      tab.floatingWindow?.window.isFocused() === true) &&
+    ((tab.attached && activeTabId === tab.state.id) || tab.floatingWindow?.isFocused() === true) &&
     browserAutomation?.controlOf(tab.state.id) !== "tot"
   );
 }
@@ -495,7 +502,7 @@ function sync(tab: NativePreview) {
     canGoBack: wc.navigationHistory.canGoBack(),
     canGoForward: wc.navigationHistory.canGoForward(),
   });
-  if (tab.state.floatingPage) tab.floatingWindow?.window.setTitle(tab.state.title);
+  if (tab.state.floatingPage) tab.floatingWindow?.setTitle(tab.state.title);
   emit();
 }
 async function navigate(tab: NativePreview, value: string, httpReferrer?: Electron.Referrer) {
@@ -698,25 +705,30 @@ async function createTab(
   });
   const acceptsUserFocus = () => canUseBrowserHistory(tab);
   wc.ipc.on("tot:browser-password-field", (event, focused: unknown) => {
-    if (event.senderFrame !== wc.mainFrame || typeof focused !== "boolean") return;
-    if (tab.state.passwordField === focused) return;
-    tab.state.passwordField = focused;
+    if (event.senderFrame !== wc.mainFrame || focused !== true || tab.state.passwordField) return;
+    tab.state.passwordField = true;
     emit();
   });
-  if (privateLogin)
-    wc.on("context-menu", (_event, params) => {
-      if (!params.isEditable || !window || window.isDestroyed()) return;
-      if (tab.state.passwordField && browserPasswordOrigin(wc.getURL())) {
-        void command({ type: "passwords", tabId: id }).catch(() => {});
-      } else {
-        Menu.buildFromTemplate([
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
-          { role: "selectAll" },
-        ]).popup({ window });
-      }
-    });
+  wc.on("dom-ready", () => {
+    if (tab.state.privateLogin) wc.send("tot:browser-private-sign-in");
+  });
+  wc.ipc.on("tot:browser-sign-in-username", (event, username: unknown) => {
+    if (tab.state.privateLogin && event.senderFrame === wc.mainFrame)
+      passwords.rememberUsername(wc, username);
+  });
+  wc.on("context-menu", (_event, params) => {
+    if (!tab.state.privateLogin || !params.isEditable || !window || window.isDestroyed()) return;
+    if (tab.state.passwordField && browserPasswordOrigin(wc.getURL())) {
+      void command({ type: "passwords", tabId: id }).catch(() => {});
+    } else {
+      Menu.buildFromTemplate([
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+      ]).popup({ window });
+    }
+  });
   // Chromium can send thumb-button history to the outer app even over a guest.
   wc.on("before-mouse-event", (event, mouse) => {
     const button: string | undefined = mouse.button;
@@ -813,7 +825,7 @@ async function createTab(
   });
   wc.setWindowOpenHandler(({ url: target, disposition, postBody, referrer }) => {
     try {
-      if (privateLogin) {
+      if (tab.state.privateLogin) {
         void createTab({ url: target, origin: "popup", activate: true }, undefined, true).catch(
           () => {},
         );
@@ -877,6 +889,7 @@ const TOT_CONTROLLED_PAUSES = new Set<DesktopCommand["type"]>([
   "zoom",
   "colorScheme",
   "clearData",
+  "passwords",
 ]);
 async function command(input: DesktopCommand) {
   const tab = current(input?.tabId),
@@ -887,6 +900,9 @@ async function command(input: DesktopCommand) {
   )
     throw new Error("Tot is using this tab. Take over to use it, or open your own tab.");
   switch (input?.type) {
+    case "adBlocking":
+      adBlocker.toggle(wc.getURL());
+      break;
     case "passwords": {
       if (
         !window ||
@@ -898,18 +914,21 @@ async function command(input: DesktopCommand) {
       )
         throw new Error("Open the sign-in page over HTTPS to use saved passwords.");
       if (!tab.state.privateLogin) {
-        await createTab({ url: wc.getURL(), origin: "popup", activate: true }, undefined, true);
-      } else {
-        const owner = window;
-        await passwords.open(
-          wc,
-          owner,
-          () =>
-            !owner.isDestroyed() &&
-            activeTabId === tab.state.id &&
-            browserStorage.status === "protected",
-        );
+        tab.state.privateLogin = true;
+        browserAutomation?.makePrivate({ id: tab.state.id, wc });
+        wc.send("tot:browser-private-sign-in");
+        emit();
       }
+      const owner = window;
+      await passwords.open(
+        wc,
+        owner,
+        () =>
+          !owner.isDestroyed() &&
+          activeTabId === tab.state.id &&
+          tab.state.privateLogin === true &&
+          browserStorage.status === "protected",
+      );
       break;
     }
     case "takeOver":
@@ -1022,7 +1041,7 @@ async function command(input: DesktopCommand) {
 }
 function forgetNativeTab(tab: NativePreview) {
   tabs.delete(tab.state.id);
-  if (tab.floatingWindow && !tab.floatingWindow.window.isDestroyed()) tab.floatingWindow.window.close();
+  if (tab.floatingWindow && !tab.floatingWindow.isDestroyed()) tab.floatingWindow.close();
   else if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.view);
   if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
   syncBrowserShield();
@@ -1177,7 +1196,6 @@ function canFloatTab(tab: NativePreview) {
     tab.viewportReady === true &&
     !tab.view.webContents.isDestroyed() &&
     browserAutomation?.controlOf(tab.state.id) !== "tot" &&
-    !tab.state.privateLogin &&
     /^https?:\/\//i.test(tab.state.url)
   );
 }
@@ -1188,8 +1206,7 @@ async function attachFloatingTab(
   page: boolean,
 ) {
   const owner = window;
-  const player = floating.window;
-  if (!owner || owner.isDestroyed() || player.isDestroyed() || !canFloatTab(tab)) return false;
+  if (!owner || owner.isDestroyed() || floating.isDestroyed() || !canFloatTab(tab)) return false;
   if (tab.floatingWindow === floating) return true;
   const guest = tab.view;
   const contents = guest.webContents;
@@ -1213,7 +1230,7 @@ async function attachFloatingTab(
   });
   tab.floatingWindow = floating;
   tab.state.floatingPage = page;
-  if (page) player.setTitle(tab.state.title);
+  if (page) floating.setTitle(tab.state.title);
   else {
     tab.state.floatingVideo = true;
     tab.state.videoPictureInPicture = true;
@@ -1224,41 +1241,48 @@ async function attachFloatingTab(
   emit();
   try {
     await applyViewport(tab);
-    if (contents.isDestroyed() || player.isDestroyed() || tab.floatingWindow !== floating) return false;
+    if (contents.isDestroyed() || floating.isDestroyed() || tab.floatingWindow !== floating)
+      return false;
     contents.setAudioMuted(false);
     guest.setVisible(true);
-    player.show();
-    contents.focus();
+    floating.show(floatingPageCovered);
+    if (!page || !floatingPageCovered) contents.focus();
     contents.invalidate();
     return true;
   } catch {
-    if (!player.isDestroyed() && tab.floatingWindow === floating) player.close();
+    if (!floating.isDestroyed() && tab.floatingWindow === floating) floating.close();
     return false;
   }
 }
 
-function floatingBrowserAction(floating: NonNullable<NativePreview["floatingWindow"]>, action: FloatingBrowserAction) {
+function floatingBrowserAction(
+  floating: NonNullable<NativePreview["floatingWindow"]>,
+  action: FloatingBrowserAction,
+) {
   const tab = [...tabs.values()].find((candidate) => candidate.floatingWindow === floating);
   if (!tab || !canFloatTab(tab)) return;
   if (action === "back" || action === "forward") navigateHistory(tab, action);
   else if (action === "reload") tab.view.webContents.reload();
   else {
-    Menu.buildFromTemplate([...tabs.values()].filter(canFloatTab).map((target) => ({
-      label: target.state.title.slice(0, 100),
-      type: "checkbox",
-      checked: target === tab,
-      click: () => void attachFloatingTab(floating, target, true).catch(() => {}),
-    }))).popup({ window: floating.window });
+    Menu.buildFromTemplate(
+      [...tabs.values()].filter(canFloatTab).map((target) => ({
+        label: target.state.title.slice(0, 100),
+        type: "checkbox",
+        checked: target === tab,
+        click: () => void attachFloatingTab(floating, target, true).catch(() => {}),
+      })),
+    ).popup({ window: floating.window });
   }
 }
 
 async function openFloatingBrowser(tab: NativePreview, ratio: number, page = false) {
   const owner = window;
-  if (!owner || owner.isDestroyed() || activeTabId !== tab.state.id || !canFloatTab(tab)) return false;
+  if (!owner || owner.isDestroyed() || activeTabId !== tab.state.id || !canFloatTab(tab))
+    return false;
   const existing = [...tabs.values()].find((candidate) => candidate.floatingWindow);
   if (page && existing?.state.floatingPage && existing.floatingWindow)
     return attachFloatingTab(existing.floatingWindow, tab, true);
-  existing?.floatingWindow?.window.close();
+  existing?.floatingWindow?.close();
   const floating = createFloatingBrowser(owner, {
     ratio,
     onAction: page ? (action) => floatingBrowserAction(floating, action) : undefined,
@@ -1266,8 +1290,11 @@ async function openFloatingBrowser(tab: NativePreview, ratio: number, page = fal
   try {
     return await attachFloatingTab(floating, tab, page);
   } finally {
-    if (!floating.window.isDestroyed() && ![...tabs.values()].some((candidate) => candidate.floatingWindow === floating))
-      floating.window.close();
+    if (
+      !floating.isDestroyed() &&
+      ![...tabs.values()].some((candidate) => candidate.floatingWindow === floating)
+    )
+      floating.close();
   }
 }
 async function start() {
@@ -1593,6 +1620,9 @@ async function start() {
   );
   if (browserStorage.status === "protected") {
     const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
+    await adBlocker
+      .install(browserSession, join(directory, "browser-filter-lists.txt.gz"))
+      .catch(() => console.warn("Tot could not load the bundled ad-blocking filters."));
     installPasskeyAccountSelection(browserSession, dialog, (frame) => {
       if (!frame || !window || window.isDestroyed()) return null;
       const tab = [...tabs.values()].find(
@@ -1721,6 +1751,24 @@ async function start() {
       case "browser-login":
         if (overlayCaller) throw new Error("Browser login settings require the main window.");
         return browserLogin(request.input);
+      case "browser-menu": {
+        if (overlayCaller || activeTabId !== request.input?.tabId) return null;
+        const tab = current(request.input.tabId);
+        return openBrowserMenu(
+          window,
+          {
+            ...tab.state,
+            adBlocking: adBlocker.enabled(tab.state.url),
+            controlledBy: browserAutomation?.controlOf(tab.state.id),
+          },
+          request.input,
+        );
+      }
+      case "browser-float-covered":
+        if (overlayCaller || typeof request.covered !== "boolean") return;
+        floatingPageCovered = request.covered;
+        for (const tab of tabs.values()) tab.floatingWindow?.setCovered(floatingPageCovered);
+        return;
       case "close-window":
         if (overlayCaller) throw new Error("Only the main window closes the app window.");
         setImmediate(() => {
@@ -1758,19 +1806,26 @@ async function start() {
         if (overlayCaller) throw new Error("Use the browser menu to open a floating video.");
         const tab = current(request.input.tabId);
         if (tab.floatingWindow) {
-          tab.floatingWindow.window.close();
+          tab.floatingWindow.close();
           return "closed";
         }
-        const canOpen = () => activeTabId === tab.state.id && canFloatTab(tab) && !tab.floatingWindow;
-        const floatPage = async () => (await openFloatingBrowser(tab, 1.5, true)) ? "opened" : "blocked";
+        const canOpen = () =>
+          activeTabId === tab.state.id && canFloatTab(tab) && !tab.floatingWindow;
+        const floatPage = async () =>
+          (await openFloatingBrowser(tab, 1.5, true)) ? "opened" : "blocked";
         if (!canOpen()) return;
         if (request.input.page === true) return floatPage();
+        if (tab.state.privateLogin) return;
         const result = await tab.toggleVideoPictureInPicture?.(
           canOpen,
           (ratio) => openFloatingBrowser(tab, ratio),
           request.input.feed === true,
         );
-        if (canOpen() && request.input.feed !== true && (result === "unavailable" || result === "blocked"))
+        if (
+          canOpen() &&
+          request.input.feed !== true &&
+          (result === "unavailable" || result === "blocked")
+        )
           return floatPage();
         return result;
       }
@@ -1884,7 +1939,7 @@ async function start() {
     tabs.clear();
     activeTabId = null;
     for (const tab of closingTabs) {
-      if (tab.floatingWindow && !tab.floatingWindow.window.isDestroyed()) tab.floatingWindow.window.close();
+      if (tab.floatingWindow && !tab.floatingWindow.isDestroyed()) tab.floatingWindow.close();
       closeViewContents(tab.view);
     }
     composerRequested = false;
@@ -1892,6 +1947,7 @@ async function start() {
     composerView = null;
     annotationQueue.clear();
     window = null;
+    floatingPageCovered = false;
   });
   window.once("closed", () => {
     cancelHostUpdate();

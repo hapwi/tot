@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -37,12 +38,14 @@ import {
 } from "@/lib/workbench";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { useOverlayOpen } from "@/hooks/use-desktop-preview";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
 import { BrowserToolbarContext, SurfaceActiveContext } from "./surface-active";
 
 const toolbarPreference = "tot:browser-toolbar-hidden";
+const inlineToolbar = { target: null, show: () => {}, setMenuOpen: (_open: boolean) => {} };
 
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;
 
@@ -89,7 +92,29 @@ export function WorkbenchPanel({
       return false;
     }
   });
-  const showToolbar = useCallback(() => setToolbarHidden(false), []);
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const showToolbar = useCallback(() => setRevealed(true), []);
+  const browserToolbar = useMemo(
+    () => ({ target: toolbarSlot, show: showToolbar, setMenuOpen }),
+    [toolbarSlot, showToolbar],
+  );
+  const current = activeSurface(state);
+  const nativeBrowser =
+    add.desktop &&
+    current?.kind === "browser" &&
+    !current.pending &&
+    !current.tabId.startsWith("t3:");
+  const autoHide = Boolean(state.open && nativeBrowser && toolbarHidden);
+  const overlayOpen = useOverlayOpen(autoHide && revealed);
+  useEffect(() => {
+    if (!autoHide || !revealed || hovered || keyboardFocused || menuOpen || overlayOpen) return;
+    const timer = setTimeout(() => setRevealed(false), 140);
+    return () => clearTimeout(timer);
+  }, [autoHide, revealed, hovered, keyboardFocused, menuOpen, overlayOpen]);
   useEffect(() => {
     try {
       localStorage.setItem(toolbarPreference, String(toolbarHidden));
@@ -126,7 +151,6 @@ export function WorkbenchPanel({
     return () => observer.disconnect();
   }, [overlay, state.open]);
   const width = Math.min(state.width, maxWidth);
-  const current = activeSurface(state);
   if (!state.open || !current) return null;
 
   function focusTab(id: string) {
@@ -287,49 +311,95 @@ export function WorkbenchPanel({
         </div>
       )}
       <div
-        data-slot="workbench-header"
-        className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+        className="relative shrink-0"
+        onPointerEnter={() => {
+          if (autoHide) {
+            setHovered(true);
+            showToolbar();
+          }
+        }}
+        onPointerLeave={() => {
+          if (autoHide) setHovered(false);
+        }}
+        onFocusCapture={(event) => {
+          if (
+            autoHide &&
+            event.currentTarget.contains(event.target) &&
+            event.target.matches(":focus-visible")
+          ) {
+            setKeyboardFocused(true);
+            if (autoHide) showToolbar();
+          }
+        }}
+        onBlurCapture={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocused(false);
+        }}
       >
-        {/* Center the 32px tabs on the same line as the 28px header controls. */}
-        <div className="flex min-w-0 items-center gap-1.5">
-          <TabStrip
-            stripRef={strip}
-            surfaces={state.surfaces}
-            activeId={state.activeId}
-            onActivate={(id) => dispatch({ type: "activate", id })}
-            onCloseSurface={onCloseSurface}
-            onTabKey={onTabKey}
-            onMove={(id, target, after) => dispatch({ type: "move", id, target, after })}
+        {autoHide && (
+          <button
+            type="button"
+            aria-label="Reveal browser toolbar"
+            aria-expanded={revealed}
+            aria-controls="workbench-browser-chrome"
+            className={cn(
+              "block h-1 w-full focus-visible:bg-ring",
+              revealed && "absolute inset-x-0 top-0",
+            )}
+            onClick={() => {
+              showToolbar();
+              focusTab(current.id);
+            }}
           />
-          <AddSurfaceMenu context={add} />
+        )}
+        <div id="workbench-browser-chrome" hidden={autoHide && !revealed}>
+          <div
+            data-slot="workbench-header"
+            className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+          >
+            {/* Center the 32px tabs on the same line as the 28px header controls. */}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <TabStrip
+                stripRef={strip}
+                surfaces={state.surfaces}
+                activeId={state.activeId}
+                onActivate={(id) => dispatch({ type: "activate", id })}
+                onCloseSurface={onCloseSurface}
+                onTabKey={onTabKey}
+                onMove={(id, target, after) => dispatch({ type: "move", id, target, after })}
+              />
+              <AddSurfaceMenu context={add} />
+            </div>
+            <span className="min-w-0 flex-1" />
+            {nativeBrowser && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+                title={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+                onClick={() => {
+                  setRevealed(false);
+                  setKeyboardFocused(false);
+                  setToolbarHidden(!toolbarHidden);
+                }}
+              >
+                {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
+              </Button>
+            )}
+            {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
+            <WorkbenchPanelDetails
+              sectionState={{
+                overlay,
+                onToggleComposer,
+                composerHidden,
+                narrow,
+                state,
+                dispatch,
+                onReturnToComposer,
+              }}
+            />
+          </div>
+          <div ref={setToolbarSlot} />
         </div>
-        <span className="min-w-0 flex-1" />
-        {add.desktop &&
-          current.kind === "browser" &&
-          !current.pending &&
-          !current.tabId.startsWith("t3:") && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
-              title={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
-              onClick={() => setToolbarHidden(!toolbarHidden)}
-            >
-              {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
-            </Button>
-          )}
-        {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
-        <WorkbenchPanelDetails
-          sectionState={{
-            overlay,
-            onToggleComposer,
-            composerHidden,
-            narrow,
-            state,
-            dispatch,
-            onReturnToComposer,
-          }}
-        />
       </div>
       {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
           it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
@@ -355,7 +425,7 @@ export function WorkbenchPanel({
             >
               <SurfaceActiveContext.Provider value={shown}>
                 <BrowserToolbarContext.Provider
-                  value={{ hidden: toolbarHidden, show: showToolbar }}
+                  value={nativeBrowser && shown ? browserToolbar : inlineToolbar}
                 >
                   {renderSurface(surface)}
                 </BrowserToolbarContext.Provider>

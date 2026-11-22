@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Hide the entire desktop browser toolbar and tab strip. Hover at the top edge to reveal them, or pin the toolbar back into place.
+- Desktop Browser blocks ads and trackers by default. Use the three-dot menu to allow them on a site.
+- Sign in privately on the current page without reloading it. Saved Tot accounts can fill email-first sign-in forms and the password step that follows.
+- The three-dot browser menu stays over the live page. The agent controls above the page no longer show a divider.
+- Float a page inside the Tot window and switch tabs through its floating controls.
+
 ## 0.50.0 - 2026-11-22
 
 Published as [`v0.50.0`](https://github.com/hapwi/tot/releases/tag/v0.50.0) from `ddaca061cfaeb1161b8b534ebda80624f8435acc`. GitHub release `454281357` was marked Latest stable with twelve verified assets.
