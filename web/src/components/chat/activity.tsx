@@ -181,9 +181,15 @@ function Entry({ row }: { row: Row }) {
     <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-0.5 transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{activityLabel(item)}</span>
+        <span
+          className={command ? "max-w-[50%] shrink-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}
+        >
+          {activityLabel(item)}
+        </span>
         {command && (
-          <span className="min-w-0 truncate font-mono text-muted-foreground/70">{command}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground/70">
+            {command}
+          </span>
         )}
         {RUNNING.includes(item.status) ? (
           <Spinner />

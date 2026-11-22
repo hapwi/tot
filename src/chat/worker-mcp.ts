@@ -993,9 +993,7 @@ export class WorkerMcp {
         throw new Error("The version and task title must fit 160 characters.");
       const catalog = await worker.call("orchestrator_capabilities");
       const session = chat.requireSession();
-      // A project worker's model, in order: Tot's explicit choice (modelSelection, or the target it
-      // names), the provider the user asked for ("ask Claude to…"), then the user's project-work
-      // default. Never Tot's own conversation model just because nothing else was given.
+      // With no explicit target, resolve the project-work default from the worker catalog.
       if (!args.modelSelection && isRecord(args.target)) {
         const instanceId = args.target.providerInstanceId ?? args.target.instanceId;
         if (typeof instanceId === "string" && instanceId)

@@ -18,6 +18,8 @@ const PERSIST_MAX_BYTES = 256 * 1024;
 const PERSIST_MAX_ENTRIES = 64;
 
 const entries = new Map<string, ProjectIconEntry>();
+const lastReadyKeys = new Map<string, string>();
+const requestedKeys = new Map<string, string>();
 const settled = new Set<string>();
 const inflight = new Set<string>();
 const queue: (() => Promise<void>)[] = [];
@@ -50,7 +52,7 @@ function writePersisted(key: string, url: string | null) {
 }
 
 // Project ids are environment-local; host/account, path and version all bound the cached bytes.
-function iconKey(project: Project) {
+function projectKey(project: Project) {
   const machine = currentMachine();
   return JSON.stringify([
     machine?.instanceId,
@@ -58,9 +60,11 @@ function iconKey(project: Project) {
     machine?.deviceId,
     project.environmentId,
     project.id,
-    project.faviconPath,
-    project.faviconVersion,
   ]);
+}
+
+function iconKey(project: Project) {
+  return JSON.stringify([projectKey(project), project.faviconPath, project.faviconVersion]);
 }
 
 function set(key: string, entry: ProjectIconEntry) {
@@ -120,7 +124,9 @@ async function displayable(blob: Blob) {
 function retryLater(key: string, project: Project, delay: number) {
   if (entries.get(key)?.status === "ready") return;
   set(key, { status: "missing", retryAt: Date.now() + delay });
-  const timer: unknown = setTimeout(() => requestProjectIcon(project), delay + 50);
+  const timer: unknown = setTimeout(() => {
+    if (requestedKeys.get(projectKey(project)) === key) requestProjectIcon(project);
+  }, delay + 50);
   (timer as { unref?: () => void }).unref?.();
 }
 
@@ -148,6 +154,10 @@ async function load(key: string, project: Project) {
     settled.add(key);
     const { url, persistable } = await displayable(await response.blob());
     const current = entries.get(key);
+    const projectIdentity = projectKey(project);
+    const requested = requestedKeys.get(projectIdentity);
+    if (requested === key || entries.get(requested ?? "")?.status !== "ready")
+      lastReadyKeys.set(projectIdentity, key);
     if (current?.status === "ready" && current.url === url) return;
     if (persistable) writePersisted(key, url);
     set(key, { status: "ready", url });
@@ -173,8 +183,11 @@ function pump() {
 export function requestProjectIcon(project: Project | undefined) {
   if (!project?.faviconPath || project.location === "remote") return;
   const key = iconKey(project);
-  if (inflight.has(key) || settled.has(key)) return;
+  const projectIdentity = projectKey(project);
+  requestedKeys.set(projectIdentity, key);
   const entry = entryFor(key);
+  if (entry?.status === "ready") lastReadyKeys.set(projectIdentity, key);
+  if (inflight.has(key) || settled.has(key)) return;
   if (entry?.status === "missing" && entry.retryAt > Date.now()) return;
   if (!entry || entry.status === "missing") set(key, LOADING);
   inflight.add(key);
@@ -195,9 +208,11 @@ function subscribe(listener: () => void) {
 
 /** `missing` means the project has no usable icon, so callers show the folder fallback at once. */
 export function peekProjectIcon(project: Project | undefined): ProjectIconEntry {
-  return project?.faviconPath && project.location !== "remote"
-    ? (entryFor(iconKey(project)) ?? LOADING)
-    : NONE;
+  if (!project || project.location === "remote") return NONE;
+  const current = project.faviconPath ? (entryFor(iconKey(project)) ?? LOADING) : NONE;
+  if (current.status === "ready") return current;
+  const previous = entries.get(lastReadyKeys.get(projectKey(project)) ?? "");
+  return previous?.status === "ready" ? previous : current;
 }
 
 export function useProjectIcon(project: Project | undefined): ProjectIconEntry {

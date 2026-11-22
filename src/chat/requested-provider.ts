@@ -138,11 +138,7 @@ export function savedProjectModel(
   return { instanceId: chosen.provider.providerInstanceId, model: chosen.model.id, options };
 }
 
-/**
- * A project worker's model when the launch names none: the provider the user asked for, then the
- * user's project-work default, then the saved selection. Only options this worker's catalog
- * advertises are kept. Null when there is no such evidence.
- */
+/** Resolve user choices first, then the built-in worker model when available. */
 export function defaultWorkerSelection(
   store: Store,
   request: string,
@@ -152,6 +148,17 @@ export function defaultWorkerSelection(
   if (requested) return { ...requested, options: [] };
   const project = savedProjectModel(store, providers);
   if (project) return project;
+  const workerProviders = providers?.filter(
+    (provider) =>
+      provider.driverKind === "codex" &&
+      provider.canRunChildTask &&
+      provider.models.some((model) => model.id === "gpt-6.2-sol"),
+  );
+  const worker =
+    workerProviders?.find((provider) => provider.providerInstanceId === "codex") ??
+    workerProviders?.[0];
+  if (worker)
+    return { instanceId: worker.providerInstanceId, model: "gpt-6.2-sol", options: [] };
   const saved = store.get("selection");
   if (!saved?.providerId || !saved.modelId) return null;
   const model = providers

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Agent } from "@/lib/api";
+import { post, type Agent } from "@/lib/api";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { watchForeground } from "@/lib/chat/foreground";
 import { DirectTimeline } from "@/components/chat/timeline";
 import { ThreadConversationProvider } from "@/components/chat/chat-context";
 import { AgentElapsed } from "@/components/agent-task";
-import { LockIcon } from "@/components/icons";
+import { LockIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -17,6 +17,13 @@ import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent
 import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
 import { WorkerActivity } from "@/components/chat/worker-activity";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 export function NativeAgentThread({
   agent,
@@ -36,6 +43,9 @@ export function NativeAgentThread({
   );
   const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
   const [error, setError] = useState<string | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [pauseRunId, setPauseRunId] = useState<string | null>(null);
+  const [controlPending, setControlPending] = useState(false);
   const jump = useRef<((animated?: boolean) => void) | null>(null);
   const projectionRun = activeChatRun(state.projection);
   // The surface's agent is a navigation snapshot; the shell list carries the host's live status.
@@ -54,10 +64,44 @@ export function NativeAgentThread({
     agent: shellAgent,
   });
   const nativeThread = state.projection?.thread;
-  const status =
-    !running && (nativeThread?.settledAt || nativeThread?.settledOverride === "settled")
-      ? "Settled"
-      : label;
+  const nextModel = nativeThread?.modelSelection.model;
+  const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
+  const currentProjectWorker = useStoreSelector((shell) => {
+    const catalog = shell.meta?.coordinator?.composerCatalog;
+    if (catalog?.environmentId !== environmentId) return null;
+    return (
+      catalog.providers.find(
+        (provider) => provider.providerInstanceId === nativeThread?.modelSelection.instanceId,
+      ) ?? null
+    );
+  });
+  const canControl = Boolean(
+    currentProjectWorker &&
+    state.status === "live" &&
+    nativeThread &&
+    !nativeThread.archivedAt &&
+    !nativeThread.deletedAt &&
+    !nativeThread.settledAt &&
+    nativeThread.settledOverride !== "settled" &&
+    !nativeThread.id.startsWith("tot-project-bot:") &&
+    (shellAgent.ownedByTot || nativeThread.lineage.parentThreadId?.startsWith("tot-project-bot:")),
+  );
+  const interruptedRunId =
+    canControl && latestRun && ["interrupted", "cancelled"].includes(latestRun.status)
+      ? latestRun.id
+      : null;
+  const paused =
+    interruptedRunId !== null &&
+    (pauseRunId === interruptedRunId ||
+      (shellAgent.stopMode === "pause" && shellAgent.runId === interruptedRunId));
+  const pausing = Boolean(projectionRun && pauseRunId === projectionRun.id);
+  const status = paused
+    ? "Paused"
+    : pausing
+      ? "Pausing…"
+      : !running && (nativeThread?.settledAt || nativeThread?.settledOverride === "settled")
+        ? "Settled"
+        : label;
   // Saved history can hold a run that has since ended; only a live stream supplies the run itself.
   const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
@@ -82,6 +126,55 @@ export function NativeAgentThread({
     session.thread.start();
     return watchForeground({ window, document }, session.thread.resume, session.thread.offline);
   }, [session, active]);
+  useEffect(() => {
+    if (!active || !interruptedRunId) return;
+    let current = true;
+    void post<{ runId: string; status: string }>("/api/agent/native-control", {
+      action: "read",
+      environmentId,
+      threadId: agent.threadId,
+    }).then(
+      (worker) => {
+        if (current && worker.status === "paused" && worker.runId === interruptedRunId)
+          setPauseRunId(worker.runId);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [active, agent.threadId, environmentId, interruptedRunId]);
+  const hasPendingDecision = state.projection?.runtimeRequests.some(
+    (request) => request.status === "pending",
+  );
+  async function control(action: "pause" | "resume" | "set-model", newModel?: string) {
+    if (!canControl || !latestRun || controlPending) return;
+    setControlPending(true);
+    setControlError(null);
+    try {
+      const result = await post<{ status: string }>("/api/agent/native-control", {
+        action,
+        environmentId,
+        threadId: agent.threadId,
+        runId: latestRun.id,
+        ...(newModel && currentProjectWorker
+          ? {
+              modelSelection: {
+                instanceId: currentProjectWorker.providerInstanceId,
+                model: newModel,
+              },
+            }
+          : {}),
+      });
+      if (action === "pause" && ["paused", "pausing"].includes(result.status))
+        setPauseRunId(latestRun.id);
+      if (action === "resume") setPauseRunId(null);
+    } catch (failure) {
+      setControlError(failure instanceof Error ? failure.message : "Could not update the worker.");
+    } finally {
+      setControlPending(false);
+    }
+  }
   return (
     <ThreadConversationProvider session={session}>
       <section
@@ -144,19 +237,61 @@ export function NativeAgentThread({
               <WorkerActivity />
             </div>
           </div>
-          <span
-            title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
-            className="flex h-6 shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
-          >
-            <LockIcon aria-hidden />
-            <span className="max-sm:sr-only">Read-only</span>
-          </span>
+          {canControl && (paused || run) ? (
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+              {currentProjectWorker && currentProjectWorker.models.length > 1 && (
+                <Select
+                  value={typeof nextModel === "string" ? nextModel : undefined}
+                  onValueChange={(value) => void control("set-model", value)}
+                  disabled={controlPending || hasPendingDecision}
+                >
+                  <SelectTrigger
+                    aria-label="Worker model for the next turn"
+                    size="sm"
+                    className="max-w-36 max-sm:max-w-24"
+                  >
+                    <SelectValue placeholder="Model" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {currentProjectWorker.models.map((choice) => (
+                      <SelectItem key={choice.id} value={choice.id}>
+                        {choice.label ?? choice.id}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                title={paused ? "Resume worker" : "Pause worker"}
+                aria-label={paused ? "Resume worker" : "Pause worker"}
+                disabled={controlPending || pausing || hasPendingDecision}
+                onClick={() => void control(paused ? "resume" : "pause")}
+              >
+                {paused ? <PlayIcon /> : <PauseIcon />}
+              </Button>
+            </div>
+          ) : (
+            <span
+              title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
+              className="flex h-6 shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
+            >
+              <LockIcon aria-hidden />
+              <span className="max-sm:sr-only">Read-only</span>
+            </span>
+          )}
           {!embedded && onBack && (
             <Button variant="ghost" size="xs" onClick={onBack}>
               Back to {totName}
             </Button>
           )}
         </header>
+        {controlError && (
+          <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
+            <AlertDescription>{controlError}</AlertDescription>
+          </Alert>
+        )}
         {(error || state.error) && (
           <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
             <AlertDescription>{error ?? state.error}</AlertDescription>

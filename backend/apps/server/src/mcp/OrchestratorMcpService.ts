@@ -50,6 +50,7 @@ import {
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
   type ProviderInteractionMode,
+  ProviderDriverKind,
   type ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -102,6 +103,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_WAIT_TIMEOUT_MS = 60 * 60 * 1_000;
+const PROJECT_WORKER_MODEL = "gpt-6.2-sol";
 const TASK_WAKE_EVENTS = [
   { thread: "parent", eventType: "subagent.updated" },
   { thread: "child", eventType: "run.updated" },
@@ -1952,12 +1954,36 @@ const make = Effect.gen(function* () {
           operation: "delegate-task",
         });
         const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-        const target = yield* resolveTargetRechecking({
+        const selection = {
           parent,
           target: input.target,
           providers,
           skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        });
+        };
+        const workerProviders =
+          input.target === undefined &&
+          !isRetryOfAcceptedDelegation &&
+          scope.thread.threadId.startsWith("tot-project-bot:")
+            ? providers.filter(
+                (provider) =>
+                  provider.driver === "codex" &&
+                  provider.models.some((model) => model.slug === PROJECT_WORKER_MODEL),
+              )
+            : [];
+        const target = yield* (
+          workerProviders.length
+            ? resolveTarget({
+                ...selection,
+                providers: workerProviders,
+                target: { driverKind: ProviderDriverKind.make("codex"), model: PROJECT_WORKER_MODEL },
+              }).pipe(
+                Effect.catchIf(
+                  (error) => error.code === "provider_unavailable",
+                  () => resolveTargetRechecking(selection),
+                ),
+              )
+            : resolveTargetRechecking(selection)
+        );
         const runtimeMode = yield* resolveRuntimeMode(
           parent.thread.runtimeMode,
           input.runtimeMode,

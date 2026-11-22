@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New project workers default to GPT-6.2 Sol when it is available. Explicit model choices still apply.
+- Long shell commands in worker activity shorten to fit and keep the activity label on one line.
+- Pause a worker, change its next model, and resume it in the same Tot thread.
+- Corrections to the current project worker steer its active run when it can accept them.
+- Project icons stay visible while their replacements load.
+
 ## 0.52.2 - 2026-11-22
 
 Published as [`v0.52.2`](https://github.com/hapwi/tot/releases/tag/v0.52.2) from `8ca0b70045b1b405e7a93aa7c34d57ad92341d7c`. GitHub release `454745317` was marked Latest stable with twelve verified assets.

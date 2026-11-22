@@ -180,7 +180,7 @@ async function resumeAgentOnce(
       .map((work) => ownerRequestId(store, work.id)),
   );
   const paused = JSON.stringify(worker),
-    stop = JSON.stringify(store.get(`stopped-run:${runId}`));
+    stop = store.get(`stopped-run:${runId}`);
   const current = () => {
     assertCurrent();
     if (
@@ -205,7 +205,7 @@ async function resumeAgentOnce(
               agent.environmentId === worker.environmentId,
           ),
       ) !== paused ||
-      JSON.stringify(store.get(`stopped-run:${runId}`)) !== stop
+      JSON.stringify(store.get(`stopped-run:${runId}`)) !== JSON.stringify(stop)
     )
       throw new Error("The pause changed while preparing this continuation.");
   };
@@ -254,58 +254,13 @@ async function resumeAgentOnce(
   });
   store.transaction(() => {
     store.set(key, { ...intent, accepted });
-    store.set(
-      "paused-agents",
-      store
-        .get("paused-agents", [])
-        .filter(
-          (agent) =>
-            agent.runId !== runId ||
-            agent.threadId !== threadId ||
-            agent.environmentId !== worker.environmentId,
-        ),
+    recordAgentResume(
+      store,
+      { threadId, environmentId: t3.connection()?.environmentId, pausedEnvironmentId: worker.environmentId },
+      runId,
+      accepted,
+      stop,
     );
-    for (const work of store.all("work")) {
-      const workers = store.get(`workers:${work.id}`, []);
-      if (
-        !workers.some(
-          (worker) =>
-            worker.threadId === threadId &&
-            worker.runId === runId &&
-            worker.environmentId === t3.connection()?.environmentId,
-        )
-      )
-        continue;
-      store.set(
-        `workers:${work.id}`,
-        workers.map((worker) =>
-          worker.runId === runId &&
-          worker.threadId === threadId &&
-          worker.environmentId === t3.connection()?.environmentId
-            ? {
-                ...worker,
-                runId: accepted.runId,
-                status: accepted.status,
-                startedAt: null,
-                completedAt: null,
-              }
-            : worker,
-        ),
-      );
-      if (JSON.stringify(store.get(`stopped-run:${runId}`)) === stop)
-        store.set(`stop:${work.id}`, null);
-      store.set(`continued-workers:${work.id}`, true);
-      store.set(`waiting-workers:${work.id}:${work.run_id}`, true);
-      store.put("work", { ...work, status: "waiting_for_workers", result: null, error: null });
-      const queue = store.get("queue", []);
-      const item = queue.find((item) => item.workId === work.id);
-      if (item) {
-        item.status = "running";
-        item.completion = null;
-        item.updatedAt = new Date().toISOString();
-        store.set("queue", queue);
-      }
-    }
     store.put("messages", {
       id: `resume:${runId}`,
       project_id: worker.projectId,
@@ -315,6 +270,74 @@ async function resumeAgentOnce(
     });
   });
   return accepted;
+}
+
+/** Move a resumed worker's accepted task to its confirmed next run in the same thread. */
+export function recordAgentResume(
+  store: Store,
+  { threadId, environmentId, pausedEnvironmentId }: {
+    threadId: string;
+    environmentId?: string;
+    pausedEnvironmentId?: string;
+  },
+  runId: string,
+  accepted: { runId: string; status: string },
+  stop: unknown,
+  modelSelection?: WorkerRecord["modelSelection"],
+) {
+  store.set(
+    "paused-agents",
+    store
+      .get("paused-agents", [])
+      .filter(
+        (agent) =>
+          agent.runId !== runId ||
+          agent.threadId !== threadId ||
+          agent.environmentId !== pausedEnvironmentId,
+      ),
+  );
+  for (const work of store.all("work")) {
+    const workers = store.get(`workers:${work.id}`, []);
+    if (
+      !workers.some(
+        (worker) =>
+          worker.threadId === threadId &&
+          worker.runId === runId &&
+          worker.environmentId === environmentId,
+      )
+    )
+      continue;
+    store.set(
+      `workers:${work.id}`,
+      workers.map((worker) =>
+        worker.runId === runId &&
+        worker.threadId === threadId &&
+        worker.environmentId === environmentId
+          ? {
+              ...worker,
+              runId: accepted.runId,
+              status: accepted.status,
+              startedAt: null,
+              completedAt: null,
+              ...(modelSelection ? { modelSelection } : {}),
+            }
+          : worker,
+      ),
+    );
+    if (JSON.stringify(store.get(`stopped-run:${runId}`)) === JSON.stringify(stop))
+      store.set(`stop:${work.id}`, null);
+    store.set(`continued-workers:${work.id}`, true);
+    store.set(`waiting-workers:${work.id}:${work.run_id}`, true);
+    store.put("work", { ...work, status: "waiting_for_workers", result: null, error: null });
+    const queue = store.get("queue", []);
+    const item = queue.find((item) => item.workId === work.id);
+    if (item) {
+      item.status = "running";
+      item.completion = null;
+      item.updatedAt = new Date().toISOString();
+      store.set("queue", queue);
+    }
+  }
 }
 
 /** The assistant uses the same exact-run controls as the desktop, with fresh user authority. */
