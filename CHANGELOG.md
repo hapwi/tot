@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+Candidate: 0.53.1
+
+The desktop browser opens with the right appearance, and project activity is easier to follow.
+
 - Brave Search starts with the browser's appearance, and hovering over browser controls keeps the page interactive.
 - Browser toolbar menus keep the floating chat in place when they open away from it.
-- The main and floating composers use the Hugeicons send icon.
+- The main and floating chat composers use a clearer send icon.
 - Project bots get their worker assignments and thread IDs with each follow-up, and can read their existing results while the original request is held.
 - Project bots show when they are waiting for workers. The activity popover distinguishes the project bot from its workers and shows each thread’s own timer.
 - The desktop browser fills the rounded pane edge to edge when the toolbar is hidden. Hover at the top to reveal the controls.
