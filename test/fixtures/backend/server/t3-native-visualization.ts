@@ -65,7 +65,7 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
         Effect.provideService(McpSchema.McpServerClient, client),
       );
     const reference = htmlRenderFromToolItem({
-      toolName: "t3-code.html_render",
+      toolName: "tot.html_render",
       output: result.structuredContent,
     });
     const config = yield* ServerConfig.ServerConfig;
@@ -84,7 +84,7 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
     yield* fs.writeFileString(path.join(output, "reference.json"), JSON.stringify(reference));
     expect(reference).toMatchObject({ title: "Isolated interactive example", height: 300 });
     expect(
-      htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
+      htmlRenderFromToolItem({ toolName: "mcp__tot__html_render", output: result.content }),
     ).toEqual(reference);
   }).pipe(
     Effect.provide(

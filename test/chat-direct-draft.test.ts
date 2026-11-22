@@ -165,6 +165,10 @@ test("streamed and compact T3 publications are visual rows, while previews and e
   const output = [{ type: "text", text: JSON.stringify(result) }];
   const item = { type: "dynamic_tool", status: "completed", toolName: "mcp__t3-code__html_render" };
   assert.deepEqual(publishedHtmlReference(output), result.htmlRender);
+  // Codex keeps the configured Tot MCP server name in the persisted tool item.
+  assert.equal(isPublishedHtmlItem({ ...item, toolName: "tot.html_render", output: result }), true);
+  assert.equal(isPublishedHtmlItem({ ...item, toolName: "mcp__tot__html_render", output }), true);
+  assert.equal(isPublishedHtmlItem({ ...item, toolName: "tot.html_preview", output }), false);
   assert.equal(isPublishedHtmlItem({ ...item, output }), true);
   assert.equal(isPublishedHtmlItem({ ...item, outputOmitted: true }), true);
   assert.equal(isPublishedHtmlItem({ ...item, status: "running", output }), false);

@@ -348,6 +348,9 @@ function normalizeT3McpToolLabel(value: string): string {
  */
 function resolveT3McpToolName(value: string): string | null {
   const label = normalizeT3McpToolLabel(value);
+  // Tot registers these native tools on its own MCP server.
+  const totHtml = /^(?:tot[.:/]|mcp__tot__)(html_(?:preview|render))$/i.exec(label)?.[1];
+  if (totHtml) return totHtml.toLowerCase();
   const mcpMatch = /^mcp__(?<server>.+?)__(?<tool>.+)$/i.exec(label);
   if (mcpMatch?.groups) {
     const { server, tool } = mcpMatch.groups;
