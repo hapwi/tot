@@ -47,6 +47,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     externalCalls = 0;
   let duringCall = () => {};
   let configReads = 0;
+  let providerConfigUnavailable = false;
   const nativeCalls: string[] = [];
   const browserCalls: string[] = [];
   let browserCatalog = false;
@@ -81,6 +82,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
       runtime: () => ({ environmentId: "host", secretFile }),
       config: async () => {
         configReads++;
+        if (providerConfigUnavailable) throw new Error("Provider configuration unavailable");
         return { providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }] };
       },
       request: async () => ({
@@ -174,6 +176,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_routine",
       "tot_terminal",
       "tot_shadcn_skill",
+      "tot_shadcn_registry",
       "list_issues",
       "read_issue",
       "list_thread_issues",
@@ -201,6 +204,13 @@ test("project gateway preserves native tools and enforces signed environment, pr
       .result.isError,
     true,
   );
+  const invalidRegistry = await request(
+    "tools/call",
+    "tot_shadcn_registry",
+    {},
+    { item: "https://example.com/component.json" },
+  );
+  assert.match(invalidRegistry.result.content[0].text, /one public shadcn registry item name/);
   assert.equal(
     (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
     "app result",
@@ -348,6 +358,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_routine",
       "tot_terminal",
       "tot_shadcn_skill",
+      "tot_shadcn_registry",
       "list_issues",
       "read_issue",
       "list_thread_issues",
@@ -358,6 +369,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   nativeValid = false;
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   assert.equal((await request("tools/call", "tot_shadcn_skill")).result.isError, true);
+  assert.equal((await request("tools/call", "tot_shadcn_registry")).result.isError, true);
   assert.equal(externalCalls, 1);
   nativeValid = true;
   for (const supported of [
@@ -372,7 +384,11 @@ test("project gateway preserves native tools and enforces signed environment, pr
     "acpRegistry",
   ]) {
     driver = supported;
-    assert.equal((await request("tools/list")).result.tools.length, 10, supported);
+    const tools = (await request("tools/list")).result.tools.map(
+      (tool: { name: string }) => tool.name,
+    );
+    assert.ok(tools.includes("tot_shadcn_registry"), supported);
+    assert.ok(tools.includes("app_fixture_lookup"), supported);
     assert.equal(
       (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
       "app result",
@@ -381,9 +397,21 @@ test("project gateway preserves native tools and enforces signed environment, pr
   }
   const count = externalCalls;
   enabled = false;
-  assert.equal((await request("tools/list")).result.tools.length, 9);
+  const disabledTools = (await request("tools/list")).result.tools.map(
+    (tool: { name: string }) => tool.name,
+  );
+  assert.ok(disabledTools.includes("tot_shadcn_registry"));
+  assert.ok(!disabledTools.includes("app_fixture_lookup"));
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   enabled = true;
+  providerConfigUnavailable = true;
+  const builtInTools = (await request("tools/list")).result.tools.map(
+    (tool: { name: string }) => tool.name,
+  );
+  assert.ok(builtInTools.includes("native_tool"));
+  assert.ok(builtInTools.includes("tot_shadcn_registry"));
+  assert.ok(!builtInTools.includes("app_fixture_lookup"));
+  providerConfigUnavailable = false;
   availability = "unavailable";
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   availability = "available";
