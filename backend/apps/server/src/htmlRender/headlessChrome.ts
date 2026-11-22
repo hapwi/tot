@@ -579,6 +579,39 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       Effect.ignore,
     );
 
+    const mismatchedCanvas = (background: string) =>
+      send(
+        "Runtime.evaluate",
+        {
+          expression: `(() => {
+            const root = document.documentElement, body = document.body;
+            const sample = document.createElement("span");
+            sample.style.setProperty("background-color", ${JSON.stringify(background)}, "important");
+            root.append(sample);
+            const expected = getComputedStyle(sample).backgroundColor;
+            sample.remove();
+            const pageHeight = body?.getBoundingClientRect().height ?? 0;
+            const wrappers = Array.from(body?.children ?? []).filter((element) => {
+              const rect = element.getBoundingClientRect();
+              return rect.width >= document.documentElement.clientWidth * 0.85 &&
+                rect.height >= pageHeight * 0.85 && rect.height > 0;
+            });
+            for (const element of [root, body, ...wrappers]) {
+              if (!element) continue;
+              const style = getComputedStyle(element);
+              if (style.backgroundImage !== "none" ||
+                  (style.backgroundColor !== expected && style.backgroundColor !== "rgba(0, 0, 0, 0)")) {
+                return element.localName;
+              }
+            }
+            return null;
+          })()`,
+          returnByValue: true,
+        },
+        Schema.Struct({ result: Schema.Struct({ value: Schema.NullOr(Schema.String) }) }),
+        sessionId,
+      ).pipe(Effect.map(({ result }) => result.value));
+
     const outline = send(
       "Runtime.evaluate",
       { expression: OUTLINE_EXPRESSION, returnByValue: true },
@@ -599,7 +632,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       ),
     );
 
-    return { load, outline, screenshot, consoleMessages, close };
+    return { load, outline, screenshot, consoleMessages, close, mismatchedCanvas };
   });
 
   return { openPage };
@@ -661,6 +694,7 @@ export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")
   readonly html: string;
   readonly widths: ReadonlyArray<number>;
   readonly urlFragment: string;
+  readonly chatCanvas?: string | undefined;
 }) {
   const path = yield* Path.Path;
   const directory = yield* scratchDirectory;
@@ -671,12 +705,24 @@ export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")
   });
   const body = pageBody(input.html);
   let outline: string | undefined;
+  let canvasMismatch: string | undefined;
   const heights = yield* Effect.forEach(
     input.widths,
     (width) =>
       browser.openPage(width).pipe(
         Effect.flatMap((page) =>
           page.load(body, input.urlFragment).pipe(
+            Effect.tap(() =>
+              input.chatCanvas === undefined
+                ? Effect.void
+                : page.mismatchedCanvas(input.chatCanvas).pipe(
+                    Effect.tap((element) =>
+                      Effect.sync(() => {
+                        if (element !== null) canvasMismatch = element;
+                      }),
+                    ),
+                  ),
+            ),
             Effect.tap(() =>
               width === HTML_RENDER_COLUMN_WIDTH
                 ? page.outline.pipe(
@@ -692,5 +738,5 @@ export const measureHtmlHeights = Effect.fn("headlessChrome.measureHtmlHeights")
       ),
     { concurrency: MEASURE_CONCURRENCY },
   );
-  return { heights, outline };
+  return { heights, outline, canvasMismatch };
 }, Effect.scoped);

@@ -2,7 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.49.2
+
 - Asking for an interactive chart again tells Tot to publish it in the current reply.
+- Tot checks that inline charts use the conversation background before showing them.
 
 ## 0.49.1 - 2026-11-22
 
