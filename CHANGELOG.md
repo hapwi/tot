@@ -2,11 +2,16 @@
 
 ## Unreleased
 
+Candidate: 0.50.0
+
 - Reorder desktop browser tabs, hide the address toolbar, and go back or forward with trackpad gestures and mouse side buttons. Agent-controlled tabs are labeled Tot.
 - Desktop updates preserve eligible browser sign-ins. Save and fill website passwords from a private sign-in tab.
 - Agent terminals appear and update as Tot starts and stops them, with a clearer empty state.
-- Portrait videos open in a bottom-right floating browser window for scrolling through short-form feeds. Pages without video show a quiet message.
+- Portrait videos open in a bottom-right floating browser window for scrolling through short-form feeds.
+- Float an entire browser page, follow links, and switch between open tabs from the floating window. Picture-in-picture opens the page when there is no playing video.
 - Install and sign in to Tot’s Antigravity runtime from Providers settings.
+- Browser workers reuse their open tab for related steps. They scroll with real wheel input, click visible controls, and see a fresh screenshot after interacting. The agent cursor follows the input and fades when idle.
+- Background agent tabs have their own limit, so they leave room for you to open browser tabs.
 
 ## 0.49.2 - 2026-11-22
 

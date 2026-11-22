@@ -595,7 +595,7 @@ export function BrowserMenu({
   unavailable: (capability: BridgeCapability) => boolean;
   command: (input: PreviewCommand) => void;
   onToggleDeviceToolbar?: () => void;
-  onToggleVideoPictureInPicture?: (feed?: boolean) => void;
+  onToggleVideoPictureInPicture?: (mode?: "feed" | "page") => void;
 }) {
   const control = (capability: BridgeCapability) => ({
     disabled: unavailable(capability),
@@ -616,14 +616,28 @@ export function BrowserMenu({
         )}
         {onToggleVideoPictureInPicture && web && (
           <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
-            {tab.videoPictureInPicture ? "Return video to tab" : "Picture-in-picture"}
+            {tab.floatingPage
+              ? "Return page to tab"
+              : tab.videoPictureInPicture
+                ? "Return video to tab"
+                : "Picture-in-picture"}
           </DropdownMenuItem>
         )}
         {onToggleVideoPictureInPicture &&
           web &&
+          !tab.floatingPage &&
+          !tab.floatingVideo &&
+          !unavailable("floatingPage") && (
+            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("page")}>
+              Float page
+            </DropdownMenuItem>
+          )}
+        {onToggleVideoPictureInPicture &&
+          web &&
+          !tab.floatingPage &&
           !tab.videoPictureInPicture &&
           !unavailable("floatingVideo") && (
-            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture(true)}>
+            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("feed")}>
               Float video feed
             </DropdownMenuItem>
           )}
@@ -840,14 +854,19 @@ function BrowserToolbar({
         onToggleVideoPictureInPicture={
           unavailable("videoPictureInPicture") || tab.privateLogin || tab.controlledBy === "tot"
             ? undefined
-            : (feed) =>
+            : (mode) =>
                 void run(async (api) => {
-                  const result = await api.toggleVideoPictureInPicture?.({ tabId: tab.id, feed });
+                  const result = await api.toggleVideoPictureInPicture?.({
+                    tabId: tab.id,
+                    ...(mode === "feed" ? { feed: true } : mode === "page" ? { page: true } : {}),
+                  });
                   onVideoMessage(
                     result === "unavailable"
                       ? "Play a video to use picture-in-picture."
                       : result === "blocked"
-                        ? "This video can’t open in picture-in-picture."
+                        ? mode !== "feed" && !unavailable("floatingPage")
+                          ? "This page couldn’t open in a floating window."
+                          : "This video can’t open in picture-in-picture."
                         : "",
                   );
                 }, tab.id)
@@ -1203,6 +1222,7 @@ function OpenBrowser({
 }) {
   const active = useSurfaceActive();
   const { hidden: hideToolbar } = useContext(BrowserToolbarContext);
+  const floating = Boolean(tab.floatingVideo || tab.floatingPage);
   const host = useRef<HTMLDivElement>(null);
   const viewportArea = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState({ width: 1280, height: 800 });
@@ -1219,7 +1239,7 @@ function OpenBrowser({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [floating]);
   const [dragViewport, setDragViewport] = useState<PreviewTab["viewport"]>(null);
   const [aspectLocked, setAspectLocked] = useState(false);
   const [videoMessage, setVideoMessage] = useState<{ url: string; text: string } | null>(null);
@@ -1231,7 +1251,7 @@ function OpenBrowser({
   const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = deriveOpenBrowserBlank(tab);
-  const frozen = usePreviewBounds(host, tab.id, active && !blank && !tab.floatingVideo);
+  const frozen = usePreviewBounds(host, tab.id, active && !blank && !floating);
   const runForTab: DesktopRun = (fn) => run(fn, tab.id);
   const activateSurface = useEffectEvent(() => {
     if (active && snapshot?.activeTabId !== tab.id)
@@ -1276,7 +1296,7 @@ function OpenBrowser({
           {videoMessage.text}
         </p>
       )}
-      {hasCapability(snapshot, "totControl") && !tab.floatingVideo && (
+      {hasCapability(snapshot, "totControl") && !floating && (
         <BrowserControlBar
           controlledBy={tab.controlledBy}
           onTakeOver={() => command({ type: "takeOver", tabId: tab.id })}
@@ -1300,7 +1320,7 @@ function OpenBrowser({
           onRetry={() => command({ type: "reload", tabId: tab.id })}
         />
       )}
-      {tab.floatingVideo ? (
+      {floating ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-5 text-center">
           <p className="text-sm text-muted-foreground">This tab is open in a floating window.</p>
           <Button

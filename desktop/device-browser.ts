@@ -429,22 +429,6 @@ export class DeviceBrowser {
             }
             if (method.startsWith("Input.")) tab.agentAt = Date.now();
           }
-          // Show the agent's cursor where its own mouse events land, so a watcher can follow it.
-          // Frame sessions use frame coordinates, so only top-level events move the cursor.
-          if (
-            method === "Input.dispatchMouseEvent" &&
-            !sessionId &&
-            typeof params.x === "number" &&
-            typeof params.y === "number" &&
-            Number.isFinite(params.x) &&
-            Number.isFinite(params.y) &&
-            (params.type === "mouseMoved" || params.type === "mousePressed")
-          )
-            tab.wc.send("tot:browser-agent-pointer", {
-              phase: params.type === "mousePressed" ? "click" : "move",
-              x: Math.max(0, params.x),
-              y: Math.max(0, params.y),
-            });
           if (
             method === "DOM.setFileInputFiles" &&
             Array.isArray(params.files) &&
@@ -523,6 +507,17 @@ export class DeviceBrowser {
                 throw new Error(
                   "The user interacted with this local browser during automation. Refresh the page observation before acting again.",
                 );
+              // Frame sessions use their own coordinates. Report only top-level input that ran.
+              if (method === "Input.dispatchMouseEvent" && !sessionId && !tab.wc.isDestroyed() &&
+                  this.attached.get(tab.id) === tab && tab.relay === relay &&
+                  typeof params.x === "number" && typeof params.y === "number" &&
+                  Number.isFinite(params.x) && Number.isFinite(params.y) &&
+                  (params.type === "mouseMoved" || params.type === "mousePressed" || params.type === "mouseWheel"))
+                tab.wc.send("tot:browser-agent-pointer", {
+                  phase: params.type === "mousePressed" ? "click" : "move",
+                  x: Math.max(0, params.x),
+                  y: Math.max(0, params.y),
+                });
               return value;
             }, method === "Page.captureScreenshot");
           } finally {

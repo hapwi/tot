@@ -4,7 +4,7 @@ import type { DesktopBrowsers } from "../desktop-browser.ts";
 import { browserTiming } from "./browser-performance.ts";
 
 export const BROWSER_ACT = "tot_browser_act";
-const actions = ["click", "type", "press", "hover", "select", "scroll", "navigate"];
+const actions = ["click", "type", "press", "hover", "select", "scroll", "drag", "navigate"];
 const toolFor = (tools: McpTool[], name: string) =>
   tools.find((tool) => tool.name === `preview_${name}` && isRecord(tool.inputSchema));
 
@@ -44,7 +44,11 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   } as McpTool;
 }
 
-export function prepareBrowserAction(tools: McpTool[], args: Record<string, unknown>) {
+export function prepareBrowserAction(
+  tools: McpTool[],
+  args: Record<string, unknown>,
+  visualByDefault = false,
+) {
   if (Object.keys(args).some((key) => !["tabId", "action", "wait", "observation"].includes(key)))
     throw new Error("Unsupported compound browser argument.");
   const action = args.action;
@@ -106,7 +110,11 @@ export function prepareBrowserAction(tools: McpTool[], args: Record<string, unkn
     operation: `preview_${action.kind}`,
     input,
     wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,
-    observation: { ...observation, includeImage: observation.includeImage ?? false },
+    observation: {
+      ...observation,
+      includeImage: observation.includeImage ?? (visualByDefault && action.kind !== "navigate"),
+    },
+    imageRequired: observation.includeImage === true,
     recoveryObservation: { ...observation, includeImage: observation.includeImage ?? true },
   };
 }
@@ -239,9 +247,14 @@ export async function runBrowserAction(
         observation.error = stepError(error);
       }
     }
-    if (plan.observation.includeImage === true && observation.status === "success" && !images.length) {
-      observation.status = "failed";
-      observation.error = "The tab returned text without an image. Inspect the same tab with tot_browser_snapshot includeImage=true before drawing visual conclusions.";
+    if (
+      plan.observation.includeImage === true &&
+      observation.status === "success" &&
+      !images.length
+    ) {
+      if (plan.imageRequired) observation.status = "failed";
+      observation.error =
+        "The tab returned text without an image. Inspect the same tab with tot_browser_snapshot includeImage=true before drawing visual conclusions.";
     }
     const structuredContent = {
       ...(tabId ? { tabId } : {}),

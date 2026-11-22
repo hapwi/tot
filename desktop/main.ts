@@ -8,7 +8,7 @@ import {
 import { macPasskeyBackend } from "./browser-passkey-mac.ts";
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
 import { videoPictureInPicture } from "./video-picture-in-picture.ts";
-import { floatVideoFeed } from "./floating-video.ts";
+import { createFloatingBrowser, type FloatingBrowserAction } from "./floating-video.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import {
@@ -371,6 +371,8 @@ async function setComposerOverlay(input: {
 }
 
 const tabs = new Map<string, NativePreview>();
+const MAX_BROWSER_TABS = 24;
+const MAX_AGENT_TABS = 8;
 let activeTabId: string | null = null;
 let workAreaSessionId = randomUUID();
 let browserAutomation: DeviceBrowser | undefined;
@@ -381,6 +383,7 @@ const capabilities: BridgeCapability[] = [
   "annotate",
   "videoPictureInPicture",
   "floatingVideo",
+  "floatingPage",
   "composerOverlay",
   "stop",
   "hardReload",
@@ -398,7 +401,7 @@ const capabilities: BridgeCapability[] = [
 const snapshot = (): DesktopSnapshot => ({
   version: 2,
   revision,
-  maxTabs: 8,
+  maxTabs: MAX_BROWSER_TABS,
   capabilities,
   previewHost,
   platform: process.platform,
@@ -455,8 +458,7 @@ function navigateHistory(tab: NativePreview, direction: "back" | "forward") {
 }
 function canUseBrowserHistory(tab: NativePreview) {
   return (
-    tab.attached &&
-    activeTabId === tab.state.id &&
+    ((tab.attached && activeTabId === tab.state.id) || tab.floatingWindow?.window.isFocused()) &&
     browserAutomation?.controlOf(tab.state.id) !== "tot"
   );
 }
@@ -492,9 +494,10 @@ function sync(tab: NativePreview) {
     canGoBack: wc.navigationHistory.canGoBack(),
     canGoForward: wc.navigationHistory.canGoForward(),
   });
+  if (tab.state.floatingPage) tab.floatingWindow?.window.setTitle(tab.state.title);
   emit();
 }
-async function navigate(tab: NativePreview, value: string) {
+async function navigate(tab: NativePreview, value: string, httpReferrer?: Electron.Referrer) {
   const url = browserUrl(value, origin);
   tab.state.error = null;
   tab.state.favicon = null;
@@ -503,7 +506,7 @@ async function navigate(tab: NativePreview, value: string) {
   emit();
   // did-fail-load owns failures. A rejected promise from an older load must not overwrite
   // a newer navigation's state (including a successful redirect or a pressed Back button).
-  void tab.view.webContents.loadURL(url).catch(() => {});
+  void tab.view.webContents.loadURL(url, httpReferrer ? { httpReferrer } : undefined).catch(() => {});
 }
 async function refreshBinding() {
   const response = await fetchHost(`${origin}/api/workbench/capabilities`, {
@@ -569,22 +572,19 @@ async function createTab(
   browserKey?: DesktopBrowserKey,
   privateLogin = false,
 ): Promise<DesktopSnapshot> {
-  if (input.origin === "tot") {
-    if (typeof input.requestId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(input.requestId))
-      throw new Error("A stable Tot preview request identity is required.");
-    if (previewReceipts.has(input.requestId)) {
-      const saved = previewReceipts.get(input.requestId)!;
-      if (saved.url !== input.url || saved.projectId !== input.projectId)
-        throw new Error("This preview request identity has different content.");
-      const existing = [...tabs.values()].find((tab) => tab.state.requestId === input.requestId);
-      if (!existing)
-        throw new Error("This requested preview was already closed or its creation is uncertain.");
-      return snapshot();
-    }
-    if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value!);
-    previewReceipts.set(input.requestId, { url: input.url, projectId: input.projectId });
-  }
-  if (tabs.size >= 8) throw new Error("Close a preview tab before opening another (8 maximum).");
+  const requestId = input.origin === "tot" ? input.requestId : undefined;
+  if (input.origin === "tot" && (typeof requestId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId)))
+    throw new Error("A stable Tot preview request identity is required.");
+  const existingRequest = () => {
+    const saved = requestId && previewReceipts.get(requestId);
+    if (!saved) return false;
+    if (saved.url !== input.url || saved.projectId !== input.projectId)
+      throw new Error("This preview request identity has different content.");
+    if (![...tabs.values()].some((tab) => tab.state.requestId === requestId))
+      throw new Error("This requested preview was already closed or its creation is uncertain.");
+    return true;
+  };
+  if (existingRequest()) return snapshot();
   const url = browserUrl(input?.url ?? "about:blank", origin);
   if (
     input?.projectId != null &&
@@ -594,7 +594,13 @@ async function createTab(
   const binding = input?.projectId ? await refreshBinding() : null;
   if (input?.projectId && !binding?.authorizedProjectIds?.includes(input.projectId))
     throw new Error("This project is not authorized by the current Tot connection.");
-  if (tabs.size >= 8) throw new Error("Close a preview tab before opening another (8 maximum).");
+  if (existingRequest()) return snapshot();
+  const backgroundAgent = Boolean(browserKey || (input.origin === "tot" && !input.activate));
+  const count = [...tabs.values()].filter((tab) => Boolean(tab.backgroundAgent) === backgroundAgent).length;
+  if (count >= (backgroundAgent ? MAX_AGENT_TABS : MAX_BROWSER_TABS))
+    throw new Error(backgroundAgent
+      ? "Tot has eight background tabs open. Reuse a tab or close an unused one."
+      : "Close a browser tab before opening another (24 maximum).");
   const id = `preview-${randomUUID()}`;
   if (browserStorage.status !== "protected") throw new Error(browserStorage.message);
   const view = new WebContentsView({
@@ -613,6 +619,7 @@ async function createTab(
   const tab: NativePreview = {
     view,
     browserKey,
+    backgroundAgent,
     attached: false,
     environmentId: binding?.environmentId ?? null,
     state: {
@@ -647,6 +654,10 @@ async function createTab(
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   // Keep the focused composer in place when inserting a background browser surface.
   window.contentView.addChildView(view, 0);
+  if (requestId) {
+    if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value!);
+    previewReceipts.set(requestId, { url: input.url, projectId: input.projectId });
+  }
   const wc = view.webContents;
   // window.close() and CDP can destroy a guest without going through the workbench.
   wc.once("destroyed", () => {
@@ -656,8 +667,8 @@ async function createTab(
   });
   tab.toggleVideoPictureInPicture = videoPictureInPicture(wc, (active) => {
     if (tabs.get(id) !== tab || wc.isDestroyed()) return;
-    tab.state.videoPictureInPicture = active;
-    wc.setAudioMuted(!tab.attached && !active);
+    tab.state.videoPictureInPicture = active || Boolean(tab.state.floatingVideo);
+    wc.setAudioMuted(!tab.attached && !active && !tab.floatingWindow);
     emit();
   });
   if (passkeyConfiguration.browserPasskeys) browserPasskeys.attach(wc, () => window);
@@ -684,8 +695,7 @@ async function createTab(
         "source" in input && input.source === "wheel" ? "wheel" : "thumb",
       );
   });
-  const acceptsUserFocus = () =>
-    canUseBrowserHistory(tab) || Boolean(tab.floatingVideo?.isFocused());
+  const acceptsUserFocus = () => canUseBrowserHistory(tab);
   wc.ipc.on("tot:browser-password-field", (event, focused: unknown) => {
     if (event.senderFrame !== wc.mainFrame || typeof focused !== "boolean") return;
     if (tab.state.passwordField === focused) return;
@@ -719,7 +729,15 @@ async function createTab(
   });
   wc.on("before-input-event", (event, input) => {
     if (!acceptsUserFocus()) return;
-    if (interceptWorkbenchTabShortcut(event, input)) return;
+    if (tab.state.floatingPage && input.type === "keyDown" && input.control && input.key === "Tab") {
+      event.preventDefault();
+      const choices = [...tabs.values()].filter(canFloatTab);
+      const index = choices.indexOf(tab);
+      const next = choices.at((index + (input.shift ? -1 : 1)) % choices.length);
+      if (next && tab.floatingWindow) void attachFloatingTab(tab.floatingWindow, next, true).catch(() => {});
+      return;
+    }
+    if (!tab.floatingWindow && interceptWorkbenchTabShortcut(event, input)) return;
     if (
       input.type === "keyDown" &&
       !input.shift &&
@@ -740,7 +758,7 @@ async function createTab(
       input.key.toLowerCase() === "l"
     ) {
       event.preventDefault();
-      if (activeTabId === tab.state.id && window && !window.isDestroyed()) {
+      if (!tab.floatingWindow && activeTabId === tab.state.id && window && !window.isDestroyed()) {
         window.webContents.focus();
         window.webContents.send("tot:browser-focus-address");
       }
@@ -792,7 +810,7 @@ async function createTab(
       event.preventDefault();
     }
   });
-  wc.setWindowOpenHandler(({ url: target }) => {
+  wc.setWindowOpenHandler(({ url: target, disposition, postBody, referrer }) => {
     try {
       if (privateLogin) {
         void createTab({ url: target, origin: "popup", activate: true }, undefined, true).catch(
@@ -801,6 +819,12 @@ async function createTab(
         return { action: "deny" };
       }
       const foreground = acceptsUserFocus();
+      if (!foreground && browserAutomation?.controlOf(id) === "tot" &&
+          disposition === "foreground-tab" && !postBody && /^https?:\/\//i.test(target) &&
+          new URL(target).origin === new URL(wc.getURL()).origin) {
+        void navigate(tab, target, referrer).catch(() => {});
+        return { action: "deny" };
+      }
       void create({
         url: target,
         projectId: tab.state.projectId,
@@ -891,8 +915,8 @@ async function command(input: DesktopCommand) {
       if (!browserAutomation?.takeOver(tab.state.id)) throw new Error("Tot is not using this tab.");
       break;
     case "handBack":
-      if (tab.floatingVideo)
-        throw new Error("Return the video to its tab before handing control back.");
+      if (tab.floatingWindow)
+        throw new Error("Return the page to its tab before handing control back.");
       browserAutomation?.handBack(tab.state.id);
       break;
     case "viewport":
@@ -997,7 +1021,7 @@ async function command(input: DesktopCommand) {
 }
 function forgetNativeTab(tab: NativePreview) {
   tabs.delete(tab.state.id);
-  if (tab.floatingVideo && !tab.floatingVideo.isDestroyed()) tab.floatingVideo.close();
+  if (tab.floatingWindow && !tab.floatingWindow.window.isDestroyed()) tab.floatingWindow.window.close();
   else if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.view);
   if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
   syncBrowserShield();
@@ -1065,7 +1089,7 @@ function syncBrowserShield() {
 async function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed() || !tab.viewportReady) return;
-  const viewport = tab.floatingVideo
+  const viewport = tab.floatingWindow
     ? null
     : (tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null));
   await applyBrowserViewport(wc, viewport, tab.view.getBounds());
@@ -1074,7 +1098,7 @@ async function bounds(input: PreviewBounds) {
   // React cleanup can arrive after the close command has already removed its native tab.
   if (input?.visible === false && !tabs.has(input.tabId)) return;
   const tab = current(input?.tabId);
-  if (tab.floatingVideo) return;
+  if (tab.floatingWindow) return;
   if (!window || window.isDestroyed()) throw new Error("The Tot window has closed.");
   if (typeof input.visible !== "boolean") throw new Error("Invalid preview visibility.");
   const rectangle = previewBounds(
@@ -1146,46 +1170,60 @@ async function bounds(input: PreviewBounds) {
   }
 }
 
-function canFloatVideo(tab: NativePreview) {
+function canFloatTab(tab: NativePreview) {
   return (
-    activeTabId === tab.state.id &&
+    tabs.get(tab.state.id) === tab &&
+    tab.viewportReady === true &&
+    !tab.view.webContents.isDestroyed() &&
     browserAutomation?.controlOf(tab.state.id) !== "tot" &&
     !tab.state.privateLogin &&
     /^https?:\/\//i.test(tab.state.url)
   );
 }
 
-async function openFloatingVideo(tab: NativePreview, ratio: number) {
+async function attachFloatingTab(
+  floating: NonNullable<NativePreview["floatingWindow"]>,
+  tab: NativePreview,
+  page: boolean,
+) {
   const owner = window;
-  if (!owner || owner.isDestroyed() || !canFloatVideo(tab)) return false;
-  for (const other of tabs.values())
-    if (other.floatingVideo && !other.floatingVideo.isDestroyed()) other.floatingVideo.close();
+  const player = floating.window;
+  if (!owner || owner.isDestroyed() || player.isDestroyed() || !canFloatTab(tab)) return false;
+  if (tab.floatingWindow === floating) return true;
   const guest = tab.view;
   const contents = guest.webContents;
   const previousBounds = guest.getBounds();
-  const player = floatVideoFeed(owner, guest, ratio, () => {
-    tab.floatingVideo = undefined;
-    tab.state.floatingVideo = false;
-    tab.state.videoPictureInPicture = false;
-    if (contents.isDestroyed() || owner.isDestroyed() || tabs.get(tab.state.id) !== tab) return;
-    guest.setVisible(false);
-    contents.setAudioMuted(true);
-    guest.setBounds(previousBounds);
-    owner.contentView.addChildView(guest, 0);
-    void applyViewport(tab).catch(() => {});
+  hide(tab);
+  floating.attach(guest, () => {
+    tab.floatingWindow = undefined;
+    tab.state.floatingPage = false;
+    if (tab.state.floatingVideo) {
+      tab.state.floatingVideo = false;
+      tab.state.videoPictureInPicture = false;
+    }
+    if (!contents.isDestroyed() && !owner.isDestroyed() && tabs.get(tab.state.id) === tab) {
+      guest.setVisible(false);
+      contents.setAudioMuted(!tab.state.videoPictureInPicture);
+      guest.setBounds(previousBounds);
+      owner.contentView.addChildView(guest, 0);
+      void applyViewport(tab).catch(() => {});
+    }
     emit();
   });
-  hide(tab);
+  tab.floatingWindow = floating;
+  tab.state.floatingPage = page;
+  if (page) player.setTitle(tab.state.title);
+  else {
+    tab.state.floatingVideo = true;
+    tab.state.videoPictureInPicture = true;
+  }
   browserAutomation?.takeOver(tab.state.id);
-  tab.floatingVideo = player;
-  tab.state.floatingVideo = true;
-  tab.state.videoPictureInPicture = true;
   tab.cornerRadius = undefined;
   guest.setBorderRadius(0);
   emit();
   try {
     await applyViewport(tab);
-    if (contents.isDestroyed() || player.isDestroyed()) return false;
+    if (contents.isDestroyed() || player.isDestroyed() || tab.floatingWindow !== floating) return false;
     contents.setAudioMuted(false);
     guest.setVisible(true);
     player.show();
@@ -1193,8 +1231,42 @@ async function openFloatingVideo(tab: NativePreview, ratio: number) {
     contents.invalidate();
     return true;
   } catch {
-    if (!player.isDestroyed()) player.close();
+    if (!player.isDestroyed() && tab.floatingWindow === floating) player.close();
     return false;
+  }
+}
+
+function floatingBrowserAction(floating: NonNullable<NativePreview["floatingWindow"]>, action: FloatingBrowserAction) {
+  const tab = [...tabs.values()].find((candidate) => candidate.floatingWindow === floating);
+  if (!tab || !canFloatTab(tab)) return;
+  if (action === "back" || action === "forward") navigateHistory(tab, action);
+  else if (action === "reload") tab.view.webContents.reload();
+  else {
+    Menu.buildFromTemplate([...tabs.values()].filter(canFloatTab).map((target) => ({
+      label: target.state.title.slice(0, 100),
+      type: "checkbox",
+      checked: target === tab,
+      click: () => void attachFloatingTab(floating, target, true).catch(() => {}),
+    }))).popup({ window: floating.window });
+  }
+}
+
+async function openFloatingBrowser(tab: NativePreview, ratio: number, page = false) {
+  const owner = window;
+  if (!owner || owner.isDestroyed() || activeTabId !== tab.state.id || !canFloatTab(tab)) return false;
+  const existing = [...tabs.values()].find((candidate) => candidate.floatingWindow);
+  if (page && existing?.state.floatingPage && existing.floatingWindow)
+    return attachFloatingTab(existing.floatingWindow, tab, true);
+  existing?.floatingWindow?.window.close();
+  const floating = createFloatingBrowser(owner, {
+    ratio,
+    onAction: page ? (action) => floatingBrowserAction(floating, action) : undefined,
+  });
+  try {
+    return await attachFloatingTab(floating, tab, page);
+  } finally {
+    if (!floating.window.isDestroyed() && ![...tabs.values()].some((candidate) => candidate.floatingWindow === floating))
+      floating.window.close();
   }
 }
 async function start() {
@@ -1684,17 +1756,22 @@ async function start() {
       case "video-picture-in-picture": {
         if (overlayCaller) throw new Error("Use the browser menu to open a floating video.");
         const tab = current(request.input.tabId);
-        if (tab.floatingVideo) {
-          tab.floatingVideo.close();
+        if (tab.floatingWindow) {
+          tab.floatingWindow.window.close();
           return "closed";
         }
-        const canOpen = () => canFloatVideo(tab);
+        const canOpen = () => activeTabId === tab.state.id && canFloatTab(tab) && !tab.floatingWindow;
+        const floatPage = async () => (await openFloatingBrowser(tab, 1.5, true)) ? "opened" : "blocked";
         if (!canOpen()) return;
-        return tab.toggleVideoPictureInPicture?.(
+        if (request.input.page === true) return floatPage();
+        const result = await tab.toggleVideoPictureInPicture?.(
           canOpen,
-          (ratio) => openFloatingVideo(tab, ratio),
+          (ratio) => openFloatingBrowser(tab, ratio),
           request.input.feed === true,
         );
+        if (canOpen() && request.input.feed !== true && (result === "unavailable" || result === "blocked"))
+          return floatPage();
+        return result;
       }
       case "pick": {
         const tab = current(request.input.tabId);
@@ -1806,7 +1883,7 @@ async function start() {
     tabs.clear();
     activeTabId = null;
     for (const tab of closingTabs) {
-      if (tab.floatingVideo && !tab.floatingVideo.isDestroyed()) tab.floatingVideo.close();
+      if (tab.floatingWindow && !tab.floatingWindow.window.isDestroyed()) tab.floatingWindow.window.close();
       closeViewContents(tab.view);
     }
     composerRequested = false;

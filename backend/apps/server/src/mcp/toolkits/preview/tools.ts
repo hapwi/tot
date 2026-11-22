@@ -250,7 +250,7 @@ const PreviewPressTool = browserTool(
 const PreviewScrollTool = safeBrowserTool(
   Tool.make("preview_scroll", {
     description:
-      "Scroll the tab selected by tabId, or this agent session's current tab when omitted. Positive deltaY scrolls down and positive deltaX scrolls right; a locator/selector targets a container.",
+      "Send mouse wheel input in the current tab. Positive deltaY scrolls down and positive deltaX scrolls right. Use a locator or current screenshot coordinates for scrollable panes. With no target, scroll over the center of the viewport. Scroll a screen at a time and inspect the result.",
     parameters: PreviewAutomationScrollInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,

@@ -1006,6 +1006,7 @@ export class NativeMcp {
       await this.tools(claims),
       claims,
       runId,
+      true,
     );
   }
 
@@ -1022,13 +1023,14 @@ export class NativeMcp {
     tools: McpTool[],
     claims: unknown,
     runId?: string,
+    visualByDefault = false,
   ) {
     const clientId = this.browserClient(route);
     if (operation === BROWSER_SIGN_IN)
       return this.requestBrowserSignIn(projection, claims, clientId, args, invoke, assertCurrent, runId);
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
-      const plan = prepareBrowserAction(tools, args);
+      const plan = prepareBrowserAction(tools, args, visualByDefault);
       return runBrowserAction(
         plan,
         () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId),
@@ -1056,18 +1058,21 @@ export class NativeMcp {
         assertCurrent,
         scopeId,
       );
+    const input = visualByDefault && operation === "preview_snapshot" && args.includeImage === undefined
+      ? { ...args, includeImage: true }
+      : args;
     return totBrowserResult(
       clientId
         ? await this.browsers.call(
             clientId,
             projection.thread.id,
             operation,
-            args,
+            input,
             invoke,
             undefined,
             route.binding === "device" ? { scopeId, assertCurrent } : undefined,
           )
-        : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
+        : await this.browsers.callHost(projection.thread.id, operation, input, invoke),
     );
   }
   private async requestBrowserSignIn(
