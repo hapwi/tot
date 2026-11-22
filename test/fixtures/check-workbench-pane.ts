@@ -146,17 +146,33 @@ try {
           .filter((request) => request.visible).at(-1)?.toolbar?.inset;
         return typeof inset === "number" && inset >= min && inset <= max;
       }, { min, max });
-      await waitForInset(6, 6);
+      await waitForInset(0, 0);
       await page.waitForFunction((expanded) => {
         const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
         return shown.at(-1)?.toolbar?.hideWindowControls === expanded;
       }, expanded);
       const rect = await edge.boundingBox();
       assert.equal(rect?.height, 6);
+      const pane = page.locator(".tot-workbench");
+      const pageSurface = page.getByLabel("Native page preview", { exact: true });
+      const paneTop = await pane.evaluate((element) => element.getBoundingClientRect().top + element.clientTop);
+      const pageBounds = await pageSurface.boundingBox();
+      assert.equal(pageBounds?.y, paneTop, "hidden toolbar leaves no gap at the top");
+      assert.equal(
+        await pane.locator(".tot-workbench-content").evaluate((el) => getComputedStyle(el).borderTopLeftRadius),
+        "11px",
+        "the pane clips its full-height browser at the rounded top edge",
+      );
+      assert.equal(
+        await page.evaluate(() => (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1)?.cornerRadius),
+        11,
+        "the native surface keeps the same rounded corners when the toolbar is hidden",
+      );
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
       await waitForInset(51, 200);
+      assert.deepEqual(await pageSurface.boundingBox(), pageBounds, "hover chrome floats over the page");
       await page.waitForFunction(() => {
         const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
         return shown.at(-1)?.toolbar?.hideWindowControls === false;
@@ -171,7 +187,7 @@ try {
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
       assert.deepEqual(errors, []);
-      console.log(`PASS: ${mode} desktop toolbar hit area, floating address, and recovery shortcut`);
+      console.log(`PASS: ${mode} rounded browser edge, floating address, and toolbar recovery`);
       await page.close();
       continue;
     }

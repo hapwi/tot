@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop browser keeps its rounded frame and fills the pane when the toolbar is hidden.
+
 ## 0.53.0 - 2026-11-22
 
 Published as [`v0.53.0`](https://github.com/hapwi/tot/releases/tag/v0.53.0) from `8e83b4707a7af60841ee3d3cb781ffd25d088333`. GitHub release `454778679` was marked Latest stable with twelve verified assets.

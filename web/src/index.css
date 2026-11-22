@@ -903,25 +903,25 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 @layer components {
   .tot-workbench {
     --tot-bench: var(--background);
+    --tot-browser-radius: 11px;
   }
   .tot-workbench [data-slot="workbench-header"] {
     border-radius: 11px 11px 0 0;
   }
   .tot-workbench-content {
     padding: 0 8px 8px;
-    --tot-browser-radius: 11px;
     border-radius: 0 0 var(--tot-browser-radius) var(--tot-browser-radius);
   }
   @media (max-width: 639px) {
     .tot-workbench {
       --tot-bench: var(--background);
+      --tot-browser-radius: 0px;
     }
     .tot-workbench [data-slot="workbench-header"],
     .tot-workbench-content {
       border-radius: 0;
     }
     .tot-workbench-content {
-      --tot-browser-radius: 0px;
       padding: 0;
     }
   }
