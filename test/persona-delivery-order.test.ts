@@ -408,6 +408,7 @@ test("native project workers stay visible while the lead is idle and clear on co
     status: worker.status,
     runId: worker.activeRunId,
     startedAt: worker.activityRunStartedAt,
+    driverKind: null,
   }]);
   observe({
     kind: "thread.updated",
