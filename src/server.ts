@@ -126,6 +126,7 @@ import { stopAgent, resumeAgent } from "./job-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
+import { antigravitySetupStatus } from "./antigravity-setup.ts";
 import { ProviderPlugins } from "./provider-plugins.ts";
 import type { ExtensionRequest } from "./shared/provider-plugins.ts";
 import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.ts";
@@ -243,6 +244,7 @@ const coordinatorSourceForAction = (record: CoordinatorBinding) =>
 const clients = new Set<ServerResponse>();
 const userMessageClients = new Set<ServerResponse>();
 const nativeClients = new Set<ServerResponse>();
+const terminalClients = new Map<ServerResponse, boolean>();
 let stateFeed: StateFeed;
 const notify = (topics?: string[]) => {
   if (topics) stateFeed?.invalidate(topics);
@@ -842,6 +844,72 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (url.pathname === "/api/providers/antigravity") {
+      if (!hostControls || (req.method === "POST" && req.headers["x-tot-request"] !== "1"))
+        return json(res, 403, { error: "Open Tot on the host to set up Antigravity." });
+      res.setHeader("Cache-Control", "private, no-store");
+      if (req.method !== "GET" && req.method !== "POST")
+        return json(res, 405, { error: "Choose a supported Antigravity setup action." });
+      const input =
+        req.method === "GET"
+          ? {
+              instanceId: url.searchParams.get("instanceId"),
+              action: url.searchParams.get("action"),
+            }
+          : await body(req);
+      const { instanceId, action } = strings(input, ["instanceId", "action"]);
+      const rpc = chatProvider.rpc;
+      const provider = (await rpc.config()).providers.find(
+        (item) => item.instanceId === instanceId,
+      );
+      if (provider?.driver !== "antigravity" || !provider.enabled)
+        return json(res, 404, { error: "Choose an enabled Antigravity instance on this host." });
+      if (req.method === "GET" && action === "install")
+        return json(
+          res,
+          200,
+          await antigravitySetupStatus(rpc, "provider.install.subscribe", instanceId),
+        );
+      if (req.method === "GET" && action === "sign-in")
+        return json(
+          res,
+          200,
+          await antigravitySetupStatus(rpc, "provider.auth.subscribe", instanceId),
+        );
+      if (req.method === "POST" && action === "install")
+        return json(
+          res,
+          202,
+          await rpc.request("provider.install.start", { instanceId }, { mutation: true }),
+        );
+      if (req.method === "POST" && action === "sign-in")
+        return json(
+          res,
+          202,
+          await rpc.request("provider.auth.start", { instanceId }, { mutation: true }),
+        );
+      if (req.method === "POST" && action === "complete") {
+        const { flowId, callbackUrl } = strings(input, ["flowId", "callbackUrl"]);
+        return json(
+          res,
+          202,
+          await rpc.request(
+            "provider.auth.complete",
+            { instanceId, flowId, callbackUrl },
+            { mutation: true },
+          ),
+        );
+      }
+      if (req.method === "POST" && action === "cancel") {
+        const { flowId } = strings(input, ["flowId"]);
+        return json(
+          res,
+          200,
+          await rpc.request("provider.auth.cancel", { instanceId, flowId }, { mutation: true }),
+        );
+      }
+      return json(res, 400, { error: "Choose a supported Antigravity setup action." });
+    }
     if (url.pathname === "/api/host-links" && req.method === "GET")
       return json(res, 200, hostLinks.view());
     if (url.pathname === "/api/fleet/events" && req.method === "GET") {
@@ -2829,11 +2897,13 @@ const server = createServer(async (req, res) => {
       const revision = stateFeed.snapshot().rev;
       res.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
       clients.add(res);
+      terminalClients.set(res, deviceControls);
       if (url.searchParams.get("userMessages") === "1") userMessageClients.add(res);
       if (nativeView) nativeClients.add(res);
       pairing.stream(access.device, res);
       res.once("close", () => {
         clients.delete(res);
+        terminalClients.delete(res);
         userMessageClients.delete(res);
         nativeClients.delete(res);
       });
@@ -2846,6 +2916,7 @@ const server = createServer(async (req, res) => {
         return;
       if (chatProvider.active() && !nativeView)
         writeEvent(res, threadFrame(chatProvider.live.snapshot()));
+      writeEvent(res, agentTerminalsFrame(deviceControls));
       return;
     }
     if (url.pathname === "/auth/projects/callback") {
@@ -3076,6 +3147,13 @@ function projectError(error: unknown) {
 }
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
+const agentTerminalsFrame = (canStop: boolean) =>
+  `event: agent-terminals\ndata: ${JSON.stringify({ terminals: chatProvider.terminals.current(), canStop })}\n\n`;
+const stopTerminals = chatProvider.terminals.watch(() => {
+  for (const [response, canStop] of terminalClients)
+    if (response.writableLength > 1_000_000) response.end();
+    else writeEvent(response, agentTerminalsFrame(canStop));
+});
 const stopUserMessages = streamUserMessages(projector, userMessageClients);
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
@@ -3204,6 +3282,7 @@ function close() {
   nativeWeb.close();
   stopThread();
   stopUserMessages();
+  stopTerminals();
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();

@@ -243,6 +243,9 @@ export function subscribeChanges(
   onLive: (live: boolean) => void,
   onThread: (frame: ThreadFrame) => void = () => {},
   native = false,
+  onTerminals: (
+    state: import("../../../src/shared/agent-terminal-summary.ts").AgentTerminalState,
+  ) => void = () => {},
 ) {
   const abort = new AbortController();
   let retry: ReturnType<typeof setTimeout>;
@@ -268,6 +271,13 @@ export function subscribeChanges(
           if (event.split("\n").some((line) => line === "event: thread")) {
             const frame = parseThread(event);
             if (frame) onThread(frame);
+          } else if (event.startsWith("event: agent-terminals\n")) {
+            const raw = event.split("\n").find((line) => line.startsWith("data:"));
+            if (raw) {
+              const state = JSON.parse(raw.slice(5));
+              if (Array.isArray(state?.terminals) && typeof state.canStop === "boolean")
+                onTerminals(state);
+            }
           } else if (event.split("\n").some((line) => line.startsWith("data:")))
             onChange(parseChange(event));
         }

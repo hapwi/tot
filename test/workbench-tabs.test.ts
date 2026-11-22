@@ -10,6 +10,34 @@ import {
 import type { WorkbenchState } from "../web/src/lib/workbench.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
+test("moving a browser tab keeps the selected tab and its recent order", () => {
+  const tabs = ["first", "second", "third"].map((id) => surfaces.browser(id));
+  const state = {
+    ...initialWorkbench,
+    surfaces: tabs,
+    activeId: tabs[1]!.id,
+    recent: [tabs[1]!.id],
+  };
+  const moved = workbenchReducer(state, {
+    type: "move",
+    id: tabs[0]!.id,
+    target: tabs[2]!.id,
+    after: true,
+  });
+  assert.deepEqual(moved.surfaces, [tabs[1], tabs[2], tabs[0]]);
+  assert.equal(moved.activeId, state.activeId);
+  assert.equal(moved.recent, state.recent);
+  assert.equal(
+    workbenchReducer(moved, {
+      type: "move",
+      id: tabs[0]!.id,
+      target: "browser:closed-tab",
+      after: false,
+    }),
+    moved,
+  );
+});
+
 test("agent tabs reuse canonical environment/thread identity across entry points and runs", () => {
   const agent = { threadId: "same-thread", title: "Worker", runId: "first" } as Agent;
   const legacy = surfaces.agent(agent);

@@ -10,6 +10,7 @@ export type BridgeCapability =
   | "deviceToolbar"
   | "annotate"
   | "videoPictureInPicture"
+  | "floatingVideo"
   | "composerOverlay"
   | "stop"
   | "hardReload"
@@ -21,6 +22,7 @@ export type BridgeCapability =
   | "openExternal"
   | "setProject"
   | "totControl"
+  | "browserPasswords"
   | "idempotentCreate";
 export type ColorScheme = "system" | "light" | "dark";
 export type PreviewOrigin = "user" | "tot" | "popup";
@@ -43,6 +45,9 @@ export type PreviewTab = {
   creationKey?: string | null;
   viewport?: BrowserViewport | null;
   videoPictureInPicture?: boolean;
+  floatingVideo?: boolean;
+  privateLogin?: boolean;
+  passwordField?: boolean;
   /**
    * Who controls this tab while Tot automation is attached (`totControl` shells only).
    * "tot": Tot is acting, so page input is paused until the user takes over.
@@ -87,6 +92,7 @@ export type PreviewCommand =
         | "stop"
         | "hardReload"
         | "devtools"
+        | "passwords"
         | "takeOver"
         | "handBack";
       tabId: string;
@@ -133,7 +139,12 @@ export type DesktopBridge = {
     theme?: DesktopPreviewAnnotationTheme;
   }): Promise<PreviewAnnotationPayload | null>;
   cancelPreviewAnnotation?(input: { tabId: string }): Promise<void>;
-  toggleVideoPictureInPicture?(input: { tabId: string }): Promise<void>;
+  toggleVideoPictureInPicture?(input: {
+    tabId: string;
+    feed?: boolean;
+  }): Promise<
+    import("../../../desktop/video-picture-in-picture.ts").VideoPictureInPictureResult | void
+  >;
   closeWindow?(): Promise<void>;
   getBrowserClientId?(): Promise<string | undefined>;
   setMiniChatShortcut?(enabled: boolean): Promise<void>;

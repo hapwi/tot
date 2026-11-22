@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reorder desktop browser tabs, hide the address toolbar, and go back or forward with trackpad gestures and mouse side buttons. Agent-controlled tabs are labeled Tot.
+- Desktop updates preserve eligible browser sign-ins. Save and fill website passwords from a private sign-in tab.
+- Agent terminals appear and update as Tot starts and stops them, with a clearer empty state.
+- Portrait videos open in a bottom-right floating browser window for scrolling through short-form feeds. Pages without video show a quiet message.
+- Install and sign in to Tot’s Antigravity runtime from Providers settings.
+
 ## 0.49.2 - 2026-11-22
 
 Published as [`v0.49.2`](https://github.com/hapwi/tot/releases/tag/v0.49.2) from `4f732902f84fd61ba4c5be2c442b37cd7e79ff9c`. GitHub release `454222288` was marked Latest stable with twelve verified assets.

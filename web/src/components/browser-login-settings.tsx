@@ -143,6 +143,10 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
             title="Tot on this device"
             description="Every Tot browser tab on this computer shares one sign-in profile. Other computers keep their own."
           />
+          <SettingsRow
+            title="Saved passwords"
+            description="Choose Sign in privately in the browser to save or fill a password for the current site. Saved passwords stay on this device."
+          />
           {status?.passkeys && (
             <SettingsRow
               title="Passkeys & password managers"

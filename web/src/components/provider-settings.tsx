@@ -8,6 +8,7 @@ import {
   RefreshCwIcon,
 } from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
+import { AntigravitySetup } from "@/components/antigravity-setup";
 import {
   SettingsCard,
   SettingsRow,
@@ -201,7 +202,7 @@ function ProviderNotes({
   const result =
     !running && state && (state.status === "failed" || state.status === "unchanged") ? state : null;
   const notes = [
-    row.installed && row.auth !== "authenticated" && (
+    row.driver !== "antigravity" && row.installed && row.auth !== "authenticated" && (
       <p key="sign-in" className="text-(--tot-waiting)">
         Sign in with {row.name}’s own CLI on the Tot host, then refresh.
       </p>
@@ -372,6 +373,7 @@ function EnabledProvider({
           outcome={outcome}
           error={error}
         />
+        {row.driver === "antigravity" && <AntigravitySetup row={row} local={local} />}
         <CollapsibleContent className="flex flex-col gap-4 border-t border-border/60 bg-muted/30 px-4 py-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
@@ -689,7 +691,7 @@ export function ProviderSettings({
     <section className="flex flex-col gap-3">
       <SettingsSectionHeader
         title="Providers"
-        description={`The AI tools Tot can use on ${view.host.name}. Each signs in through its own CLI.`}
+        description={`The AI tools Tot can use on ${view.host.name}. Each provider manages its own sign-in.`}
         action={
           <>
             {(eligible.length >= 2 || starting) && (

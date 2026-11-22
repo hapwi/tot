@@ -4,6 +4,55 @@ import { AgentTerminals } from "../src/chat/agent-terminals.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
 
+test("the terminal menu inventory follows one native lifecycle stream", async () => {
+  type Event = ChatMethods["subscribeTerminalMetadata"]["event"];
+  let receive!: (event: Event) => void;
+  const calls: string[] = [];
+  const rpc = {
+    request: (
+      method: string,
+      _input: unknown,
+      options: { onItem: typeof receive; signal: AbortSignal },
+    ) => {
+      calls.push(method);
+      receive = options.onItem;
+      return new Promise<void>((resolve) =>
+        options.signal.addEventListener("abort", () => resolve()),
+      );
+    },
+  };
+  const service = new AgentTerminals(rpc as unknown as T3ChatClient);
+  let updates = 0;
+  const stop = service.watch(() => updates++);
+  try {
+    receive({ type: "snapshot", terminals: [] });
+    const row = {
+      threadId: "owner",
+      terminalId: "tot-agent:dev:00000000-0000-0000-0000-000000000000",
+      cwd: "/project",
+      worktreePath: null,
+      status: "starting" as const,
+      exitCode: null,
+      exitSignal: null,
+      pid: null,
+      hasRunningSubprocess: false,
+      label: "dev",
+      updatedAt: "",
+    };
+    receive({ type: "upsert", terminal: row });
+    assert.equal(await service.runningCount(), 1);
+    receive({ type: "upsert", terminal: { ...row, status: "exited", exitCode: 0 } });
+    assert.equal(await service.runningCount(), 0);
+    assert.equal(service.current()[0]?.exitCode, 0);
+    receive({ type: "remove", threadId: row.threadId, terminalId: row.terminalId });
+    assert.deepEqual(service.current(), []);
+    assert.equal(updates, 4);
+    assert.deepEqual(calls, ["subscribeTerminalMetadata"]);
+  } finally {
+    stop();
+  }
+});
+
 test("a named dev server starts once in the worker checkout and can be stopped by its owner or Tot", async () => {
   const rows: Record<string, unknown>[] = [];
   const calls: { name: string; arg: Record<string, unknown> }[] = [];

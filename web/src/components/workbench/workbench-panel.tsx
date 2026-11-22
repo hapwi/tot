@@ -17,6 +17,8 @@ import { probe } from "@/lib/profile-probe";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   Maximize2Icon,
   Minimize2Icon,
   MessageSquareTextIcon,
@@ -38,7 +40,9 @@ import { Button } from "@/components/ui/button";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
-import { SurfaceActiveContext } from "./surface-active";
+import { BrowserToolbarContext, SurfaceActiveContext } from "./surface-active";
+
+const toolbarPreference = "tot:browser-toolbar-hidden";
 
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;
 
@@ -78,6 +82,19 @@ export function WorkbenchPanel({
   probe("WorkbenchPanel", "workbench");
   const panel = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const [toolbarHidden, setToolbarHidden] = useState(() => {
+    try {
+      return localStorage.getItem(toolbarPreference) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const showToolbar = useCallback(() => setToolbarHidden(false), []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(toolbarPreference, String(toolbarHidden));
+    } catch {}
+  }, [toolbarHidden]);
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const finishResize = useCallback(() => {
     if (!drag.current) return;
@@ -121,6 +138,20 @@ export function WorkbenchPanel({
   // WAI-ARIA tabs with automatic activation; Delete closes the focused tab.
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const list = state.surfaces;
+    if (
+      event.altKey &&
+      event.shiftKey &&
+      (event.key === "ArrowRight" || event.key === "ArrowLeft")
+    ) {
+      event.preventDefault();
+      const after = event.key === "ArrowRight";
+      const target = list[index + (after ? 1 : -1)];
+      if (target) {
+        dispatch({ type: "move", id: list[index].id, target: target.id, after });
+        focusTab(list[index].id);
+      }
+      return;
+    }
     const target =
       event.key === "ArrowRight"
         ? list[(index + 1) % list.length]
@@ -268,10 +299,25 @@ export function WorkbenchPanel({
             onActivate={(id) => dispatch({ type: "activate", id })}
             onCloseSurface={onCloseSurface}
             onTabKey={onTabKey}
+            onMove={(id, target, after) => dispatch({ type: "move", id, target, after })}
           />
           <AddSurfaceMenu context={add} />
         </div>
         <span className="min-w-0 flex-1" />
+        {add.desktop &&
+          current.kind === "browser" &&
+          !current.pending &&
+          !current.tabId.startsWith("t3:") && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+              title={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+              onClick={() => setToolbarHidden(!toolbarHidden)}
+            >
+              {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
+            </Button>
+          )}
         {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
         <WorkbenchPanelDetails
           sectionState={{
@@ -308,7 +354,11 @@ export function WorkbenchPanel({
               className="h-full min-h-0 min-w-0 overflow-hidden"
             >
               <SurfaceActiveContext.Provider value={shown}>
-                {renderSurface(surface)}
+                <BrowserToolbarContext.Provider
+                  value={{ hidden: toolbarHidden, show: showToolbar }}
+                >
+                  {renderSurface(surface)}
+                </BrowserToolbarContext.Provider>
               </SurfaceActiveContext.Provider>
             </div>
           );
@@ -333,6 +383,7 @@ function TabStrip({
   onActivate,
   onCloseSurface,
   onTabKey,
+  onMove,
 }: {
   stripRef: RefObject<HTMLDivElement | null>;
   surfaces: Surface[];
@@ -340,10 +391,13 @@ function TabStrip({
   onActivate: (id: Surface["id"]) => void;
   onCloseSurface: (surface: Surface) => void;
   onTabKey: (event: KeyboardEvent<HTMLButtonElement>, index: number) => void;
+  onMove: (id: Surface["id"], target: Surface["id"], after: boolean) => void;
 }) {
   const [overflowing, setOverflowing] = useState(false);
   const [hidden, setHidden] = useState({ before: false, after: false });
   const lastWidth = useRef(0);
+  const dragging = useRef<Surface["id"] | null>(null);
+  const [dropEdge, setDropEdge] = useState<{ id: string; after: boolean } | null>(null);
 
   // Instant and manual: never animates against the wheel, never scrolls anything but the strip.
   const reveal = useCallback(() => {
@@ -448,14 +502,62 @@ function TabStrip({
         className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain"
       >
         {surfaces.map((surface, index) => (
-          <WorkbenchTab
+          <div
             key={surface.id}
-            surface={surface}
-            selected={surface.id === activeId}
-            onActivate={() => onActivate(surface.id)}
-            onClose={() => onCloseSurface(surface)}
-            onKeyDown={(event) => onTabKey(event, index)}
-          />
+            className="relative min-w-0 shrink-0 max-w-full"
+            onDragOver={(event) => {
+              if (!dragging.current || dragging.current === surface.id) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+              const track = stripRef.current;
+              const viewport = track?.getBoundingClientRect();
+              if (track && viewport) {
+                if (event.clientX < viewport.left + 24) track.scrollLeft -= 8;
+                else if (event.clientX > viewport.right - 24) track.scrollLeft += 8;
+              }
+              const bounds = event.currentTarget.getBoundingClientRect();
+              const after = event.clientX > bounds.left + bounds.width / 2;
+              setDropEdge((previous) =>
+                previous?.id === surface.id && previous.after === after
+                  ? previous
+                  : { id: surface.id, after },
+              );
+            }}
+            onDrop={(event) => {
+              if (!dragging.current) return;
+              event.preventDefault();
+              const bounds = event.currentTarget.getBoundingClientRect();
+              onMove(dragging.current, surface.id, event.clientX > bounds.left + bounds.width / 2);
+              dragging.current = null;
+              setDropEdge(null);
+            }}
+          >
+            {dropEdge?.id === surface.id && (
+              <span
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-primary",
+                  dropEdge.after ? "right-0" : "left-0",
+                )}
+              />
+            )}
+            <WorkbenchTab
+              surface={surface}
+              selected={surface.id === activeId}
+              onActivate={() => onActivate(surface.id)}
+              onClose={() => onCloseSurface(surface)}
+              onKeyDown={(event) => onTabKey(event, index)}
+              onDragStart={(event) => {
+                dragging.current = surface.id;
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("application/x-tot-workbench-tab", surface.id);
+              }}
+              onDragEnd={() => {
+                dragging.current = null;
+                setDropEdge(null);
+              }}
+            />
+          </div>
         ))}
       </div>
       {overflowing && slot(1, "Scroll tabs right", <ChevronRightIcon />, hidden.after)}
@@ -469,12 +571,16 @@ function WorkbenchTab({
   onActivate,
   onClose,
   onKeyDown,
+  onDragStart,
+  onDragEnd,
 }: {
   surface: Surface;
   selected: boolean;
   onActivate: () => void;
   onClose: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  onDragStart: import("react").DragEventHandler<HTMLButtonElement>;
+  onDragEnd: () => void;
 }) {
   const { label, icon, live, badge, title } = useSurfaceLabel(surface);
   return (
@@ -492,9 +598,13 @@ function WorkbenchTab({
         title={title}
         aria-selected={selected}
         aria-controls="workbench-surface"
+        aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
         tabIndex={selected ? 0 : -1}
         onClick={onActivate}
         onKeyDown={onKeyDown}
+        draggable
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
         className="flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2.5 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <span

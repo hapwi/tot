@@ -52,6 +52,12 @@ const methods = [
   "terminal.observe",
   "subscribeTerminalMetadata",
   "terminal.restart",
+  "provider.install.start",
+  "provider.install.subscribe",
+  "provider.auth.start",
+  "provider.auth.complete",
+  "provider.auth.cancel",
+  "provider.auth.subscribe",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];
