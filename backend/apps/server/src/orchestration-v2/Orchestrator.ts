@@ -6938,7 +6938,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.childThreadId === child.id &&
         task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
     );
-    if (original === undefined || original.result === null) return;
+    // A project lead can queue another deliverable on the same worker while the
+    // original assignment is running. The new child run needs its own result
+    // delivery to the lead turn which accepted this follow-up.
+    const projectBotFollowup =
+      parentThreadId.startsWith("tot-project-bot:") &&
+      command.creationSource === "mcp" &&
+      command.senderThreadId === parentThreadId;
+    if (original === undefined || (original.result === null && !projectBotFollowup)) return;
     const owner =
       parent.runs.filter(isBlockingRun).toSorted((a, b) => b.ordinal - a.ordinal)[0] ??
       latestExecutedRun(parent.runs);

@@ -3988,7 +3988,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     ? {
                         ...personaTotTool,
                         description:
-                          "Send Tot an update, cross-project decision, or blocker you cannot resolve. For implementation in your own project, delegate to your worker threads and stay responsible through integration.",
+                          "Send Tot an update, cross-project decision, blocker or unfinished step you cannot resolve in an existing worker. Include verified work and the exact remaining step. Delegate implementation within your own project and stay responsible through integration.",
                       }
                     : personaTotTool,
                 ]

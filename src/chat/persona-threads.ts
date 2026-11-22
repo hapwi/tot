@@ -59,6 +59,7 @@ type Pending = {
   runId?: string;
   sourceMessageId?: string;
   sourceWorkId?: string;
+  requestText?: string;
   continuation?: boolean;
   at: string;
   startedAt?: string | null;
@@ -597,6 +598,9 @@ export class PersonaThreads {
       const peers = options.participants?.length
         ? `\n\nThe user attached these personas to this request: ${JSON.stringify(options.participants.map(({ id, name, description }) => ({ id, name, description })))}. Use tot_personas to bring them into the work while keeping this project's result in your thread.`
         : "";
+      // A project bot needs one result per request. Steering can merge several inputs
+      // into a single run whose final message is then shared by all those inputs.
+      const queue = Boolean(options.jobKey || persona.projectBot);
       const command =
         previous?.dispatch?.command ??
         ({
@@ -615,8 +619,8 @@ export class PersonaThreads {
           creationSource: "server",
           modelSelection: this.personaModel(persona, session),
           // The backend resolves the run and model together under the thread lock.
-          ...(!options.jobKey ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
-          dispatchMode: { type: options.jobKey ? "queue_after_active" : "start_immediately" },
+          ...(!queue ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
+          dispatchMode: { type: queue ? "queue_after_active" : "start_immediately" },
         } as unknown as ChatCommand);
       const pending: Pending = previous ?? {
         threadId,
@@ -626,6 +630,9 @@ export class PersonaThreads {
         dispatch: { command, skillVersion, workflowVersion },
         ...(sourceMessageId ? { sourceMessageId } : {}),
         ...(sourceWorkId ? { sourceWorkId } : {}),
+        ...(persona.projectBot && sourceMessageId && !options.continuation
+          ? { requestText: text.slice(0, 4000) }
+          : {}),
         ...(options.continuation ? { continuation: true } : {}),
         at: new Date().toISOString(),
         title: text.replace(/\s+/g, " ").slice(0, 120),
@@ -1059,6 +1066,24 @@ export class PersonaThreads {
               result.messageId,
             );
           }
+          // Queue an idempotent continuation before clearing the original request. A
+          // restart can retry either the reply or this check with the same identities.
+          if (
+            names.has(id) &&
+            run.status === "completed" &&
+            this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
+              "routine"
+          )
+            this.main.personaTot?.followThrough({
+              personaId: id,
+              personaName: name,
+              threadId: pending.threadId,
+              runId: run.id,
+              reply,
+              userRequest: Boolean(pending.sourceMessageId) && !pending.continuation,
+              sourceWorkId: pending.sourceWorkId,
+              requestText: pending.requestText,
+            });
           this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
             this.main.store.set(`act-as-result:${pending.messageId}`, {
@@ -1076,23 +1101,6 @@ export class PersonaThreads {
               this.pending(id).filter((item) => item.messageId !== pending.messageId),
             );
           });
-          // A reply that stops at a plan or promise gets Tot's follow-through check, so the user
-          // does not have to push the persona to do the work it described.
-          if (
-            names.has(id) &&
-            run.status === "completed" &&
-            this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
-              "routine"
-          )
-            this.main.personaTot?.followThrough({
-              personaId: id,
-              personaName: name,
-              threadId: pending.threadId,
-              runId: run.id,
-              reply,
-              userRequest: Boolean(pending.sourceMessageId) && !pending.continuation,
-              sourceWorkId: pending.sourceWorkId,
-            });
           this.actAs.changed();
         }
       }

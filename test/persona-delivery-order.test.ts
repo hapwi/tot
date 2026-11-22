@@ -202,6 +202,47 @@ test("project bot delivery stays in one project across retries, restart, and mod
   });
 });
 
+test("follow-ups to a busy project bot keep separate results in the same thread", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await f.threads.send(bot.id, "Check desktop.", "desktop", "desktop");
+  const threadId = first.threadId!;
+  f.projection.runs.push({ id: "desktop-run", userMessageId: first.messageId!, status: "running" });
+  const followUp = await f.threads.send(bot.id, "Also check iPhone.", "iphone", "iphone");
+  const another = await f.threads.send(bot.id, "Attach screenshots too.", "photos", "photos");
+  assert.equal(followUp.threadId, threadId);
+  assert.equal(another.threadId, threadId);
+  for (const dispatch of f.messages.slice(1)) {
+    assert.deepEqual(dispatch.dispatchMode, { type: "queue_after_active" });
+    assert.equal(dispatch.deliveryIntent, undefined);
+  }
+  f.projection.runs.push(
+    { id: "iphone-run", userMessageId: followUp.messageId!, status: "queued" },
+    { id: "photos-run", userMessageId: another.messageId!, status: "queued" },
+  );
+  f.restart();
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  const complete = async (index: number, text: string) => {
+    const run = f.projection.runs[index];
+    run.status = "completed";
+    f.projection.turnItems.push({ id: `answer-${index}`, runId: run.id, type: "assistant_message", text });
+    await check();
+  };
+  await complete(0, "Desktop passed.");
+  assert.equal(f.threads.working(bot.id), true);
+  assert.equal(f.store.get(`act-as-result:${followUp.messageId}`), null);
+  assert.equal(f.store.get(`act-as-result:${another.messageId}`), null);
+  await complete(1, "iPhone passed.");
+  assert.equal(f.threads.working(bot.id), true);
+  await complete(2, "Screenshots attached.");
+  assert.equal(f.threads.working(bot.id), false);
+  assert.deepEqual([...f.replies.entries()], [
+    ["act-as-reply:desktop-run", `[[act-as:${bot.id}]]\n\nDesktop passed.`],
+    ["act-as-reply:iphone-run", `[[act-as:${bot.id}]]\n\niPhone passed.`],
+    ["act-as-reply:photos-run", `[[act-as:${bot.id}]]\n\nScreenshots attached.`],
+  ]);
+});
+
 test("a project bot remains responsible for detached work and relays its final result after restart", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
@@ -236,12 +277,27 @@ test("a project bot remains responsible for detached work and relays its final r
     { threadId: "calendar-worker", title: "Update the calendar", status: "running" },
   ]);
   assert.equal(f.replies.size, 0);
+  const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
+  const statusRun = nativeRun("status-run", threadId, "completed", {
+    userMessageId: status.messageId!,
+    ordinal: 2,
+  });
+  f.projection.runs.push({ ...statusRun, userMessageId: status.messageId! });
+  f.projection.turnItems.push({
+    id: "status-reply",
+    type: "assistant_message",
+    runId: statusRun.id,
+    text: "The worker is checking the calendar.",
+  });
+  await check();
+  assert.equal(f.replies.get("act-as-reply:status-run"), `[[act-as:${bot.id}]]\n\nThe worker is checking the calendar.`);
+  assert.equal(f.threads.working(bot.id), true);
   child.status = "completed";
   await check();
-  assert.equal(f.replies.size, 0, "wait for the native result turn to consume the result");
+  assert.equal(f.replies.size, 1, "wait for the native result turn to consume the result");
   assert.equal(f.threads.activity(bot.id).workers[0]?.status, "completed");
   f.restart();
-  const result = nativeRun("result", threadId, "completed", { userMessageId: "wake", ordinal: 2 });
+  const result = nativeRun("result", threadId, "completed", { userMessageId: "wake", ordinal: 3 });
   const wake = nativeMessage("wake", {
     runId: result.id,
     delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: ["child"] },
@@ -266,7 +322,10 @@ test("a project bot remains responsible for detached work and relays its final r
   assert.deepEqual(f.threads.activity(bot.id).workers, []);
   assert.deepEqual(
     [...f.replies.values()],
-    [`[[act-as:${bot.id}]]\n\nThe calendar changes passed verification.`],
+    [
+      `[[act-as:${bot.id}]]\n\nThe worker is checking the calendar.`,
+      `[[act-as:${bot.id}]]\n\nThe calendar changes passed verification.`,
+    ],
   );
 });
 

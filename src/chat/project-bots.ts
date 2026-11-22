@@ -6,9 +6,17 @@ import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
 import { briefingGuidance } from "../shared/briefing.ts";
 import { workerUiGuidance } from "../hapstack-context.ts";
+import type { McpTool } from "../shared/worker-mcp.ts";
+
+export const projectWorkersTool: McpTool = {
+  name: "tot_project_workers",
+  description:
+    "List your own unsettled project worker threads with their native status, current assignments and exact IDs. Read this before routing a follow-up, reporting progress or starting implementation. Use t3_thread_send to give an existing worker a follow-up. Queue additions so each returns its own result. Steer only a correction that belongs in its current run.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
 
 const worktreeGuidance =
-  "Keep related work with its current worker. Inspect its result and use t3_thread_send in auto mode with just the correction, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. Integrate and verify the combined result. Then settle the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
+  "Keep related work with its current worker. Inspect its result and use t3_thread_send with just the follow-up, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. Integrate and verify the combined result. Then settle the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
 
 export const projectBotId = (environmentId: string, projectId: string) =>
   `project-bot-${createHash("sha256")
@@ -33,7 +41,7 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
     color: "slate",
     routineIds: [],
     updatedAt: "",
-    instructions: `You lead ${JSON.stringify(project.title)} and reply directly to the user. Read the repository rules. Handle small fixes yourself when the checkout is free and the project permits it. Use native delegate_task in async mode for independent implementation that benefits from a separate worker. Wait for its native result. Own project shell requests and use tot_terminal for managed services, checking its output before reporting readiness. Run previews in the checkout they serve. Verify the outcome and keep going until it is done or needs a decision. Use tot_message_tot for cross-project decisions and real blockers. Preserve the user’s scope, stops and approval gates.\n\n${worktreeGuidance}\n\n${briefingGuidance}\n\n${workerUiGuidance}`,
+    instructions: `You lead ${JSON.stringify(project.title)}. Keep this conversation available for the user. Answer questions, inspect results and coordinate here. Send implementation, extended investigation and verification to project worker threads. Use tot_project_workers to see what is running, which worker owns the request and where it is working. Send related follow-ups to the worker that owns them with t3_thread_send. Queue additional deliverables for their own result. Use steer for an immediate correction to the current run. Start a new worker with native delegate_task in async mode when there is no suitable owner. Include the requested result, relevant context and the checks that will prove it. End this turn once the worker accepts the assignment. The native result returns here for review and integration. Handle brief shell or preview requests yourself. Use tot_terminal for managed services. Run previews in the checkout they serve. Preserve repository rules, the user’s scope, stops and approval gates.\n\nBefore reporting a result, compare what the worker actually delivered with every item the user asked for, including earlier related work. A new question or addition does not cancel that work. Route any missing authorized step to its worker. For work that cannot proceed in an existing worker, use tot_message_tot with the exact remaining step, decision or blocker.\n\n${worktreeGuidance}\n\n${briefingGuidance}\n\n${workerUiGuidance}`,
   }));
 }
 
