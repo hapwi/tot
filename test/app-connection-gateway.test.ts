@@ -173,6 +173,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_proof",
       "tot_routine",
       "tot_terminal",
+      "tot_shadcn_skill",
       "list_issues",
       "read_issue",
       "list_thread_issues",
@@ -187,6 +188,18 @@ test("project gateway preserves native tools and enforces signed environment, pr
     nativeCalls,
     ["tools/list", "tools/call"],
     "native operations authenticate in their own RPC",
+  );
+  const skill = await request("tools/call", "tot_shadcn_skill");
+  assert.equal(skill.result.structuredContent.document, "SKILL.md");
+  assert.match(skill.result.content[0].text, /shadcn\/ui/);
+  const reference = await request("tools/call", "tot_shadcn_skill", {}, {
+    document: "rules/forms.md",
+  });
+  assert.match(reference.result.content[0].text, /FieldGroup/);
+  assert.equal(
+    (await request("tools/call", "tot_shadcn_skill", {}, { document: "../../package.json" }))
+      .result.isError,
+    true,
   );
   assert.equal(
     (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
@@ -334,6 +347,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
       "tot_proof",
       "tot_routine",
       "tot_terminal",
+      "tot_shadcn_skill",
       "list_issues",
       "read_issue",
       "list_thread_issues",
@@ -343,6 +357,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   driver = "codex";
   nativeValid = false;
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  assert.equal((await request("tools/call", "tot_shadcn_skill")).result.isError, true);
   assert.equal(externalCalls, 1);
   nativeValid = true;
   for (const supported of [
@@ -357,7 +372,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     "acpRegistry",
   ]) {
     driver = supported;
-    assert.equal((await request("tools/list")).result.tools.length, 9, supported);
+    assert.equal((await request("tools/list")).result.tools.length, 10, supported);
     assert.equal(
       (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
       "app result",
@@ -366,7 +381,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   }
   const count = externalCalls;
   enabled = false;
-  assert.equal((await request("tools/list")).result.tools.length, 8);
+  assert.equal((await request("tools/list")).result.tools.length, 9);
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   enabled = true;
   availability = "unavailable";
