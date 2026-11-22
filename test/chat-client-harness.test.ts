@@ -255,8 +255,7 @@ test("all provider compatibility artifacts are generated from one backend policy
   for (const [request, expected] of representatives) assert.match(guidance, expected, request);
   assert.doesNotMatch(policy.text, /tot_show_results|tot_show_preview/);
   assert.match(policy.text, /Hapstack is OFF/);
-  assert.match(guidance, /html_preview to check the self-contained HTML/);
-  assert.match(guidance, /html_render in this conversation to publish it inline/);
+  assert.match(policy.text, /Requested visuals: html_preview then html_render inline here, including after delegated research/);
   assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   settings.set("preferences", { hapstack: true });

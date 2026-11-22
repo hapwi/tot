@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot publishes requested charts and interactive reports directly in the conversation, including when a worker gathered the data.
 - Interactive visualizations appear inline in desktop and iPhone threads and can open full-screen.
 - The composer shows “Tot is working” during background research, without clipping a task title.
 - Browser screenshots and images attached by Tot appear directly in iPhone chat and open in the image viewer.
