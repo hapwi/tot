@@ -11,7 +11,7 @@ import { T3, listMcpTools } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
 import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
@@ -19,6 +19,7 @@ import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { BROWSER_SIGN_IN, BrowserSignInRequests, signInExpression } from "./browser-sign-in.ts";
 import {
   TOT_BROWSER_PREFIX,
+  BROWSER_SCREENSHOT,
   browserOperation,
   isBrowserManagementOperation,
   totBrowserResult,
@@ -43,6 +44,7 @@ import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { hasCommittedSource } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
+import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
 
 type Invocation = {
@@ -282,6 +284,10 @@ export class NativeMcp {
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
   private async operation(claims: unknown, name: string) {
     if (!nativeToolAllowed(name)) return null;
+    if (name === BROWSER_SCREENSHOT)
+      return (await this.tools(claims)).some((tool) => tool.name === "preview_snapshot")
+        ? BROWSER_SCREENSHOT
+        : null;
     if (name === BROWSER_SIGN_IN)
       return (await this.tools(claims)).some((tool) => tool.name === "preview_evaluate")
         ? BROWSER_SIGN_IN : null;
@@ -656,22 +662,25 @@ export class NativeMcp {
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
     const projection = invocation?.projection ?? (await this.childScope(claims, true));
+    const activeRun =
+      isRecord(claims) &&
+      projection.runs.findLast((run) => {
+        const provider = projection.providerThreads.find(
+          (item) => item.id === run.providerThreadId,
+        );
+        return (
+          ["preparing", "queued", "starting", "running", "waiting"].includes(run.status) &&
+          provider?.providerInstanceId === claims.providerInstanceId &&
+          provider?.providerSessionId === claims.runtimeProviderSessionId
+        );
+      });
     const assertCurrent = () => {
       guard();
       if (
         !isRecord(claims) ||
         projection.thread.id !== claims.threadId ||
-        !projection.runs.some((run) => {
-          const provider = projection.providerThreads.find(
-            (item) => item.id === run.providerThreadId,
-          );
-          return (
-            ["preparing", "queued", "starting", "running", "waiting"].includes(run.status) &&
-            provider?.providerInstanceId === claims.providerInstanceId &&
-            provider?.providerSessionId === claims.runtimeProviderSessionId &&
-            !this.chat.store.get(`stopped-run:${run.id}`)
-          );
-        }) ||
+        !activeRun ||
+        this.chat.store.get(`stopped-run:${activeRun.id}`) ||
         (name === BROWSER_ACT && !this.chat.synchronized)
       )
         throw new Error("The child provider session is no longer active.");
@@ -908,6 +917,17 @@ export class NativeMcp {
     const hostTab =
       typeof args.tabId === "string" &&
       this.browsers?.ownsCreatedTab?.(null, threadId, args.tabId, threadId);
+    const assertBrowserCurrent = () => {
+      assertCurrent();
+      if (!projectBot || operation !== BROWSER_SCREENSHOT || !activeRun) return;
+      const binding = projectBotBinding(
+        this.chat.store,
+        this.chat.requireSession().environmentId,
+        projection,
+        activeRun.id,
+      );
+      if (!binding || binding.stopped) throw new Error("The project request is no longer active.");
+    };
     return this.callBrowser(
       retained
         ? { binding: "device", clientId: retained }
@@ -923,9 +943,10 @@ export class NativeMcp {
           { name: tool, arguments: input },
           nativeTimeout(input),
         ),
-      assertCurrent,
+      assertBrowserCurrent,
       await this.tools(claims),
       claims,
+      operation === BROWSER_SCREENSHOT && activeRun ? activeRun.id : undefined,
     );
   }
 
@@ -1124,7 +1145,8 @@ export class NativeMcp {
     }
     assertCurrent();
     if (!browserOperation(operation)) return invoke(operation, args);
-    if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+    const browsers = this.browsers;
+    if (!browsers) throw new Error("Tot's browser router is unavailable on this host.");
     const scopeId = JSON.stringify(
       projection.runs
         .filter((run) =>
@@ -1134,7 +1156,7 @@ export class NativeMcp {
         .sort(),
     );
     if (isBrowserManagementOperation(operation))
-      return this.browsers.manage(
+      return browsers.manage(
         clientId,
         projection.thread.id,
         operation,
@@ -1142,22 +1164,88 @@ export class NativeMcp {
         assertCurrent,
         scopeId,
       );
-    const input = visualByDefault && operation === "preview_snapshot" && args.includeImage === undefined
-      ? { ...args, includeImage: true }
-      : args;
-    return totBrowserResult(
-      clientId
-        ? await this.browsers.call(
-            clientId,
-            projection.thread.id,
-            operation,
-            input,
-            invoke,
-            undefined,
-            route.binding === "device" ? { scopeId, assertCurrent } : undefined,
-          )
-        : await this.browsers.callHost(projection.thread.id, operation, input, invoke),
+    const input =
+      visualByDefault && operation === "preview_snapshot" && args.includeImage === undefined
+        ? { ...args, includeImage: true }
+        : args;
+    const capture = async (tool: string, input: Record<string, unknown>) =>
+      totBrowserResult(
+        clientId
+          ? await browsers.call(
+              clientId,
+              projection.thread.id,
+              tool,
+              input,
+              invoke,
+              undefined,
+              route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+            )
+          : await browsers.callHost(projection.thread.id, tool, input, invoke),
+      );
+    return operation === BROWSER_SCREENSHOT
+      ? this.publishScreenshot(args, capture, assertCurrent, projection.thread.id, runId)
+      : capture(operation, input);
+  }
+
+  private async publishScreenshot(
+    args: Record<string, unknown>,
+    capture: (
+      tool: string,
+      input: Record<string, unknown>,
+    ) => Promise<Awaited<ReturnType<T3["rpc"]>>>,
+    assertCurrent: () => void,
+    threadId: string,
+    runId?: string,
+  ) {
+    if (!runId) throw new Error("A live request is required to attach a screenshot.");
+    const { tabId, caption } = args;
+    if (tabId !== undefined && (typeof tabId !== "string" || !tabId.trim()))
+      throw new Error("Give the exact browser tab ID or leave it out.");
+    if (caption !== undefined && (typeof caption !== "string" || caption.length > 300))
+      throw new Error("Use a screenshot caption of up to 300 characters.");
+    const title = typeof caption === "string" ? caption.replace(/\s+/g, " ").trim() : "";
+    const session = this.chat.requireSession();
+    const guard = () => {
+      assertCurrent();
+      const current = this.chat.requireSession();
+      if (
+        current.id !== session.id ||
+        current.epoch !== session.epoch ||
+        current.threadId !== session.threadId
+      )
+        throw new Error("The requesting Tot conversation changed.");
+    };
+    guard();
+    const post = this.chat.proofPost(guard);
+    if (!post) throw new Error("The requesting Tot conversation is unavailable.");
+    const result = await capture("preview_snapshot", {
+      ...(tabId === undefined ? {} : { tabId }),
+      save: true,
+      includeImage: false,
+    });
+    if (result.isError) return result;
+    guard();
+    if (
+      !isRecord(result.structuredContent) ||
+      typeof result.structuredContent.screenshotPath !== "string"
+    )
+      throw new Error("The browser did not return a screenshot to attach.");
+    const persona = this.chat.actAs?.threadOwner(threadId);
+    const label = title || "Screenshot";
+    const { directory } = this.chat.store;
+    const messageId = await attachBrowserScreenshot(
+      result.structuredContent.screenshotPath,
+      persona ? `[[act-as:${persona.id}]]\n\n${label}` : label,
+      [session.id, threadId, runId],
+      post,
+      join(directory, "provider", "workspace", "images"),
+      directory,
     );
+    if (persona) this.chat.store.set(`act-as-relay:${messageId}`, { id: persona.id, threadId });
+    return {
+      structuredContent: { messageId, attached: true },
+      content: [{ type: "text", text: "Screenshot attached in the requesting Tot conversation." }],
+    };
   }
   private async requestBrowserSignIn(
     projection: ChatProjection,
@@ -1597,27 +1685,37 @@ export class NativeMcp {
         scopeId,
         tabOwner(forwarded.tabId),
       );
-    const result = !browserOperation(operation)
-      ? await invoke(operation, forwarded)
-      : totBrowserResult(
-          browserId
-            ? await this.browsers!.call(
-                browserId,
-                sessionThread,
-                operation,
-                forwarded,
-                invoke,
-                tabOwner(forwarded.tabId),
-                route.binding === "device" ? { scopeId, assertCurrent } : undefined,
-              )
-            : await this.browsers!.callHost(
-                sessionThread,
-                operation,
-                forwarded,
-                invoke,
-                tabOwner(forwarded.tabId),
-              ),
-        );
+    const capture = async (tool: string, input: Record<string, unknown>) =>
+      totBrowserResult(
+        browserId
+          ? await this.browsers!.call(
+              browserId,
+              sessionThread,
+              tool,
+              input,
+              invoke,
+              tabOwner(input.tabId),
+              route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+            )
+          : await this.browsers!.callHost(
+              sessionThread,
+              tool,
+              input,
+              invoke,
+              tabOwner(input.tabId),
+            ),
+      );
+    if (operation === BROWSER_SCREENSHOT)
+      return this.publishScreenshot(
+        forwarded,
+        capture,
+        assertCurrent,
+        sessionThread,
+        binding.coordinatorRunId,
+      );
+    const result = browserOperation(operation)
+      ? await capture(operation, forwarded)
+      : await invoke(operation, forwarded);
     if (["preview_open", "preview_navigate", "preview_snapshot"].includes(operation))
       noteBrowserCheck(result.isError ? JSON.stringify(result.content ?? "").slice(0, 500) : null);
     if (name === "t3_thread_send" && !result.isError && isRecord(result.structuredContent)) {

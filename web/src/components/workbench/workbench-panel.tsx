@@ -43,9 +43,15 @@ import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
 import { BrowserToolbarContext, SurfaceActiveContext } from "./surface-active";
+import { desktopBridge } from "@/lib/workbench-bridge";
 
 const toolbarPreference = "tot:browser-toolbar-hidden";
-const inlineToolbar = { target: null, show: () => {}, setMenuOpen: (_open: boolean) => {} };
+const inlineToolbar = {
+  target: null,
+  overlay: null,
+  show: () => {},
+  setMenuOpen: (_open: boolean) => {},
+};
 
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;
 
@@ -85,6 +91,8 @@ export function WorkbenchPanel({
   probe("WorkbenchPanel", "workbench");
   const panel = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const chrome = useRef<HTMLDivElement>(null);
   const [toolbarHidden, setToolbarHidden] = useState(() => {
     try {
       return localStorage.getItem(toolbarPreference) === "true";
@@ -98,10 +106,6 @@ export function WorkbenchPanel({
   const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const showToolbar = useCallback(() => setRevealed(true), []);
-  const browserToolbar = useMemo(
-    () => ({ target: toolbarSlot, show: showToolbar, setMenuOpen }),
-    [toolbarSlot, showToolbar],
-  );
   const current = activeSurface(state);
   const nativeBrowser =
     add.desktop &&
@@ -109,6 +113,34 @@ export function WorkbenchPanel({
     !current.pending &&
     !current.tabId.startsWith("t3:");
   const autoHide = Boolean(state.open && nativeBrowser && toolbarHidden);
+  const bridge = desktopBridge();
+  const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
+  const browserToolbar = useMemo(
+    () => ({
+      target: toolbarSlot,
+      overlay: floatingToolbar ? chrome : null,
+      show: showToolbar,
+      setMenuOpen,
+    }),
+    [toolbarSlot, floatingToolbar, showToolbar],
+  );
+  const browserTabId = current?.kind === "browser" ? current.tabId : null;
+  useEffect(() => {
+    if (!floatingToolbar) return;
+    return bridge?.subscribeBrowserToolbarEdge?.((tabId, inside) => {
+      if (tabId !== browserTabId) return;
+      setHovered(inside);
+      if (inside) showToolbar();
+    });
+  }, [bridge, floatingToolbar, browserTabId, showToolbar]);
+  useEffect(() => {
+    if (!floatingToolbar || !revealed) return;
+    const leave = (event: globalThis.PointerEvent) => {
+      if (!toolbar.current?.contains(event.target as Node)) setHovered(false);
+    };
+    window.addEventListener("pointermove", leave);
+    return () => window.removeEventListener("pointermove", leave);
+  }, [floatingToolbar, revealed]);
   const overlayOpen = useOverlayOpen(autoHide && revealed);
   useEffect(() => {
     if (!autoHide || !revealed || hovered || keyboardFocused || menuOpen || overlayOpen) return;
@@ -311,7 +343,8 @@ export function WorkbenchPanel({
         </div>
       )}
       <div
-        className="relative shrink-0"
+        ref={toolbar}
+        className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
         onPointerEnter={() => {
           if (autoHide) {
             setHovered(true);
@@ -343,7 +376,7 @@ export function WorkbenchPanel({
             aria-controls="workbench-browser-chrome"
             className={cn(
               "block h-1 w-full focus-visible:bg-ring",
-              revealed && "absolute inset-x-0 top-0",
+              (floatingToolbar || revealed) && "absolute inset-x-0 top-0",
             )}
             onClick={() => {
               showToolbar();
@@ -351,7 +384,12 @@ export function WorkbenchPanel({
             }}
           />
         )}
-        <div id="workbench-browser-chrome" hidden={autoHide && !revealed}>
+        <div
+          ref={chrome}
+          id="workbench-browser-chrome"
+          hidden={autoHide && !revealed}
+          className={cn(floatingToolbar && "bg-background sm:rounded-t-[11px]")}
+        >
           <div
             data-slot="workbench-header"
             className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"

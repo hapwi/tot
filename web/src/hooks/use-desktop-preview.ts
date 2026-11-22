@@ -106,6 +106,7 @@ export function usePreviewBounds(
   host: RefObject<HTMLElement | null>,
   tabId: string | null,
   active: boolean,
+  toolbar: RefObject<HTMLElement | null> | null = null,
 ) {
   const { bridge } = useDesktop();
   const overlay = useOverlayOpen();
@@ -124,18 +125,26 @@ export function usePreviewBounds(
     const current = ++generation.current;
     let disposed = false;
     const id = tabId;
-    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0) => {
-      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}`;
+    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0, inset?: number) => {
+      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}:${inset ?? ""}`;
       if (sent.current.get(id) === key)
         return pendingBounds.current.get(id) ?? Promise.resolve(false);
       sent.current.set(id, key);
-      const pending = bridge.setPreviewBounds({ tabId: id, visible, bounds, cornerRadius }).then(
-        () => true,
-        () => {
-          if (sent.current.get(id) === key) sent.current.delete(id);
-          return false;
-        },
-      );
+      const pending = bridge
+        .setPreviewBounds({
+          tabId: id,
+          visible,
+          bounds,
+          cornerRadius,
+          ...(inset === undefined ? {} : { toolbar: { inset } }),
+        })
+        .then(
+          () => true,
+          () => {
+            if (sent.current.get(id) === key) sent.current.delete(id);
+            return false;
+          },
+        );
       pendingBounds.current.set(id, pending);
       void pending.finally(() => {
         if (pendingBounds.current.get(id) === pending) pendingBounds.current.delete(id);
@@ -191,6 +200,12 @@ export function usePreviewBounds(
 
     const measure = () => {
       const rect = el.getBoundingClientRect();
+      const chrome = toolbar?.current?.getBoundingClientRect();
+      const inset = toolbar
+        ? chrome?.height
+          ? Math.max(0, chrome.bottom - rect.top)
+          : 0
+        : undefined;
       const bounds = {
         x: Math.round(rect.x),
         y: Math.round(rect.y),
@@ -199,17 +214,20 @@ export function usePreviewBounds(
       };
       if (bounds.width <= 0 || bounds.height <= 0) hide();
       else
-        void push(true, bounds, parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0).then(
-          (updated) => {
-            if (!updated || disposed) return;
-            // Keep the captured page behind the guest until its restored surface can paint.
+        void push(
+          true,
+          bounds,
+          parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0,
+          inset,
+        ).then((updated) => {
+          if (!updated || disposed) return;
+          // Keep the captured page behind the guest until its restored surface can paint.
+          requestAnimationFrame(() => {
             requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                if (!disposed) setFrozen(null);
-              });
+              if (!disposed) setFrozen(null);
             });
-          },
-        );
+          });
+        });
     };
     let frame = 0;
     const schedule = () => {
@@ -244,6 +262,7 @@ export function usePreviewBounds(
 
     const resizeObserver = new ResizeObserver(schedule);
     resizeObserver.observe(el);
+    if (toolbar?.current) resizeObserver.observe(toolbar.current);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
     document.addEventListener("transitionrun", startSettling, true);
@@ -260,7 +279,7 @@ export function usePreviewBounds(
       if (settling) cancelAnimationFrame(settling);
       release();
     };
-  }, [bridge, tabId, shown, overlay, host, surface]);
+  }, [bridge, tabId, shown, overlay, host, surface, toolbar]);
   return frozen;
 }
 

@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { ActAs } from "../src/act-as.ts";
+import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
 import {
   isTotConversationThread,
@@ -134,6 +135,7 @@ function fixture(t: test.TestContext) {
     "t3_project_update",
     "preview_open",
     "preview_evaluate",
+    "preview_snapshot",
     "request_secret",
     "t3_thread_send",
     "t3_thread_send_attachments",
@@ -473,6 +475,115 @@ test("private setup children register projects without a browser session, retain
   f.store.set("stopped-run:child-run", { requestedAt: "2026-10-27" });
   assert.equal((await f.invoke("t3_project_create", f.args, claims)).result.isError, true);
   assert.equal(f.nativeCalls.length, 2);
+});
+
+test("a project bot attaches a browser screenshot to the requesting chat in the same call", async (t) => {
+  const f = fixture(t);
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", {
+    projects: [{ id: "project", title: "Calendar", workspaceRoot: f.directory }],
+  });
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const bot = actAs.recipient("project:project");
+  const threadId = "tot-project-bot:calendar";
+  actAs.bindThread(bot.id, threadId);
+  f.store.set(`act-as-thread-project:${threadId}`, "project");
+  bindActingFor(f.store, {
+    environmentId: "native",
+    originId: "input",
+    dispatch: "bot-message",
+    threadId,
+    messageId: "bot-message",
+    route: "persona",
+    projectId: "project",
+  });
+  f.projections.set(
+    threadId,
+    nativeProjection({
+      thread: nativeThread(threadId, { projectId: "project", creationSource: "server" }),
+      runs: [
+        nativeRun("bot-run", threadId, "running", {
+          userMessageId: "bot-message",
+          providerThreadId: "bot-provider",
+        }),
+      ],
+      providerThreads: [
+        {
+          id: "bot-provider",
+          providerSessionId: "bot-session",
+          providerInstanceId: "fixture-provider",
+        },
+      ] as ChatProjection["providerThreads"],
+    }),
+  );
+  const claims = { threadId, runtimeProviderSessionId: "bot-session" };
+  const captures = browserScreenshotDirectory(f.directory);
+  const screenshotPath = join(captures, "browser-screenshot-preview-a1-abcdef12.png");
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  mkdirSync(captures, { recursive: true });
+  writeFileSync(screenshotPath, png);
+  let stopDuringCapture = false;
+  f.chat.nativeMcp.browsers = {
+    ownsCreatedTab: (device: string | null, owner: string, tabId: string) =>
+      device === null && owner === threadId && tabId === "preview",
+    callHost: async (owner: string, tool: string, input: unknown) => {
+      assert.equal(owner, threadId);
+      assert.equal(tool, "preview_snapshot");
+      if (stopDuringCapture) f.store.set("stopped-run:bot-run", true);
+      if (isRecord(input) && input.save === true)
+        assert.deepEqual(input, { tabId: "preview", save: true, includeImage: false });
+      return { structuredContent: { screenshotPath }, content: [] };
+    },
+  } as never;
+  const attachment = {
+    id: "stored-image",
+    name: "Payments.png",
+    mimeType: "image/png",
+    type: "image",
+    sizeBytes: png.length,
+  };
+  const upload = t.mock.method(
+    f.chat.rpc,
+    "upload",
+    async (...[photo, sessionId]: Parameters<T3ChatClient["upload"]>) => {
+      assert.equal(sessionId, f.session.id);
+      assert.deepEqual(readFileSync(photo.path), png);
+      return attachment;
+    },
+  );
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  const facts: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: any, input: any) => {
+    if (input.type !== "tot.fact.record") return request(method, input);
+    facts.push(input);
+    return {};
+  });
+  const listed = await f.invoke(undefined, {}, claims);
+  assert.ok(
+    listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_screenshot"),
+  );
+  const inspection = await f.invoke("tot_browser_snapshot", { tabId: "preview" }, claims);
+  assert.notEqual(inspection.result.isError, true, JSON.stringify(inspection.result.content));
+  assert.equal(upload.mock.callCount(), 0);
+  const screenshot = { tabId: "preview", caption: "Payments" };
+  const published = await f.invoke("tot_browser_screenshot", screenshot, claims);
+  assert.equal(
+    published.result.structuredContent?.attached,
+    true,
+    JSON.stringify(published.result.content),
+  );
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].threadId, f.session.threadId);
+  assert.equal(facts[0].text, `[[act-as:${bot.id}]]\n\nPayments`);
+  assert.deepEqual(facts[0].attachments, [attachment]);
+  assert.equal(published.result.structuredContent.messageId, facts[0].messageId);
+
+  stopDuringCapture = true;
+  const stopped = await f.invoke("tot_browser_screenshot", screenshot, claims);
+  assert.equal(stopped.result.isError, true);
+  assert.equal(upload.mock.callCount(), 1);
+  assert.equal(facts.length, 1);
 });
 
 test("a project bot delegates in its project and keeps authority when the native result wakes it", async (t) => {

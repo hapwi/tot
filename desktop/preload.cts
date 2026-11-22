@@ -3,6 +3,12 @@ import type { DesktopRequest } from "./types.ts";
 const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
+  subscribeBrowserToolbarEdge: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, tabId: string, hovered: boolean) =>
+      listener(tabId, hovered);
+    ipcRenderer.on("tot:browser-toolbar-edge", handler);
+    return () => ipcRenderer.removeListener("tot:browser-toolbar-edge", handler);
+  },
   openBrowserMenu: (input) => invoke({ action: "browser-menu", input }),
   setFloatingPageCovered: (covered) => invoke({ action: "browser-float-covered", covered }),
   chooseProjectFolder: () => invoke({ action: "project-folder" }),
