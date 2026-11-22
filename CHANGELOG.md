@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed a repeating “Reconnecting to host” notice on iPhone when the host sends desktop terminal updates.
+
 ## 0.51.0 - 2026-11-22
 
 Published as [`v0.51.0`](https://github.com/hapwi/tot/releases/tag/v0.51.0) from `17cd06215e47fb3f9b6aececdea2e46c6fb2a45f`. GitHub release `454338371` was marked Latest stable with twelve verified assets.
