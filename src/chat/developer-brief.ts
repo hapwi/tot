@@ -396,8 +396,6 @@ export function prepareDeveloperBrief(
     contract?.constraints.length &&
       `Constraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}`,
     checks && `Checks\n${checks}`,
-    projectId &&
-      "Delegate independent pieces with native delegate_task in async mode when useful. Give each helper a focused scope and isolate simultaneous writes. You own integration and the final handoff.",
     reporting,
   ]
     .filter(Boolean)

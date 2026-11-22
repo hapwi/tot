@@ -88,7 +88,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 65);
+  assert.equal(policy.version, 66);
   assert.match(policy.text, /Use tot_project_status for current status and production:true for what shipped/);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
@@ -162,6 +162,13 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   ])
     assert.equal(guidance.match(once)?.length, 1, String(once));
   assert.match(policy.guides.workers ?? "", /tot_usage limit\/reset snapshots/);
+  assert.match(policy.guides.workers, /Give one worker the cohesive outcome/);
+  assert.match(
+    policy.guides.workers,
+    /Preserve the user's design references, requested removals and exact copy/,
+  );
+  assert.match(policy.guides.workers, /steer the same usable owner with the specific gap/);
+  assert.match(policy.guides.browser, /Use the user's reference and conversation theme/);
 });
 
 test("the default chat prompt fits the 7500-byte budget with bundled and installed worker skills", (t) => {

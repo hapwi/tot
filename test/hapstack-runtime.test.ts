@@ -207,6 +207,14 @@ test("managed workflow is injected automatically, carried by native worker calls
   assert.ok(sent[0].arguments.message.includes(originalPin.commit));
   assert.ok(sent[0].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[0].arguments.message.includes(commit));
+  assert.match(
+    sent[0].arguments.message,
+    /Delegate only when the user requests it or an allowed workflow calls for it/,
+  );
+  assert.doesNotMatch(sent[0].arguments.message, /Delegate independent pieces.*when useful/);
+  assert.match(sent[0].arguments.message, /name the Hapmode playbook or skill you actually used/);
+  assert.match(sent[0].arguments.message, /Cut eyebrows, redundant subtitles/);
+  assert.match(sent[0].arguments.message, /Inspect the changed surface at the relevant sizes/);
   const brief = prepareDeveloperBrief(store, chat.work("input")!, {
     projectId: "project",
     intendedBehavior: "Keep the fix scoped.",
@@ -242,6 +250,8 @@ test("managed workflow is injected automatically, carried by native worker calls
     }).message,
   });
   assert.match(sent[2].arguments.message, /Hapstack is OFF/);
+  assert.match(sent[2].arguments.message, /Cut eyebrows, redundant subtitles/);
+  assert.doesNotMatch(sent[2].arguments.message, /name the Hapmode playbook/);
   assert.ok(!sent[2].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[2].arguments.message.includes(originalPin.commit));
   // Accepted retries still return their original receipt after a workflow toggle.
