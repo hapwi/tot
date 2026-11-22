@@ -227,6 +227,29 @@ test(
   },
 );
 
+test("a reconnect forgets absent pages while preserving open tabs", async (t) => {
+  const { browsers, connect, store, response } = fixture(t);
+  const desktop = connect("desktop");
+  const live = await browsers.open(desktop.clientId, "live", { localTabId: "open" });
+  const closed = await browsers.open(desktop.clientId, "gone", { localTabId: "closed-offline" });
+  desktop.res.destroy();
+  assert.equal(browsers.tabs.size, 2);
+
+  const reconnect = response();
+  browsers.attachClient(desktop.clientId, desktop.auth, reconnect.res);
+  const request = reconnect.frames.find((frame) => frame.type === "manage-tabs");
+  assert.equal(request?.operation, "list");
+  await browsers.event(desktop.clientId, desktop.auth, {
+    type: "managed-tabs",
+    requestId: request?.requestId,
+    result: { tabs: [{ localTabId: "open", url: "https://example.com" }] },
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual([...browsers.tabs.values()], [live]);
+  assert.equal(store.get<object[]>("desktop-browser-tabs", []).length, 1);
+  assert.equal(closed.closed, true);
+});
+
 test("a device with stale saved tabs can open again after verifying its live inventory", async (t) => {
   const { browsers, requests, connect, store } = fixture(t);
   const linux = connect("linux");
@@ -1185,10 +1208,8 @@ test("routine cleanup closes only an agent-created page still owned by this exac
   const command = commands.find((c) => c.operation === "close")!;
   assert.deepEqual(command.expectedOwner, { threadId: "persona", tabId: tab.tabId });
   assert.equal(command.expectedUrl, "https://example.com");
-  assert.equal(
-    store.get<{ agentCreated: boolean }[]>("desktop-browser-tabs")?.[0]?.agentCreated,
-    true,
-  );
+  assert.deepEqual(store.get("desktop-browser-tabs"), []);
+  assert.equal(browsers.tabs.size, 0);
 });
 
 test("independent jobs in Tot's same conversation never borrow or implicitly navigate each other's tabs", async (t) => {

@@ -103,6 +103,7 @@ export class DesktopBrowsers {
       clientId: string;
       channel: BrowserSink;
       finish: (value: unknown) => void;
+      cancel: () => void;
     }
   >();
   private tabReferences = new Map<
@@ -364,6 +365,8 @@ export class DesktopBrowsers {
     if (previous && previous !== response) this.failWaits((tab) => tab.clientId === client.id);
     previous?.destroy();
     response.once("close", () => {
+      for (const pending of this.managementRequests.values())
+        if (pending.channel === response) pending.cancel();
       if (client.response !== response) return;
       client.response = undefined;
       for (const tab of this.tabs.values())
@@ -383,6 +386,10 @@ export class DesktopBrowsers {
           releaseId: tab.pendingRelease,
         });
     this.write(response, { type: "inventory" });
+    if ([...this.tabs.values()].some((tab) => tab.clientId === client.id && tab.localTabId))
+      void this.listDeviceTabs(client.id, response, () => {
+        if (client.response !== response || response.destroyed) throw this.connectionChanged();
+      }).catch(() => {});
   }
   deviceTicket(id: unknown, access: WorkClientAccess, connected: (socket: WebSocket) => void) {
     const client = this.client(id, access);
@@ -515,20 +522,8 @@ export class DesktopBrowsers {
       return;
     }
     if (value.type === "closed") {
-      const wasClosed = tab.closed;
-      tab.closed = true;
-      tab.attached = false;
-      this.waiting
-        .get(id)
-        ?.reject(
-          new Error(
-            "This browser tab closed. Open a new background tab if the task still needs one.",
-          ),
-        );
-      if (this.tabs.get(id) === tab) this.tabs.delete(id);
-      this.save();
-      // The local close is authoritative even if the provider already removed its preview.
-      if (!wasClosed) await this.chat.rpc.request("preview.close", key).catch(() => {});
+      if (tab.localTabId) this.forgetDevicePage(client.id, tab.localTabId);
+      else this.forgetTabs([tab]);
     } else if (value.type === "error") {
       if (typeof value.message !== "string" || !value.message || value.message.length > 2000)
         throw new Error("Invalid browser failure.");
@@ -683,6 +678,11 @@ export class DesktopBrowsers {
       this.managementRequests.set(requestId, {
         clientId,
         channel,
+        cancel: () => {
+          clearTimeout(timer);
+          this.managementRequests.delete(requestId);
+          reject(this.connectionChanged());
+        },
         finish: (value) => {
           clearTimeout(timer);
           this.managementRequests.delete(requestId);
@@ -710,6 +710,26 @@ export class DesktopBrowsers {
     }
     return reply;
   }
+  private forgetDevicePage(clientId: string, localTabId: string) {
+    this.forgetTabs([...this.tabs.values()].filter(
+      (tab) => tab.clientId === clientId && tab.localTabId === localTabId,
+    ));
+  }
+  private forgetTabs(tabs: readonly Tab[]) {
+    if (!tabs.length) return;
+    const closed: DesktopBrowserKey[] = [];
+    for (const tab of tabs) {
+      const key = desktopBrowserKey(tab);
+      if (this.tabs.get(key) !== tab) continue;
+      if (!tab.closed) closed.push({ threadId: tab.threadId, tabId: tab.tabId });
+      tab.closed = true;
+      tab.attached = false;
+      this.tabs.delete(key);
+      this.waiting.get(key)?.reject(new Error("This browser tab closed on the requesting computer."));
+    }
+    this.save();
+    for (const key of closed) void this.chat.rpc.request("preview.close", key).catch(() => {});
+  }
   private async listDeviceTabs(clientId: string, channel: BrowserSink, current: () => void) {
     const saved = [...this.tabs.values()].filter(
       (tab) => tab.clientId === clientId && !tab.attached && identity(tab.localTabId),
@@ -728,27 +748,10 @@ export class DesktopBrowsers {
       return { localTabId: row.localTabId, url: row.url, selected: row.selected, binding: row.binding };
     });
     const livePages = new Set(rows.map((row) => row.localTabId));
-    const forgotten: DesktopBrowserKey[] = [];
-    for (const tab of saved) {
-      const { threadId, tabId, localTabId } = tab;
-      const key = desktopBrowserKey(tab);
-      if (
-        !localTabId ||
-        livePages.has(localTabId) ||
-        this.tabs.get(key) !== tab ||
-        tab.attached ||
-        tab.claimPending ||
-        tab.pendingRelease
-      )
-        continue;
-      // Only this device's complete listing proves a detached local page is gone.
-      tab.closed = true;
-      this.tabs.delete(key);
-      this.waiting.get(key)?.reject(new Error("This browser tab closed on the requesting computer."));
-      forgotten.push({ threadId, tabId });
-    }
-    if (forgotten.length) this.save();
-    for (const key of forgotten) void this.chat.rpc.request("preview.close", key).catch(() => {});
+    // Only this device's complete listing proves a detached local page is gone.
+    this.forgetTabs(saved.filter((tab) =>
+      tab.localTabId && !livePages.has(tab.localTabId) && !tab.attached && !tab.claimPending,
+    ));
     return rows;
   }
   async manage(
@@ -1025,6 +1028,7 @@ export class DesktopBrowsers {
       });
       if (!["closed", "already-closed"].includes(String(reply.status)))
         throw new Error("The desktop did not confirm closing. Inspect it again before acting.");
+      this.forgetDevicePage(clientId, tab.localTabId);
       return result({ status: reply.status, device: client.label });
     }
     if (
@@ -1055,6 +1059,7 @@ export class DesktopBrowsers {
     });
     if (!["closed", "already-closed"].includes(String(reply.status)))
       throw new Error("The desktop did not confirm closing. List again before acting.");
+    this.forgetDevicePage(clientId, ref.localTabId);
     return result({ status: reply.status, device: client.label });
   }
   restoreThread(clientId: string, input: Record<string, unknown>) {
