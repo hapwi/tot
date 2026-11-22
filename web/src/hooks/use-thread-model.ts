@@ -29,15 +29,15 @@ export function useThreadModel(
     identity.options === undefined
       ? identity.reasoning
       : (workerReasoning(identity.options, advertised) ?? identity.reasoning);
+  const providerName =
+    provider?.displayName ??
+    (driverKind || providerInstanceId ? providerLabel(driverKind ?? providerInstanceId) : null);
+  const modelName = advertised?.label ?? model;
   return {
     driverKind: driverKind ?? providerInstanceId,
-    label: [
-      provider?.displayName ??
-        (driverKind || providerInstanceId ? providerLabel(driverKind ?? providerInstanceId) : null),
-      advertised?.label ?? model,
-      reasoning?.label,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    providerName,
+    modelName,
+    reasoningLabel: reasoning?.label,
+    label: [providerName, modelName, reasoning?.label].filter(Boolean).join(" · "),
   };
 }

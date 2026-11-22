@@ -21,10 +21,7 @@ export function WorkerActivity() {
   )
     return null;
   return (
-    <span role="status" data-worker-activity className="min-w-0 truncate">
-      <span className="mr-1.5 text-muted-foreground/50" aria-hidden>
-        ·
-      </span>
+    <span role="status" data-worker-activity title={activity.label} className="min-w-0 truncate">
       <span>{activity.label}</span>
     </span>
   );

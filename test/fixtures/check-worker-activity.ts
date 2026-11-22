@@ -11,7 +11,7 @@ const { chromium } = createRequire(
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
-  cacheDir: resolve(".tot/worker-activity-vite"),
+  cacheDir: resolve(process.env.TOT_WORKER_VITE_CACHE ?? ".tot/worker-activity-vite"),
   optimizeDeps: { entries: ["test/fixtures/worker-activity-browser.tsx"] },
   plugins: [
     react(),
@@ -36,6 +36,7 @@ const server = await createServer({
 });
 await server.listen();
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
+const output = resolve(process.env.TOT_WORKER_FIXTURE_OUTPUT ?? ".tot/handoffs/worker-activity");
 try {
   for (const width of [1100, 390]) {
     const page = await browser.newPage({
@@ -48,8 +49,8 @@ try {
       console.error(error.message);
     });
     page.setDefaultTimeout(8000);
-    await page.goto("http://127.0.0.1:5198/__worker-activity");
-    const header = page.getByRole("heading", { name: "Worker activity fixture" }).locator("..");
+    await page.goto("http://127.0.0.1:5198/__worker-activity?workbench");
+    const header = page.locator('[data-slot="agent-thread-header"]');
     const activity = header.locator("[data-worker-activity]");
     await header
       .getByText("Working", { exact: true })
@@ -59,6 +60,21 @@ try {
         throw error;
       });
     assert.equal(await page.getByText("Working…", { exact: true }).count(), 0);
+    const edges = await header.evaluate((element) => {
+      const pane = element.closest(".tot-workbench")!;
+      const frame = pane.getBoundingClientRect();
+      const header = element.getBoundingClientRect();
+      return {
+        left: header.left - frame.left - pane.clientLeft,
+        right: frame.right - pane.clientLeft - header.right,
+        height: header.height,
+      };
+    });
+    assert.equal(edges.left, 0);
+    assert.equal(edges.right, 0);
+    assert.ok(edges.height <= 52, "the heading and status fit in a compact header");
+    assert.doesNotMatch(await header.innerText(), /·/);
+    assert.equal(await header.getByText("GPT-6.1 Terra", { exact: true }).count(), 1);
     for (const [status, type, label, connected] of [
       ["running", "reasoning", "Thinking…", true],
       ["running", "", "Syncing activity…", false],
@@ -100,8 +116,8 @@ try {
       labelBox && labelBox.width > 40 && labelBox.y < 100,
       "live activity is readable near the title",
     );
-    await mkdir(".tot/handoffs/worker-activity", { recursive: true });
-    await page.screenshot({ path: `.tot/handoffs/worker-activity/working-${width}.png` });
+    await mkdir(output, { recursive: true });
+    await header.screenshot({ path: `${output}/working-${width}.png` });
     await page.evaluate(() => (window as any).fixture.update("waiting"));
     await header.getByText("Waiting for input", { exact: true }).waitFor();
     for (const status of ["completed", "failed", "interrupted", "cancelled"]) {
@@ -146,6 +162,7 @@ try {
       .waitFor();
     await page.getByRole("button", { name: "Resume worker", exact: true }).click();
     await header.getByText("Working", { exact: true }).waitFor();
+    await header.getByText("GPT-6.1 Terra", { exact: true }).waitFor();
     assert.deepEqual(actions, ["pause", "set-model", "resume"]);
     if (width === 1100) {
       await page.route("**/api/project-icon?*", (route) =>
