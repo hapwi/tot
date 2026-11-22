@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.50.0
+## 0.50.0 - 2026-11-22
+
+Published as [`v0.50.0`](https://github.com/hapwi/tot/releases/tag/v0.50.0) from `ddaca061cfaeb1161b8b534ebda80624f8435acc`. GitHub release `454281357` was marked Latest stable with twelve verified assets.
 
 - Reorder desktop browser tabs, hide the address toolbar, and go back or forward with trackpad gestures and mouse side buttons. Agent-controlled tabs are labeled Tot.
 - Desktop updates preserve eligible browser sign-ins. Save and fill website passwords from a private sign-in tab.
