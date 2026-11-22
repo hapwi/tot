@@ -98,6 +98,10 @@ export function workbenchMaxWidth(rowWidth: number) {
   );
 }
 export const MAX_TABS = 12;
+// Native browser tabs already have a limit in the desktop process. Keep them
+// reachable in the strip until the native tab actually closes.
+const usesWorkbenchSlot = (surface: Surface) =>
+  surface.kind !== "browser" || surface.pending || surface.tabId.startsWith("t3:");
 /** The active surface plus this many recently active ones stay mounted, hidden. */
 export const KEEP_ALIVE_EXTRA = 2;
 
@@ -200,7 +204,8 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
       return { ...initialWorkbench, width: state.width };
     case "register":
       return state.surfaces.some((item) => item.id === action.surface.id) ||
-        state.surfaces.length >= MAX_TABS
+        (usesWorkbenchSlot(action.surface) &&
+          state.surfaces.filter(usesWorkbenchSlot).length >= MAX_TABS)
         ? state
         : { ...state, surfaces: [...state.surfaces, action.surface] };
     case "open": {
@@ -225,9 +230,11 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
       const surface = merge(base[index], incoming);
       let list =
         index >= 0 ? base.map((item, i) => (i === index ? surface : item)) : [...base, surface];
-      // The oldest inactive tab gives way; the one being opened always stays.
-      while (list.length > MAX_TABS)
-        list = list.filter((item, i) => i !== list.findIndex((other) => other.id !== surface.id));
+      // Only workbench-managed tabs give way. Native pages remain selectable.
+      if (list.filter(usesWorkbenchSlot).length > MAX_TABS) {
+        const oldest = list.findIndex((item) => item.id !== surface.id && usesWorkbenchSlot(item));
+        list = list.filter((_, i) => i !== oldest);
+      }
       return {
         ...state,
         open: true,

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
 import {
+  MAX_TABS,
   initialWorkbench,
   surfaces,
   workbenchReducer,
@@ -75,6 +76,30 @@ test("automation tabs register without revealing or switching the work area", ()
     [],
     "closing the desktop work area also removes project and agent surfaces",
   );
+});
+
+test("a full work area keeps native browser tabs reachable as more surfaces open", () => {
+  let state = initialWorkbench;
+  const send = (action: WorkbenchAction) => {
+    state = workbenchReducer(state, action);
+  };
+  for (let index = 0; index < MAX_TABS; index++)
+    send({ type: "open", surface: surfaces.file("project", `file-${index}.md`) });
+  const selected = state.activeId;
+  const worker = surfaces.browser("preview-worker");
+  send({ type: "register", surface: worker });
+  assert.equal(state.activeId, selected);
+  assert.equal(state.surfaces.at(-1), worker);
+  assert.equal(state.surfaces.length, MAX_TABS + 1);
+
+  send({ type: "move", id: worker.id, target: state.surfaces[0].id, after: false });
+  send({ type: "open", surface: surfaces.file("project", "another.md") });
+  assert.equal(state.surfaces[0], worker);
+  assert.equal(state.surfaces.length, MAX_TABS + 1);
+  send({ type: "activate", id: worker.id });
+  assert.equal(state.activeId, worker.id);
+  send({ type: "close", id: worker.id });
+  assert.equal(state.surfaces.includes(worker), false);
 });
 
 test("covering a page preserves its bounds and emulation without selecting or showing it", () => {
@@ -275,10 +300,15 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
   const tab = {
     attached: true,
     state: { id: "tab", viewport: AUTOMATION_VIEWPORT },
+    toolbarInset: 0,
+    clip: {
+      getBounds: () => rectangle,
+      setBounds: (value: unknown) => calls.push(["clip", value]),
+    },
     view: {
       webContents: wc,
       setBorderRadius: (radius: number) => radii.push(radius),
-      getBounds: () => rectangle,
+      getBounds: () => ({ ...rectangle, x: 0, y: 0 }),
       setBounds: (value: unknown) => calls.push(["bounds", value]),
       setVisible: (value: boolean) => calls.push(["visible", value]),
     },
@@ -287,7 +317,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     () => {},
     () => {},
   );
-  const start = source.indexOf("async function bounds(");
+  const start = source.indexOf("function layoutBrowserPage(");
   const fn = source.slice(start, source.indexOf("async function start()", start));
   const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
   await applyViewport();
@@ -413,6 +443,7 @@ test("closing the hosting window closes native pages and starts a new work-area 
       id,
       {
         state: { id },
+        clip: id,
         view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } },
         ...(id === "second" && {
           floatingWindow: { isDestroyed: () => false, close: () => floatingClosed.push(id) },
@@ -445,7 +476,7 @@ test("closing the hosting window closes native pages and starts a new work-area 
     () => {},
   );
   assert.deepEqual(closed, ["first", "second"]);
-  assert.equal(removed.length, 1);
+  assert.deepEqual(removed, ["first", "second"]);
   assert.deepEqual(floatingClosed, ["second"]);
   assert.equal(tabs.size, 0);
   assert.deepEqual(state, { activeTabId: null, workAreaSessionId: "new" });

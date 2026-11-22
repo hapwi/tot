@@ -134,12 +134,43 @@ export function WorkbenchPanel({
     });
   }, [bridge, floatingToolbar, browserTabId, showToolbar]);
   useEffect(() => {
-    if (!floatingToolbar || !revealed) return;
-    const leave = (event: globalThis.PointerEvent) => {
-      if (!toolbar.current?.contains(event.target as Node)) setHovered(false);
+    const element = toolbar.current;
+    if (!autoHide || !element) return;
+    // The address row is portalled into this element. Native DOM events follow
+    // its visible position, including moves from the tabs into that row.
+    const enter = () => {
+      setHovered(true);
+      showToolbar();
     };
-    window.addEventListener("pointermove", leave);
-    return () => window.removeEventListener("pointermove", leave);
+    const leave = () => setHovered(false);
+    const focus = (event: FocusEvent) => {
+      const focused =
+        event.target instanceof Element && event.target.matches(":focus-visible, input");
+      setKeyboardFocused(focused);
+      if (focused) showToolbar();
+    };
+    const blur = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget))
+        setKeyboardFocused(false);
+    };
+    element.addEventListener("pointerenter", enter);
+    element.addEventListener("pointerleave", leave);
+    element.addEventListener("focusin", focus);
+    element.addEventListener("focusout", blur);
+    return () => {
+      element.removeEventListener("pointerenter", enter);
+      element.removeEventListener("pointerleave", leave);
+      element.removeEventListener("focusin", focus);
+      element.removeEventListener("focusout", blur);
+    };
+  }, [autoHide, showToolbar]);
+  useEffect(() => {
+    if (!floatingToolbar || !revealed) return;
+    const track = (event: globalThis.PointerEvent) => {
+      setHovered(event.target instanceof Node && Boolean(toolbar.current?.contains(event.target)));
+    };
+    window.addEventListener("pointermove", track);
+    return () => window.removeEventListener("pointermove", track);
   }, [floatingToolbar, revealed]);
   const overlayOpen = useOverlayOpen(autoHide && revealed);
   useEffect(() => {
@@ -345,28 +376,6 @@ export function WorkbenchPanel({
       <div
         ref={toolbar}
         className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
-        onPointerEnter={() => {
-          if (autoHide) {
-            setHovered(true);
-            showToolbar();
-          }
-        }}
-        onPointerLeave={() => {
-          if (autoHide) setHovered(false);
-        }}
-        onFocusCapture={(event) => {
-          if (
-            autoHide &&
-            event.currentTarget.contains(event.target) &&
-            event.target.matches(":focus-visible")
-          ) {
-            setKeyboardFocused(true);
-            if (autoHide) showToolbar();
-          }
-        }}
-        onBlurCapture={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setKeyboardFocused(false);
-        }}
       >
         {autoHide && (
           <button
@@ -690,7 +699,7 @@ function WorkbenchTab({
   onDragStart: import("react").DragEventHandler<HTMLButtonElement>;
   onDragEnd: () => void;
 }) {
-  const { label, icon, live, badge, title } = useSurfaceLabel(surface);
+  const { label, icon, live, badge, title, agent } = useSurfaceLabel(surface);
   return (
     <div
       className={cn(
@@ -724,7 +733,20 @@ function WorkbenchTab({
             <span className="tot-tab-live absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full" />
           )}
         </span>
-        <span className="truncate">{label}</span>
+        <span className="min-w-0 truncate">{label}</span>
+        {agent && (
+          <span
+            className={cn(
+              "shrink-0 whitespace-nowrap text-ui-2xs",
+              agent === "controlling"
+                ? "rounded bg-accent px-1.5 py-0.5 font-medium text-accent-foreground"
+                : "text-muted-foreground",
+            )}
+          >
+            Tot
+            {agent === "controlling" && <span className="sr-only"> is controlling this tab</span>}
+          </span>
+        )}
         {badge && (
           <span className="max-w-16 shrink truncate text-ui-2xs text-muted-foreground">
             {badge}
