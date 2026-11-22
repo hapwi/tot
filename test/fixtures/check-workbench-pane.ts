@@ -795,9 +795,11 @@ try {
       };
       const composerPlacements: boolean[] = [];
       const browserMenuRequests: string[] = [];
+      const previewActions: string[] = [];
       Object.assign(window, {
         composerPlacements,
         browserMenuRequests,
+        previewActions,
         totDesktop: {
           getState: async () => snapshot,
           subscribe: () => () => {},
@@ -851,15 +853,17 @@ try {
             }
             return snapshot;
           },
-          setPreviewBounds: async () => {},
+          setPreviewBounds: async ({ visible }: { visible: boolean }) => {
+            previewActions.push(visible ? "show" : "hide");
+          },
           openBrowserMenu: async ({ tabId }: { tabId: string }) => {
             browserMenuRequests.push(tabId);
             return null;
           },
-          capturePreview: async () => ({
-            dataUrl: "data:image/png;base64," + image,
-            url: "https://example.test",
-          }),
+          capturePreview: async () => {
+            previewActions.push("capture");
+            return { dataUrl: "data:image/png;base64," + image, url: "https://example.test" };
+          },
           pickPreview: async () => null,
           setComposerOverlay: async ({ visible }: { visible: boolean }) => {
             composerPlacements.push(visible);
@@ -907,6 +911,17 @@ try {
         (window as unknown as { composerPlacements: boolean[] }).composerPlacements.at(-1),
       );
       const beforeToolbar = await native.evaluate(placements);
+      const pageActions = () => (window as unknown as { previewActions: string[] }).previewActions;
+      const beforeTooltip = await native.evaluate(pageActions);
+      await native.getByRole("button", { name: "Add to work area", exact: true }).hover();
+      const tooltip = native.locator('[data-slot="tooltip-content"]').filter({ hasText: "Add to work area" });
+      await tooltip.waitFor();
+      await native.evaluate(() =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+      );
+      assert.deepEqual(await native.evaluate(pageActions), beforeTooltip, "hover never hides the browser");
       const sendIcon = guestChat
         .getByRole("button", { name: "Send message", exact: true })
         .locator("svg path")

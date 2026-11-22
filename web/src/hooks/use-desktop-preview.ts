@@ -8,13 +8,14 @@ import { useDesktop } from "@/state/desktop-store";
 /** The shared desktop shell state and its command runner. */
 export const useDesktopPreview = useDesktop;
 
+// Tooltips and their positioning wrappers are passive. Giving them the native surface
+// replaces a live browser page with a snapshot just by moving over a toolbar button.
 const OVERLAYS = [
   "[role=dialog]",
   "[role=alertdialog]",
   "[role=menu]",
   "[role=listbox]",
-  "[role=tooltip]",
-  "[data-radix-popper-content-wrapper]",
+  "[data-slot=popover-content]",
   "[data-slot=sheet-content]",
   "[data-slot=dialog-content]",
 ].join(",");
