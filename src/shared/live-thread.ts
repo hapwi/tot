@@ -7,6 +7,14 @@ export const terminalRunStatuses: ReadonlySet<string> = new Set([
   "rolled_back",
 ]);
 
+/** The native engine parked this run until a delegated worker returns a result. */
+export function waitingForDelegation(run?: {
+  status: string;
+  delegatedCompletion?: { disposition: string } | null;
+} | null) {
+  return run?.status === "waiting" && run.delegatedCompletion?.disposition === "open";
+}
+
 /** A run of Tot's own thread that has not finished. */
 export type LiveRun = {
   id: string;

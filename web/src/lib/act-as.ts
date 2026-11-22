@@ -12,6 +12,7 @@ export type PersonaThreadSummary = {
   threadId: string;
   title?: string;
   working?: boolean;
+  waitingForWorkers?: boolean;
   startedAt?: string | null;
   attention?: "approval" | "question";
 };
@@ -21,6 +22,7 @@ export type PersonaWorkerSummary = {
   status: string;
   runId?: string | null;
   startedAt?: string | null;
+  driverKind?: string | null;
 };
 export type PersonaSummary = Persona & {
   threadIds?: string[];
