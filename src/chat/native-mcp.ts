@@ -39,7 +39,12 @@ import {
   workerHapmodeGuidance,
   workerUiGuidance,
 } from "../hapstack-context.ts";
-import { projectBotBinding, projectBotOriginRun, projectBotRuns } from "./project-bots.ts";
+import {
+  projectBotBinding,
+  projectBotOriginRun,
+  projectBotRuns,
+  projectWorkersTool,
+} from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { hasCommittedSource } from "./project-history.ts";
@@ -195,26 +200,32 @@ export class NativeMcp {
       );
       this.catalogViews.set(tools, catalog);
     }
-    return isRecord(claims) &&
-      typeof claims.threadId === "string" &&
-      claims.threadId.startsWith("tot-project-bot:") &&
-      tools.some((tool) => tool.name === "t3_thread_organize")
-      ? [
-          ...catalog,
-          worktreeCleanupTool,
-          {
-            name: "t3_thread_organize",
-            description:
-              "Settle an idle worker after its assignment and integration are done, or pin it at the user's request. Use its exact child threadId.",
-            inputSchema: {
-              type: "object",
-              properties: { action: { enum: ["settle", "pin"] }, threadId: { type: "string" } },
-              required: ["action", "threadId"],
-              additionalProperties: false,
+    if (
+      !isRecord(claims) ||
+      typeof claims.threadId !== "string" ||
+      !claims.threadId.startsWith("tot-project-bot:")
+    )
+      return catalog;
+    return [
+      projectWorkersTool,
+      ...catalog.filter((tool) => tool.name !== "t3_thread_wait"),
+      ...(tools.some((tool) => tool.name === "t3_thread_organize")
+        ? [
+            worktreeCleanupTool,
+            {
+              name: "t3_thread_organize",
+              description:
+                "Settle an idle worker after its assignment and integration are done, or pin it at the user's request. Use its exact child threadId.",
+              inputSchema: {
+                type: "object",
+                properties: { action: { enum: ["settle", "pin"] }, threadId: { type: "string" } },
+                required: ["action", "threadId"],
+                additionalProperties: false,
+              },
             },
-          },
-        ]
-      : catalog;
+          ]
+        : []),
+    ];
   }
   /** Children keep the plain catalog. Coordinator-only schemas never enter that view. */
   async advertised(claims: unknown) {
@@ -657,7 +668,9 @@ export class NativeMcp {
       claims.threadId.startsWith("tot-project-bot:");
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup) throw new Error(toolBoundaryMessage);
+    const workers = projectBot && name === projectWorkersTool.name;
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers)
+      throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
@@ -686,6 +699,14 @@ export class NativeMcp {
         throw new Error("The child provider session is no longer active.");
     };
     assertCurrent();
+    if (projectBot && name === "t3_thread_wait")
+      throw new Error(
+        "Keep the project conversation available. The worker's result wakes this thread automatically. Use tot_project_workers for a status question.",
+      );
+    if (workers) {
+      if (Object.keys(args).length) throw new Error("The worker list uses this project's identity.");
+      return this.projectWorkers(projection, assertCurrent);
+    }
     if (cleanup) {
       const { id: sessionId, environmentId } = this.chat.requireSession();
       const run = projection.runs.findLast((item) => {
@@ -816,6 +837,8 @@ export class NativeMcp {
         if (
           thread.id !== args.threadId ||
           thread.projectId !== projection.thread.projectId ||
+          thread.lineage.parentThreadId !== projection.thread.id ||
+          thread.lineage.relationshipToParent !== "subagent" ||
           thread.archivedAt ||
           thread.deletedAt ||
           thread.settledAt ||
@@ -862,7 +885,7 @@ export class NativeMcp {
         const owners = reusable.filter(Boolean);
         if (owners.length)
           throw new Error(
-            `Continue related work with t3_thread_send (mode auto) to its existing worker: ${owners.join(", ")}. Choose isolation explicitly for a genuinely independent assignment.`,
+            `Continue related work with t3_thread_send to its existing worker: ${owners.join(", ")}. Choose isolation explicitly for a genuinely independent assignment.`,
           );
         const project = (await this.chat.rpc.projectSnapshot()).find(
           (candidate) => candidate.id === projection.thread.projectId,
@@ -875,14 +898,18 @@ export class NativeMcp {
       const workflow = delegate && bot?.sourceWorkId
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
+      const { timeoutMs: _wait, ...asyncArgs } = args;
       const forwarded =
         delegate && typeof args.task === "string"
           ? {
-              ...args,
+              ...asyncArgs,
+              mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
               task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Tell the project bot what changed, how you checked it and what still needs doing. The bot owns integration and the user's final reply.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
-          : args;
+          : followup && (args.mode === undefined || args.mode === "auto")
+            ? { ...args, mode: "queue" }
+            : args;
       const result = await this.client(claims).rpc(
         "tools/call",
         { name: operation, arguments: forwarded },
@@ -948,6 +975,52 @@ export class NativeMcp {
       claims,
       operation === BROWSER_SCREENSHOT && activeRun ? activeRun.id : undefined,
     );
+  }
+
+  private async projectWorkers(projection: ChatProjection, assertCurrent: () => void) {
+    const { threads } = await this.chat.rpc.shellSnapshot();
+    assertCurrent();
+    const tasks = projection.subagents
+      .filter((task) => task.origin === "app_owned" && task.childThreadId)
+      .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    const workers = threads
+      .filter(
+        (thread) =>
+          thread.projectId === projection.thread.projectId &&
+          thread.lineage.parentThreadId === projection.thread.id &&
+          thread.lineage.relationshipToParent === "subagent" &&
+          !thread.archivedAt &&
+          !thread.deletedAt &&
+          !thread.settledAt &&
+          thread.settledOverride !== "settled",
+      )
+      .toSorted(
+        (a, b) =>
+          Number(Boolean(b.activeRunId)) - Number(Boolean(a.activeRunId)) ||
+          String(b.updatedAt).localeCompare(String(a.updatedAt)),
+      )
+      .map((thread) => {
+        const assigned = tasks.filter((task) => task.childThreadId === thread.id);
+        const pending = assigned.filter((task) =>
+          ["pending", "running", "waiting"].includes(task.status),
+        );
+        return {
+          threadId: thread.id,
+          title: thread.title,
+          status: thread.activityRunStatus ?? thread.status,
+          activeRunId: thread.activeRunId,
+          latestRunId: thread.latestRunId,
+          branch: thread.branch,
+          assignments: (pending.length ? pending : assigned.slice(0, 1)).map((task) => ({
+            taskId: task.id,
+            status: task.status,
+            title: task.title,
+            request: task.prompt.slice(0, 400),
+          })),
+        };
+      });
+    const value = { workers };
+    return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }
 
   /** Resolve native subagents through the exact project run that delegated each child. */

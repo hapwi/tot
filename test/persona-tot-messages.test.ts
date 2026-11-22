@@ -34,7 +34,10 @@ function fixture(t: test.TestContext) {
     session: () => session,
     requireSession: () => session,
     notify: () => {},
-    actAs: { threadIdsOf: (id: string) => (id === "nfl-odds" ? ["persona-thread"] : []) },
+    actAs: {
+      threadIdsOf: (id: string) =>
+        id === "nfl-odds" ? ["persona-thread", "tot-project-bot:calendar"] : [],
+    },
     personaCollaboration: {
       owner: () => ({
         persona: { id: "nfl-odds", name: "NFL Odds Analyst" },
@@ -214,6 +217,39 @@ test("explicit unfinished work prompts one exact-thread continuation without new
   );
   f.store.set("stopped-run:run-1", true);
   assert.throws(() => personaTotReplyTarget(f.store, id, target), /original, unstopped thread/);
+});
+
+test("project bot checks retain the exact request and limit retries independently", (t) => {
+  const f = fixture(t);
+  const base = {
+    personaId: "nfl-odds",
+    personaName: "Calendar",
+    threadId: "tot-project-bot:calendar",
+    sourceWorkId: "phone-message",
+    reply: "The iPhone result remains unverified.",
+  };
+  const requestText = "Verify the iPhone reconnect and attach a screenshot.";
+  assert.equal(f.messages.followThrough({
+    ...base, runId: "phone", userRequest: true, requestText,
+  }), true);
+  assert.equal(f.messages.followThrough({
+    ...base, runId: "phone-retry", userRequest: false,
+  }), true);
+  assert.equal(f.messages.followThrough({
+    ...base, runId: "desktop", userRequest: true, sourceWorkId: "desktop-message",
+  }), true);
+  assert.equal(f.messages.followThrough({
+    ...base, runId: "phone-third", userRequest: false,
+  }), false);
+
+  assert.equal(f.messages.deliverNext(), true);
+  assert.match(f.dispatched[0].events[0].text, /Verify the iPhone reconnect and attach a screenshot/);
+  const repair = personaTotReplyTarget(f.store, f.dispatched[0].work.id, {
+    action: "send",
+    id: base.personaId,
+    threadId: base.threadId,
+  });
+  assert.equal(repair?.sourceWorkId, base.sourceWorkId);
 });
 
 test("messages from a removed persona thread are not delivered", async (t) => {

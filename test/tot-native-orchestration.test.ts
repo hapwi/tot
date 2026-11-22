@@ -138,6 +138,7 @@ function fixture(t: test.TestContext) {
     "preview_snapshot",
     "request_secret",
     "t3_thread_send",
+    "t3_thread_wait",
     "t3_thread_send_attachments",
     "t3_thread_organize",
     "t3_worktree_handoff",
@@ -666,6 +667,9 @@ test("a project bot delegates in its project and keeps authority when the native
         origin: "app_owned",
         childThreadId: "prior-thread",
         runId: "start",
+        title: "Calendar layout",
+        prompt: "Adjust the calendar layout.",
+        updatedAt: "2026-10-20T00:00:00Z",
         status: "completed",
       },
     ] as ChatSubagent[],
@@ -677,6 +681,8 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(totChatApplicationInstructions(root, threadId), /Steer the current worker for related changes/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
   const workerPath = join(f.directory, "worker");
   git("worktree", "add", "-qb", "calendar-worker", workerPath);
@@ -685,18 +691,39 @@ test("a project bot delegates in its project and keeps authority when the native
     runs: [nativeRun("worker-result", "prior-thread", "completed")],
   });
   workerProjection.thread.lineage.parentThreadId = threadId;
+  workerProjection.thread.lineage.relationshipToParent = "subagent";
   f.projections.set("prior-thread", workerProjection);
   t.mock.method(f.chat.rpc, "descriptor", async () => ({
     capabilities: { totProjectBotWorktreeCleanup: true },
   }));
+  let workerRunning = true;
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [{ id: "project", workspaceRoot: root }],
     threads: [{
       id: "prior-thread", projectId: "project", worktreePath: workerPath, branch: "calendar-worker",
       title: "Calendar layout", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
+      status: workerRunning ? "running" : "completed",
+      activeRunId: workerRunning ? "layout-running" : null, latestRunId: "layout-running",
+    }, {
+      id: "unrelated-worker", projectId: "project", status: "running",
+      lineage: { parentThreadId: "another-project-bot", relationshipToParent: "subagent" },
+    }, {
+      id: "settled-worker", projectId: "project", settledOverride: "settled",
+      lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
     }],
     archivedThreads: [],
   }));
+  const inventory = await f.invoke("tot_project_workers", {}, claims);
+  assert.deepEqual(inventory.result.structuredContent.workers, [{
+    threadId: "prior-thread", title: "Calendar layout", status: "running",
+    activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker",
+    assignments: [{
+      taskId: "prior-task", status: "completed", title: "Calendar layout",
+      request: "Adjust the calendar layout.",
+    }],
+  }]);
+  assert.equal((await f.invoke("t3_thread_wait", { threadId: "prior-thread" }, claims)).result.isError, true);
+  workerRunning = false;
   const routed = f.chat.rpc.request.bind(f.chat.rpc);
   let cleaned: unknown;
   t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
@@ -757,6 +784,7 @@ test("a project bot delegates in its project and keeps authority when the native
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "queue");
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
     actingFor(f.store, {
@@ -785,10 +813,12 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(shared.result.structuredContent.isolation, "shared");
   const review = await f.invoke(
     "delegate_task",
-    { task: "Review the preview.", role: "review" },
+    { task: "Review the preview.", role: "review", mode: "wait", timeoutMs: 360000 },
     claims,
   );
   assert.equal(review.result.structuredContent.isolation, undefined);
+  assert.equal(review.result.structuredContent.mode, "async");
+  assert.equal(review.result.structuredContent.timeoutMs, undefined);
   const settleArgs = { action: "settle", threadId: "prior-thread" };
   const settlements: ChatCommand[] = [];
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
