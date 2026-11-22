@@ -793,6 +793,8 @@ const make = Effect.gen(function* () {
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.mode === "auto" && input.resumeRunId === undefined
           ? { deliveryIntent: "auto" as const, preserveActiveModel: true }
+          : input.mode === "steer"
+            ? { preserveActiveModel: true }
           : {}),
         dispatchMode,
         createdBy: input.createdBy,

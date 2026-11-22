@@ -130,10 +130,20 @@ export function WorkbenchPanel({
   );
   const browserTabId = current?.kind === "browser" ? current.tabId : null;
   useEffect(() => {
-    if (!autoHide) return;
-    return bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
+    const unsubscribe = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
       if (shortcut === "show-browser-toolbar") pinToolbar();
     });
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (!autoHide || !event.shiftKey || event.altKey || !(event.metaKey || event.ctrlKey) ||
+          event.key.toLowerCase() !== "l") return;
+      event.preventDefault();
+      pinToolbar();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("keydown", key, true);
+    };
   }, [autoHide, bridge, pinToolbar]);
   useEffect(() => {
     if (!floatingToolbar) return;
@@ -385,6 +395,7 @@ export function WorkbenchPanel({
       )}
       <div
         ref={toolbar}
+        data-hide-window-controls={floatingToolbar && overlay && !revealed ? "true" : undefined}
         className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
       >
         {autoHide && (
@@ -396,7 +407,7 @@ export function WorkbenchPanel({
             tabIndex={revealed ? -1 : 0}
             className={cn(
               "block h-1.5 w-full bg-background after:absolute after:top-0.5 after:left-1/2 after:h-0.5 after:w-7 after:-translate-x-1/2 after:rounded-full after:bg-muted-foreground/55 focus-visible:bg-ring",
-              revealed ? "pointer-events-none absolute inset-x-0 top-0 opacity-0 focus-visible:opacity-100" : "relative",
+              revealed ? "absolute inset-x-0 top-0 z-10 opacity-0 focus-visible:opacity-100" : "relative",
             )}
             onPointerEnter={() => {
               setHovered(true);

@@ -121,16 +121,17 @@ async function displayable(blob: Blob) {
 }
 
 /** Keeps a shown icon; otherwise shows the folder until a scheduled retry fetches it again. */
-function retryLater(key: string, project: Project, delay: number) {
+function retryLater(key: string, identity: string, project: Project, delay: number) {
   if (entries.get(key)?.status === "ready") return;
   set(key, { status: "missing", retryAt: Date.now() + delay });
   const timer: unknown = setTimeout(() => {
-    if (requestedKeys.get(projectKey(project)) === key) requestProjectIcon(project);
+    if (projectKey(project) === identity && requestedKeys.get(identity) === key)
+      requestProjectIcon(project);
   }, delay + 50);
   (timer as { unref?: () => void }).unref?.();
 }
 
-async function load(key: string, project: Project) {
+async function load(key: string, identity: string, project: Project) {
   try {
     if (key !== iconKey(project)) return;
     const query = new URLSearchParams({ projectId: project.id });
@@ -148,22 +149,21 @@ async function load(key: string, project: Project) {
     if (!response.ok) {
       // A host that is starting or reconnecting answers 404 until it knows its projects again.
       // Keep a shown icon and ask again later instead of settling on the folder for the session.
-      retryLater(key, project, MISSING_RETRY_MS);
+      retryLater(key, identity, project, MISSING_RETRY_MS);
       return;
     }
     settled.add(key);
     const { url, persistable } = await displayable(await response.blob());
     const current = entries.get(key);
-    const projectIdentity = projectKey(project);
-    const requested = requestedKeys.get(projectIdentity);
+    const requested = requestedKeys.get(identity);
     if (requested === key || entries.get(requested ?? "")?.status !== "ready")
-      lastReadyKeys.set(projectIdentity, key);
+      lastReadyKeys.set(identity, key);
     if (current?.status === "ready" && current.url === url) return;
     if (persistable) writePersisted(key, url);
     set(key, { status: "ready", url });
   } catch {
     settled.delete(key);
-    retryLater(key, project, RETRY_MS);
+    retryLater(key, identity, project, RETRY_MS);
   } finally {
     inflight.delete(key);
   }
@@ -191,7 +191,7 @@ export function requestProjectIcon(project: Project | undefined) {
   if (entry?.status === "missing" && entry.retryAt > Date.now()) return;
   if (!entry || entry.status === "missing") set(key, LOADING);
   inflight.add(key);
-  queue.push(() => load(key, project));
+  queue.push(() => load(key, projectIdentity, project));
   pump();
 }
 
