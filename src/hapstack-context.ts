@@ -6,7 +6,9 @@ import { join } from "node:path";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 const workerRole =
-  "Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Complete only the assigned outcome and report results, exact checks and remaining work to Tot. For requested visual verification, inspect the current page in your own Tot browser tab; close it when finished. Respect user stops, approval gates and read-only scope.";
+  "Worker handoff\nYou are Tot’s project worker. Tot is the user’s project lead. Own the assigned outcome through implementation and focused verification. Reuse the existing checkout, research and decisions that still apply. Delegate only when the user requests it or an allowed workflow calls for it; isolate concurrent writers and own integration. Report new results, exact checks and remaining work to Tot. Respect user stops, approval gates and read-only scope.";
+const workerUi =
+  "For UI work, start from the user's reference, the existing interface and its components. Choose the primary action and visual hierarchy first. Use one clear title and plain labels. Cut eyebrows, redundant subtitles, decorative badges and nested cards. Keep text that helps users navigate, act or recover. Inspect the changed surface at the relevant sizes when tools and scope permit; report what you actually saw or could not verify. Use your own Tot browser tab for requested visual checks and close it when finished.";
 const externalDelivery =
   "Tot owns delivery. Do not commit, push, release, settle threads or clean up worktrees.";
 const ownedDelivery =
@@ -80,5 +82,8 @@ export function workerWorkflowContext(
     const reminder = `For engineering changes, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Routine commands need no workflow.`;
     return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
   }
-  return `${message}\n\n<tot-workflow-context>\n${privateWorkflowGuidance(workflow)}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}`;
+  const workflowHandoff = workflow.enabled
+    ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
+    : "";
+  return `${message}\n\n<tot-workflow-context>\n${privateWorkflowGuidance(workflow)}${workflowHandoff}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUi}`;
 }
