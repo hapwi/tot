@@ -18,6 +18,15 @@ const source = stripTypeScriptTypes(
 const from = source.indexOf("const hide = ");
 assert.notEqual(from, -1);
 const code = source.slice(from, source.indexOf("function current(", from));
+const bindHide = (platform: "darwin" | "linux", window?: unknown) =>
+  new Function(
+    "process",
+    "window",
+    "cancelBrowserAnnotation",
+    "syncMacToolbarHover",
+    "syncBrowserShield",
+    `${code};return hide`,
+  )({ platform }, window, () => {}, () => {}, () => {});
 
 test("automation tabs register without revealing or switching the work area", () => {
   const hook = stripTypeScriptTypes(
@@ -106,51 +115,39 @@ test("covering a page preserves its bounds and emulation without selecting or sh
   const calls: unknown[] = [];
   const window = {
     isDestroyed: () => false,
-    contentView: { addChildView: (...values: unknown[]) => calls.push(["layer", ...values]) },
+    contentView: { removeChildView: () => calls.push(["detach"]) },
   };
-  const hide = new Function(
-    "window",
-    "AUTOMATION_VIEWPORT",
-    "applyViewport",
-    "cancelBrowserAnnotation",
-    "syncBrowserShield",
-    `${code};return hide`,
-  )(
-    window,
-    AUTOMATION_VIEWPORT,
-    () => calls.push(["emulation"]),
-    () => {},
-    () => {},
-  );
-  for (const [viewport, videoPictureInPicture] of [
-    [undefined, false],
-    [{ width: 1920, height: 1080 }, false],
-    [undefined, true],
-  ]) {
-    calls.length = 0;
-    const view = {
-      setVisible: (value: boolean) => calls.push(["visible", value]),
-      setBounds: (value: unknown) => calls.push(["bounds", value]),
-      webContents: { setAudioMuted: (value: boolean) => calls.push(["muted", value]) },
-    };
-    const tab = { view, state: { viewport, videoPictureInPicture }, attached: true };
-    hide(tab);
-    assert.equal(tab.attached, false);
-    assert.deepEqual(calls, [
-      ["visible", false],
-      ["muted", !videoPictureInPicture],
-    ]);
-    calls.length = 0;
-    hide({ ...tab, painting: true });
-    assert.deepEqual(
-      calls,
-      [],
-      "an already hidden guest must not be resized, reordered or reset by another overlay",
-    );
-    assert.equal(
-      calls.some((call) => Array.isArray(call) && call[0] === "layer"),
-      false,
-    );
+  for (const platform of ["darwin", "linux"] as const) {
+    const hide = bindHide(platform, window);
+    for (const [viewport, videoPictureInPicture] of [
+      [undefined, false],
+      [{ width: 1920, height: 1080 }, false],
+      [undefined, true],
+    ]) {
+      calls.length = 0;
+      const view = {
+        setVisible: (value: boolean) => calls.push(["visible", value]),
+        setBounds: (value: unknown) => calls.push(["bounds", value]),
+        webContents: { setAudioMuted: (value: boolean) => calls.push(["muted", value]) },
+      };
+      const clip = { setVisible: (value: boolean) => calls.push(["clip-visible", value]) };
+      const tab = { clip, view, state: { viewport, videoPictureInPicture }, attached: true };
+      hide(tab);
+      assert.equal(tab.attached, false);
+      assert.deepEqual(calls, [
+        ["visible", false],
+        ["clip-visible", false],
+        ...(platform === "darwin" ? [["detach"]] : []),
+        ["muted", !videoPictureInPicture],
+      ]);
+      calls.length = 0;
+      hide(tab);
+      assert.deepEqual(
+        calls,
+        [],
+        "an already hidden guest must not be resized, reordered or reset by another overlay",
+      );
+    }
   }
 });
 
@@ -304,6 +301,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     clip: {
       getBounds: () => rectangle,
       setBounds: (value: unknown) => calls.push(["clip", value]),
+      setVisible: (value: boolean) => calls.push(["clip-visible", value]),
     },
     view: {
       webContents: wc,
@@ -313,16 +311,14 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
       setVisible: (value: boolean) => calls.push(["visible", value]),
     },
   };
-  const hide = new Function("cancelBrowserAnnotation", "syncBrowserShield", `${code}; return hide`)(
-    () => {},
-    () => {},
-  );
+  const hide = bindHide("linux");
   const start = source.indexOf("function layoutBrowserPage(");
   const fn = source.slice(start, source.indexOf("async function start()", start));
   const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
   await applyViewport();
   calls.length = 0;
   const update = new Function(
+    "process",
     "current",
     "tabs",
     "window",
@@ -332,8 +328,10 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     "applyViewport",
     "syncComposerOverlay",
     "syncBrowserShield",
+    "syncMacToolbarHover",
     `${fn}; return bounds`,
   )(
+    { platform: "linux" },
     () => tab,
     new Map([["tab", tab]]),
     {
@@ -348,6 +346,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     applyViewport,
     () => {},
     () => {},
+    () => {},
   );
   for (let i = 0; i < 3; i++) {
     await update({ tabId: "tab", visible: false, bounds: rectangle });
@@ -358,6 +357,8 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     calls,
     Array.from({ length: 3 }, () => [
       ["visible", false],
+      ["clip-visible", false],
+      ["clip-visible", true],
       ["visible", true],
     ]).flat(),
   );
