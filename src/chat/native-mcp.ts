@@ -44,6 +44,7 @@ import {
   projectBotOriginRun,
   projectBotRuns,
   projectWorkersTool,
+  projectWorkerAssignments,
 } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
@@ -995,45 +996,7 @@ export class NativeMcp {
   private async projectWorkers(projection: ChatProjection, assertCurrent: () => void) {
     const { threads } = await this.chat.rpc.shellSnapshot();
     assertCurrent();
-    const tasks = projection.subagents
-      .filter((task) => task.origin === "app_owned" && task.childThreadId)
-      .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-    const workers = threads
-      .filter(
-        (thread) =>
-          thread.projectId === projection.thread.projectId &&
-          thread.lineage.parentThreadId === projection.thread.id &&
-          thread.lineage.relationshipToParent === "subagent" &&
-          !thread.archivedAt &&
-          !thread.deletedAt &&
-          !thread.settledAt &&
-          thread.settledOverride !== "settled",
-      )
-      .toSorted(
-        (a, b) =>
-          Number(Boolean(b.activeRunId)) - Number(Boolean(a.activeRunId)) ||
-          String(b.updatedAt).localeCompare(String(a.updatedAt)),
-      )
-      .map((thread) => {
-        const assigned = tasks.filter((task) => task.childThreadId === thread.id);
-        const pending = assigned.filter((task) =>
-          ["pending", "running", "waiting"].includes(task.status),
-        );
-        return {
-          threadId: thread.id,
-          title: thread.title,
-          status: thread.activityRunStatus ?? thread.status,
-          activeRunId: thread.activeRunId,
-          latestRunId: thread.latestRunId,
-          branch: thread.branch,
-          assignments: (pending.length ? pending : assigned.slice(0, 1)).map((task) => ({
-            taskId: task.id,
-            status: task.status,
-            title: task.title,
-            request: task.prompt.slice(0, 400),
-          })),
-        };
-      });
+    const workers = projectWorkerAssignments(projection, threads);
     const value = { workers };
     return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }

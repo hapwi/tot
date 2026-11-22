@@ -55,6 +55,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     ],
   ]);
   const childResults = { subagents: [] as object[] };
+  const shellWorkers: object[] = [];
   const main = {
     store,
     session: () => ({ id: "session" }),
@@ -76,6 +77,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     }),
     nativeMcp: { bindPersonaBrowser() {}, worktreeCleanup: { attach() {} } },
     rpc: {
+      shellSnapshot: async () => ({ threads: shellWorkers }),
       request: async (_: string, { threadId }: { threadId?: string }) => ({
         ...projection,
         ...childResults,
@@ -138,6 +140,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     projection,
     replies,
     childResults,
+    shellWorkers,
     projectThreads,
     changeLeadModel: (model: string) => {
       leadModel = model;
@@ -284,6 +287,7 @@ test("a project bot remains responsible for detached work and relays its final r
     id: "child",
     childThreadId: "calendar-worker",
     title: "Update the calendar",
+    prompt: "Update the calendar layout.",
     origin: "app_owned",
     runId: run.id,
     status: "running",
@@ -291,14 +295,22 @@ test("a project bot remains responsible for detached work and relays its final r
     completionDelivery: { state: "pending" },
   };
   f.childResults.subagents.push(child);
+  f.shellWorkers.push(
+    { id: child.childThreadId, title: child.title, projectId: "calendar", status: "running", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
+    { id: "other-project-worker", title: "Unrelated", projectId: "shop", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
+    { id: "settled-calendar-worker", title: "Settled work", projectId: "calendar", settledOverride: "settled", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
+  );
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
   await check();
   assert.equal(f.threads.working(bot.id), true);
   assert.deepEqual(f.threads.activity(bot.id).workers, [
-    { threadId: "calendar-worker", title: "Update the calendar", status: "running" },
+    { threadId: "calendar-worker", title: "Update the calendar", status: "running", startedAt: null, driverKind: null },
   ]);
+  assert.equal(f.threads.activity(bot.id).threads[0]?.waitingForWorkers, true);
   assert.equal(f.replies.size, 0);
   const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
+  assert.match(f.messages.at(-1)?.text ?? "", /Project worker assignments at dispatch.*\n.*"threadId":"calendar-worker"/);
+  assert.doesNotMatch(f.messages.at(-1)?.text ?? "", /other-project-worker|settled-calendar-worker/);
   const statusRun = nativeRun("status-run", threadId, "completed", {
     userMessageId: status.messageId!,
     ordinal: 2,

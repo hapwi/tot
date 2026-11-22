@@ -107,7 +107,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
-import { projectBotBinding } from "./project-bots.ts";
+import { projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -3909,26 +3909,40 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           : undefined;
       assertInvocation();
       if (projectBot && childProjection && body.method === "tools/call") {
-        const owner = this.personaCollaboration.owner(claims, childProjection);
+        const args = body.params?.arguments;
+        const tool = body.params?.name;
+        const resultRead = tool === "task_status" && isRecord(args);
+        const workerRead = tool === projectWorkersTool.name ||
+          (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
+        const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
         const binding = projectBotBinding(
           this.store,
           session.environmentId,
           childProjection,
           owner.run.id,
         );
+        const canContinue = () => Boolean(binding &&
+          !binding.stopped && !this.store.get(`stop:${binding.originId}`) && !continuationGate(this.store, binding.originId));
+        const readStoredResult = resultRead && !canContinue();
         const invocation = assertInvocation;
         assertInvocation = () => {
           invocation();
           if (
-            !binding ||
             !this.actAs?.ownsThread(claims.threadId) ||
             this.store.get(`stopped-run:${owner.run.id}`) ||
-            this.store.get(`stop:${binding.originId}`) ||
-            continuationGate(this.store, binding.originId)
+            (!workerRead && !readStoredResult && !canContinue())
           )
             throw new Error("The project bot's original request is unavailable, stopped or held.");
         };
         assertInvocation();
+        if (readStoredResult) {
+          if (body.id == null) return reply(202);
+          const value = projectWorkerReport(childProjection, args.taskId);
+          return reply(200, {
+            jsonrpc: "2.0", id: body.id,
+            result: { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] },
+          });
+        }
       }
       const consultation =
         childProjection && !registeredPersona()

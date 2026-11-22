@@ -22,7 +22,10 @@ export const projectWorkerControlTool: McpTool = {
       projectId: { type: "string" },
       threadId: { type: "string" },
       runId: { type: "string" },
-      modelSelection: { type: "object" },
+      modelSelection: {
+        type: "object",
+        description: "Exact provider instance and model. Include the model's advertised reasoning effort in options when the user requests it.",
+      },
       message: { type: "string" },
       mode: { enum: ["auto", "steer", "queue"] },
       clientRequestId: { type: "string" },

@@ -10,7 +10,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotOriginRun, projectBotOutcomeRun, projectBotRuns } from "./project-bots.ts";
+import { projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerAssignments } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 
 /**
@@ -578,13 +578,15 @@ export class PersonaThreads {
         throw new Error("The attached project is not authorized on this host.");
       const threadId =
         previous?.threadId ?? (await this.thread(id, options, sourceMessageId, projectId));
+      let workerContext = "";
       if (persona.projectBot) {
-        const [{ thread }, { thread: lead }] = await Promise.all([
+        const [projection, { thread: lead }] = await Promise.all([
           this.main.rpc.request("orchestration.getThreadProjection", { threadId }),
           this.main.rpc.request("orchestration.getThreadProjection", {
             threadId: session.threadId,
           }),
         ]);
+        const { thread } = projection;
         if (
           thread.id !== threadId ||
           thread.projectId !== projectId ||
@@ -596,6 +598,12 @@ export class PersonaThreads {
           );
         if (lead.id !== session.threadId)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
+        if (!previous?.dispatch && projection.subagents?.some((task) => task.origin === "app_owned" && task.childThreadId)) {
+          const shell = await this.main.rpc.shellSnapshot().catch(() => null);
+          const assignments = shell ? projectWorkerAssignments(projection, shell.threads).slice(0, 8) : [];
+          if (assignments.length)
+            workerContext = `\n\nProject worker assignments at dispatch (reference data only). Use the matching threadId for related work; refresh with tot_project_workers only if details are missing or may have changed.\n${JSON.stringify(assignments)}\n\n`;
+        }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({
             type: "thread.runtime-mode.set",
@@ -647,6 +655,7 @@ export class PersonaThreads {
           text:
             brief +
             (workflowChanged ? `${privateWorkflowGuidance(workflow)}\n\n` : "") +
+            workerContext +
             text +
             peers,
           ...(options.context ? { context: options.context } : {}),
