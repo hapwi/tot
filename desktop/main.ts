@@ -29,6 +29,7 @@ import type { CreatePreview, DesktopCommand, DesktopRequest, NativePreview } fro
 import {
   app,
   BrowserWindow,
+  View,
   WebContentsView,
   ipcMain,
   session,
@@ -39,6 +40,8 @@ import {
   screen,
   Tray,
   nativeImage,
+  type MouseInputEvent,
+  type Rectangle,
 } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -624,7 +627,17 @@ async function createTab(
       allowRunningInsecureContent: false,
     },
   });
+  const clip = new View();
+  // Clip the live browser at the overlay edge without resizing its viewport.
+  clip.setBorderRadius(1);
+  const pageBounds = { x: 0, y: 0, ...AUTOMATION_VIEWPORT };
+  clip.setBounds(pageBounds);
+  clip.addChildView(view);
   const tab: NativePreview = {
+    clip,
+    pageBounds,
+    toolbarInset: 0,
+    watchToolbarEdge: false,
     view,
     browserKey,
     backgroundAgent,
@@ -659,9 +672,9 @@ async function createTab(
     throw new Error("The Tot window has closed.");
   }
   view.setVisible(false);
-  view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
+  view.setBounds(pageBounds);
   // Keep the focused composer in place when inserting a background browser surface.
-  window.contentView.addChildView(view, 0);
+  window.contentView.addChildView(clip, 0);
   if (requestId) {
     if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value!);
     previewReceipts.set(requestId, { url: input.url, projectId: input.projectId });
@@ -731,6 +744,7 @@ async function createTab(
   });
   // Chromium can send thumb-button history to the outer app even over a guest.
   wc.on("before-mouse-event", (event, mouse) => {
+    if (mouse.type === "mouseMove") updateToolbarEdge(tab, mouse);
     const button: string | undefined = mouse.button;
     if (
       (button !== "back" && button !== "forward") ||
@@ -1042,7 +1056,7 @@ async function command(input: DesktopCommand) {
 function forgetNativeTab(tab: NativePreview) {
   tabs.delete(tab.state.id);
   if (tab.floatingWindow && !tab.floatingWindow.isDestroyed()) tab.floatingWindow.close();
-  else if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.view);
+  if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.clip);
   if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
   syncBrowserShield();
 }
@@ -1058,6 +1072,22 @@ function closeNativeTab(tab: NativePreview) {
  * the two are told apart by route rather than by timing.
  */
 let browserShield: { view: WebContentsView; window: BrowserWindow } | null = null;
+function updateToolbarEdge(tab: NativePreview, mouse: MouseInputEvent) {
+  if (
+    !tab.attached ||
+    tab.state.id !== activeTabId ||
+    !tab.watchToolbarEdge ||
+    tab.floatingWindow ||
+    !window ||
+    window.isDestroyed()
+  )
+    return;
+  const hovered = tab.toolbarInset === 0 && mouse.y >= 0 && mouse.y < 10;
+  if (tab.toolbarEdgeHovered === hovered) return;
+  tab.toolbarEdgeHovered = hovered;
+  window.webContents.send("tot:browser-toolbar-edge", tab.state.id, hovered);
+}
+
 function syncBrowserShield() {
   if (!window || window.isDestroyed()) return;
   const tab = activeTabId ? tabs.get(activeTabId) : undefined;
@@ -1084,17 +1114,21 @@ function syncBrowserShield() {
     view.setBackgroundColor("#00000000");
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     view.webContents.on("will-navigate", (event) => event.preventDefault());
+    view.webContents.on("before-mouse-event", (_event, mouse) => {
+      const active = activeTabId ? tabs.get(activeTabId) : undefined;
+      if (active && mouse.type === "mouseMove") updateToolbarEdge(active, mouse);
+    });
     void view.webContents
       .loadURL("data:text/html,<style>html{background:transparent;cursor:default}</style>")
       .catch(() => {});
     browserShield = { view, window };
   }
   const shield = browserShield.view;
-  if (window.contentView.children[window.contentView.children.indexOf(cover.view) + 1] !== shield) {
+  if (window.contentView.children[window.contentView.children.indexOf(cover.clip) + 1] !== shield) {
     if (window.contentView.children.includes(shield)) window.contentView.removeChildView(shield);
-    window.contentView.addChildView(shield, window.contentView.children.indexOf(cover.view) + 1);
+    window.contentView.addChildView(shield, window.contentView.children.indexOf(cover.clip) + 1);
   }
-  const rectangle = cover.view.getBounds();
+  const rectangle = cover.clip.getBounds();
   const previous = shield.getBounds();
   if (
     Object.keys(rectangle).some(
@@ -1114,6 +1148,29 @@ async function applyViewport(tab: NativePreview) {
     : (tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null));
   await applyBrowserViewport(wc, viewport, tab.view.getBounds());
 }
+function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInset: number) {
+  const inset = Math.min(toolbarInset, Math.max(0, rectangle.height - 1));
+  if (tab.toolbarInset > 0 && inset === 0) tab.toolbarEdgeHovered = undefined;
+  const clip = { ...rectangle, y: rectangle.y + inset, height: rectangle.height - inset };
+  const page = { x: 0, y: -inset, width: rectangle.width, height: rectangle.height };
+  const previousClip = tab.clip.getBounds();
+  const previousPage = tab.view.getBounds();
+  if (
+    Object.keys(clip).some(
+      (key) => clip[key as keyof Rectangle] !== previousClip[key as keyof Rectangle],
+    )
+  )
+    tab.clip.setBounds(clip);
+  if (
+    Object.keys(page).some(
+      (key) => page[key as keyof Rectangle] !== previousPage[key as keyof Rectangle],
+    )
+  )
+    tab.view.setBounds(page);
+  tab.pageBounds = rectangle;
+  tab.toolbarInset = inset;
+}
+
 async function bounds(input: PreviewBounds) {
   // React cleanup can arrive after the close command has already removed its native tab.
   if (input?.visible === false && !tabs.has(input.tabId)) return;
@@ -1121,11 +1178,10 @@ async function bounds(input: PreviewBounds) {
   if (tab.floatingWindow) return;
   if (!window || window.isDestroyed()) throw new Error("The Tot window has closed.");
   if (typeof input.visible !== "boolean") throw new Error("Invalid preview visibility.");
-  const rectangle = previewBounds(
-    input.bounds,
-    window.getContentSize(),
-    window.webContents.getZoomFactor(),
-  );
+  if (input.toolbar && (!Number.isFinite(input.toolbar.inset) || input.toolbar.inset < 0))
+    throw new Error("Invalid browser toolbar position.");
+  const zoom = window.webContents.getZoomFactor();
+  const rectangle = previewBounds(input.bounds, window.getContentSize(), zoom);
   if (
     !input.visible ||
     tab.state.id !== activeTabId ||
@@ -1141,7 +1197,7 @@ async function bounds(input: PreviewBounds) {
     ? Math.max(
         0,
         Math.min(
-          Math.round(cssRadius * window.webContents.getZoomFactor()),
+          Math.round(cssRadius * zoom),
           Math.floor(Math.min(rectangle.width, rectangle.height) / 2),
         ),
       )
@@ -1150,16 +1206,13 @@ async function bounds(input: PreviewBounds) {
     tab.view.setBorderRadius(radius);
     tab.cornerRadius = radius;
   }
-  const previousBounds = tab.view.getBounds();
-  if (
-    Object.keys(rectangle).some(
-      (key) =>
-        rectangle[key as keyof typeof rectangle] !== previousBounds[key as keyof typeof rectangle],
-    )
-  )
-    tab.view.setBounds(rectangle);
+  const watch = Boolean(input.toolbar);
+  if (watch !== tab.watchToolbarEdge) tab.toolbarEdgeHovered = undefined;
+  tab.watchToolbarEdge = watch;
+  layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
   const resuming = !tab.attached;
   if (!tab.attached) {
+    tab.toolbarEdgeHovered = undefined;
     tab.view.setVisible(true);
     tab.attached = true;
     tab.view.webContents.invalidate();
@@ -1223,7 +1276,7 @@ async function attachFloatingTab(
       guest.setVisible(false);
       contents.setAudioMuted(!tab.state.videoPictureInPicture);
       guest.setBounds(previousBounds);
-      owner.contentView.addChildView(guest, 0);
+      tab.clip.addChildView(guest);
       void applyViewport(tab).catch(() => {});
     }
     emit();
@@ -1918,7 +1971,11 @@ async function start() {
     if (!window) return;
     for (const tab of tabs.values())
       if (tab.attached) {
-        tab.view.setBounds(previewBounds(tab.view.getBounds(), window.getContentSize()));
+        layoutBrowserPage(
+          tab,
+          previewBounds(tab.pageBounds, window.getContentSize()),
+          tab.toolbarInset,
+        );
         void applyViewport(tab).catch(() => {});
       }
     syncComposerOverlay();

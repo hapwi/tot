@@ -28,7 +28,7 @@ export const macWindowChromeCss = `
   border-radius: 0;
 }
 /* A covering work area keeps the same inset and native-button clearance as the chat. */
-.tot-workbench[data-overlay] > [data-slot="workbench-header"] {
+.tot-workbench[data-overlay] [data-slot="workbench-header"] {
   height: ${HEADER_ROW_HEIGHT}px;
   padding-left: 84px;
   padding-top: var(--tot-safe-top, 0px);
@@ -36,7 +36,7 @@ export const macWindowChromeCss = `
 }
 /* Electron 44 inherits app-region. Match T3's titlebar boundary: blank chrome can drag, but the
    covering work area's tabs, overflow controls and composer toggle must receive pointer input. */
-.tot-workbench[data-overlay] > [data-slot="workbench-header"] > * {
+.tot-workbench[data-overlay] [data-slot="workbench-header"] > * {
   -webkit-app-region: no-drag;
 }
 /* The chat header centers its controls in this row. Center the work area's tabs and buttons the

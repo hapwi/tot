@@ -2984,11 +2984,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
-  proofPost(): ProofPost | null {
+  proofPost(assertCurrent?: () => void): ProofPost | null {
     const session = this.session();
     if (!session || !this.active()) return null;
     return {
       post: async ({ messageId, text, files }) => {
+        assertCurrent?.();
         // T3's own upload path stores each file; the message then references the stored attachment.
         const attachments: FactAttachment[] = [];
         for (const file of files)
@@ -3009,12 +3010,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               session.id,
             )) as FactAttachment,
           );
-        const recorded = await this.recordFact({
-          messageId,
-          text,
-          attempt: Date.now(),
-          attachments,
-        });
+        const recorded = await this.recordFact(
+          { messageId, text, attempt: Date.now(), attachments },
+          assertCurrent,
+        );
         if (!recorded) throw new Error("Tot Chat is not available to show this proof.");
       },
     };
@@ -3291,18 +3290,22 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   // lands while the coordinator is busy or waiting on an unrelated question, and a repeated
   // message ID is recorded once. The command returns only after T3 commits the message, and a
   // forged or unsupported command throws. It never starts, steers or answers anything.
-  async recordFact(fact: {
-    messageId: string;
-    text: string;
-    attempt: number;
-    attachments?: FactAttachment[];
-    /** "user" records the user's message to an Act As persona; no run starts. */
-    role?: "user";
-    context?: NonNullable<ChatMessage["context"]>;
-  }) {
+  async recordFact(
+    fact: {
+      messageId: string;
+      text: string;
+      attempt: number;
+      attachments?: FactAttachment[];
+      /** "user" records the user's message to an Act As persona; no run starts. */
+      role?: "user";
+      context?: NonNullable<ChatMessage["context"]>;
+    },
+    assertCurrent?: () => void,
+  ) {
     const session = this.session();
     if (!this.active() || !session) return null;
     const secret = (await readFile(this.rpc.runtime().secretFile, "utf8")).trim();
+    assertCurrent?.();
     await this.rpc.request(
       "orchestration.dispatchCommand",
       {

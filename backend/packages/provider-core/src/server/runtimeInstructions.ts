@@ -85,7 +85,7 @@ export function totChatApplicationInstructions(workspace?: string | null, thread
   const role = totRoleInstructions(workspace, threadId);
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));
-  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION}\n\n${APP_REFERENCES}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? `${HANDOFFS}\n\n` : ""}${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
+  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.\n\n${APP_REFERENCES}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? `${HANDOFFS}\n\n` : ""}${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
 }
 
 function totRoleInstructions(

@@ -1,4 +1,4 @@
-import type { BrowserWindow, WebContentsView } from "electron";
+import type { BrowserWindow, Rectangle, View, WebContentsView } from "electron";
 import type {
   DesktopBridge,
   DesktopSnapshot,
@@ -53,6 +53,11 @@ export type NativePreview = {
   cornerRadius?: number;
   viewportReady?: boolean;
   view: WebContentsView;
+  clip: View;
+  pageBounds: Rectangle;
+  toolbarInset: number;
+  watchToolbarEdge: boolean;
+  toolbarEdgeHovered?: boolean;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
   backgroundAgent?: boolean;
   attached: boolean;

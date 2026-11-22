@@ -7,7 +7,22 @@ import { browserSignInTool } from "./browser-sign-in.ts";
 // through its T3-derived preview_* handler; the provider sees Tot names so the
 // tools are never presented as the user's regular T3 preview browser.
 export const TOT_BROWSER_PREFIX = "tot_browser_";
+export const BROWSER_SCREENSHOT = "tot_browser_screenshot";
 const BACKEND_PREFIX = "preview_";
+
+const screenshotTool: McpTool = {
+  name: BROWSER_SCREENSHOT,
+  description:
+    "Capture the current Tot browser view and attach it as a picture in the requesting Tot conversation immediately. Use when the user asks to see a page, screenshot, or pictures. Reuse the current preview and attach each requested view as soon as it is ready. A successful result confirms delivery.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      tabId: { type: "string", description: "Exact tab ID. Defaults to your current tab." },
+      caption: { type: "string", maxLength: 300, description: "Optional short name of the view." },
+    },
+    additionalProperties: false,
+  },
+};
 
 export const isBrowserManagementOperation = (name: string) =>
   ["preview_list", "preview_close", "preview_claim", "preview_release"].includes(name);
@@ -73,6 +88,7 @@ const managementTools: (McpTool & {
 /** The backend operation for a Tot browser tool, or a legacy preview_* call from a live session. */
 export function browserOperation(name: string) {
   if (name === BROWSER_ACT) return null;
+  if (name === BROWSER_SCREENSHOT) return name;
   if (name.startsWith(TOT_BROWSER_PREFIX))
     return `${BACKEND_PREFIX}${name.slice(TOT_BROWSER_PREFIX.length)}`;
   return name.startsWith(BACKEND_PREFIX) ? name : null;
@@ -103,7 +119,7 @@ const descriptions: Record<string, string> = {
   preview_resize:
     "Set the actual CSS viewport of your tab using the same Dimensions control as the desktop. Pass its exact tabId and mode preset with a named device, or freeform with width and height. Fill restores the panel size (desktop defaults while hidden). Resize the real page before mobile, tablet or desktop checks. Inspect it again at the confirmed size. Do not use iframe wrappers, CSS zoom or the outer app size as a substitute.",
   preview_snapshot:
-    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. Refs expire after a new snapshot, navigation or handoff. Text can include controls behind a dialog: inspect the active dialog and use includeImage=true after a blocked click, unexpected page state or ambiguous layout. Do not click behind overlays or force a click to bypass them. omitted reports kept text against the original character and byte counts. Bounded, truncated or unread-frame text cannot prove absence. Optional confirm is up to 8 literal strings; each is found or not-found-in-scanned-text, and unread frames are unknown. A miss is not page-wide absence. To show the user a screenshot in chat, save=true returns a screenshotPath for tot_attach_image.",
+    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. Refs expire after a new snapshot, navigation or handoff. Text can include controls behind a dialog: inspect the active dialog and use includeImage=true after a blocked click, unexpected page state or ambiguous layout. Do not click behind overlays or force a click to bypass them. omitted reports kept text against the original character and byte counts. Bounded, truncated or unread-frame text cannot prove absence. Optional confirm is up to 8 literal strings; each is found or not-found-in-scanned-text, and unread frames are unknown. A miss is not page-wide absence. Snapshots are private inspection. Use tot_browser_screenshot to attach a picture in chat.",
 };
 
 /** Tot-owned browser definitions over the backend's exact input schemas. */
@@ -112,6 +128,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
   return [
     ...(tools.some((tool) => tool.name === "preview_open") ? managementTools : []),
     ...(tools.some((tool) => tool.name === "preview_evaluate") ? [browserSignInTool] : []),
+    ...(tools.some((tool) => tool.name === "preview_snapshot") ? [screenshotTool] : []),
     ...(compound ? [compound] : []),
     ...tools
       .filter((tool) => !isBrowserManagementOperation(tool.name))
