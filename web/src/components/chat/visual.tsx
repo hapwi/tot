@@ -15,6 +15,7 @@ import {
   type HtmlRenderReference,
 } from "@/lib/chat/visual";
 import { nativeColorTokens } from "@/lib/native-theme";
+import { appHtmlRenderTheme } from "../../../../src/shared/visual-theme.ts";
 import { usePreferences } from "@/components/preferences";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -42,35 +43,43 @@ function Document({
   const { prefs } = usePreferences();
   const theme = () => {
     const styles = getComputedStyle(document.documentElement);
+    const dark = document.documentElement.classList.contains("dark");
+    const active = appHtmlRenderTheme(
+      dark ? prefs.darkPalette : prefs.lightPalette,
+      dark ? "dark" : "light",
+    );
     return {
-      appearance: document.documentElement.classList.contains("dark") ? "dark" : "light",
-      variables: Object.fromEntries(
-        [
-          ...nativeColorTokens,
-          "font-sans",
-          "font-mono",
-          "radius",
-          "chart-1",
-          "chart-2",
-          "chart-3",
-          "chart-4",
-          "chart-5",
-          "chart-6",
-          "accent-surface",
-          "accent-surface-foreground",
-          "success",
-          "success-foreground",
-          "warning",
-          "warning-foreground",
-          "info",
-          "info-foreground",
-          "code-background",
-          "code-foreground",
-        ].flatMap((token) => {
-          const value = styles.getPropertyValue(`--${token}`).trim();
-          return value ? [[`--${token}`, value]] : [];
-        }),
-      ),
+      ...active,
+      variables: {
+        ...active.variables,
+        ...Object.fromEntries(
+          [
+            ...nativeColorTokens,
+            "font-sans",
+            "font-mono",
+            "radius",
+            "accent-surface",
+            "accent-surface-foreground",
+            "success",
+            "success-foreground",
+            "warning",
+            "warning-foreground",
+            "info",
+            "info-foreground",
+            "code-background",
+            "code-foreground",
+          ].flatMap((token) => {
+            const value = styles.getPropertyValue(`--${token}`).trim();
+            const role =
+              token === "accent"
+                ? "accent-surface"
+                : token === "accent-foreground"
+                  ? "accent-surface-foreground"
+                  : token;
+            return value ? [[`--${role}`, value]] : [];
+          }),
+        ),
+      },
     };
   };
   const [fragment] = useState(() => `#t3-theme=${encodeURIComponent(JSON.stringify(theme()))}`);
@@ -134,10 +143,10 @@ function Document({
     const observer = new MutationObserver(postTheme);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "style"],
+      attributeFilter: ["class", "style", "data-tot-light-theme", "data-tot-dark-theme"],
     });
     return () => observer.disconnect();
-  }, [prefs.theme, prefs.color]);
+  }, [prefs.theme, prefs.color, prefs.lightPalette, prefs.darkPalette]);
   return (
     <div ref={box} className="w-full">
       {url ? (

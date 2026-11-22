@@ -5,6 +5,7 @@
 Candidate: 0.49.1
 
 - Interactive charts published by Tot appear in chat, including charts already saved in the conversation.
+- New interactive charts follow the chat theme on desktop and iPhone, with the same chart palette in both.
 
 ## 0.49.0 - 2026-11-22
 

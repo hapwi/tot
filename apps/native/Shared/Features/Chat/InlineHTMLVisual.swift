@@ -258,32 +258,13 @@ private struct VisualDocument: UIViewRepresentable {
     }
 
     private var themeJSON: String {
-        let dark = scheme == .dark
-        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
-        let colors: [String: Color] = [
-            "background": theme.background, "foreground": theme.foreground, "muted": theme.muted,
-            "muted-foreground": theme.mutedForeground, "card": theme.card, "card-foreground": theme.foreground,
-            "popover": theme.card, "popover-foreground": theme.foreground, "secondary": theme.muted,
-            "secondary-foreground": theme.foreground, "border": theme.border, "input": theme.border,
-            "primary": theme.foreground, "primary-foreground": theme.background, "ring": theme.settled,
-            "accent": theme.settled, "accent-foreground": theme.background,
-            "accent-surface": theme.muted, "accent-surface-foreground": theme.foreground,
-            "warning": theme.waiting, "warning-foreground": theme.foreground,
-            "destructive": theme.destructive, "destructive-foreground": theme.foreground,
-            "success": theme.settled, "success-foreground": theme.background,
-            "info": .blue, "info-foreground": theme.foreground,
-            "code-background": theme.muted, "code-foreground": theme.foreground,
-            "chart-1": .blue, "chart-2": .orange, "chart-3": .teal,
-            "chart-4": .purple, "chart-5": .pink, "chart-6": .green
-        ]
-        var variables = ["--font-sans": "system-ui, sans-serif", "--font-mono": "ui-monospace, monospace", "--radius": "10px"]
-        for (name, color) in colors {
-            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-            if UIColor(color).resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
-                variables["--" + name] = String(format: "rgb(%.0f %.0f %.0f / %.3f)", red * 255, green * 255, blue * 255, alpha)
-            }
-        }
-        let data = try? JSONSerialization.data(withJSONObject: ["appearance": dark ? "dark" : "light", "variables": variables], options: .sortedKeys)
+        var variables = theme.visualColors
+        guard !variables.isEmpty else { return "{}" }
+        variables["--font-sans"] = "system-ui, sans-serif"
+        variables["--font-mono"] = "ui-monospace, monospace"
+        variables["--radius"] = "10px"
+        let appearance = scheme == .dark ? "dark" : "light"
+        let data = try? JSONSerialization.data(withJSONObject: ["appearance": appearance, "variables": variables], options: .sortedKeys)
         return data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
