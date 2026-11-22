@@ -67,6 +67,7 @@ export type WorkbenchAction =
   | { type: "open"; surface: Surface; primaryEnvironmentId?: string }
   | { type: "register"; surface: Surface }
   | { type: "activate"; id: Surface["id"] }
+  | { type: "move"; id: Surface["id"]; target: Surface["id"]; after: boolean }
   | {
       type: "navigate";
       id: Surface["id"];
@@ -244,6 +245,16 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
             recent: touch(state.recent, action.id, state.surfaces),
           }
         : state;
+    case "move": {
+      if (action.id === action.target) return state;
+      const surface = state.surfaces.find((item) => item.id === action.id);
+      if (!surface) return state;
+      const list = state.surfaces.filter((item) => item.id !== action.id);
+      const index = list.findIndex((item) => item.id === action.target);
+      if (index < 0) return state;
+      list.splice(index + Number(action.after), 0, surface);
+      return { ...state, surfaces: list };
+    }
     case "navigate":
       return {
         ...state,

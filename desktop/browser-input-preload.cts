@@ -329,6 +329,66 @@ window.addEventListener("mousedown", suppressNavigationButton, true);
 window.addEventListener("mouseup", requestNavigationForButton, true);
 window.addEventListener("auxclick", suppressNavigationButton, true);
 
+if (process.isMainFrame && location.protocol === "https:") {
+  const passwordFocus = () => {
+    const input = document.activeElement;
+    ipcRenderer.send(
+      "tot:browser-password-field",
+      input instanceof HTMLInputElement &&
+        (input.type === "password" || input.autocomplete.split(" ").includes("username")),
+    );
+  };
+  window.addEventListener("focusin", passwordFocus, true);
+  window.addEventListener("focusout", () => queueMicrotask(passwordFocus), true);
+}
+
+// Trackpads can deliver a swipe as pixel wheel input. Leave horizontal carousels,
+// tables, scroll containers and pinch-to-zoom entirely in the page.
+if (process.isMainFrame && ["linux", "darwin"].includes(process.platform)) {
+  let previous = 0;
+  let travel = 0;
+  let handled = false;
+  window.addEventListener(
+    "wheel",
+    (event) => {
+      if (
+        !event.isTrusted ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.deltaMode !== 0
+      )
+        return;
+      if (event.timeStamp - previous > 220) {
+        travel = 0;
+        handled = false;
+      }
+      previous = event.timeStamp;
+      if (handled || Math.abs(event.deltaX) < Math.max(1, Math.abs(event.deltaY) * 2)) return;
+      const scrollable = (node: EventTarget) =>
+        node instanceof Element &&
+        node.scrollWidth > node.clientWidth + 1 &&
+        (node === document.scrollingElement ||
+          /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowX));
+      if (
+        event.composedPath().some(scrollable) ||
+        (document.scrollingElement && scrollable(document.scrollingElement))
+      ) {
+        travel = 0;
+        return;
+      }
+      travel = Math.sign(travel) === Math.sign(event.deltaX) ? travel + event.deltaX : event.deltaX;
+      if (Math.abs(travel) < 90) return;
+      handled = true;
+      ipcRenderer.send(MOUSE_NAVIGATE_CHANNEL, {
+        source: "wheel",
+        direction: travel < 0 ? "back" : "forward",
+      });
+    },
+    { passive: true },
+  );
+}
+
 const nextId = createAnnotationIdSource();
 
 const rectFromDomRect = (rect: DOMRect): PreviewAnnotationRect => ({

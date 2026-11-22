@@ -1,6 +1,7 @@
 import { Spinner } from "@/components/ui/spinner";
 import { Companion } from "@/components/companion";
 import {
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -16,6 +17,7 @@ import {
   CheckIcon,
   ExternalLinkIcon,
   GlobeIcon,
+  LockIcon,
   SearchIcon,
   ArrowUpRightIcon,
   MoreHorizontalIcon,
@@ -56,7 +58,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SurfaceState } from "./surface-state";
 import { FavoriteButton, FavoritesGrid, useFavorites, type Favorite } from "./browser-favorites";
-import { useSurfaceActive } from "./surface-active";
+import { BrowserToolbarContext, useSurfaceActive } from "./surface-active";
 import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./browser-opening";
 import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-context";
 import { SharedBrowserView } from "./shared-browser-surface";
@@ -103,18 +105,21 @@ export function Address({
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const active = useSurfaceActive();
+  const { show } = useContext(BrowserToolbarContext);
   useEffect(() => {
     if (!active || startPage) return;
     const focusAddress = () => {
-      input.current?.focus();
-      input.current?.select();
+      show();
+      requestAnimationFrame(() => {
+        input.current?.focus();
+        input.current?.select();
+      });
     };
     const stop = desktopBridge()?.subscribeBrowserFocus?.(focusAddress);
     const focus = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
         event.preventDefault();
-        input.current?.focus();
-        input.current?.select();
+        focusAddress();
       }
     };
     document.addEventListener("keydown", focus);
@@ -123,7 +128,7 @@ export function Address({
       stop?.();
       document.removeEventListener("keydown", focus);
     };
-  }, [active, large, startPage]);
+  }, [active, large, startPage, show]);
   useEffect(() => {
     if (document.activeElement !== input.current) setText(initial === "about:blank" ? "" : initial);
   }, [initial]);
@@ -590,7 +595,7 @@ export function BrowserMenu({
   unavailable: (capability: BridgeCapability) => boolean;
   command: (input: PreviewCommand) => void;
   onToggleDeviceToolbar?: () => void;
-  onToggleVideoPictureInPicture?: () => void;
+  onToggleVideoPictureInPicture?: (feed?: boolean) => void;
 }) {
   const control = (capability: BridgeCapability) => ({
     disabled: unavailable(capability),
@@ -604,13 +609,24 @@ export function BrowserMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-52">
-        {onToggleVideoPictureInPicture && web && (
-          <DropdownMenuItem onSelect={onToggleVideoPictureInPicture}>
-            {tab.videoPictureInPicture
-              ? "Close video picture-in-picture"
-              : "Video picture-in-picture"}
+        {!unavailable("browserPasswords") && /^https:/i.test(tab.url) && (
+          <DropdownMenuItem onSelect={() => command({ type: "passwords", tabId: tab.id })}>
+            {tab.privateLogin ? "Saved passwords…" : "Sign in privately…"}
           </DropdownMenuItem>
         )}
+        {onToggleVideoPictureInPicture && web && (
+          <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
+            {tab.videoPictureInPicture ? "Return video to tab" : "Picture-in-picture"}
+          </DropdownMenuItem>
+        )}
+        {onToggleVideoPictureInPicture &&
+          web &&
+          !tab.videoPictureInPicture &&
+          !unavailable("floatingVideo") && (
+            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture(true)}>
+              Float video feed
+            </DropdownMenuItem>
+          )}
         <DropdownMenuItem
           {...control("deviceToolbar")}
           disabled={unavailable("deviceToolbar") || !onToggleDeviceToolbar}
@@ -686,6 +702,7 @@ function BrowserToolbar({
   onOpen,
   onCapture,
   onToggleDeviceToolbar,
+  onVideoMessage,
 }: {
   tab: PreviewTab;
   snapshot: DesktopSnapshot | null;
@@ -694,6 +711,7 @@ function BrowserToolbar({
   onOpen: (url: string) => void;
   onCapture: (file: File) => void;
   onToggleDeviceToolbar: () => void;
+  onVideoMessage: (message: string) => void;
 }) {
   const [picking, setPicking] = useState(false);
   const cancelPicking = () =>
@@ -734,13 +752,26 @@ function BrowserToolbar({
         onOpen={onOpen}
         favorite={{ url: tab.url, title: tab.title, favicon: tab.favicon ?? undefined }}
       />
+      {!unavailable("browserPasswords") &&
+        /^https:/i.test(tab.url) &&
+        (tab.passwordField || tab.privateLogin) && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={tab.privateLogin ? "Saved passwords" : "Sign in privately"}
+            title={tab.privateLogin ? "Saved passwords" : "Sign in privately"}
+            onClick={() => command({ type: "passwords", tabId: tab.id })}
+          >
+            <LockIcon />
+          </Button>
+        )}
       <Button
         variant="ghost"
         size="icon-sm"
         aria-label="Annotate elements, regions, and drawings"
         title={picking ? "Exit annotation mode (Esc)" : "Annotate elements, regions, and drawings"}
         aria-pressed={picking}
-        disabled={!web || unavailable("annotate")}
+        disabled={!web || tab.privateLogin || unavailable("annotate")}
         className={picking ? "bg-accent text-accent-foreground" : undefined}
         onClick={() => {
           if (picking) {
@@ -781,7 +812,7 @@ function BrowserToolbar({
         <MousePointer2Icon />
       </Button>
       <BrowserScreenshotMenu
-        disabled={!canCapture(snapshot) || !web}
+        disabled={!canCapture(snapshot) || !web || tab.privateLogin}
         capture={async () => {
           const api = desktopBridge();
           if (!api) throw new Error("The desktop browser is unavailable.");
@@ -807,11 +838,18 @@ function BrowserToolbar({
         command={command}
         onToggleDeviceToolbar={onToggleDeviceToolbar}
         onToggleVideoPictureInPicture={
-          unavailable("videoPictureInPicture")
+          unavailable("videoPictureInPicture") || tab.privateLogin || tab.controlledBy === "tot"
             ? undefined
-            : () =>
+            : (feed) =>
                 void run(async (api) => {
-                  await api.toggleVideoPictureInPicture?.({ tabId: tab.id });
+                  const result = await api.toggleVideoPictureInPicture?.({ tabId: tab.id, feed });
+                  onVideoMessage(
+                    result === "unavailable"
+                      ? "Play a video to use picture-in-picture."
+                      : result === "blocked"
+                        ? "This video can’t open in picture-in-picture."
+                        : "",
+                  );
                 }, tab.id)
         }
       />
@@ -1164,6 +1202,7 @@ function OpenBrowser({
   onOpenOwnTab?: () => void;
 }) {
   const active = useSurfaceActive();
+  const { hidden: hideToolbar } = useContext(BrowserToolbarContext);
   const host = useRef<HTMLDivElement>(null);
   const viewportArea = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState({ width: 1280, height: 800 });
@@ -1183,6 +1222,7 @@ function OpenBrowser({
   }, []);
   const [dragViewport, setDragViewport] = useState<PreviewTab["viewport"]>(null);
   const [aspectLocked, setAspectLocked] = useState(false);
+  const [videoMessage, setVideoMessage] = useState<{ url: string; text: string } | null>(null);
   const viewport = deriveOpenBrowserViewport(tab, dragViewport);
   const viewportSpace = {
     width: Math.max(1, available.width - 36),
@@ -1191,7 +1231,7 @@ function OpenBrowser({
   const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = deriveOpenBrowserBlank(tab);
-  const frozen = usePreviewBounds(host, tab.id, active && !blank);
+  const frozen = usePreviewBounds(host, tab.id, active && !blank && !tab.floatingVideo);
   const runForTab: DesktopRun = (fn) => run(fn, tab.id);
   const activateSurface = useEffectEvent(() => {
     if (active && snapshot?.activeTabId !== tab.id)
@@ -1203,8 +1243,8 @@ function OpenBrowser({
     activateSurface();
   }, [active, tab.id]);
   useEffect(() => {
-    if (!tab.loading && !tab.error) remember(tab.projectId, tab.url);
-  }, [tab.url, tab.loading, tab.error, tab.projectId]);
+    if (!tab.privateLogin && !tab.loading && !tab.error) remember(tab.projectId, tab.url);
+  }, [tab.url, tab.loading, tab.error, tab.projectId, tab.privateLogin]);
   const command = (input: PreviewCommand) => void runForTab((api) => api.command(input));
   const navigate = (url: string) => command({ type: "navigate", tabId: tab.id, url });
   const changeViewport = (value: PreviewTab["viewport"]) =>
@@ -1219,16 +1259,24 @@ function OpenBrowser({
   };
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <BrowserToolbar
-        tab={tab}
-        snapshot={snapshot}
-        run={runForTab}
-        command={command}
-        onOpen={navigate}
-        onCapture={onCapture}
-        onToggleDeviceToolbar={toggleDeviceToolbar}
-      />
-      {hasCapability(snapshot, "totControl") && (
+      <div hidden={hideToolbar && !blank}>
+        <BrowserToolbar
+          tab={tab}
+          snapshot={snapshot}
+          run={runForTab}
+          command={command}
+          onOpen={navigate}
+          onCapture={onCapture}
+          onToggleDeviceToolbar={toggleDeviceToolbar}
+          onVideoMessage={(text) => setVideoMessage({ url: tab.url, text })}
+        />
+      </div>
+      {videoMessage?.url === tab.url && videoMessage.text && (
+        <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-muted-foreground">
+          {videoMessage.text}
+        </p>
+      )}
+      {hasCapability(snapshot, "totControl") && !tab.floatingVideo && (
         <BrowserControlBar
           controlledBy={tab.controlledBy}
           onTakeOver={() => command({ type: "takeOver", tabId: tab.id })}
@@ -1236,7 +1284,7 @@ function OpenBrowser({
           onOpenOwnTab={onOpenOwnTab}
         />
       )}
-      {tab.viewport && (
+      {tab.viewport && !hideToolbar && (
         <DeviceToolbar
           viewport={viewport!}
           onChange={changeViewport}
@@ -1252,24 +1300,41 @@ function OpenBrowser({
           onRetry={() => command({ type: "reload", tabId: tab.id })}
         />
       )}
-      <div
-        ref={viewportArea}
-        className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-[18px]" : ""}`}
-      >
-        <div className={layout ? "relative shrink-0" : "flex min-h-0 flex-1"}>
-          <OpenBrowserDetails sectionState={{ host, layout, blank, navigate, frozen }} />
-          {layout && tab.viewport && (
-            <ViewportResizeHandles
-              viewport={tab.viewport}
-              scale={layout.scale}
-              available={viewportSpace}
-              locked={aspectLocked}
-              onPreview={setDragViewport}
-              onChange={changeViewport}
-            />
-          )}
+      {tab.floatingVideo ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-5 text-center">
+          <p className="text-sm text-muted-foreground">This tab is open in a floating window.</p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void runForTab(async (api) => {
+                await api.toggleVideoPictureInPicture?.({ tabId: tab.id });
+              })
+            }
+          >
+            Return to tab
+          </Button>
         </div>
-      </div>
+      ) : (
+        <div
+          ref={viewportArea}
+          className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-[18px]" : ""}`}
+        >
+          <div className={layout ? "relative shrink-0" : "flex min-h-0 flex-1"}>
+            <OpenBrowserDetails sectionState={{ host, layout, blank, navigate, frozen }} />
+            {layout && tab.viewport && (
+              <ViewportResizeHandles
+                viewport={tab.viewport}
+                scale={layout.scale}
+                available={viewportSpace}
+                locked={aspectLocked}
+                onPreview={setDragViewport}
+                onChange={changeViewport}
+              />
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

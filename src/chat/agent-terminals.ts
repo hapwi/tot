@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type { T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
 
 type Projection = ChatMethods["orchestration.getThreadProjection"]["output"];
 type Metadata = Extract<
@@ -53,6 +54,76 @@ export class AgentTerminals {
     this.rpc = rpc;
   }
   private starting = new Set<string>();
+  private live = new Map<string, AgentTerminalSummary>();
+  private ready = false;
+  private controller: AbortController | undefined;
+
+  current() {
+    return [...this.live.values()];
+  }
+
+  watch(changed: () => void) {
+    if (this.controller) throw new Error("The terminal metadata feed is already running.");
+    const controller = new AbortController();
+    this.controller = controller;
+    let retry: ReturnType<typeof setTimeout>;
+    const key = (item: { threadId: string; terminalId: string }) =>
+      JSON.stringify([item.threadId, item.terminalId]);
+    const upsert = (item: Metadata[number]) => {
+      const match = managed.exec(item.terminalId);
+      if (!match) return false;
+      const { threadId, terminalId, cwd, status, exitCode } = item;
+      const id = key(item);
+      const previous = this.live.get(id);
+      if (
+        previous &&
+        previous.cwd === cwd &&
+        previous.status === status &&
+        previous.exitCode === exitCode
+      )
+        return false;
+      this.live.set(id, { name: match[1]!, threadId, terminalId, cwd, status, exitCode });
+      return true;
+    };
+    const connect = async () => {
+      try {
+        await this.rpc.request(
+          "subscribeTerminalMetadata",
+          {},
+          {
+            signal: controller.signal,
+            onItem: (event) => {
+              if (controller.signal.aborted) return;
+              if (event.type === "snapshot") {
+                this.live.clear();
+                for (const item of event.terminals) upsert(item);
+                this.ready = true;
+                changed();
+              } else if (
+                event.type === "upsert" ? upsert(event.terminal) : this.live.delete(key(event))
+              ) {
+                changed();
+              }
+            },
+          },
+        );
+      } catch {
+        // A reconnect replaces the inventory with the backend's next snapshot.
+      } finally {
+        this.ready = false;
+        if (!controller.signal.aborted) {
+          retry = setTimeout(connect, 2000);
+          retry.unref();
+        }
+      }
+    };
+    void connect();
+    return () => {
+      controller.abort();
+      clearTimeout(retry);
+      this.controller = undefined;
+    };
+  }
   private metadata() {
     return snapshot<Metadata>((accept, signal) =>
       this.rpc.request(
@@ -68,6 +139,9 @@ export class AgentTerminals {
     );
   }
   async runningCount() {
+    if (this.ready)
+      return this.current().filter((row) => row.status === "running" || row.status === "starting")
+        .length;
     const rows = await this.metadata();
     return rows.filter(
       (row) =>
