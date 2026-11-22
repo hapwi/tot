@@ -10,6 +10,7 @@ const INVALID_PAGE_ERRORS = new Set([
   "HtmlRenderImagesNotFoundError",
   "HtmlRenderImageTooLargeError",
   "HtmlRenderPageTooLargeError",
+  "HtmlRenderChatCanvasError",
 ]);
 
 const toFailure = (error: { readonly _tag: string; readonly message: string }) =>
@@ -36,13 +37,16 @@ const handlers = {
       };
     }),
   ),
-  html_render: McpToolAccess.actsAsCaller((input) =>
+  html_render: McpToolAccess.actsAsCaller(({ themeMode, ...input }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
       const htmlRender = yield* HtmlRender.HtmlRender;
+      const matchChatCanvas =
+        themeMode === "chat" ||
+        (themeMode === undefined && /^(tot-chat|tot-background):/.test(thread.threadId));
       const reference = yield* htmlRender
-        .publish({ threadId: thread.threadId, ...input })
+        .publish({ threadId: thread.threadId, ...input, matchChatCanvas })
         .pipe(Effect.mapError(toFailure));
       return {
         htmlRender: reference,

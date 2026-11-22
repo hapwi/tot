@@ -16,7 +16,7 @@ import * as McpHttpServer from "../McpHttpServer.ts";
 import { liveThreadShell } from "../McpToolAccess.testkit.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 
-const threadId = ThreadId.make("mcp-core-thread");
+const threadId = ThreadId.make("tot-chat:visual-check");
 const scope: McpInvocationContext.McpInvocationScope = {
   environmentId: EnvironmentId.make("mcp-core-environment"),
   requestNamespace: "mcp-core-session",
@@ -60,6 +60,32 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
         consoleMessages: expect.arrayContaining([{ level: "log", text: appearance }]),
       });
     }
+    const creamPage = page.replace(
+      "body{margin:0",
+      ":root{--paper:#fbf8f5}body{background:var(--paper);margin:0",
+    );
+    const cream = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: { html: creamPage, title: "Fixed cream canvas", height: 300 },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(cream.isError).toBe(true);
+    expect(JSON.stringify(cream.content)).toContain("paints a custom page background on <body>");
+    expect(htmlRenderFromToolItem({ toolName: "tot.html_render", output: cream })).toBeUndefined();
+    const custom = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: { html: creamPage, title: "Custom mockup", height: 300, themeMode: "custom" },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(custom.isError).not.toBe(true);
     const result = yield* server
       .callTool({
         name: "html_render",

@@ -76,6 +76,17 @@ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreErro
   }
 }
 
+export class HtmlRenderChatCanvasError extends Schema.TaggedError<HtmlRenderChatCanvasError>()(
+  "HtmlRenderChatCanvasError",
+  { element: Schema.optionalKey(Schema.String) },
+) {
+  override get message(): string {
+    return this.element
+      ? `The HTML paints a custom page background on <${this.element}>. Leave the outer canvas transparent or use var(--background). Use var(--foreground), var(--card), var(--border), and var(--chart-1) through var(--chart-6) for the content. Preview and publish the revised chart. Choose themeMode="custom" only when the user requested a custom design.`
+      : "The chat canvas could not be checked. Run html_preview to make sure the page loads, then retry html_render.";
+  }
+}
+
 export type HtmlRenderPrepareError =
   | HtmlRenderImagesNotFoundError
   | HtmlRenderImageTooLargeError
@@ -99,7 +110,11 @@ export class HtmlRender extends Context.Service<
       readonly html: string;
       readonly title: string;
       readonly height: number;
-    }) => Effect.Effect<HtmlRenderReference, HtmlRenderPrepareError | HtmlRenderStoreError>;
+      readonly matchChatCanvas?: boolean | undefined;
+    }) => Effect.Effect<
+      HtmlRenderReference,
+      HtmlRenderPrepareError | HtmlRenderStoreError | HtmlRenderChatCanvasError
+    >;
     readonly preview: (input: {
       readonly html: string;
       readonly width?: number | undefined;
@@ -302,9 +317,8 @@ const MAX_PREVIEW_WIDTH = 1_600;
 const MAX_CONCURRENT_BROWSERS = 2;
 const MEASURE_TIMEOUT = "6 seconds";
 
-const MEASURE_FRAGMENT = htmlRenderThemeFragment(
-  htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_MEASURE_FONTS),
-);
+const MEASURE_THEME = htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark", HTML_RENDER_MEASURE_FONTS);
+const MEASURE_FRAGMENT = htmlRenderThemeFragment(MEASURE_THEME);
 
 const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -341,17 +355,18 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const measure = (html: string) =>
+  const measure = (html: string, matchChatCanvas: boolean) =>
     Effect.gen(function* () {
       const executable = yield* previewBrowser.installed;
       if (Option.isNone(executable)) return undefined;
-      const { heights, outline } = yield* launching(executable.value, (noSandbox) =>
+      const { heights, outline, canvasMismatch } = yield* launching(executable.value, (noSandbox) =>
         HeadlessChrome.measureHtmlHeights({
           executable: executable.value,
           noSandbox,
           html,
           widths: HTML_RENDER_MEASURE_WIDTHS,
           urlFragment: MEASURE_FRAGMENT,
+          chatCanvas: matchChatCanvas ? MEASURE_THEME.variables["--background"] : undefined,
         }).pipe(Effect.provideContext(services)),
       ).pipe(
         Effect.timeoutOrElse({
@@ -364,7 +379,7 @@ const make = Effect.gen(function* () {
             ),
         }),
       );
-      return { heights: heights.toSorted(([left], [right]) => left - right), outline };
+      return { heights: heights.toSorted(([left], [right]) => left - right), outline, canvasMismatch };
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Could not measure an HTML render; publishing it without heights.", {
@@ -391,8 +406,14 @@ const make = Effect.gen(function* () {
     readonly html: string;
     readonly title: string;
     readonly height: number;
+    readonly matchChatCanvas?: boolean | undefined;
   }) {
     const html = yield* prepare(input.html);
+    const measured = yield* measure(html, input.matchChatCanvas === true);
+    const element = measured?.canvasMismatch;
+    if (input.matchChatCanvas && (measured === undefined || element !== undefined)) {
+      return yield* new HtmlRenderChatCanvasError(element === undefined ? {} : { element });
+    }
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
     const attachmentId = createAttachmentId(input.threadId, "html");
     const filePath =
@@ -405,9 +426,8 @@ const make = Effect.gen(function* () {
     if (attachmentId === null || filePath === null) {
       return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
     }
-    const measured = yield* fileSystem.writeFileString(filePath, html).pipe(
+    yield* fileSystem.writeFileString(filePath, html).pipe(
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
-      Effect.andThen(measure(html)),
       // Only the returned reference lets thread deletion find the page, so a
       // publish that fails or is interrupted before returning removes it.
       Effect.onError(() => fileSystem.remove(filePath, { force: true }).pipe(Effect.ignore)),
