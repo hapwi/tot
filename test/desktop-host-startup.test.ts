@@ -33,8 +33,8 @@ test("released host source loads host links without the development checkout", a
   }
   const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
   assert.equal(typeof host.TotHostLinks, "function");
-  const { readShadcnSkill } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
-  const skill = await readShadcnSkill({});
+  const { callShadcnTool } = await import(pathToFileURL(join(output, "src/shadcn-skill.ts")).href);
+  const skill = await callShadcnTool("tot_shadcn_skill", {});
   assert.match(skill.content[0].text, /name: shadcn/);
   assert.match(skill.structuredContent.source, /github\.com\/shadcn-ui\/ui\/blob\/[0-9a-f]{40}/);
   assert.match(await readFile(join(output, "vendor/shadcn/LICENSE.md"), "utf8"), /MIT License/);

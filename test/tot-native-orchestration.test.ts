@@ -1146,14 +1146,17 @@ test("child gateways expose native tools and scoped browser and terminal access"
     runtimeProviderSessionId: "grok-session",
   };
   const list = await f.invoke(undefined, {}, claims);
-  assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
+  const tools = list.result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(tools.includes("delegate_task"));
+  assert.ok(tools.includes("tot_shadcn_skill"));
+  assert.ok(tools.includes("tot_shadcn_registry"));
   assert.ok(
-    list.result.tools.every(
-      (tool: { name: string }) =>
-        (!tool.name.startsWith("tot_") ||
-          tool.name.startsWith("tot_browser_") ||
-          tool.name === "tot_terminal") &&
-        !tool.name.startsWith("worker_"),
+    tools.every(
+      (name: string) =>
+        (!name.startsWith("tot_") ||
+          name.startsWith("tot_browser_") ||
+          ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry"].includes(name)) &&
+        !name.startsWith("worker_"),
     ),
   );
   assert.match(
