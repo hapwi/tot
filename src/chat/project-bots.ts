@@ -7,13 +7,65 @@ import { actingFor } from "../acting-for.ts";
 import { briefingGuidance } from "../shared/briefing.ts";
 import { workerUiGuidance } from "../hapstack-context.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
+import type { ChatMethods } from "../shared/chat-contracts.ts";
 
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "List your own unsettled project worker threads with their native status, current assignments and exact IDs. Read this before routing a follow-up, reporting progress or starting implementation. Use t3_thread_send to give an existing worker a follow-up. Use mode auto for corrections and references that belong in current work. Queue only a distinct deliverable that needs its own result.",
+    "Refresh your own unsettled worker threads, their live status and exact assignments when the dispatch context is missing or has changed. Use the existing threadId for related follow-ups.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
+
+type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];
+
+export function projectWorkerAssignments(projection: ChatProjection, threads: readonly ShellThread[]) {
+  const tasks = projection.subagents
+    .filter((task) => task.origin === "app_owned" && task.childThreadId)
+    .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return threads.filter((thread) =>
+    thread.projectId === projection.thread.projectId &&
+    thread.lineage.parentThreadId === projection.thread.id &&
+    thread.lineage.relationshipToParent === "subagent" &&
+    !thread.archivedAt && !thread.deletedAt && !thread.settledAt && thread.settledOverride !== "settled",
+  ).toSorted((a, b) =>
+    Number(Boolean(b.activeRunId)) - Number(Boolean(a.activeRunId)) ||
+    String(b.updatedAt).localeCompare(String(a.updatedAt)),
+  ).map((thread) => {
+    const assigned = tasks.filter((task) => task.childThreadId === thread.id);
+    const pending = assigned.filter((task) => ["pending", "running", "waiting"].includes(task.status));
+    return {
+      threadId: thread.id,
+      title: thread.title,
+      status: thread.activityRunStatus ?? thread.status,
+      activeRunId: thread.activeRunId,
+      latestRunId: thread.latestRunId,
+      branch: thread.branch,
+      assignments: (pending.length ? pending : assigned.slice(0, 1)).map((task) => ({
+        taskId: task.id,
+        status: task.status,
+        title: task.title,
+        request: task.prompt.slice(0, 400),
+      })),
+    };
+  });
+}
+
+/** Inspect a result already delivered to this project bot without acknowledging it or waking work. */
+export function projectWorkerReport(projection: ChatProjection, taskId: unknown) {
+  const task = projection.subagents.find((item) =>
+    item.id === taskId && item.origin === "app_owned" &&
+    item.threadId === projection.thread.id && item.childThreadId,
+  );
+  if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
+  return {
+    taskId: task.id,
+    childThreadId: task.childThreadId,
+    status: task.status,
+    workState: terminalRunStatuses.has(task.status) ? "result_available" : "working",
+    summary: task.result,
+    readOnly: true,
+  };
+}
 
 const worktreeGuidance =
   "Keep related work with its current worker. Inspect its result and use t3_thread_send with just the follow-up, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. Integrate and verify the combined result. Then settle the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
@@ -41,7 +93,7 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
     color: "slate",
     routineIds: [],
     updatedAt: "",
-    instructions: `You lead ${JSON.stringify(project.title)}. Keep this conversation available for the user. Answer questions, inspect results and coordinate here. Send implementation, extended investigation and verification to project worker threads. Use tot_project_workers to see what is running, which worker owns the request and where it is working. To pause, switch models or resume at the user's request, find the exact worker with tot_project_workers and use tot_worker_control. To send instructions using a chosen model, use its follow-up action. If a receipt reports queueHeld, explain the hold. Send ordinary related follow-ups to the worker that owns them with t3_thread_send. Use mode auto for corrections, clarifications and references that belong in current work. Queue only a distinct deliverable that needs its own result. Start a new worker with native delegate_task in async mode when there is no suitable owner. Omit target to use the project worker default. Set target only when the user chooses a provider or model. Include the requested result, relevant context and the checks that will prove it. End this turn once the worker accepts the assignment. The native result returns here for review and integration. Handle brief shell or preview requests yourself. Use tot_terminal for managed services. Run previews in the checkout they serve. Preserve repository rules, the user’s scope, stops and approval gates.\n\nBefore reporting a result, compare what the worker actually delivered with every item the user asked for, including earlier related work. A new question or addition does not cancel that work. Route any missing authorized step to its worker. For work that cannot proceed in an existing worker, use tot_message_tot with the exact remaining step, decision or blocker.\n\n${worktreeGuidance}\n\n${briefingGuidance}\n\n${workerUiGuidance}`,
+    instructions: `You lead ${JSON.stringify(project.title)}. Keep this conversation available for the user. Answer questions, inspect results and coordinate here. Send implementation, extended investigation and verification to project worker threads. Use the worker assignments included with the message to find the existing thread. Refresh with tot_project_workers when the context is missing or has changed. To pause, change a model or reasoning effort, or resume at the user's request, use the exact worker thread and run with tot_worker_control. To send instructions using a chosen model, use its follow-up action. If a receipt reports queueHeld, explain the hold. Send ordinary related follow-ups to the worker that owns them with t3_thread_send. Use mode auto for corrections, clarifications and references that belong in current work. Queue only a distinct deliverable that needs its own result. Start a new worker with native delegate_task in async mode when there is no suitable owner. Omit target to use the project worker default. Set target only when the user chooses a provider or model. Include the requested result, relevant context and the checks that will prove it. End this turn once the worker accepts the assignment. The native result returns here for review and integration. Handle brief shell or preview requests yourself. Use tot_terminal for managed services. Run previews in the checkout they serve. Preserve repository rules, the user’s scope, stops and approval gates.\n\nBefore reporting a result, compare what the worker actually delivered with every item the user asked for, including earlier related work. A new question or addition does not cancel that work. Route any missing authorized step to its worker. For work that cannot proceed in an existing worker, use tot_message_tot with the exact remaining step, decision or blocker.\n\n${worktreeGuidance}\n\n${briefingGuidance}\n\n${workerUiGuidance}`,
   }));
 }
 

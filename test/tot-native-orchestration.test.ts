@@ -666,12 +666,14 @@ test("a project bot delegates in its project and keeps authority when the native
       {
         id: "prior-task",
         origin: "app_owned",
+        threadId,
         childThreadId: "prior-thread",
         runId: "start",
         title: "Calendar layout",
         prompt: "Adjust the calendar layout.",
         updatedAt: "2026-10-20T00:00:00Z",
         status: "completed",
+        result: "Verified the calendar integration.",
       },
     ] as ChatSubagent[],
   });
@@ -861,6 +863,14 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(queued.threadId, threadId);
   assert.equal(queued.sourceWorkId, "calendar-request");
   f.store.set("stop:calendar-request", true);
+  const beforeRead = f.nativeCalls.length;
+  const heldResult = await f.invoke("task_status", { taskId: "prior-task" }, claims);
+  assert.ok(heldResult.result.structuredContent, JSON.stringify(heldResult.result));
+  assert.equal(heldResult.result.structuredContent.summary, "Verified the calendar integration.");
+  assert.equal(heldResult.result.structuredContent.readOnly, true);
+  assert.equal(f.nativeCalls.length, beforeRead, "a held request never acknowledges or wakes a worker");
+  assert.equal((await f.invoke("task_status", { taskId: "another-bot-task" }, claims)).result.isError, true);
+  assert.equal((await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Start again." }, claims)).result.isError, true);
   assert.equal(
     (await f.invoke("delegate_task", { task: "Try another fix." }, claims)).result.isError,
     true,
@@ -872,7 +882,7 @@ test("native worker controls pause, save Sol and resume the same thread without 
   const threadId = "worker";
   const first = nativeRun("worker-run", threadId, "running");
   const terra = { instanceId: "codex", model: "gpt-6.1-terra", options: [] };
-  const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [] };
+  const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [{ id: "effort", value: "xhigh" }] };
   const worker = nativeProjection({
     thread: nativeThread(threadId, { projectId: "project", modelSelection: terra }),
     runs: [first,
@@ -888,7 +898,9 @@ test("native worker controls pause, save Sol and resume the same thread without 
   t.mock.method(f.chat, "composerCatalog", () => ({
     providers: [{
       providerInstanceId: "codex", canRunChildTask: true,
-      models: [{ id: terra.model }, { id: sol.model }],
+      models: [{ id: terra.model }, { id: sol.model, options: [{
+        id: "effort", label: "Reasoning effort", type: "select", options: [{ id: "xhigh", label: "Extra high" }],
+      }] }],
     }],
   }));
   const commands: ChatCommand[] = [];

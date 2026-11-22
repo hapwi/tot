@@ -76,7 +76,7 @@ export class PersonaCollaboration {
   }
 
   /** The registered persona, provider session and active run behind a persona tool call. */
-  owner(claims: Record<string, unknown>, projection: ChatProjection) {
+  owner(claims: Record<string, unknown>, projection: ChatProjection, inspectExistingWorkers = false) {
     const persona = this.chat.actAs?.threadOwner(projection.thread.id);
     const provider = projection.providerThreads.find(
       (item) =>
@@ -116,7 +116,7 @@ export class PersonaCollaboration {
         threadId: projection.thread.id,
         messageId: run.userMessageId,
       })?.originId ?? input?.sourceWorkId;
-    if (sourceWorkId && this.chat.store.get(`stop:${sourceWorkId}`))
+    if (!inspectExistingWorkers && sourceWorkId && this.chat.store.get(`stop:${sourceWorkId}`))
       throw new Error("The persona's original request was stopped.");
     return { persona, provider, run, sourceWorkId };
   }
