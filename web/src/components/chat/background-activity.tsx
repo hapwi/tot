@@ -78,14 +78,17 @@ export function BackgroundActivity() {
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
-  const working = activityWorking({ foregroundWorking, rows, personas });
+  const internalWork = rows.some((row) => row.id.startsWith("child:") && row.spinning);
+  const working = activityWorking({
+    foregroundWorking: foregroundWorking || internalWork,
+    rows,
+    personas,
+  });
   const mood = useCompanionMood(working.tot || working.personas);
   return (
     <>
       {/* Tot's own card always comes first, ahead of project work. */}
-      <BackgroundActivityWorkingCard
-        sectionState={{ working, name, run, chat, foregroundWorking, coordinator, animate, mood }}
-      />
+      <BackgroundActivityWorkingCard sectionState={{ working, name, run, chat, animate, mood }} />
       {personas.map((persona) => (
         <PersonaActivityCard
           key={`act-as:${persona.id}`}
@@ -96,7 +99,10 @@ export function BackgroundActivity() {
         />
       ))}
       <BackgroundActivityCards
-        rows={rows.filter((row) => !row.id.startsWith("coordinator:"))}
+        rows={rows.filter(
+          (row) =>
+            !row.id.startsWith("coordinator:") && !(row.id.startsWith("child:") && row.spinning),
+        )}
         animate={animate}
         name={name}
         awaiting={awaiting}
@@ -536,22 +542,18 @@ function BackgroundActivityWorkingCard({
     name: string;
     run: ReturnType<typeof chatActivityRows>["run"];
     chat: import("@/lib/chat/session").ChatSessionState | null;
-    foregroundWorking: boolean;
-    coordinator: BackgroundActivityItem | undefined;
     animate: ReturnType<typeof usePreferences>["animate"];
     mood: ReturnType<typeof useCompanionMood>;
   };
 }) {
-  const { working, name, run, chat, foregroundWorking, coordinator, animate, mood } = sectionState;
+  const { working, name, run, chat, animate, mood } = sectionState;
   return (
     <WorkingCard
       visible={working.tot}
       name={name}
       startedAt={workStartedAt(run, chat?.pending?.submittedAt)}
-      label={
-        foregroundWorking ? (coordinator?.label ?? `${name} is working`) : `${name} is working`
-      }
-      attention={foregroundWorking && (coordinator?.attention ?? false)}
+      label={`${name} is working`}
+      attention={false}
       animate={animate}
       mood={mood}
     />

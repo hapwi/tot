@@ -14,9 +14,8 @@ struct AgentsBar: View {
     var body: some View {
         let groups = store.projectActivity
         let personas = store.personaActivity
-        let children = store.delegatedChildren
         let cards = (store.coordinatorActivityLabel == nil ? [] : ["tot"])
-            + personas.map { "persona:\($0.id)" } + children.map { "child:\($0.id)" } + groups.map { "project:\($0.id)" }
+            + personas.map { "persona:\($0.id)" } + groups.map { "project:\($0.id)" }
         let entrance: AnyTransition = reduceMotion ? .identity : .activityPillEntrance(anchor: .leading)
         let exit: AnyTransition = reduceMotion ? .identity : .activityPillExit()
         let barExit: AnyTransition = reduceMotion ? .identity : .activityPillExit(anchor: .leading)
@@ -40,20 +39,6 @@ struct AgentsBar: View {
                         ForEach(personas) { persona in
                             personaCard(persona)
                                 .transition(transition)
-                        }
-                        // Delegated work Tot started keeps its own pill until that child's run ends.
-                        ForEach(children) { child in
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.mini)
-                                Text(child.title).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : 200)
-                            }
-                            .padding(.horizontal, 12).frame(minHeight: pillHeight)
-                            .glassEffect(.regular, in: .capsule)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel("\(child.title), still working")
-                            .accessibilityIdentifier("tot.delegated.\(child.id)")
-                            .transition(transition)
                         }
                         ForEach(groups) { group in
                             HStack(spacing: 0) {

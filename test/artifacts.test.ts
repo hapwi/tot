@@ -28,6 +28,44 @@ import {
 } from "../web/src/lib/thread-presentation.ts";
 
 const at = "2026-10-17T10:00:00Z";
+
+test("owned worker publications preserve the host's HTML attachment reference", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tot-native-visual-"));
+  const store = new Store(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const attachmentId = "worker-103065c6-7862-47b8-ac94-5c53d88ec956-html";
+  captureArtifacts(
+    store,
+    "work",
+    [
+      {
+        type: "dynamic_tool",
+        status: "completed",
+        itemId: "published",
+        text: JSON.stringify({
+          toolName: "t3-code.html_render",
+          input: { path: "/tmp/chart.html" },
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({ htmlRender: { attachmentId, title: "Chart", height: 320 } }),
+            },
+          ],
+        }),
+      },
+    ],
+    "owned-env",
+  );
+  const reference = store.get("artifacts:work")?.[0];
+  assert.equal(reference?.attachmentId, attachmentId);
+  assert.deepEqual(store.get(`artifact:${reference?.id}`), {
+    environmentId: "owned-env",
+    attachmentId,
+  });
+});
 const message = (value: Pick<ChatMessage, "text"> & Partial<ChatMessage>): ChatMessage => ({
   id: "message",
   role: "assistant",

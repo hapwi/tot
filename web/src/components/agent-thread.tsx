@@ -475,21 +475,16 @@ function useLegacyAgentThreadViewController({
           </CollapsibleTrigger>
           <CollapsibleContent>
             <div className="mt-2 flex flex-col gap-4 border-l border-border/60 pl-4">
-              {row.items.map((item) => {
-                const artifact = artifacts.find((a) => a.itemId === item.itemId);
-                return artifact ? (
-                  <ArtifactFrame key={artifact.id} artifact={artifact} />
-                ) : (
-                  <ThreadItemRow
-                    key={itemKey(item)}
-                    item={item}
-                    threadId={agent.threadId}
-                    onExpanded={expand}
-                    open={expanded.has(itemKey(item))}
-                    onToggle={() => toggle(itemKey(item))}
-                  />
-                );
-              })}
+              {row.items.map((item) => (
+                <ThreadItemRow
+                  key={itemKey(item)}
+                  item={item}
+                  threadId={agent.threadId}
+                  onExpanded={expand}
+                  open={expanded.has(itemKey(item))}
+                  onToggle={() => toggle(itemKey(item))}
+                />
+              ))}
             </div>
           </CollapsibleContent>
         </Collapsible>

@@ -139,6 +139,7 @@ import {
   readMedia,
   rememberMedia,
   artifactDocument,
+  prepareArtifactDocument,
   readPublishedArtifacts,
   persistArtifactMessages,
 } from "./artifacts.ts";
@@ -2651,7 +2652,17 @@ const server = createServer(async (req, res) => {
       return res.end(media.bytes);
     }
     if (url.pathname === "/api/artifact") {
-      const html = artifactDocument(store, url.searchParams.get("id"));
+      const id = url.searchParams.get("id");
+      const artifact = store.get(`artifact:${id}`);
+      const html =
+        artifact && "attachmentId" in artifact
+          ? prepareArtifactDocument(
+              await chatProvider.readVisualAttachment(
+                artifact.attachmentId,
+                artifact.environmentId,
+              ),
+            )
+          : artifactDocument(store, id);
       res.setHeader("content-type", "text/html; charset=utf-8");
       res.setHeader(
         "content-security-policy",

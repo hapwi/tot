@@ -306,6 +306,7 @@ final class TotStore {
         return ProjectActivity.groups(agents.filter { $0.environmentId != environment || !personaThreads.contains($0.threadId) })
     }
     var coordinatorActivityLabel: String? {
+        if !delegatedChildren.isEmpty { return "\(nickname) is working" }
         if conversationTarget != nil {
             guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
         } else {
@@ -915,6 +916,13 @@ final class TotStore {
         let item = try await channel.readTurnItem(lookup)
         try Task.checkCancellation()
         if conversationSocket === channel { threadProjection?.receiveVisual(item, lookup: lookup) }
+    }
+
+    func visualURL(_ reference: HTMLVisualReference) async throws -> URL {
+        guard let channel = conversationSocket else { throw TotError.message("Reconnect to load this visual.") }
+        let url = try await channel.visualURL(reference)
+        guard conversationSocket === channel else { throw CancellationError() }
+        return url
     }
 
     private func retireEchoes(in messages: [ChatMessage]) {

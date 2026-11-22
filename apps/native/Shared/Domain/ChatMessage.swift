@@ -7,7 +7,16 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let work_id: String?
     let run_id: String?
     let created_at: String
-    struct Artifact: Codable, Equatable, Identifiable, Sendable { let id, title: String }
+    struct Artifact: Codable, Equatable, Identifiable, Sendable {
+        let id, title: String
+        var itemId: String? = nil
+        var height: Double? = nil
+        var heights: [[Double]]? = nil
+
+        var visual: HTMLVisualReference {
+            HTMLVisualReference(attachmentId: id, title: title, height: height ?? 480, heights: heights)
+        }
+    }
     var artifacts: [Artifact]? = nil
     var streaming: Bool?
     var photos: [Photo]?

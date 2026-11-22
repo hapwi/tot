@@ -480,7 +480,7 @@ export interface Settings {
   };
   "chat-result-previews": ResultPreview[];
   [key: `thread-visual:${string}`]: string;
-  [key: `artifact:${string}`]: { html: string };
+  [key: `artifact:${string}`]: { html: string } | { environmentId: string; attachmentId: string };
   "hapstack-active": InstalledHapstackBundle;
   "hapstack-previous": InstalledHapstackBundle;
   "hapstack-update": HapstackUpdate;

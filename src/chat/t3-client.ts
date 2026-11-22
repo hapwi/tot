@@ -524,6 +524,28 @@ export class T3ChatClient {
     if (bytes.length !== sizeBytes) throw new Error("The attached image has an unexpected size.");
     return { bytes, mimeType };
   }
+
+  async readVisualAttachment(attachmentId: string, environmentId: string) {
+    const runtime = this.runtime();
+    if (runtime.environmentId !== environmentId || !/^[a-z0-9_-]{1,120}-html$/i.test(attachmentId))
+      throw new Error("The environment for this visualization is unavailable.");
+    const { relativeUrl } = await this.request("assets.createUrl", {
+      resource: {
+        _tag: "attachment",
+        attachmentId,
+        fileName: "visual.html",
+        mimeType: "text/html",
+        disposition: "inline",
+      },
+    });
+    const url = new URL(relativeUrl, runtime.endpoint);
+    if (url.origin !== runtime.endpoint || !url.pathname.startsWith("/api/assets/"))
+      throw new Error("The visualization address changed origin.");
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!response.ok || response.headers.get("content-type")?.split(";", 1)[0] !== "text/html")
+      throw new Error("The published visualization could not be loaded.");
+    return response.text();
+  }
   async upload(photo: StoredPhoto, sessionId: string) {
     const key = `chat-upload:${sessionId}:${photo.id}` as const;
     let saved = this.store.get(key);

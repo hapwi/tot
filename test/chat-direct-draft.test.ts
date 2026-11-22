@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { importFramedDraft, chatDraftKeys, nativeDraftPhotos } from "../web/src/lib/chat/draft.ts";
 import { attachTaskReference } from "../web/src/lib/task-context.ts";
 import {
+  isPublishedHtmlItem,
   publishedHtmlReference,
   readHtmlRenderImageRequest,
   readHtmlRenderContentHeight,
@@ -156,6 +157,29 @@ test("published visuals accept only their structured envelope and bound dimensio
       params: { height: -10 },
     }),
     undefined,
+  );
+});
+
+test("streamed and compact T3 publications are visual rows, while previews and errors are not", () => {
+  const result = { htmlRender: { attachmentId: "posted-html", title: "Usage", height: 400 } };
+  const output = [{ type: "text", text: JSON.stringify(result) }];
+  const item = { type: "dynamic_tool", status: "completed", toolName: "mcp__t3-code__html_render" };
+  assert.deepEqual(publishedHtmlReference(output), result.htmlRender);
+  assert.equal(isPublishedHtmlItem({ ...item, output }), true);
+  assert.equal(isPublishedHtmlItem({ ...item, outputOmitted: true }), true);
+  assert.equal(isPublishedHtmlItem({ ...item, status: "running", output }), false);
+  assert.equal(
+    isPublishedHtmlItem({ ...item, toolName: "mcp__other__html_render", output }),
+    false,
+  );
+  assert.equal(isPublishedHtmlItem({ ...item, toolName: "t3-code.html_preview", output }), false);
+  assert.equal(
+    isPublishedHtmlItem({ ...item, output: { isError: true, structuredContent: result } }),
+    false,
+  );
+  assert.equal(
+    isPublishedHtmlItem({ ...item, outputOmitted: true, output: { isError: true } }),
+    false,
   );
 });
 

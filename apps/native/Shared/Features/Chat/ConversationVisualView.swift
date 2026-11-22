@@ -15,6 +15,27 @@ struct ConversationVisualView: View {
     var body: some View {
         if let image = card.image {
             imageStatus(image)
+        } else if let html = card.html {
+            InlineHTMLVisual(reference: html)
+                .id(html.attachmentId)
+        } else if card.kind == .html {
+            Group {
+                if let lookup = card.lookup, !loadFailed {
+                    ProgressView("Loading visualization…")
+                        .task(id: ReadIdentity(lookup: lookup, retry: retry)) {
+                            do { try await store.loadVisual(lookup) }
+                            catch { if !Task.isCancelled { loadFailed = true } }
+                        }
+                } else {
+                    Text("This visualization is unavailable.").foregroundStyle(.secondary)
+                    if card.lookup != nil {
+                        Button("Retry") { retry += 1; loadFailed = false }
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+            .font(.tot(.subheadline))
+            .accessibilityIdentifier("tot.visual.html")
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 Label(title, systemImage: icon)

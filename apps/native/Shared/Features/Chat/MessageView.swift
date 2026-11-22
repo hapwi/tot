@@ -182,7 +182,7 @@ struct ResponseView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         MessageAttachments(photos: message.photos ?? [], published: true)
                         ForEach(message.artifacts ?? []) { artifact in
-                            PublishedResultButton(id: artifact.id, title: artifact.title, artifact: true)
+                            InlineHTMLVisual(reference: artifact.visual, storedArtifact: true)
                         }
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)

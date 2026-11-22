@@ -3084,6 +3084,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return this.rpc.readImageAttachment(image, session.environmentId);
   }
 
+  readVisualAttachment(attachmentId: string, environmentId: string) {
+    return this.rpc.readVisualAttachment(attachmentId, environmentId);
+  }
+
   // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
   mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
     if (
