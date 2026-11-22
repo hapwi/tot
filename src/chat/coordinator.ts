@@ -3,6 +3,7 @@ import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
+import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
@@ -40,7 +41,7 @@ import type {
   ChatThreadEvent,
   SavedChatRequest,
 } from "./contracts.ts";
-import type { Selection } from "../../web/src/lib/api.ts";
+import type { ModelOption, Selection } from "../../web/src/lib/api.ts";
 import type { T3 } from "../t3.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import { errorMessage, isRecord } from "../shared/json.ts";
@@ -502,17 +503,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         models: provider.models.map((model) => ({
           id: model.slug,
           label: model.name ?? model.label ?? model.slug,
-          options: (model.capabilities?.optionDescriptors ?? []).map((option) => ({
-            ...option,
-            currentValue: option.currentValue,
-            options:
-              option.type === "select"
-                ? option.options.map((choice) => ({
+          options: (model.capabilities?.optionDescriptors ?? []).map((option): ModelOption =>
+            option.type === "select"
+              ? {
+                  ...option,
+                  currentValue: typeof option.currentValue === "string" ? option.currentValue : null,
+                  options: option.options.map((choice) => ({
                     ...choice,
                     isDefault: choice.id === option.currentValue,
-                  }))
-                : undefined,
-          })),
+                  })),
+                }
+              : {
+                  ...option,
+                  currentValue: typeof option.currentValue === "boolean" ? option.currentValue : null,
+                },
+          ),
         })),
       })),
     };
@@ -1151,6 +1156,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return args;
   }
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (name === projectWorkerControlTool.name) {
+      if (!isRecord(args)) throw new Error("Choose an exact worker.");
+      const session = this.requireSession(sessionId);
+      const input = this.store.get(`provider-input:${session.activeInputId}`);
+      const work = input && this.work(input.workId);
+      if (!work?.run_id || this.store.get(`report-only:${work.id}`))
+        throw new Error("No live conversation owns this worker operation.");
+      if (args.action !== "read" && args.action !== "list")
+        workerControlEvidence(input?.kind === "user" ? work.request : undefined, args.evidence);
+      const authority = this.source({ workId: work.id, coordinatorRunId: work.run_id });
+      await authority.verify(projection);
+      return controlProjectWorker(this, args, () => authority.assertCurrent());
+    }
     if (hostTools.some((tool) => tool.name === name))
       return callHostTool(this, name, args, projection);
     if (threadWatchTools.some((tool) => tool.name === name))
@@ -4002,6 +4020,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,
+                  projectWorkerControlTool,
                   ...threadWatchTools,
                   ...hostTools,
                   ...coordinatorTools.filter(
@@ -4011,12 +4030,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ],
         };
       } else if (body.method === "tools/call") {
+        const params = body.params;
         if (
-          !body.params?.name ||
-          (body.params.arguments != null && !isRecord(body.params.arguments))
+          !params?.name ||
+          (params.arguments != null && !isRecord(params.arguments))
         )
           throw new Error("Invalid Tot Chat tool request.");
-        const params = body.params;
         if (isShadcnTool(params.name) && !consultation) {
           result = await callShadcnTool(
             params.name,
@@ -4215,6 +4234,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           );
         if (
           params.name === requestTool.name ||
+          params.name === projectWorkerControlTool.name ||
           threadWatchTools.some((tool) => tool.name === params.name) ||
           hostTools.some((tool) => tool.name === params.name) ||
           coordinatorTools.some((tool) => tool.name === params.name)
@@ -4222,7 +4242,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           const value =
               params.name === requestTool.name && !requestCommand(params.arguments)
                 ? await this.requestToolCall(session.id, params.arguments ?? {}, projection)
-                : await this.tool(session.id, body.params.name, params.arguments ?? {}, projection),
+                : await this.tool(session.id, params.name, params.arguments ?? {}, projection),
             text = JSON.stringify(value);
           if (Buffer.byteLength(text ?? "") > 32000)
             throw new Error("Retrieve a smaller scoped result.");
@@ -4274,35 +4294,35 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             assertInvocation();
           };
           result =
-            body.params.name.startsWith("app_") && this.appConnections
+            params.name.startsWith("app_") && this.appConnections
               ? await this.appConnections.call(
                   {
                     environmentId: session.environmentId,
                     threadId: session.threadId,
                     providerInstanceId: String(claims.providerInstanceId),
                   },
-                  body.params.name,
-                  body.params.arguments ?? {},
+                  params.name,
+                  params.arguments ?? {},
                   assertAppInvocation,
                 )
-              : !body.params.name.startsWith("worker_")
+              : !params.name.startsWith("worker_")
                 ? await this.nativeMcp.call(
                     binding,
                     claims,
-                    body.params.name,
-                    body.params.arguments ?? {},
+                    params.name,
+                    params.arguments ?? {},
                     { claims, binding, projection, assertCurrent: assertInvocation },
                   )
                 : await this.workerMcp.call(
                     binding,
-                    body.params.name.slice("worker_".length),
-                    body.params.name === "worker_t3_thread_launch"
+                    params.name.slice("worker_".length),
+                    params.name === "worker_t3_thread_launch"
                       ? await this.oneCallHandoff(
                           session.id,
-                          body.params.arguments ?? {},
+                          params.arguments ?? {},
                           projection,
                         )
-                      : (body.params.arguments ?? {}),
+                      : (params.arguments ?? {}),
                     projection,
                   );
         }

@@ -78,6 +78,23 @@ try {
     await current.click();
     assert.equal(await current.getAttribute("aria-expanded"), "false");
     await current.click();
+    await page.evaluate(() => (window as any).fixture.update("running", "command_execution"));
+    const commandLabel = page.getByText("Running command", { exact: true });
+    await commandLabel.waitFor();
+    const sizes = await commandLabel.evaluate((label) => {
+      const command = label.nextElementSibling!;
+      return {
+        labelHeight: label.clientHeight,
+        lineHeight: Number.parseFloat(getComputedStyle(label).lineHeight),
+        commandWidth: command.clientWidth,
+        commandTextWidth: command.scrollWidth,
+      };
+    });
+    assert.ok(sizes.labelHeight <= sizes.lineHeight + 1, "command label stays on one line");
+    assert.ok(
+      sizes.commandWidth > 0 && sizes.commandTextWidth > sizes.commandWidth,
+      "command truncates in its own space",
+    );
     const labelBox = await activity.boundingBox();
     assert.ok(
       labelBox && labelBox.width > 40 && labelBox.y < 100,
@@ -90,6 +107,69 @@ try {
     for (const status of ["completed", "failed", "interrupted", "cancelled"]) {
       await page.evaluate((status) => (window as any).fixture.update(status), status);
       await activity.waitFor({ state: "detached" });
+    }
+    const actions: string[] = [];
+    await page.route("**/api/agent/native-control", async (route) => {
+      const input = route.request().postDataJSON();
+      assert.equal(input.threadId, "thread");
+      if (input.action !== "read") actions.push(input.action);
+      if (input.action === "pause") {
+        assert.equal(input.runId, "run");
+        await page.evaluate(() => (window as any).fixture.update("interrupted"));
+      }
+      if (input.action === "set-model") {
+        assert.deepEqual(input.modelSelection, {
+          instanceId: "fixture-provider",
+          model: "gpt-6.2-sol",
+        });
+        await page.evaluate(() => (window as any).fixture.setWorkerModel("gpt-6.2-sol"));
+      }
+      if (input.action === "resume") {
+        assert.equal(input.runId, "run");
+        await page.evaluate(() => (window as any).fixture.update("running"));
+      }
+      await route.fulfill({
+        json: {
+          status: input.action === "resume" ? "running" : "paused",
+          runId: "run",
+        },
+      });
+    });
+    await page.evaluate(() => (window as any).fixture.update("running"));
+    await page.getByRole("button", { name: "Pause worker", exact: true }).click();
+    await header.getByRole("status").getByText("Paused", { exact: true }).waitFor();
+    await page.getByRole("combobox", { name: "Worker model for the next turn" }).click();
+    await page.getByRole("option", { name: "GPT-6.2 Sol" }).click();
+    await page
+      .getByRole("combobox", { name: "Worker model for the next turn" })
+      .getByText("GPT-6.2 Sol", { exact: true })
+      .waitFor();
+    await page.getByRole("button", { name: "Resume worker", exact: true }).click();
+    await header.getByText("Working", { exact: true }).waitFor();
+    assert.deepEqual(actions, ["pause", "set-model", "resume"]);
+    if (width === 1100) {
+      await page.route("**/api/project-icon?*", (route) =>
+        route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>',
+        }),
+      );
+      const icons = await page.evaluate(async () => {
+        const path = "/web/src/lib/project-icons.ts";
+        const { peekProjectIcon, requestProjectIcon } = await import(path);
+        const project = { id: "known-icon", faviconPath: "/icons/logo.svg", faviconVersion: "old" };
+        requestProjectIcon(project);
+        const deadline = Date.now() + 3000;
+        while (peekProjectIcon(project).status !== "ready" && Date.now() < deadline)
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        return [
+          peekProjectIcon(project).status,
+          peekProjectIcon({ ...project, faviconPath: null, faviconVersion: null }).status,
+          peekProjectIcon({ ...project, faviconVersion: "new" }).status,
+          peekProjectIcon({ ...project, environmentId: "another-host" }).status,
+        ];
+      });
+      assert.deepEqual(icons, ["ready", "ready", "ready", "loading"]);
     }
     assert.deepEqual(errors, []);
     console.log(

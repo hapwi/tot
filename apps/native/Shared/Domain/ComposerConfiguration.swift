@@ -16,6 +16,7 @@ struct ComposerConfiguration {
     struct Project: Decodable, Sendable {
         let id: String
         let faviconPath: String?
+        let faviconVersion: String?
     }
     struct Provider: Decodable, Identifiable, Sendable {
         let driverKind: String?

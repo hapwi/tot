@@ -20,12 +20,20 @@ const session = new ChatSession(
   localStorage,
 );
 let sequence = 0;
+let selectedModel = "fixture-model";
+function setWorkerModel(model: string) {
+  selectedModel = model;
+  update("interrupted");
+}
 function update(status: ChatRun["status"] = "running", type = "", connected = true) {
   session.thread.receive({
     kind: "snapshot",
     snapshotSequence: ++sequence,
     projection: nativeProjection({
-      thread: nativeThread("thread", { title: "Worker activity fixture" }),
+      thread: nativeThread("thread", {
+        title: "Worker activity fixture",
+        modelSelection: { instanceId: "fixture-provider", model: selectedModel },
+      }),
       runs: [nativeRun("run", "thread", status)],
       visibleTurnItems: [
         ...(sequence > 1
@@ -64,6 +72,11 @@ function update(status: ChatRun["status"] = "running", type = "", connected = tr
                   type,
                   status: "running",
                   text: "PRIVATE REASONING",
+                  ...(type === "command_execution"
+                    ? {
+                        input: `/usr/bin/zsh -lc "rg -n 'AdminDialogCallout' ${"components/admin/payments/".repeat(24)}historical-card.tsx"`,
+                      }
+                    : {}),
                 },
               },
             ]
@@ -77,11 +90,31 @@ session.thread.start();
 update();
 nativeThreadSessions.get = () => session;
 nativeThreadSessions.retain = () => () => {};
-Object.assign(window, { fixture: { update } });
+Object.assign(window, { fixture: { update, setWorkerModel } });
 const store = new TotStore();
 const shell = {
   ...store.getState(),
-  meta: { selection: null, discovery: null, workSummary: { items: [] } },
+  meta: {
+    selection: null,
+    discovery: null,
+    workSummary: { items: [] },
+    coordinator: {
+      composerCatalog: {
+        environmentId: "fixture",
+        providers: [
+          {
+            providerInstanceId: "fixture-provider",
+            driverKind: "codex",
+            canRunChildTask: true,
+            models: [
+              { id: "fixture-model", label: "GPT-6.1 Terra" },
+              { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+            ],
+          },
+        ],
+      },
+    },
+  },
 };
 store.getState = () => shell as unknown as ReturnType<TotStore["getState"]>;
 createRoot(document.getElementById("root")!).render(
@@ -99,6 +132,7 @@ createRoot(document.getElementById("root")!).render(
                 projectTitle: "Tot",
                 model: "Fixture",
                 driverKind: "codex",
+                ownedByTot: true,
               } as never
             }
           />

@@ -1393,9 +1393,13 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
-  it.effect("driver-only delegation skips an instance the project turned off", () =>
+  it.effect("delegation uses a project-enabled provider and gives project bots a separate worker default", () =>
     Effect.gen(function* () {
       const altInstanceId = ProviderInstanceId.make("codex-alt");
+      const botThreadId = ThreadId.make("tot-project-bot:mcp-providers");
+      const botScope = { ...scope, thread: { ...scope.thread!, threadId: botThreadId } };
+      const terra = "gpt-6.1-terra";
+      const sol = "gpt-6.2-sol";
       const dispatched = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const task = {
         id: taskId,
@@ -1411,7 +1415,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         nativeTaskRef: null,
         prompt: "Summarize the diff.",
         title: null,
-        model: "gpt-5.4",
+        model: terra,
         status: "running",
         result: null,
         startedAt: null,
@@ -1422,12 +1426,14 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           hasReceipt: () => Effect.succeed(false),
-          getThreadRecords: (threadId) =>
-            Effect.succeed(
-              threadId === parentThreadId
-                ? parentProjection(delegated ? [task] : [])
-                : childProjection,
-            ),
+          getThreadRecords: (threadId) => {
+            if (threadId === childThreadId) return Effect.succeed(childProjection);
+            const base = parentProjection(delegated ? [{ ...task, threadId }] : [], {
+              instanceId: codexInstanceId,
+              model: terra,
+            });
+            return Effect.succeed({ ...base, thread: { ...base.thread, id: threadId } });
+          },
           isProviderInstanceEnabledForProject: ({ instanceId }) =>
             Effect.succeed(instanceId !== codexInstanceId),
           assertProviderInstanceEnabled: ({ projectId, instanceId }) =>
@@ -1462,13 +1468,17 @@ describe("OrchestratorMcpService provider resolution", () => {
           providerSnapshot({
             instanceId: codexInstanceId,
             driver: ProviderDriverKind.make("codex"),
-            model: "gpt-5.4",
+            model: sol,
           }),
-          providerSnapshot({
-            instanceId: altInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-            model: "gpt-5.4",
-          }),
+          {
+            ...providerSnapshot({
+              instanceId: altInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+            }),
+            models: [terra, sol].map((slug) => ({
+              slug, name: slug, isCustom: false, capabilities: null,
+            })),
+          },
         ]),
         adapterRegistryLayer([codexInstanceId, altInstanceId]),
         Layer.mock(ProjectService.ProjectService)({}),
@@ -1479,19 +1489,31 @@ describe("OrchestratorMcpService provider resolution", () => {
 
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const result = yield* service.delegateTask(scope, {
+        const task = {
           task: "Summarize the diff.",
-          target: { driverKind: ProviderDriverKind.make("codex") },
-          mode: "async",
-          clientRequestId: "delegate-driver-skip-disabled-1",
-        });
-        assert.equal(result.status, "running");
-        const commands = yield* Ref.get(dispatched);
-        assert.equal(commands.length, 1);
-        const request = commands[0] as {
-          modelSelection: { instanceId: string; model: string };
+          mode: "async" as const,
         };
-        assert.equal(request.modelSelection.instanceId, altInstanceId);
+        const regular = yield* service.delegateTask(scope, {
+          ...task,
+          target: { driverKind: ProviderDriverKind.make("codex") },
+          clientRequestId: "delegate-driver-skip-disabled",
+        });
+        const botDefault = yield* service.delegateTask(botScope, {
+          ...task,
+          clientRequestId: "delegate-project-bot-default",
+        });
+        const explicit = yield* service.delegateTask(botScope, {
+          ...task,
+          target: { providerInstanceId: altInstanceId, model: terra },
+          clientRequestId: "delegate-project-bot-explicit",
+        });
+        assert.deepEqual([regular.status, botDefault.status, explicit.status], ["running", "running", "running"]);
+        const commands = (yield* Ref.get(dispatched)) as { modelSelection: unknown }[];
+        assert.deepEqual(commands.map((command) => command.modelSelection), [
+          { instanceId: altInstanceId, model: terra },
+          { instanceId: altInstanceId, model: sol },
+          { instanceId: altInstanceId, model: terra },
+        ]);
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );

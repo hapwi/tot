@@ -51,6 +51,7 @@ import { hasCommittedSource } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
+import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 
 type Invocation = {
   claims: unknown;
@@ -208,6 +209,7 @@ export class NativeMcp {
       return catalog;
     return [
       projectWorkersTool,
+      projectWorkerControlTool,
       ...catalog.filter((tool) => tool.name !== "t3_thread_wait"),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
@@ -669,7 +671,8 @@ export class NativeMcp {
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers)
+    const workerControl = projectBot && name === projectWorkerControlTool.name;
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -706,6 +709,16 @@ export class NativeMcp {
     if (workers) {
       if (Object.keys(args).length) throw new Error("The worker list uses this project's identity.");
       return this.projectWorkers(projection, assertCurrent);
+    }
+    if (workerControl && isRecord(claims)) {
+      if (args.action !== "read" && args.action !== "list") {
+        const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, projection);
+        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${run.userMessageId}`);
+        const work = sourceWorkId && this.chat.work(sourceWorkId);
+        workerControlEvidence(kind === "user" && work ? work.request : undefined, args.evidence);
+      }
+      const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id);
+      return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
     if (cleanup) {
       const { id: sessionId, environmentId } = this.chat.requireSession();
@@ -831,7 +844,7 @@ export class NativeMcp {
           ? this.chat.personaCollaboration.owner(claims, projection)
           : null;
       if (followup) {
-        const { thread } = await this.chat.rpc.request("orchestration.getThreadProjection", {
+        const { thread, runs } = await this.chat.rpc.request("orchestration.getThreadProjection", {
           threadId: String(args.threadId),
         });
         if (
@@ -847,6 +860,10 @@ export class NativeMcp {
           throw new Error(
             "This worker is settled or unavailable. Use a fresh thread for new work.",
           );
+        const latest = runs.findLast((run) => run.status !== "queued");
+        const stop = latest && this.chat.store.get(`stopped-run:${latest.id}`);
+        if (typeof stop === "object" && stop?.stopMode === "pause")
+          throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
       }
       let isolation = args.isolation;
       if (
@@ -907,9 +924,7 @@ export class NativeMcp {
               ...(isolation !== undefined ? { isolation } : {}),
               task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Tell the project bot what changed, how you checked it and what still needs doing. The bot owns integration and the user's final reply.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
-          : followup && (args.mode === undefined || args.mode === "auto")
-            ? { ...args, mode: "queue" }
-            : args;
+          : args;
       const result = await this.client(claims).rpc(
         "tools/call",
         { name: operation, arguments: forwarded },
