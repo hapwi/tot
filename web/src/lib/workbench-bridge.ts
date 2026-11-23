@@ -235,8 +235,6 @@ export const desktopBridge = () => window.totDesktop ?? null;
 export const hasCapability = (snapshot: DesktopSnapshot | null, capability: BridgeCapability) =>
   snapshot?.version === 2 && Boolean(snapshot.capabilities?.includes(capability));
 
-export const previewHostIdentity = (host: DesktopSnapshot["previewHost"]) =>
-  host ? `${host.instanceId}:${host.environmentId}` : null;
 /** Capture and open-externally shipped with version 1, so they stay available there. */
 export const canCapture = (snapshot: DesktopSnapshot | null) =>
   snapshot !== null && (snapshot.version !== 2 || hasCapability(snapshot, "capture"));

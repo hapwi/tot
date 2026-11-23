@@ -1,7 +1,7 @@
 import { machineStorageKey } from "../../lib/machines.ts";
+import { previewHostIdentity } from "../../../../desktop/preview-host.ts";
 import {
   hasCapability,
-  previewHostIdentity,
   type DesktopBridge,
   type DesktopSnapshot,
 } from "../../lib/workbench-bridge.ts";

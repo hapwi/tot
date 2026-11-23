@@ -777,15 +777,13 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
-  const nativeCallCount = f.nativeCalls.length;
-  const duplicate = await f.invoke(
+  const independentDefault = await f.invoke(
     "delegate_task",
-    { task: "Fix the remaining layout issue." },
+    { task: "Add an independent export for the calendar." },
     claims,
   );
-  assert.equal(duplicate.result.isError, true);
-  assert.match(duplicate.result.content[0].text, /t3_thread_send.*prior-thread/);
-  assert.equal(f.nativeCalls.length, nativeCallCount);
+  assert.ok(!independentDefault.result.isError, JSON.stringify(independentDefault.result));
+  assert.equal(independentDefault.result.structuredContent.isolation, "worktree");
   const correction = await f.invoke(
     "t3_thread_send",
     { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },
