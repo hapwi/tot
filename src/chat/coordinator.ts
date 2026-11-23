@@ -4030,6 +4030,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     : personaTotTool,
                 ]
               : []),
+            ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
               ? []
@@ -4116,13 +4117,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (params.name === personaCollaborationTool.name) {
-          if (!registeredPersona() || !childProjection)
-            throw new Error("Peer consultation is available only to a registered active persona.");
+          if ((!registeredPersona() && !consultation) || !childProjection)
+            throw new Error("Peer consultation needs an active persona or its accepted specialist handoff.");
           result = await this.personaCollaboration.call(
             claims,
             (params.arguments ?? {}) as Record<string, unknown>,
             childProjection,
             assertInvocation,
+            consultation ?? undefined,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }

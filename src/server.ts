@@ -111,6 +111,7 @@ import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
+import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
@@ -2400,6 +2401,16 @@ const server = createServer(async (req, res) => {
             stopMode?: "pause" | "stop";
           },
         );
+        agentsCache = null;
+        engine.recover();
+        notify();
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/agent/stop-handoffs") {
+        const target = strings(input, ["threadId", "runId", "environmentId"]);
+        if (!Array.isArray(input.taskIds) || !input.taskIds.every((id) => typeof id === "string"))
+          throw new Error("Select exact handoffs from the parent task.");
+        const result = await stopDelegatedRuns(chatProvider, { ...target, taskIds: input.taskIds as string[] });
         agentsCache = null;
         engine.recover();
         notify();

@@ -12,6 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "./chat/contracts.ts";
 import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
+import { routeSpecialists, routingCapabilities, specialistIndex } from "./chat/specialist-routing.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
 import {
   appReferenceGuidance,
@@ -29,6 +30,7 @@ export interface Persona {
   id: string;
   name: string;
   description: string;
+  capabilities?: string[];
   instructions: string;
   projectBot?: true;
   /** `hi:<key>` for a Hugeicons icon, or `file:icon.png` for an uploaded picture. */
@@ -77,19 +79,19 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description:
-      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. When repeated user requests reveal a recurring job, suggest one focused persona, explain what it would handle, and offer /actas. Reuse an existing matching persona first; respect declined suggestions and never silently create or schedule one. A user message may end with a hidden <tot-act-as> note. {create:true} or a clear user request to create a persona starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which connected apps, tools or accounts it needs (reuse available provider tools first; request website sign-in only when that website is actually needed); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Start creation only from explicit user intent, through /actas or a clear creation request. A persona has persistent private threads. Continue related work using its exact threadId; use newThread:true only for a separate authorized job that can run independently. Read lists its registered threads and reads the selected thread (the original main thread by default), without inventing new permissions. {invoke:id} means the user called that persona by /command: the host has already delivered the message to its thread and will post its reply under its name, so reply with nothing. {available:[...]} lists possible specialists, not a routing instruction. Honor a persona directly addressed by its saved name, @name or /command, and explicit requests such as ask [name] to do something. Mere mentions of a persona, app or topic are not assignments. Answer direct questions to Tot and questions about extensions, connections, settings or a persona's capabilities as Tot; answerAs:tot makes that intent explicit. Use a specialist when the user asks it to act or clearly continues its work, not just because a keyword fits its job. Preserve the user's words and include the relevant quoted or preceding context so they do not have to repeat it; continue the same related thread. For a persona handoff, skip generic narration such as I'll ask [name]; send once and end without a separate acknowledgement. Its response is posted directly under its name. An already_replied receipt means that response is already visible. Otherwise answer as Tot. Tot owns every persona: read shows any persona's thread (its recent messages and whether it is working) so you can answer questions about what it did. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions define a specialist in Markdown: a focused job, inputs and relevant context, native tools/accounts, workflow, completion criteria, response format and authority boundaries. Keep reusable reference notes in files; private conversations and notes are not community templates. files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. A persona's recurring job is a tot_routine with actAs set to its /command; offer one when its job recurs. The persona thread shares Tot's browser and its sign-ins.",
+      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. When repeated user requests reveal a recurring job, suggest one focused persona, explain what it would handle, and offer /actas. Reuse an existing matching persona first; respect declined suggestions and never silently create or schedule one. A user message may end with a hidden <tot-act-as> note. {create:true} or a clear user request to create a persona starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which connected apps, tools or accounts it needs (reuse available provider tools first; request website sign-in only when that website is actually needed); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Start creation only from explicit user intent, through /actas or a clear creation request. A persona has persistent private threads. Continue related work using its exact threadId; use newThread:true only for a separate authorized job that can run independently. Read lists its registered threads and reads the selected thread (the original main thread by default), without inventing new permissions. {invoke:id} means the user called that persona by /command: the host has already delivered the message to its thread and will post its reply under its name, so reply with nothing. {available:[...]} lists possible specialists, not a routing instruction. Honor a persona directly addressed by its saved name, @name or /command, and explicit requests such as ask [name] to do something. Mere mentions of a persona, app or topic are not assignments. Answer direct questions to Tot and questions about extensions, connections, settings or a persona's capabilities as Tot; answerAs:tot makes that intent explicit. When the user requests work that needs specialist expertise, route can match the current request against configured expertise and approved routing topics. Send without id uses only a clear match and returns fallback without dispatch otherwise. Explicit recipients and existing owners take precedence. Ordinary conversation stays with Tot. Preserve the user's words and include the relevant quoted or preceding context so they do not have to repeat it; continue the same related thread. For a persona handoff, skip generic narration such as I'll ask [name]; send once and end without a separate acknowledgement. Its response is posted directly under its name. An already_replied receipt means that response is already visible. Otherwise answer as Tot. Tot owns every persona: read shows any persona's thread (its recent messages and whether it is working) so you can answer questions about what it did. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions define a specialist in Markdown: a focused job, inputs and relevant context, native tools/accounts, workflow, completion criteria, response format and authority boundaries. Keep reusable reference notes in files; private conversations and notes are not community templates. files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. A persona's recurring job is a tot_routine with actAs set to its /command; offer one when its job recurs. The persona thread shares Tot's browser and its sign-ins.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["action"],
       properties: {
-        action: { enum: ["list", "get", "save", "delete", "send", "read"] },
+        action: { enum: ["list", "get", "save", "delete", "send", "read", "route"] },
         message: {
           type: "string",
           description:
             'send: the user\'s request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as "The user says/wants…" or "The user interrupted to add…". A follow-up states only what changed and what to do now. For existing PR work, match the PR repository to the registered project before choosing a project bot. Include the verified head branch in the handoff. An existing PR can be the starting point for a new request.',
         },
-        id: string,
+        id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
         threadId: {
           type: "string",
           description:
@@ -107,6 +109,10 @@ export const actAsTools = [
         },
         name: string,
         description: string,
+        capabilities: {
+          type: "array", items: string, maxItems: 8,
+          description: "save: short non-sensitive expertise labels explicitly configured by the user for routing.",
+        },
         instructions: string,
         icon: {
           enum: PERSONA_ICON_KEYS,
@@ -286,6 +292,9 @@ export class ActAs {
       id,
       name: typeof fields.title === "string" ? fields.title : id,
       description: typeof fields.description === "string" ? fields.description : "",
+      ...(Array.isArray(fields.capabilities) ? { capabilities: fields.capabilities.filter(
+        (value): value is string => typeof value === "string",
+      ) } : {}),
       instructions: body,
       icon:
         typeof fields.icon === "string" && /^(hi:[a-z]+|file:icon\.[a-z]+)$/.test(fields.icon)
@@ -322,6 +331,7 @@ export class ActAs {
       color: persona.color,
       routines: persona.routineIds,
       ...(persona.apps !== undefined ? { apps: persona.apps } : {}),
+      ...(persona.capabilities !== undefined ? { capabilities: persona.capabilities } : {}),
       ...(persona.provider ? { provider: persona.provider } : {}),
       ...(persona.projectId ? { project: persona.projectId } : {}),
       updated: persona.updatedAt,
@@ -396,6 +406,8 @@ export class ActAs {
           ? input.description.trim().slice(0, 300)
           : (prior?.description ?? ""),
       instructions: text(input.instructions ?? prior?.instructions, "The instructions", 20000),
+      ...(input.capabilities !== undefined ? { capabilities: routingCapabilities(input.capabilities) }
+        : prior?.capabilities !== undefined ? { capabilities: prior.capabilities } : {}),
       icon,
       color: (input.color as Persona["color"] | undefined) ?? prior?.color ?? "slate",
       routineIds: [...new Set(routineIds as string[])],
@@ -478,7 +490,9 @@ export class ActAs {
     return type ? { type, data: readFileSync(join(this.folder(persona.id), name)) } : null;
   }
 
-  command(args: Record<string, unknown>, sourceWorkId?: string, continuationId?: string) {
+  command(
+    args: Record<string, unknown>, sourceWorkId?: string, continuationId?: string, automatic = false,
+  ) {
     if (args.action === "list")
       return {
         projectBots: this.projectBots().map(({ id, name, projectId }) => ({
@@ -523,7 +537,7 @@ export class ActAs {
           ? `persona-continuation:${continuationId}`
           : persona.projectBot && sourceWorkId
             ? `project-bot:${sourceWorkId}:${persona.id}`
-            : undefined,
+            : automatic && sourceWorkId ? `specialist-route:${sourceWorkId}` : undefined,
         sourceWorkId,
         [],
         { threadId, newThread: args.newThread === true, continuation: Boolean(continuationId) },
@@ -533,6 +547,19 @@ export class ActAs {
     if (args.action === "delete") return this.delete(args.id);
     if (args.action === "save") return this.detail(this.save(args).id);
     throw new Error("Unknown Act As action.");
+  }
+
+  route(store: Store, request: string, selection: { id?: string; projectId?: string } = {}) {
+    const environmentId = store.get("chat-t3-runtime")?.environmentId;
+    let id = selection.id;
+    if (id?.startsWith("project:")) {
+      try { id = this.recipient(id).id; } catch { /* An unavailable explicit target keeps fallback. */ }
+    }
+    return routeSpecialists(
+      specialistIndex(store, [...this.list(), ...this.projectBots()], environmentId),
+      request,
+      { ...selection, id },
+    );
   }
 
   detail(id: unknown) {

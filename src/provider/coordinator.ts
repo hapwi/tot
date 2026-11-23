@@ -548,7 +548,7 @@ const tools = [
   {
     name: "tot_remember",
     description:
-      'Save durable facts the user stated in this turn. envelope: <tot-facts>[{"key":"stable.lowercase-key","category":"preference|decision|commitment|profile|project","value":"the fact","evidence":"exact quote from the user message","projectId":"optional authorized project id"}]</tot-facts>. When the user asks you to forget a saved fact, send {"key":"its saved key","forget":true,"evidence":"exact quote from the user message"} instead; read kind=memory first if you do not know the key. Never save secrets, greetings or moods.',
+      'Save durable facts the user stated in this turn. envelope: <tot-facts>[{"key":"stable.lowercase-key","category":"preference|decision|commitment|profile|project","value":"the fact","evidence":"exact quote from the user message","projectId":"optional authorized project id"}]</tot-facts>. For an explicitly authorized non-sensitive project routing topic, use category project, key routing.<topic>, routing:true, exact projectId, and the short topic verbatim in the evidence authorizing its routing use. Send routing:false with the exact key and projectId to revoke that use on explicit request. When asked to forget a fact, send {"key":"its saved key","forget":true,"evidence":"exact quote from the user message"} instead. Never save secrets, greetings or moods.',
     inputSchema: schema({ envelope: string }, ["envelope"]),
   },
 ];

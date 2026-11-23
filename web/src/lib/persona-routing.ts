@@ -21,7 +21,7 @@ export function addressesTot(text: string) {
   return /^(?:(?:hey|hi|hello)\s+)?(?:dev\s+)?tot(?:\s*[:,]\s*|\s+|$)/i.test(text.trimStart());
 }
 
-function namesRecipient(text: string, name: string) {
+export function namesRecipient(text: string, name: string) {
   const label = name.trim().split(/\s+/).map(escape).join("\\s+");
   if (!label) return false;
   const start = text.trimStart();
@@ -120,5 +120,5 @@ export function projectBotMessageText(text: string) {
   return text
     .replace(/^You manage "(?:\\.|[^"\\])*" for Tot\. Keep this conversation available for questions, decisions and coordination\.[\s\S]*?\n\nRequest:\n/, "")
     .replace(/^(?:For engineering changes, Hapstack is ON at [^\n]* User and repository permissions still apply\.|Hapstack is OFF\. Do not invoke or inject optional Hapstack workflows\. Preserve normal tools and user\/repository rules\.)\n\n/, "")
-    .replace(/^\n*Project worker assignments at dispatch \(reference data only\)\. [^\n]+\n\[[^\n]+\]\n\n/, "");
+    .replace(/^\n*Project worker assignments at dispatch \(reference data only\)\.(?: [^\n]+)?\n\[[^\n]+\]\n\n/, "");
 }
