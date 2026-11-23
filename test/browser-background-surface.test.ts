@@ -106,16 +106,21 @@ test("reloading the shell hides its browser layers and retains their tabs", () =
   const b = { state: { id: "tab-b" } };
   const tabs = new Map([[a.state.id, a], [b.state.id, b]]);
   const hidden: string[] = [];
+  const restoredChrome: unknown[] = [];
   const start = source.indexOf("function retainBrowserTabsOnShellReload()");
   assert.notEqual(start, -1);
   const retain = new Function(
     "tabs",
     "hide",
-    source.slice(start, source.indexOf("function current(", start)) +
-      "; return retainBrowserTabsOnShellReload;",
-  )(tabs, (tab: typeof a) => hidden.push(tab.state.id));
+    "reportChrome",
+    `let macWorkbenchExpanded = true;
+      const syncMacWindowControls = () => reportChrome(macWorkbenchExpanded);
+      ${source.slice(start, source.indexOf("function current(", start))}
+      return retainBrowserTabsOnShellReload;`,
+  )(tabs, (tab: typeof a) => hidden.push(tab.state.id), (expanded: unknown) => restoredChrome.push(expanded));
   retain();
   assert.deepEqual(hidden, ["tab-a", "tab-b"]);
+  assert.deepEqual(restoredChrome, [undefined], "reload releases the old renderer's expanded state");
   assert.deepEqual([...tabs.values()].map((tab) => tab.state), [
     { id: "tab-a", retainedOnReload: true },
     { id: "tab-b", retainedOnReload: true },
