@@ -1,4 +1,4 @@
-import type { WebContents, NativeImage } from "electron";
+import type { WebContents, NativeImage, Size } from "electron";
 // Adapted from T3 Code PreviewManager.capturePageWithRetry (MIT, T3-LICENSE.txt).
 // Adapted from T3 Code PreviewManager.capturePageWithRetry (MIT, T3-LICENSE.txt).
 import { setTimeout as delay } from "node:timers/promises";
@@ -42,4 +42,15 @@ export async function captureBrowserSnapshot(
 ) {
   const image = await capturePage(wc, current, { stayHidden: true });
   return image.toPNG({ scaleFactor: 1 });
+}
+
+/** Device emulation can place the displayed page in one corner of a larger backing bitmap. */
+export function cropEmulatedPreviewCapture(image: NativeImage, view: Size, displayScale: number) {
+  const size = image.getSize();
+  // Electron returns captured pixels even when the native view is measured in logical points.
+  const width = Math.min(size.width, Math.round(view.width * displayScale));
+  const height = Math.min(size.height, Math.round(view.height * displayScale));
+  return width > 0 && height > 0 && (width < size.width || height < size.height)
+    ? image.crop({ x: 0, y: 0, width, height })
+    : image;
 }

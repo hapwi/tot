@@ -7,6 +7,7 @@ import { ProjectSurfaceView } from "../../web/src/components/workbench/project-s
 import { PreferencesProvider } from "../../web/src/components/preferences";
 import { TooltipProvider } from "../../web/src/components/ui/tooltip";
 import { Button } from "../../web/src/components/ui/button";
+import { AgentTerminalsMenu } from "../../web/src/components/agent-terminals";
 import { SettingsIcon, PanelRightOpenIcon } from "../../web/src/components/icons";
 import { TotStore, TotStoreContext } from "../../web/src/state/tot-store";
 import {
@@ -55,6 +56,7 @@ function Fixture() {
       <main className="relative flex min-w-0 flex-1 overflow-hidden">
         <div className="tot-conversation-pane relative flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] flex h-[52px] items-center justify-end gap-1.5 px-3">
+            {params.has("agent-terminals") && <div className="pointer-events-auto"><AgentTerminalsMenu /></div>}
             <Button variant="floating" size="floating" aria-label="Conversation settings">
               <SettingsIcon />
             </Button>

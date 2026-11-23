@@ -386,7 +386,7 @@ function RecentPages({ recent, onOpen }: { recent: string[]; onOpen: (url: strin
   return (
     <section aria-label="Recent pages" className="flex min-w-0 flex-col gap-2">
       <h3 className="text-ui-xs font-medium text-muted-foreground">Recent pages</h3>
-      <ul className="grid gap-0.5 rounded-xl bg-muted/35 p-2">
+      <ul className="grid grid-cols-1 gap-0.5 rounded-xl bg-muted/35 p-2">
         {recent.map((url) => {
           const { host, rest } = pageLabel(url);
           return (

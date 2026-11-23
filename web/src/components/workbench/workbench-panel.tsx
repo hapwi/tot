@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useOverlayOpen } from "@/hooks/use-desktop-preview";
+import { useDesktopTab } from "@/state/desktop-store";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
@@ -115,9 +116,16 @@ export function WorkbenchPanel({
     current?.kind === "browser" &&
     !current.pending &&
     !current.tabId.startsWith("t3:");
-  const autoHide = Boolean(state.open && nativeBrowser && toolbarHidden);
+  const browserTabId = current?.kind === "browser" ? current.tabId : null;
+  const browserTab = useDesktopTab(browserTabId ?? "");
+  const canHideToolbar =
+    nativeBrowser && browserTab && browserTab.origin !== "tot" && browserTab.controlledBy !== "tot";
+  const autoHide = Boolean(state.open && canHideToolbar && toolbarHidden);
   const bridge = desktopBridge();
   const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
+  // A responsive native view on macOS can paint beyond its clip when the chrome overlaps it.
+  const toolbarOverlaysPage =
+    floatingToolbar && !(/mac/i.test(navigator.platform) && browserTab?.viewport);
   const browserToolbar = useMemo(
     () => ({
       target: toolbarSlot,
@@ -126,10 +134,9 @@ export function WorkbenchPanel({
     }),
     [toolbarSlot, floatingToolbar, showToolbar],
   );
-  const browserTabId = current?.kind === "browser" ? current.tabId : null;
   useEffect(() => {
     const unsubscribe = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
-      if (shortcut === "show-browser-toolbar") pinToolbar();
+      if (autoHide && shortcut === "show-browser-toolbar") pinToolbar();
     });
     const key = (event: globalThis.KeyboardEvent) => {
       if (!autoHide || !event.shiftKey || event.altKey || !(event.metaKey || event.ctrlKey) ||
@@ -395,7 +402,7 @@ export function WorkbenchPanel({
       <div
         ref={toolbar}
         data-hide-window-controls={floatingToolbar && overlay && !revealed ? "true" : undefined}
-        className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
+        className={toolbarOverlaysPage ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
       >
         {autoHide && (
           <button
@@ -405,7 +412,7 @@ export function WorkbenchPanel({
             aria-controls="workbench-browser-chrome"
             tabIndex={revealed ? -1 : 0}
             className={cn(
-              "block h-1.5 w-full rounded-t-(--tot-browser-radius) focus-visible:bg-ring",
+              "block h-1.5 w-full rounded-t-(--tot-browser-radius) [-webkit-app-region:no-drag] focus-visible:bg-ring",
               floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
               revealed && "opacity-0 focus-visible:opacity-100",
             )}
@@ -442,7 +449,7 @@ export function WorkbenchPanel({
               <AddSurfaceMenu context={add} />
             </div>
             <span className="min-w-0 flex-1" />
-            {nativeBrowser && (
+            {canHideToolbar && (
               <Button
                 variant="ghost"
                 size="icon-sm"
