@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.54.0
+## 0.54.0 - 2026-11-22
+
+Published as [`v0.54.0`](https://github.com/hapwi/tot/releases/tag/v0.54.0) from `2527c9649920729eee2e9abc6a5cf2dae1411128`. GitHub release `454891619` was marked Latest stable with twelve verified assets.
 
 Switch a worker’s provider mid-task, see completed work in main chat, and annotate open browser dialogs.
 
