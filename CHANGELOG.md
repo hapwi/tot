@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.55.1
+## 0.55.1 - 2026-11-23
+
+Published as [`v0.55.1`](https://github.com/hapwi/tot/releases/tag/v0.55.1) from `fc9a802b5ccaa81230291f5234f13ffc1476adc1`. GitHub release `455987828` was marked Latest stable with twelve verified assets.
 
 The browser’s screenshot button resets after a copy, and iPhone project activity is easier to open and read.
 
