@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.54.4
+## 0.54.4 - 2026-11-22
+
+Published as [`v0.54.4`](https://github.com/hapwi/tot/releases/tag/v0.54.4) from `bee73f90d1eac1916531c739c688c875f1af334a`. GitHub release `454998421` was marked Latest stable with twelve verified assets.
 
 The composer keeps showing active project workers, and the browser toolbar is easier to see on hover.
 
