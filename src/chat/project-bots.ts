@@ -10,7 +10,7 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "Refresh your own unsettled worker threads, their live status and exact assignments when the dispatch context is missing or has changed. Use the existing threadId for related follow-ups.",
+    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Worker completions arrive automatically.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
 

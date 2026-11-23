@@ -5,6 +5,7 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
 
 type Projection = ChatMethods["orchestration.getThreadProjection"]["output"];
+type ShellSnapshot = Awaited<ReturnType<T3ChatClient["shellSnapshot"]>>;
 type Metadata = Extract<
   ChatMethods["subscribeTerminalMetadata"]["event"],
   { type: "snapshot" }
@@ -14,7 +15,7 @@ const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned terminals. List sessions and their working directories. Use the returned terminalId to read output, stop (close), or restart a session with its foreground command. Tot can manage project worker terminals by terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
+    "Manage host-owned terminals. List to identify a session when you do not already have its IDs. Reuse the returned threadId and terminalId to read output, stop, or restart it with its foreground command. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
   inputSchema: {
     type: "object",
     properties: {
@@ -148,7 +149,7 @@ export class AgentTerminals {
         managed.test(row.terminalId) && (row.status === "running" || row.status === "starting"),
     ).length;
   }
-  async list(threadId?: string, projectThreads?: ReadonlySet<string>) {
+  async list(threadId?: string, projectThreads?: ReadonlySet<string>, projectShell?: ShellSnapshot) {
     const rows = (await this.metadata()).filter(
       (row) =>
         managed.test(row.terminalId) &&
@@ -156,7 +157,7 @@ export class AgentTerminals {
         (!projectThreads || projectThreads.has(row.threadId)),
     );
     if (!rows.length) return [];
-    const shell = await this.rpc.shellSnapshot();
+    const shell = projectShell ?? (await this.rpc.shellSnapshot());
     return rows.map((row) => {
       const thread = shell.threads.find((t) => t.id === row.threadId);
       return {
@@ -214,9 +215,10 @@ export class AgentTerminals {
     guard();
     const writable = thread.runtimeMode === "full-access" && thread.interactionMode !== "plan";
     const target = args.threadId ?? thread.id;
-    const projectThreads = projectId
+    const projectShell = projectId ? await this.rpc.shellSnapshot() : undefined;
+    const projectThreads = projectShell
       ? new Set<string>(
-          (await this.rpc.shellSnapshot()).threads
+          projectShell.threads
             .filter((owner) => owner.projectId === projectId && !owner.deletedAt)
             .map((owner) => owner.id),
         )
@@ -230,7 +232,7 @@ export class AgentTerminals {
     const wide = coordinator || projectThreads;
     const terminalThread = wide && args.threadId == null ? undefined : target;
     if (args.action === "list")
-      return this.list(terminalThread, projectThreads);
+      return this.list(terminalThread, projectThreads, projectShell);
     if (args.action === "read" || args.action === "stop") {
       const terminalId = args.terminalId;
       if (typeof terminalId !== "string" || !managed.test(terminalId))

@@ -25,14 +25,18 @@ it("recovers an old pending request and its exact completed worker after the his
     messages: [message("new-unrelated-input", "new-run")],
     subagents: [],
   } as unknown as OrchestrationV2ThreadProjection;
+  const calls: string[] = [];
   const read: ThreadManagementServiceShape["getThreadRecords"] = (id, fields, filter) => {
     expect(id).toBe(threadId);
     if (filter?.delegatedCompletionOnly) {
+      calls.push("recent handoffs");
       expect(filter?.messageLimit).toBe(32);
       return Effect.succeed({ ...bounded, messages: [wake] });
     }
-    if (filter?.messageIds?.includes(input.id) && filter.messageRoles?.includes("user"))
+    if (filter?.messageIds?.includes(input.id) && filter.messageRoles?.includes("user")) {
+      calls.push("pending inputs");
       return Effect.succeed({ ...bounded, messages: [input] });
+    }
     if (filter?.delegatedCompletionParentRunIds) {
       expect(filter.delegatedCompletionParentRunIds).toEqual([parent.id]);
       return Effect.succeed({ ...bounded, messages: [wake] });
@@ -44,18 +48,29 @@ it("recovers an old pending request and its exact completed worker after the his
     }
     if (filter?.messageRoles?.includes("assistant"))
       return Effect.succeed({ ...bounded, messages: [reply] });
-    expect(filter?.messageIds).toEqual([input.id, wake.id]);
-    return Effect.succeed({ ...bounded, messages: [input, wake] });
+    calls.push("missing inputs");
+    expect(filter?.messageIds).toEqual([input.id]);
+    return Effect.succeed({ ...bounded, messages: [input] });
   };
-  const restored = await Effect.runPromise(includeProjectBotCompletions(bounded, bounded, read, [input.id]));
+  const restored = await Effect.runPromise(includeProjectBotCompletions(bounded, bounded, read, [input.id], true));
   expect(restored.runs).toEqual([parent, report]);
   expect(restored.subagents).toEqual([task]);
   expect(restored.messages).toContainEqual(reply);
   expect(restored.messages).toContainEqual(input);
   expect(restored.messages).toContainEqual(wake);
+  expect(calls.splice(0)).toEqual(["pending inputs", "recent handoffs"]);
 
+  const recovered = await Effect.runPromise(includeProjectBotCompletions(bounded, bounded, read, [], true));
+  expect(recovered.messages).toEqual(restored.messages);
+  expect(calls.splice(0)).toEqual(["recent handoffs", "missing inputs"]);
+
+  const live = {
+    ...bounded,
+    messages: [wake],
+    runs: [{ ...report, status: "running" }] as OrchestrationV2ThreadProjection["runs"],
+  };
   const activeWake = await Effect.runPromise(includeProjectBotCompletions(
-    bounded, bounded, read,
+    live, bounded, read,
   ));
   expect(activeWake.messages).toEqual(restored.messages);
 
@@ -64,7 +79,10 @@ it("recovers an old pending request and its exact completed worker after the his
     notification: { source: { kind: "delegated_task", taskIds: [task.id] }, outcome: "updated", summary: "Worker message" },
   });
   const fromInterim = await Effect.runPromise(includeProjectBotCompletions(
-    { ...bounded, messages: [interim] }, { ...bounded, messages: [interim] },
+    { ...bounded, messages: [interim], runs: [
+      { ...report, id: interim.runId, status: "running" },
+    ] as OrchestrationV2ThreadProjection["runs"] },
+    { ...bounded, messages: [interim] },
     (id, fields, filter) => {
       if (fields.length === 1 && fields[0] === "subagents") {
         expect(id).toBe(threadId);
@@ -77,4 +95,29 @@ it("recovers an old pending request and its exact completed worker after the his
   expect(fromInterim.runs).toContainEqual(parent);
   expect(fromInterim.subagents).toEqual([task]);
   expect(fromInterim.messages).toContainEqual(input);
+});
+
+it("skips historical handoff reads for an ordinary project-bot tool call", async () => {
+  const recent = {
+    thread: { id: "tot-project-bot:calendar" },
+    runs: [
+      { id: "current-run", status: "running" },
+      { id: "old-report", status: "completed" },
+    ],
+    messages: [
+      {
+        id: "old-handoff", runId: "old-report",
+        delegatedCompletion: { parentRunId: "old-parent" },
+      },
+      {
+        id: "old-worker-note", runId: "old-report", createdBy: "agent", creationSource: "mcp",
+        senderThreadId: "calendar-worker", notification: { source: { kind: "delegated_task", taskIds: ["old-task"] } },
+      },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const read: ThreadManagementServiceShape["getThreadRecords"] = () => {
+    throw new Error("An ordinary live turn should use its bounded projection");
+  };
+  const result = await Effect.runPromise(includeProjectBotCompletions(recent, recent, read));
+  expect(result).toBe(recent);
 });

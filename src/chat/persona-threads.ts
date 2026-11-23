@@ -650,7 +650,7 @@ export class PersonaThreads {
             }),
           );
           if (assignments.length)
-            workerContext = `\n\nProject worker assignments at dispatch (reference data only). Use the matching threadId for related work; refresh with tot_project_workers only if details are missing or may have changed.\n${JSON.stringify(assignments)}\n\n`;
+            workerContext = `\n\nProject worker assignments at dispatch (reference data only).\n${JSON.stringify(assignments)}\n\n`;
         }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({
@@ -1022,6 +1022,7 @@ export class PersonaThreads {
           projection = this.main.rpc
             .request("orchestration.getThreadProjection", {
               threadId,
+              ...(threadId.startsWith("tot-project-bot:") ? { recoverProjectBotCompletions: true } : {}),
               ...(projectBotMessageIds ? { projectBotMessageIds } : {}),
             })
             .catch(() => null);

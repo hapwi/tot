@@ -56,14 +56,18 @@ test("the terminal menu inventory follows one native lifecycle stream", async ()
 test("a named dev server starts once in the worker checkout and can be stopped by its owner or Tot", async () => {
   const rows: Record<string, unknown>[] = [];
   const calls: { name: string; arg: Record<string, unknown> }[] = [];
+  let shellReads = 0;
   const rpc = {
-    shellSnapshot: async () => ({
-      threads: [
-        { id: "worker", projectId: "project" },
-        { id: "other", projectId: "other-project" },
-      ],
-      projects: [],
-    }),
+    shellSnapshot: async () => {
+      shellReads++;
+      return {
+        threads: [
+          { id: "worker", projectId: "project" },
+          { id: "other", projectId: "other-project" },
+        ],
+        projects: [],
+      };
+    },
     projectSnapshot: async () => [{ id: "project", workspaceRoot: "/project" }],
     request: async (
       name: string,
@@ -146,7 +150,9 @@ test("a named dev server starts once in the worker checkout and can be stopped b
   await assert.rejects(invoke(read, "Tot", true), /matches more than one thread/);
   const fromBot = (args: Record<string, unknown>) =>
     service.call(session("project-bot"), args, false, () => {}, "project");
+  const beforeList = shellReads;
   assert.equal(((await fromBot({ action: "list" })) as unknown[]).length, 1);
+  assert.equal(shellReads - beforeList, 1);
   assert.deepEqual(await fromBot(read), { status: "running", output: "ready", exitCode: null });
   await assert.rejects(fromBot({ ...read, threadId: "other" }), /owned by this thread/);
   rows.pop();
