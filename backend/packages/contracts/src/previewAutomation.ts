@@ -758,7 +758,7 @@ export const PreviewAutomationSnapshot = Schema.Struct({
       Schema.Struct({
         term: Schema.String,
         visibleText: Schema.Literals(["found", "not-found-in-scanned-text"]),
-        accessibilityTree: Schema.Literals(["found", "not-found-in-scanned-text"]),
+        accessibilityTree: Schema.Literals(["found", "not-found-in-scanned-text", "not-scanned"]),
         unreadFrames: Schema.Literals(["none", "unknown"]),
       }),
     ),

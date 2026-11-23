@@ -157,7 +157,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
       confirm: Schema.optional(
         Schema.Array(Schema.String).annotate({
           description:
-            "Up to 8 literal strings, each 1-120 characters. Each is found or not-found-in-scanned-text in the full scanned visible text and accessibility tree. Unread frames are unknown. A miss is not page-wide absence. No JavaScript and no clicks.",
+            "Up to 8 literal strings, each 1-120 characters. Results cover the scanned visible text and accessibility tree. A timing out tree is not-scanned and unread frames are unknown. A miss is not page-wide absence. No JavaScript and no clicks.",
         }),
       ),
     }),

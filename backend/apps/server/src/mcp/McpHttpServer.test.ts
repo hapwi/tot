@@ -517,6 +517,25 @@ it.effect("returns server ARIA refs to agents in text and structured results", (
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("reports a timed-out ARIA tree alongside readable page text", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* serveSnapshots("mcp-partial-snapshot", {
+        ...snapshotResult,
+        accessibilityTree: null,
+        visibleText: "AI UI Helpers",
+      });
+      const result = yield* callSnapshot({ includeImage: false });
+      expect(result.isError).toBe(false);
+      expect(result.structuredContent).toMatchObject({
+        visibleText: "AI UI Helpers",
+        omitted: ["accessibilityTree (timed out; visibleText remains available)"],
+      });
+      expect(result.structuredContent).not.toHaveProperty("accessibilityTree");
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("bounds large ARIA trees without dropping every server locator", () =>
   Effect.scoped(
     Effect.gen(function* () {
