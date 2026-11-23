@@ -185,6 +185,7 @@ const SNAPSHOT_SCRIPT = `(() => {
 const MASKED_VALUE = "••••••••";
 // The broker waits 15s for the host; a snapshot, retry included, answers well before.
 const SNAPSHOT_TIMEOUT_MS = 10_000;
+const ACCESSIBILITY_TIMEOUT_MS = 4_000;
 // How long a frame in another process gets to answer; one that crashed never does.
 const FRAME_ANSWER_MS = 1_000;
 
@@ -499,8 +500,7 @@ const capture = async (
   const generation = state.generation;
   const { readers, read } = await measure("readers", () => openReaders(input.page, input.cdp));
   const before = await measure("passwordsBefore", () => read());
-  // Taken between the reads, so a value that changes during either fails the comparison.
-  // Awaited after the tree: a capture that fails has finished its tree before a retry starts.
+  // Capture text and pixels between the two reads used to mask protected values.
   const pageAndScreenshot = Promise.all([
     measure("page", () =>
       input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
@@ -517,16 +517,19 @@ const capture = async (
         ),
   ]);
   void pageAndScreenshot.catch(constVoid);
-  // Leaves time for the second read; a frame that never loads holds the tree until then.
+  // A slow frame can hold the tree even when the main page has readable text.
   const tree = await measure("accessibility", () =>
     input.page.ariaSnapshot({
       mode: "ai",
       boxes: true,
-      timeout: Math.max(1, deadline - Date.now() - 2_000),
+      timeout: Math.max(1, Math.min(ACCESSIBILITY_TIMEOUT_MS, deadline - Date.now() - 2_000)),
     }),
-  );
-  // Password readings bracket the screenshot and tree; the second read must happen afterwards.
-  // react-doctor-disable-next-line react-doctor/server-sequential-independent-await
+  ).catch((cause: unknown) => {
+    if (cause instanceof Error && cause.name === "TimeoutError") return null;
+    throw cause;
+  });
+  const [page, data] = await pageAndScreenshot;
+  // The second read must follow every capture, including a text-only fallback.
   const after = await measure("passwordsAfter", () => read(before));
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -537,20 +540,19 @@ const capture = async (
   const unread = readers.flatMap((reader, i) => (after[i] ? [] : reader.frames));
   const unreadFrames = new Set(unread);
   const filled = /^\s*- iframe (?:\[active\] )?\[ref=(\S+?)\].*:$/gm;
-  for (const [, ref] of unread.length ? tree.matchAll(filled) : []) {
+  for (const [, ref] of unread.length && tree !== null ? tree.matchAll(filled) : []) {
     const iframe = await input.page.locator(`aria-ref=${ref}`).elementHandle({ timeout: 2_000 });
     if (!iframe) throw pageChanged();
     const frame = await iframe.contentFrame();
     void iframe.dispose().catch(constVoid);
     if (frame && unreadFrames.has(frame)) throw tooBusy();
   }
-  const [page, data] = await pageAndScreenshot;
   // Native captures are resized after readback; report their actual PNG dimensions.
   const nativePng = input.desktop && data ? Buffer.from(data, "base64") : undefined;
   if (state.generation !== generation) throw pageChanged();
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   const maskedVisible = mask(page.visibleText);
-  const maskedTree = dotted ? maskTree(tree, dotted) : tree;
+  const maskedTree = tree === null ? "" : dotted ? maskTree(tree, dotted) : tree;
   const confirm = input.confirm ?? [];
   const accessibilityTree = clipTree(maskedTree).replace(
     /\[ref=((?:f\d+)?e\d+)\]/g,
@@ -565,7 +567,7 @@ const capture = async (
     // Text that holds a value would otherwise show where the tree masked it. Masked before
     // the cut, so a value crossing it can't leave its start showing.
     visibleText: clipVisible(maskedVisible),
-    accessibilityTree,
+    accessibilityTree: tree === null ? null : accessibilityTree,
     sourceLengths: {
       visibleTextChars: maskedVisible.length,
       visibleTextBytes: Buffer.byteLength(maskedVisible),
@@ -583,9 +585,12 @@ const capture = async (
             visibleText: maskedVisible.includes(term) ? ("found" as const) : ("not-found-in-scanned-text" as const),
             // Substring matching must preserve phrase matches in the masked accessibility text.
             // react-doctor-disable-next-line react-doctor/js-set-map-lookups
-            accessibilityTree: maskedTree.includes(term)
-              ? ("found" as const)
-              : ("not-found-in-scanned-text" as const),
+            accessibilityTree:
+              tree === null
+                ? ("not-scanned" as const)
+                : maskedTree.includes(term)
+                  ? ("found" as const)
+                  : ("not-found-in-scanned-text" as const),
             unreadFrames: unread.length === 0 ? ("none" as const) : ("unknown" as const),
           })),
         }),

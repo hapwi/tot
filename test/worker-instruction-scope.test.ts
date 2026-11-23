@@ -98,6 +98,8 @@ test("private children sharing Tot's workspace receive an execution role rather 
     const worker = text("thread:delegated-task:child", "/projects/example");
     assert.match(worker, /load tot_browser_status and tot_browser_open from this thread’s native tot MCP server/);
     assert.match(worker, /computer-use browser, iab, and external T3 preview tools cannot see your Tot tab/);
+    assert.match(worker, /signed-in page, feed, or site that may already be open, use tot_browser_list first/);
+    assert.match(worker, /Read its rendered content before reporting findings/);
   } finally {
     if (oldGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
     else process.env.TOT_CHAT_GATEWAY_URL = oldGateway;

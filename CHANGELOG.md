@@ -9,7 +9,7 @@ Project bots report completed work back to chat and keep their activity card vis
 - Project bot threads show your request without reposting the bot’s operating instructions after an update.
 - The project card says “is working” while the bot or a worker is active. Elapsed times are in the popover.
 - Project bots can report finished work back to chat even after newer messages push the original request out of view.
-- Workers use their own Tot browser tab for requested browsing and check its connection directly.
+- Workers use Tot’s browser and look for an already-open tab when a request depends on a signed-in page. A slow accessibility scan can still return readable page text.
 
 ## 0.54.1 - 2026-11-22
 

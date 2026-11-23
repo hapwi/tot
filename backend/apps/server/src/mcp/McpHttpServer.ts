@@ -239,7 +239,9 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
     lengthField(sourceLengths, "visibleTextBytes") ?? utf8Length(metadata.visibleText);
   const { accessibilityTree, sourceLengths: _sourceLengths, ...withoutTree } = metadata;
   const ariaTree = typeof accessibilityTree === "string" ? accessibilityTree : undefined;
-  if (accessibilityTree !== undefined && ariaTree === undefined) {
+  if (accessibilityTree === null) {
+    omitted.push("accessibilityTree (timed out; visibleText remains available)");
+  } else if (accessibilityTree !== undefined && ariaTree === undefined) {
     omitted.push("accessibilityTree (use interactiveElements locators or preview_evaluate)");
   }
   const tail = <A>(entries: ReadonlyArray<A>, label: string) => {

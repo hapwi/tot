@@ -2,12 +2,13 @@
 import * as NodeFS from "node:fs";
 import {
   chromium,
+  errors,
   type Browser,
   type BrowserContext,
   type CDPSession,
   type Page,
 } from "playwright-core";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { presentAsChrome } from "./ServerBrowserContexts.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
@@ -41,7 +42,7 @@ describe("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = (captureImage = false) =>
+  const takeSnapshot = (captureImage = false, confirm?: string[]) =>
     ServerBrowserPage.snapshot({
       page,
       cdp,
@@ -50,6 +51,7 @@ describe("server browser element refs", () => {
       networkEntries: [],
       actionTimeline: [],
       captureImage,
+      confirm,
     });
   const locators = (tree: unknown) => {
     expect(typeof tree).toBe("string");
@@ -67,6 +69,23 @@ describe("server browser element refs", () => {
     return locator!;
   };
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
+
+  it("returns masked page text when the accessibility tree times out", async () => {
+    await page.setContent(`<h1>AI UI Helpers</h1><button>Next</button>
+      <input type="password" value="protected-test-value"><p>protected-test-value</p>`);
+    const ref = buttonLocator((await takeSnapshot()).accessibilityTree, "Next");
+    const aria = vi.spyOn(page, "ariaSnapshot").mockRejectedValueOnce(new errors.TimeoutError());
+    const snapshot = await takeSnapshot(false, ["AI UI Helpers"]);
+    expect(aria).toHaveBeenCalledTimes(1);
+    expect(snapshot.accessibilityTree).toBeNull();
+    expect(snapshot.visibleText).toContain("AI UI Helpers");
+    expect(snapshot.visibleText).not.toContain("protected-test-value");
+    expect(snapshot.confirmations).toEqual([
+      { term: "AI UI Helpers", visibleText: "found", accessibilityTree: "not-scanned", unreadFrames: "none" },
+    ]);
+    await expect(ServerBrowserPage.click(page, { locator: ref })).rejects.toThrow(/snapshot/i);
+    expect((await takeSnapshot()).accessibilityTree).toContain('button "Next"');
+  });
 
   it("reports a blocking dialog and inspects it without clicking the page behind it", async () => {
     await page.setContent(`<button id="lineup" onclick="window.clicked=true">Edit lineup</button>
