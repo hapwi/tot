@@ -9,7 +9,6 @@ struct AgentsBar: View {
     @State private var selectedPersona: PersonaActivity?
     @State private var action: Agent?
     private let pillHeight: CGFloat = 36
-    var maxListHeight: CGFloat = 256
 
     var body: some View {
         let groups = store.projectActivity
@@ -78,9 +77,6 @@ struct AgentsBar: View {
                 .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .accessibilityIdentifier("tot.task-cards")
             }
-            .sheet(item: $selected) { group in
-                NavigationStack { ProjectActivityView(group: group) }.sheetSizing(expandable: true)
-            }
             .confirmationDialog(action?.resumable == true ? "Resume this project worker?" : "Pause this project worker?",
                                 isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), titleVisibility: .visible) {
                 if let agent = action {
@@ -95,6 +91,11 @@ struct AgentsBar: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: DockContraction.duration), value: cards)
+        .sheet(item: $selected) { group in
+            NavigationStack { ProjectActivityView(group: group) }
+                .sheetSizing()
+                .presentationBackground(theme.background)
+        }
         // Active project threads open from these pills; keep their recent history ready.
         .task(id: groups.flatMap { $0.agents.map(\.id) }) {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
@@ -102,16 +103,15 @@ struct AgentsBar: View {
         }
         .sheet(item: $selectedPersona) { persona in
             if let environment = store.personaEnvironment {
-                NavigationStack { PersonaActivityView(persona: persona, environment: environment) }.sheetSizing(expandable: true)
+                NavigationStack { PersonaActivityView(persona: persona, environment: environment) }
+                    .sheetSizing()
+                    .presentationBackground(theme.background)
             }
         }
     }
 
     private func personaCard(_ persona: PersonaActivity) -> some View {
         let profile = store.personaProfiles[persona.id]
-        let liveWorkers = store.personaEnvironment.map { persona.children(in: store.agents, environment: $0) } ?? []
-        let workers = Set(liveWorkers.map(\.threadId)).union(persona.workers.map(\.id))
-        let count = persona.threads.count + workers.count
         let label = persona.needsInput ? "\(persona.name) needs you" : "\(persona.name) is working"
         return Button { selectedPersona = persona } label: {
             HStack(spacing: 8) {
@@ -121,12 +121,6 @@ struct AgentsBar: View {
                     .foregroundStyle(persona.needsInput ? theme.waiting : theme.foreground)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : 200)
-                if !persona.needsInput {
-                    PersonaElapsed(reportedStart: persona.startedAt)
-                }
-                if count > 1 {
-                    Text(count.formatted()).font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
-                }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: pillHeight)
@@ -137,22 +131,8 @@ struct AgentsBar: View {
         .buttonStyle(.plain)
         .disabled(store.personaEnvironment == nil)
         .accessibilityIdentifier("tot.persona-activity.\(persona.id)")
-        .accessibilityLabel(label + (count > 1 ? ", \(count) threads" : ""))
+        .accessibilityLabel(label)
         .accessibilityHint("Shows persona conversations and workers")
-    }
-}
-
-private struct PersonaElapsed: View {
-    let reportedStart: Date?
-    @State private var firstSeen = Date.now
-
-    var body: some View {
-        Text(timerInterval: min(firstSeen, reportedStart ?? firstSeen) ... .distantFuture, countsDown: false)
-            .font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
-            .fixedSize().accessibilityHidden(true)
-            .onChange(of: reportedStart, initial: true) {
-                if let reportedStart, reportedStart < firstSeen { firstSeen = reportedStart }
-            }
     }
 }
 

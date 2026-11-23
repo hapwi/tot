@@ -29,7 +29,6 @@ struct WorkerThreadView: View {
     @State private var initialBottomApplied = false
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
-    @State private var showReading = false
     private let latestAnchor = "tot-worker-latest"
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
@@ -119,7 +118,17 @@ struct WorkerThreadView: View {
             // Measured outside the inset, so the dock's own height never feeds back into its limit.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         }
-        .background(theme.background)
+        .overlay {
+            if !loaded {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading recent activity…").font(.tot(.subheadline))
+                }
+                .foregroundStyle(theme.mutedForeground)
+                .accessibilityIdentifier("tot.worker-thread.loading")
+            }
+        }
+        .background { theme.background.ignoresSafeArea() }
         .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle(title).inlineNavigationTitle()
         .toolbar {
@@ -170,13 +179,7 @@ struct WorkerThreadView: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(theme.mutedForeground).disabled(readingOlder)
             }
-            if !loaded {
-                // Held back briefly, as T3 delays its loading status, so a quick first read never flashes.
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading recent activity…") }
-                    .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground).padding(.vertical, 24)
-                    .opacity(showReading ? 1 : 0)
-                    .task { try? await Task.sleep(for: .milliseconds(400)); showReading = true }
-            } else if items.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
+            if loaded && items.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
                 Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .padding(.vertical, 24)
             }

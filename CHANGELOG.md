@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the activity card stays compact without a timer. Project activity includes the project bot, and threads open without resizing or darkening the activity sheet.
+
 ## 0.55.0 - 2026-11-23
 
 Published as [`v0.55.0`](https://github.com/hapwi/tot/releases/tag/v0.55.0) from `74977af758f93953dd2fa0f15f33dddfb30cc807`. GitHub release `455301749` was marked Latest stable with twelve verified assets.
