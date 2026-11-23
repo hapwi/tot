@@ -7,6 +7,7 @@
 - Thread activity shows a spinner and “Working…” during a live turn, and a checkmark when the activity finishes.
 - Hidden browser tabs slow down when idle. Active browser automation keeps its tab responsive.
 - Brave Search uses the browser’s appearance for its initial canvas while the site’s styles load.
+- The browser toolbar matches the browser frame and meets the page flush when revealed on hover.
 
 ## 0.54.2 - 2026-11-22
 

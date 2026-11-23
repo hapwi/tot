@@ -419,10 +419,7 @@ export function WorkbenchPanel({
         <div
           id="workbench-browser-chrome"
           hidden={autoHide && !revealed}
-          className={cn(
-            floatingToolbar &&
-              "rounded-(--tot-browser-radius) bg-popover text-popover-foreground ring-1 ring-inset ring-foreground/15 shadow-(--tot-shadow-popover)",
-          )}
+          className={cn(floatingToolbar && "rounded-t-(--tot-browser-radius) bg-background")}
         >
           <div
             data-slot="workbench-header"
