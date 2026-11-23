@@ -6006,7 +6006,11 @@ export type ChatInput3 = ChatRecord57;
 export type ChatOutput3 = ChatRecord42;
 export type ChatInput4 = ChatRecord58 | ChatRecord61 | ChatRecord62;
 export type ChatOutput4 = ChatRecord65;
-export type ChatInput5 = { [key: string]: unknown; threadId: string };
+export type ChatInput5 = {
+  [key: string]: unknown;
+  threadId: string;
+  projectBotMessageIds?: Array<string>;
+};
 type ChatOutput5_Objects_ = ChatRecord67;
 export type ChatOutput5 = ChatRecord176;
 type ChatInput6_Objects_ = ChatRecord177;

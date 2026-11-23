@@ -42,7 +42,7 @@ import { chatWorking, foregroundChatRun } from "@/lib/chat/session";
 import { WorkingCard, useLingeringCard } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
-import { personaActivityPill, personaActivityThreads, personaActivityWorkers } from "@/lib/persona-presentation";
+import { personaActivityPill, personaActivityThreads, personaActivityWorkers, personaThreads } from "@/lib/persona-presentation";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -145,7 +145,7 @@ function PersonaActivityCard({
 }) {
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
-  const roots = personaActivityThreads(persona);
+  const roots = persona.projectBot ? personaThreads(persona) : personaActivityThreads(persona);
   const activeWorkers = personaActivityWorkers(persona.workers);
   const children = environmentId
     ? [
@@ -166,12 +166,11 @@ function PersonaActivityCard({
       startedAt: agent.startedAt ?? workers.get(agent.threadId)?.startedAt,
       driverKind: agent.driverKind ?? workers.get(agent.threadId)?.driverKind,
     });
-  const { needsInput, waiting, count, singleStartedAt } = personaActivityPill(
+  const { active: working, needsInput, waiting, count, singleStartedAt } = personaActivityPill(
     roots,
     [...workers.values()],
     persona.projectBot,
   );
-  const working = roots.length > 0 || workers.size > 0;
   const card = useLingeringCard(working, animate);
   if (!card.mounted) return null;
   const label = `${persona.name} ${needsInput ? "needs you" : waiting ? "is waiting for workers" : "is working"}`;
@@ -254,7 +253,7 @@ function PersonaActivityCard({
                     {persona.projectBot && <span className="shrink-0 text-ui-xs text-muted-foreground">Project bot</span>}
                   </span>
                   <span className={cn("flex items-baseline gap-2 text-ui-xs", root.attention ? "text-(--tot-waiting)" : "text-muted-foreground")}>
-                    {root.attention ? "Waiting for your response" : root.waitingForWorkers ? "Waiting for worker results" : "Working"}
+                    {root.attention ? "Waiting for your response" : root.waitingForWorkers ? "Waiting for worker results" : root.working ? "Working" : "Idle"}
                     {root.working && !root.attention && root.startedAt && (
                       <AgentElapsed status="running" startedAt={root.startedAt} />
                     )}
