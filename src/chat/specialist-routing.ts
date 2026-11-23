@@ -6,7 +6,7 @@ import {
   addressesTot,
   namesRecipient,
   personaInvocation,
-} from "../../web/src/lib/persona-routing.ts";
+} from "../shared/persona-routing.ts";
 
 const compact = (value: string, limit: number) =>
   safeMemoryText(value) && !/(?:https?:\/\/|\S+@\S+|\b\d{3,}[- .]\d{3,})/i.test(value)
