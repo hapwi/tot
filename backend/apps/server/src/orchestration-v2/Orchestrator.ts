@@ -4862,9 +4862,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
       }
       // Route durable mailbox deliveries under the thread lock, using the live
-      // session's capabilities. Never interrupt/restart a turn for a notification.
+      // session's capabilities. Project bots finish their current reply before
+      // receiving a worker result, including when the provider supports steering.
       if (
         delegatedCompletion !== undefined &&
+        !command.threadId.startsWith("tot-project-bot:") &&
         delegatedCompletion.taskIds.every(
           (id) => projection.subagents.find((task) => task.id === id)?.completionWake === "always",
         )

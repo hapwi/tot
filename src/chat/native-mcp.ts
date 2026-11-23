@@ -830,6 +830,7 @@ export class NativeMcp {
     }
     if (
       name === "t3_thread_send" &&
+      !projectBot &&
       !projection.subagents.some((child) => child.childThreadId === args.threadId)
     )
       throw new Error("A native child can continue only its own accepted research children.");
@@ -872,39 +873,6 @@ export class NativeMcp {
         isolation === undefined &&
         !["research", "review"].includes(String(args.role))
       ) {
-        const wake = projection.messages.find((message) => message.id === bot?.run.userMessageId)
-          ?.delegatedCompletion;
-        const returning = projection.subagents.filter(
-          (child) =>
-            child.origin === "app_owned" &&
-            child.childThreadId &&
-            child.status === "completed" &&
-            child.runId === wake?.parentRunId &&
-            wake?.taskIds.includes(child.id),
-        );
-        const reusable = await Promise.all(
-          returning.map(async (child) => {
-            const { thread } = await this.chat.rpc.request("orchestration.getThreadProjection", {
-              threadId: child.childThreadId!,
-            });
-            if (
-              thread.id === child.childThreadId &&
-              thread.projectId === projection.thread.projectId &&
-              thread.lineage.parentThreadId === projection.thread.id &&
-              !thread.archivedAt &&
-              !thread.deletedAt &&
-              !thread.settledAt &&
-              thread.settledOverride !== "settled"
-            )
-              return thread.id;
-            return null;
-          }),
-        );
-        const owners = reusable.filter(Boolean);
-        if (owners.length)
-          throw new Error(
-            `Continue related work with t3_thread_send to its existing worker: ${owners.join(", ")}. Choose isolation explicitly for a genuinely independent assignment.`,
-          );
         const project = (await this.chat.rpc.projectSnapshot()).find(
           (candidate) => candidate.id === projection.thread.projectId,
         );
@@ -1219,6 +1187,13 @@ export class NativeMcp {
       visualByDefault && operation === "preview_snapshot" && args.includeImage === undefined
         ? { ...args, includeImage: true }
         : args;
+    const thread = projection.thread;
+    const workerProject =
+      thread.id.startsWith("tot-project-bot:") ||
+      (thread.lineage.relationshipToParent === "subagent" &&
+        thread.lineage.parentThreadId?.startsWith("tot-project-bot:"))
+        ? thread.projectId
+        : undefined;
     const capture = async (tool: string, input: Record<string, unknown>) =>
       totBrowserResult(
         clientId
@@ -1229,7 +1204,7 @@ export class NativeMcp {
               input,
               invoke,
               undefined,
-              route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+              route.binding === "device" || workerProject ? { scopeId, assertCurrent, workerProject } : undefined,
             )
           : await browsers.callHost(projection.thread.id, tool, input, invoke),
       );

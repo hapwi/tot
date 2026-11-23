@@ -38,7 +38,7 @@ import { ActivityPresentation } from "@/lib/chat/activity-presentation";
 import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
-import { chatWorking } from "@/lib/chat/session";
+import { chatWorking, foregroundChatRun } from "@/lib/chat/session";
 import { WorkingCard, useLingeringCard } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
@@ -166,7 +166,11 @@ function PersonaActivityCard({
       startedAt: agent.startedAt ?? workers.get(agent.threadId)?.startedAt,
       driverKind: agent.driverKind ?? workers.get(agent.threadId)?.driverKind,
     });
-  const { needsInput, waiting, count, singleStartedAt } = personaActivityPill(roots, [...workers.values()]);
+  const { needsInput, waiting, count, singleStartedAt } = personaActivityPill(
+    roots,
+    [...workers.values()],
+    persona.projectBot,
+  );
   const working = roots.length > 0 || workers.size > 0;
   const card = useLingeringCard(working, animate);
   if (!card.mounted) return null;
@@ -235,7 +239,11 @@ function PersonaActivityCard({
                 key={root.threadId}
                 type="button"
                 onClick={() => visit(root.threadId)}
-                className={cn(personaThreadRow, persona.projectBot && "border-b border-border/60")}
+                className={cn(
+                  personaThreadRow,
+                  persona.projectBot &&
+                    "mb-0.5 bg-foreground/7 shadow-sm ring-1 ring-inset ring-foreground/12 hover:bg-foreground/16 focus-visible:bg-foreground/16",
+                )}
               >
                 <PersonaIcon persona={persona} className="size-6 shrink-0 rounded-md" />
                 <span className="min-w-0 flex-1">
@@ -573,7 +581,11 @@ function BackgroundActivityWorkingCard({
     <WorkingCard
       visible={working.tot}
       name={name}
-      startedAt={workStartedAt(run, chat?.pending?.submittedAt)}
+      startedAt={
+        run && chat?.projection?.messages.some((message) => message.id === run.userMessageId && message.notification)
+          ? run.startedAt ?? run.requestedAt
+          : workStartedAt(run, chat?.pending?.submittedAt)
+      }
       label={`${name} is working`}
       attention={false}
       animate={animate}
@@ -677,9 +689,7 @@ function chatActivityRows({
   name: string;
 }) {
   const projection = chat?.projection;
-  const run = projection?.runs.findLast((item) =>
-    ["queued", "preparing", "starting", "running", "waiting"].includes(item.status),
-  );
+  const run = foregroundChatRun(projection ?? null, true);
   const provider = projection?.providerThreads.find((item) => item.id === run?.providerThreadId);
   const latest =
     projection?.turnItems.findLast(

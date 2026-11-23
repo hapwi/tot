@@ -62,7 +62,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     @apply ring-1 ring-inset ring-ring/55;
   }
 }
-:where(button, a, input, select, textarea, summary, [tabindex], [contenteditable]):focus-visible,
+:where(button, a, input, select, textarea, summary, [tabindex], [contenteditable]):not(:where(.tot-browser-menu, .tot-browser-menu *, [data-tot-browser-menu-trigger][aria-expanded="true"])):focus-visible,
 :where([data-slot="input-group"], [class*="focus-within:ring-"]):has(:focus-visible) {
   --tw-ring-offset-width: 0px;
   --tw-ring-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 55%, transparent);

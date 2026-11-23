@@ -54,7 +54,7 @@ export function BrowserScreenshotMenu({
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
@@ -62,6 +62,8 @@ export function BrowserScreenshotMenu({
             aria-label="Screenshot options"
             title={error || (copied ? "Screenshot copied" : "Screenshot options")}
             disabled={disabled || busy}
+            data-tot-browser-menu-trigger
+            className="aria-expanded:focus-visible:border-transparent aria-expanded:focus-visible:ring-0"
           >
             {error ? (
               <AlertCircleIcon className="text-destructive" />
@@ -72,7 +74,7 @@ export function BrowserScreenshotMenu({
             )}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuContent align="end" className="tot-browser-menu min-w-44 outline-hidden">
           <DropdownMenuGroup>
             <DropdownMenuItem onSelect={() => void takeScreenshot("composer")}>
               <PaperclipIcon />

@@ -69,6 +69,7 @@ export type PreviewTab = {
   floatingPage?: boolean;
   privateLogin?: boolean;
   passwordField?: boolean;
+  adBlocking?: boolean;
   /**
    * Who controls this tab while Tot automation is attached (`totControl` shells only).
    * "tot": Tot is acting, so page input is paused until the user takes over.
@@ -212,12 +213,14 @@ export type DesktopBridge = {
     origin?: PreviewOrigin;
     requestId?: string;
     creationKey?: string;
+    expectedHost?: string;
   }): Promise<DesktopSnapshot>;
   command(input: PreviewCommand): Promise<DesktopSnapshot>;
   setPreviewBounds(input: PreviewBounds): Promise<void>;
   subscribe(listener: (state: DesktopSnapshot) => void): () => void;
   capturePreview(input: {
     tabId: string;
+    display?: boolean;
   }): Promise<{ dataUrl: string; url: string; title: string }>;
   openExternal(input: { url: string }): Promise<void>;
 };
@@ -231,6 +234,9 @@ export const desktopBridge = () => window.totDesktop ?? null;
 /** Whether the shell advertises a control. A version-1 shell advertises none, so only its original controls work. */
 export const hasCapability = (snapshot: DesktopSnapshot | null, capability: BridgeCapability) =>
   snapshot?.version === 2 && Boolean(snapshot.capabilities?.includes(capability));
+
+export const previewHostIdentity = (host: DesktopSnapshot["previewHost"]) =>
+  host ? `${host.instanceId}:${host.environmentId}` : null;
 /** Capture and open-externally shipped with version 1, so they stay available there. */
 export const canCapture = (snapshot: DesktopSnapshot | null) =>
   snapshot !== null && (snapshot.version !== 2 || hasCapability(snapshot, "capture"));

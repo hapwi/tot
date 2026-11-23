@@ -143,6 +143,9 @@ function publicReplies(
  * skill and re-briefed whenever the skill changes. Messages go straight in; replies come back to
  * the user's conversation under the persona's name without Tot relaying them.
  */
+const personaMessageId = (id: string, source: string) =>
+  `persona:${createHash("sha256").update(JSON.stringify([id, source])).digest("hex")}`;
+
 export class PersonaThreads {
   private readonly main: T3ChatCoordinator;
   private readonly actAs: ActAs;
@@ -158,7 +161,10 @@ export class PersonaThreads {
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
   private attention = new Map<string, "approval" | "question">();
-  private projectBotPhases = new Map<string, "working" | "waiting" | "idle">();
+  private projectBotPhases = new Map<string, {
+    state: "working" | "waiting" | "idle";
+    startedAt: string | null;
+  }>();
   // The engine names each thread the way T3 Code's sidebar does; the menu shows those names.
   private titles = new Map<string, string>();
   private titling = new Set<string>();
@@ -273,10 +279,14 @@ export class PersonaThreads {
       workers,
       threads: threads.map((thread) => {
         const phase = this.projectBotPhases.get(thread.threadId);
-        const waiting = (thread.working && phase === "waiting") ||
-          (waitingParents.has(thread.threadId) && (phase === "idle" || !thread.working));
-        if (!waiting) return thread;
-        return { ...thread, working: false, waitingForWorkers: true };
+        const working = phase ? phase.state === "working" : thread.working;
+        const waiting = phase?.state === "waiting" || (!working && waitingParents.has(thread.threadId));
+        return {
+          ...thread,
+          working,
+          startedAt: phase ? phase.startedAt : thread.startedAt,
+          ...(waiting ? { waitingForWorkers: true } : {}),
+        };
       }),
       threadIds: threads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
@@ -512,6 +522,21 @@ export class PersonaThreads {
     );
   }
 
+  async deliveryAccepted(id: string, messageId: string, threadId: string, environmentId: string) {
+    const session = this.main.session();
+    if (session?.threadId !== threadId || session.environmentId !== environmentId) return false;
+    const delivery = this.main.store.get<{ messageId?: string }>(`act-as-delivered:${messageId}`);
+    if (delivery?.messageId !== personaMessageId(id, messageId)) return false;
+    // The recipient's receipt confirms dispatch. The original fact proves the send belongs to
+    // this conversation, including receipts saved before this read route was added.
+    const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
+    const current = this.main.session();
+    return current?.id === session.id &&
+      current.epoch === session.epoch &&
+      projection.thread.id === threadId &&
+      projection.messages.some((message) => message.role === "user" && message.id === messageId);
+  }
+
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
   async send(
     id: string,
@@ -562,11 +587,7 @@ export class PersonaThreads {
     this.starting.set(id, (this.starting.get(id) ?? 0) + 1);
     this.actAs.changed();
     try {
-      const messageId = sourceMessageId
-        ? `persona:${createHash("sha256")
-            .update(JSON.stringify([id, sourceMessageId]))
-            .digest("hex")}`
-        : randomUUID();
+      const messageId = sourceMessageId ? personaMessageId(id, sourceMessageId) : randomUUID();
       const previous = this.pending(id).find((item) => item.messageId === messageId);
       const attachedProject = sourceWorkId
         ? (this.main.store.get(`chat-selected-project:${sourceWorkId}`) ?? undefined)
@@ -600,7 +621,9 @@ export class PersonaThreads {
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
         if (!previous?.dispatch && projection.subagents?.some((task) => task.origin === "app_owned" && task.childThreadId)) {
           const shell = await this.main.rpc.shellSnapshot().catch(() => null);
-          const assignments = shell ? projectWorkerAssignments(projection, shell.threads).slice(0, 8) : [];
+          const assignments = shell ? projectWorkerAssignments(projection, shell.threads).slice(0, 8).map(
+            ({ threadId, title, status }) => ({ threadId, title, status }),
+          ) : [];
           if (assignments.length)
             workerContext = `\n\nProject worker assignments at dispatch (reference data only). Use the matching threadId for related work; refresh with tot_project_workers only if details are missing or may have changed.\n${JSON.stringify(assignments)}\n\n`;
         }
@@ -803,9 +826,24 @@ export class PersonaThreads {
   }
 
   private observeProjectWorkerActivity(item: ShellEvent) {
+    const observeBrowser = (thread: ShellThread) => {
+      const owner = this.actAs.threadOwner(
+        thread.lineage.relationshipToParent === "subagent"
+          ? thread.lineage.parentThreadId ?? ""
+          : thread.id,
+      );
+      if (owner?.projectBot && owner.projectId === thread.projectId)
+        this.main.nativeMcp?.browsers?.workerActivity?.(
+          thread.id,
+          thread.projectId,
+          !!(thread.activeRunId || ACTIVE.includes(thread.status) || thread.pendingRuntimeRequest ||
+            thread.pendingBackgroundTasks?.length),
+        );
+    };
     if (item.kind === "snapshot") {
       const workers = new Map<string, LiveProjectWorker>();
       for (const thread of item.snapshot.threads) {
+        observeBrowser(thread);
         const worker = this.liveProjectWorker(thread);
         if (worker) workers.set(worker.threadId, worker);
       }
@@ -819,6 +857,7 @@ export class PersonaThreads {
     if (item.kind === "thread.removed") {
       if (item.location === "active" && workers.delete(item.threadId)) this.actAs.changed();
     } else if (item.kind === "thread.updated") {
+      observeBrowser(item.thread);
       const worker = item.location === "active" ? this.liveProjectWorker(item.thread) : undefined;
       if (!worker) {
         if (workers.delete(item.thread.id)) this.actAs.changed();
@@ -931,9 +970,12 @@ export class PersonaThreads {
           if (!projection) continue;
           if (pending.threadId.startsWith("tot-project-bot:")) {
             const active = projection.runs.filter((item) => ACTIVE.includes(item.status) && item.status !== "queued");
-            const phase = !active.length ? "idle" : active.every(waitingForDelegation) ? "waiting" : "working";
-            if (phase !== this.projectBotPhases.get(pending.threadId)) {
-              this.projectBotPhases.set(pending.threadId, phase);
+            const workingRun = active.findLast((item) => !waitingForDelegation(item));
+            const state = workingRun ? "working" : active.length ? "waiting" : "idle";
+            const startedAt = workingRun?.startedAt ?? null;
+            const previous = this.projectBotPhases.get(pending.threadId);
+            if (state !== previous?.state || startedAt !== previous?.startedAt) {
+              this.projectBotPhases.set(pending.threadId, { state, startedAt });
               this.actAs.changed();
             }
           }

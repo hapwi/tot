@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PersonaOutbox, type PersonaSend } from "../web/src/lib/chat/persona-outbox.ts";
+import {
+  PersonaOutbox,
+  type PersonaSend,
+  type ReadPersonaAcceptance,
+} from "../web/src/lib/chat/persona-outbox.ts";
 import { ChatSession, chatMessageCommand, chatWorking } from "../web/src/lib/chat/session.ts";
 import { nativeProjection, nativeThread } from "./fixtures/native-projection.ts";
 import type { ChatRpc } from "../web/src/lib/chat/rpc.ts";
@@ -16,7 +20,8 @@ function fixture() {
       values.delete(key);
     },
   };
-  const restore = () => new PersonaOutbox(storage, "receipt", "thread");
+  const restore = (readAcceptance?: ReadPersonaAcceptance) =>
+    new PersonaOutbox(storage, "receipt", "thread", readAcceptance);
   const message = (id: string): PersonaSend => ({
     command: {
       ...chatMessageCommand({ thread: nativeThread("thread"), text: id, attachments: [] }),
@@ -105,6 +110,32 @@ test("double retry shares the exact in-flight delivery and a storage failure nev
   };
   assert.throws(() => f.outbox.stage(f.message("second")), /storage full/);
   assert.equal(f.outbox.getState().length, 1);
+});
+
+test("an acceptance receipt reconciles a timed-out or restored persona send without resend", async () => {
+  const f = fixture();
+  const accepted = new Set<string>();
+  const read = async (item: PersonaSend) => accepted.has(item.command.messageId);
+  const outbox = f.restore(read);
+  const timeout = new DOMException("signal timed out", "TimeoutError");
+  outbox.stage(f.message("reached"));
+  await outbox.deliver("reached", async () => {
+    accepted.add("reached");
+    throw timeout;
+  });
+  assert.equal(outbox.getState()[0].phase, "accepted");
+  outbox.stage(f.message("later"));
+  await assert.rejects(outbox.deliver("later", async () => { throw timeout; }), /timed out/);
+  assert.equal(outbox.getState()[1].phase, "unconfirmed");
+  outbox.close();
+  const restored = f.restore(read);
+  await restored.reconcile();
+  assert.equal(restored.getState()[0].phase, "unconfirmed");
+  accepted.add("later");
+  await restored.reconcile();
+  assert.equal(restored.getState()[0].phase, "accepted");
+  restored.observe(new Set(["later"]));
+  assert.deepEqual(restored.getState(), []);
 });
 
 test("the timeline shows staged persona messages immediately without occupying Tot's pending turn", () => {

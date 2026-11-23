@@ -830,7 +830,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
         row.row.item.type === "user_message" ? (
           <UserMessageRow
             messageId={row.row.item.messageId}
-            text={row.row.item.text}
+            text={messageContent(row.row.item, row.source).text}
             attachments={messageContent(row.row.item, row.source).attachments}
             item={row.row.item}
             context={row.source?.context}

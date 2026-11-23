@@ -38,6 +38,7 @@ import {
 } from "@/lib/workbench";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { useOverlayOpen } from "@/hooks/use-desktop-preview";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
@@ -50,7 +51,6 @@ const inlineToolbar = {
   target: null,
   overlay: null,
   show: () => {},
-  setMenuOpen: (_open: boolean) => {},
 };
 
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;
@@ -103,7 +103,6 @@ export function WorkbenchPanel({
   const [revealed, setRevealed] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const showToolbar = useCallback(() => setRevealed(true), []);
   const pinToolbar = useCallback(() => {
     setRevealed(false);
@@ -124,7 +123,6 @@ export function WorkbenchPanel({
       target: toolbarSlot,
       overlay: floatingToolbar ? toolbar : null,
       show: showToolbar,
-      setMenuOpen,
     }),
     [toolbarSlot, floatingToolbar, showToolbar],
   );
@@ -194,10 +192,10 @@ export function WorkbenchPanel({
   }, [floatingToolbar, revealed]);
   const overlayOpen = useOverlayOpen(autoHide && revealed);
   useEffect(() => {
-    if (!autoHide || !revealed || hovered || keyboardFocused || menuOpen || overlayOpen) return;
+    if (!autoHide || !revealed || hovered || keyboardFocused || overlayOpen) return;
     const timer = setTimeout(() => setRevealed(false), 140);
     return () => clearTimeout(timer);
-  }, [autoHide, revealed, hovered, keyboardFocused, menuOpen, overlayOpen]);
+  }, [autoHide, revealed, hovered, keyboardFocused, overlayOpen]);
   useEffect(() => {
     try {
       localStorage.setItem(toolbarPreference, String(toolbarHidden));
@@ -421,7 +419,10 @@ export function WorkbenchPanel({
         <div
           id="workbench-browser-chrome"
           hidden={autoHide && !revealed}
-          className={cn(floatingToolbar && "rounded-t-(--tot-browser-radius) bg-background")}
+          className={cn(
+            floatingToolbar &&
+              "rounded-(--tot-browser-radius) bg-popover text-popover-foreground ring-1 ring-inset ring-foreground/15 shadow-(--tot-shadow-popover)",
+          )}
         >
           <div
             data-slot="workbench-header"
@@ -763,17 +764,13 @@ function WorkbenchTab({
         </span>
         <span className="min-w-0 truncate">{label}</span>
         {agent && (
-          <span
-            className={cn(
-              "shrink-0 whitespace-nowrap text-ui-2xs",
-              agent === "controlling"
-                ? "rounded bg-accent px-1.5 py-0.5 font-medium text-accent-foreground"
-                : "text-muted-foreground",
-            )}
+          <Badge
+            variant={agent === "controlling" ? "default" : "outline"}
+            className="h-4 rounded px-1.5 py-0 text-ui-2xs"
           >
             Tot
             {agent === "controlling" && <span className="sr-only"> is controlling this tab</span>}
-          </span>
+          </Badge>
         )}
         {badge && (
           <span className="max-w-16 shrink truncate text-ui-2xs text-muted-foreground">

@@ -25,6 +25,7 @@ import type {
   BridgeCapability,
   PreviewBounds,
 } from "../web/src/lib/workbench-bridge.ts";
+import { previewHostIdentity } from "../web/src/lib/workbench-bridge.ts";
 import type { CreatePreview, DesktopCommand, DesktopRequest, NativePreview } from "./types.ts";
 import {
   app,
@@ -429,6 +430,7 @@ const snapshot = (): DesktopSnapshot => ({
   browserError: browserAutomation?.error,
   tabs: [...tabs.values()].map((tab) => ({
     ...tab.state,
+    adBlocking: /^https?:\/\//i.test(tab.state.url) ? adBlocker.enabled(tab.state.url) : undefined,
     controlledBy: browserAutomation?.controlOf(tab.state.id) ?? null,
   })),
   activeTabId,
@@ -546,27 +548,34 @@ async function refreshBinding() {
   if (!response.ok)
     throw new Error("The selected Tot service could not verify this project binding.");
   const capability = await response.json();
-  previewHost =
-    capability.instanceId && capability.environmentId
-      ? {
-          instanceId: capability.instanceId,
-          environmentId: capability.environmentId,
-          locality: origin.startsWith("http:") ? "service-host" : "remote",
-        }
-      : null;
+  if (!capability.instanceId || !capability.environmentId)
+    throw new Error("Tot is reconnecting. Try opening this tab again.");
+  const previousHost = previewHostIdentity(previewHost);
+  previewHost = {
+    instanceId: capability.instanceId,
+    environmentId: capability.environmentId,
+    locality: origin.startsWith("http:") ? "service-host" : "remote",
+  };
+  const hostChanged = previousHost !== previewHostIdentity(previewHost);
   const authorizedProjects = new Set(capability.authorizedProjectIds ?? []);
+  let cleared = false;
   for (const tab of tabs.values())
     if (
-      tab.environmentId !== capability.environmentId ||
-      !authorizedProjects.has(tab.state.projectId)
-    )
+      tab.state.projectId &&
+      ((previousHost && hostChanged) ||
+        tab.environmentId !== capability.environmentId ||
+        !authorizedProjects.has(tab.state.projectId))
+    ) {
       tab.state.projectId = null;
+      cleared = true;
+    }
+  if (hostChanged || cleared) emit();
   return capability;
 }
 const previewReceipts = new Map<string, Pick<CreatePreview, "url" | "projectId">>();
 const userCreations = new Map<
   string,
-  Pick<CreatePreview, "url" | "projectId"> & { promise: Promise<DesktopSnapshot> }
+  Pick<CreatePreview, "url" | "projectId" | "expectedHost"> & { promise: Promise<DesktopSnapshot> }
 >();
 async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   if (input.creationKey != null) {
@@ -578,13 +587,14 @@ async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
       throw new Error("Invalid user preview creation identity.");
     const creationKey = input.creationKey;
     let saved = userCreations.get(creationKey);
-    if (saved && (saved.url !== input.url || saved.projectId !== input.projectId))
+    if (saved && (saved.url !== input.url || saved.projectId !== input.projectId ||
+      saved.expectedHost !== input.expectedHost))
       throw new Error("This browser opening already has a different project or address.");
     if (!saved) {
       if (userCreations.size >= 1024)
         throw new Error("Restart Tot normally before opening more browser tabs.");
       const promise = createTab(input);
-      saved = { url: input.url, projectId: input.projectId, promise };
+      saved = { url: input.url, projectId: input.projectId, expectedHost: input.expectedHost, promise };
       userCreations.set(creationKey, saved);
       void promise.catch(() => {
         if (userCreations.get(creationKey)?.promise === promise) userCreations.delete(creationKey);
@@ -621,7 +631,9 @@ async function createTab(
     (typeof input.projectId !== "string" || input.projectId.length > 1000)
   )
     throw new Error("Invalid project identity.");
-  const binding = input?.projectId ? await refreshBinding() : null;
+  const binding = input.projectId || input.expectedHost ? await refreshBinding() : null;
+  if (input.expectedHost && previewHostIdentity(previewHost) !== input.expectedHost)
+    throw new Error("The desktop connection changed. Open Browser again in the current project.");
   if (input?.projectId && !binding?.authorizedProjectIds?.includes(input.projectId))
     throw new Error("This project is not authorized by the current Tot connection.");
   if (existingRequest()) return snapshot();
@@ -2086,11 +2098,10 @@ async function start() {
             throw new Error("Unknown update action.");
         }
       case "state":
-        await refreshBinding().catch(() => {
-          previewHost = null;
-          for (const tab of tabs.values()) tab.state.projectId = null;
-        });
-        return snapshot();
+        return refreshBinding().then(
+          () => snapshot(),
+          () => ({ ...snapshot(), previewHost: null }),
+        );
       case "create":
         return create(request.input);
       case "command":
@@ -2101,12 +2112,18 @@ async function start() {
         const tab = current(request.input.tabId);
         if (tab.state.privateLogin)
           throw new Error("Close the private sign-in tab before sharing a page.");
+        const image = await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
+          stayHidden: true,
+        });
+        const page = tab.view.getBounds();
+        const size = image.getSize();
+        // Device emulation can return a larger backing bitmap with the scaled
+        // page in its top-left corner. An overlay must paint the displayed pixels.
+        const frame = request.input.display === true && (size.width > page.width || size.height > page.height)
+          ? image.crop({ x: 0, y: 0, width: Math.min(size.width, page.width), height: Math.min(size.height, page.height) })
+          : image;
         return {
-          dataUrl: (
-            await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
-              stayHidden: true,
-            })
-          ).toDataURL(),
+          dataUrl: frame.toDataURL(),
           url: tab.state.url,
           title: tab.state.title,
         };

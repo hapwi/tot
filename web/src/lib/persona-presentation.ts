@@ -19,14 +19,16 @@ export function personaActivityThreads(
 export function personaActivityPill(
   roots: readonly PersonaThreadSummary[],
   workers: readonly PersonaWorkerSummary[],
+  projectBot = false,
 ) {
   const workingRoots = roots.filter((root) => root.working && !root.attention);
   const needsInput = roots.some((root) => root.attention);
   const waiting = !workingRoots.length && roots.some((root) => root.waitingForWorkers);
-  const count = workingRoots.length + workers.length;
-  const singleStartedAt = !needsInput && count === 1
-    ? workingRoots[0]?.startedAt ?? (workers[0]?.status === "running" ? workers[0].startedAt : null)
-    : null;
+  const count = workers.length + (projectBot ? 0 : workingRoots.length);
+  const singleStartedAt =
+    !needsInput && workers.length + workingRoots.length === 1
+      ? workingRoots[0]?.startedAt ?? (workers[0]?.status === "running" ? workers[0].startedAt : null)
+      : null;
   return { needsInput, waiting, count, singleStartedAt };
 }
 

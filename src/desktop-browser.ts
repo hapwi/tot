@@ -27,9 +27,13 @@ type Tab = DesktopBrowserKey & {
   creatorThreadId?: string;
   ownerId?: string;
   claimPending?: boolean;
+  workerProject?: string;
+  keepOpen?: boolean;
 };
+type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
 type Client = { id: string; device: string; response?: BrowserSink; label: string };
 const DEVICE_TAB_LIMIT = 128;
+const WORKER_TAB_HANDOFF_MS = 12000;
 /** Application-level liveness, so a device notices a path the host already dropped. */
 const SOCKET_HEARTBEAT_MS = 15000;
 function ready(socket: WebSocket) {
@@ -55,6 +59,18 @@ function tabSite(value: string) {
     // Omit local addresses and private page content from inventory.
   }
   return "local or blank page";
+}
+function devOrigin(value: unknown) {
+  if (typeof value !== "string") return;
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol)) return;
+    if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+        (url.hostname.endsWith(".ts.net") && url.port))
+      return url.origin;
+  } catch {
+    return;
+  }
 }
 /** Prefer the exact page, then another page of this task on the same web origin. */
 function matchingPage<T extends { navStatus?: { url?: string } | { _tag: string } }>(
@@ -96,6 +112,7 @@ export class DesktopBrowsers {
   sockets = new BrowserSockets();
   private claims = new Set<string>();
   private opening = new Map<string, Promise<void>>();
+  private workerTabCleanup = new Map<string, ReturnType<typeof setTimeout>>();
   private hostOwners: Map<string, string>;
   private managementRequests = new Map<
     string,
@@ -181,6 +198,49 @@ export class DesktopBrowsers {
     for (const tab of this.tabs.values()) if (!tab.closed && tab.claimed) owners.add(tab.threadId);
     for (const key of this.hostOwners.keys()) owners.add(JSON.parse(key)[0]);
     return [...owners];
+  }
+  workerActivity(threadId: string, projectId: string, busy: boolean) {
+    const pending = this.workerTabCleanup.get(threadId);
+    if (busy) {
+      clearTimeout(pending);
+      this.workerTabCleanup.delete(threadId);
+      return;
+    }
+    if (pending || ![...this.tabs.values()].some(
+      (tab) => this.closableWorkerTab(tab) && tab.threadId === threadId && tab.workerProject === projectId,
+    )) return;
+    const timer = setTimeout(() => {
+      void this.cleanWorkerTabs(threadId, projectId, timer).finally(() => {
+        if (this.workerTabCleanup.get(threadId) === timer) this.workerTabCleanup.delete(threadId);
+      });
+    }, WORKER_TAB_HANDOFF_MS).unref();
+    this.workerTabCleanup.set(threadId, timer);
+  }
+  private closableWorkerTab(tab: Tab) {
+    return tab.agentCreated && tab.claimed && !tab.closed && !tab.keepOpen &&
+      !tab.pendingRelease && !tab.claimPending && tab.localTabId;
+  }
+  private async cleanWorkerTabs(threadId: string, projectId: string, timer: ReturnType<typeof setTimeout>) {
+    const candidates = [...this.tabs.values()].filter(
+      (tab) => this.closableWorkerTab(tab) && tab.threadId === threadId && tab.workerProject === projectId,
+    );
+    await Promise.allSettled(candidates.map((tab) =>
+      this.serializeOpen(JSON.stringify([tab.clientId, projectId]), async () => {
+        if (!this.closableWorkerTab(tab) || !this.clients.get(tab.clientId)?.response) return;
+        const projection = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId });
+        const current = () => {
+          if (
+            this.workerTabCleanup.get(threadId) !== timer ||
+            projection.thread.id !== threadId ||
+            projection.thread.projectId !== projectId ||
+            projection.runs.some((run) => ["queued", "preparing", "starting", "running", "waiting"].includes(run.status)) ||
+            projection.runtimeRequests.some((request) => request.status === "pending") ||
+            !this.closableWorkerTab(tab)
+          ) throw new BrowserTabRejected("This worker's browser is still in use.");
+        };
+        await this.manage(tab.clientId, threadId, "preview_close", { tabId: tab.tabId }, current, "idle");
+      }),
+    ));
   }
   save() {
     this.store.set(
@@ -389,6 +449,10 @@ export class DesktopBrowsers {
     if ([...this.tabs.values()].some((tab) => tab.clientId === client.id && tab.localTabId))
       void this.listDeviceTabs(client.id, response, () => {
         if (client.response !== response || response.destroyed) throw this.connectionChanged();
+      }).then(() => {
+        for (const tab of this.tabs.values())
+          if (tab.clientId === client.id && tab.workerProject && this.closableWorkerTab(tab))
+            this.workerActivity(tab.threadId, tab.workerProject, false);
       }).catch(() => {});
   }
   deviceTicket(id: unknown, access: WorkClientAccess, connected: (socket: WebSocket) => void) {
@@ -930,7 +994,7 @@ export class DesktopBrowsers {
               ["queued", "preparing", "starting", "running", "waiting"].includes(run.status),
             )
           )
-            throw new Error(
+            throw new BrowserTabRejected(
               "Another worker is using this tab. Use an unclaimed tab or open a new one.",
             );
         }
@@ -1098,11 +1162,13 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
-    discovery?: { scopeId: string; assertCurrent: () => void },
+    discovery?: BrowserDiscovery,
   ) {
     const run = () => this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery);
     return name === "preview_open"
-      ? this.serializeOpen(JSON.stringify([clientId, threadId, ownerId]), run)
+      ? this.serializeOpen(discovery?.workerProject
+        ? JSON.stringify([clientId, discovery.workerProject])
+        : JSON.stringify([clientId, threadId, ownerId]), run)
       : run();
   }
 
@@ -1113,7 +1179,7 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
-    discovery?: { scopeId: string; assertCurrent: () => void },
+    discovery?: BrowserDiscovery,
   ): Promise<NativeResult> {
     discovery?.assertCurrent();
     const initialClient = this.connected(clientId);
@@ -1170,10 +1236,23 @@ export class DesktopBrowsers {
         alreadyOnPage =
           !!page?.navStatus && "url" in page.navStatus && page.navStatus.url === args.url;
       }
+      if (!tab && args.reuseExistingTab !== false && args.open !== true && discovery?.workerProject) {
+        const preview = await this.reuseWorkerPreview(clientId, threadId, args.url, discovery);
+        if (preview) {
+          tab = preview.tab;
+          alreadyOnPage = preview.alreadyOnPage;
+          owned = [...owned, tab];
+        }
+      }
       reused = Boolean(tab);
       if (!tab) {
         tab = await this.open(clientId, threadId, args, true, false, ownerId);
         owned = [...owned, tab];
+      }
+      if (discovery?.workerProject && tab.agentCreated) {
+        tab.workerProject = discovery.workerProject;
+        if (args.open === true) tab.keepOpen = true;
+        this.save();
       }
     } else if (args.tabId !== undefined) {
       tab = owned.find((tab) => tab.tabId === args.tabId);
@@ -1323,6 +1402,54 @@ export class DesktopBrowsers {
       this.write(this.client(clientId).response, { type: "close", threadId, tabId: tab.tabId });
     }
     return this.filtered(value, owned, label);
+  }
+  private async reuseWorkerPreview(
+    clientId: string, threadId: string, url: unknown, discovery: BrowserDiscovery,
+  ) {
+    const origin = devOrigin(url);
+    if (!origin) return;
+    const candidates = [...this.tabs.values()].filter((tab) =>
+      tab.clientId === clientId && tab.threadId !== threadId &&
+      tab.workerProject === discovery.workerProject && this.closableWorkerTab(tab) &&
+      this.workerTabCleanup.has(tab.threadId),
+    );
+    if (!candidates.length) return;
+    const channel = this.connected(clientId).response!;
+    const runtime = this.runtime;
+    const current = () => {
+      discovery.assertCurrent();
+      if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+        throw this.connectionChanged();
+    };
+    const rows = await this.listDeviceTabs(clientId, channel, current);
+    const available = rows.filter((row) =>
+      devOrigin(row.url) === origin &&
+      candidates.some((tab) => row.localTabId === tab.localTabId &&
+        row.binding?.tabId === tab.tabId && row.binding?.threadId === tab.threadId),
+    );
+    const page = available.find((row) => row.url === url) ?? available[0];
+    if (!page) return;
+    const tabRef = randomUUID();
+    this.tabReferences.set(tabRef, {
+      clientId, threadId, channel, runtime, localTabId: page.localTabId,
+      url: page.url, expiresAt: Date.now() + 60000, scopeId: discovery.scopeId,
+    });
+    try {
+      const claim = await this.manage(
+        clientId, threadId, "preview_claim", { tabRef }, current, discovery.scopeId,
+      );
+      const tab = [...this.tabs.values()].find((item) =>
+        item.clientId === clientId && item.threadId === threadId && item.localTabId === page.localTabId &&
+        isRecord(claim.structuredContent) && item.tabId === claim.structuredContent.tabId,
+      );
+      if (!tab) throw new Error("The shared project preview could not be confirmed.");
+      tab.agentCreated = true;
+      return { tab, alreadyOnPage: page.url === url };
+    } catch (error) {
+      if (!(error instanceof BrowserTabRejected)) throw error;
+    } finally {
+      this.tabReferences.delete(tabRef);
+    }
   }
   private async manageHost(
     threadId: string,
@@ -1589,6 +1716,8 @@ export class DesktopBrowsers {
     };
   }
   close() {
+    for (const timer of this.workerTabCleanup.values()) clearTimeout(timer);
+    this.workerTabCleanup.clear();
     this.runtime?.destroy();
     for (const client of this.clients.values()) client.response?.destroy();
   }

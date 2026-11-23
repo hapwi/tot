@@ -190,6 +190,7 @@ const reads = new Set([
   "/api/tasks/events",
   "/api/tasks/review",
   "/api/act-as",
+  "/api/act-as/delivery",
   "/api/act-as/picture",
   "/api/media",
   "/api/artifact",

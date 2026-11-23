@@ -186,7 +186,9 @@ export function projectBrowserTools(tools: McpTool[]) {
       ? " This is the default tool for interacting with the visible interface. After each action, inspect the fresh screenshot and accessibility tree before choosing the next control. Success is the changed page state. Use observation.includeImage=false when text alone can confirm the result."
       : tool.name === "tot_browser_snapshot"
         ? " Start with a snapshot when the page state is unknown. Worker snapshots include a screenshot by default, including the rendered state of menus, dialogs and custom controls. Set includeImage=false for text-only reading."
-        : "";
+        : tool.name === "tot_browser_open"
+          ? " Keep one tab for the development URL. If the user asks to leave the preview open, pass open=true, or release your existing tab to leave it open for them. Temporary desktop tabs are cleaned up when the worker is idle."
+          : "";
     return {
       ...tool,
       description: (tool.description ?? "") + guidance,

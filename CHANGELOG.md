@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Desktop browser tabs can open again as soon as Tot reconnects after an update.
+- Tot confirms messages that reached a project bot even when the send request times out.
+- The empty Terminals popover shows only the status label.
+- Project bots show their own status above the worker list. The badge counts only workers, and Tot's background follow-through checks stay out of the foreground timer.
+- Worker handoffs keep the original project request attached and wait for the project bot's current reply to finish. Independent project changes can start in their own threads.
+- The project bot keeps its worker assignment data out of the conversation display.
+- Workers can hand off the same desktop development preview when its owner is idle. Temporary worker tabs close after use.
+- The desktop browser uses themed menus and clearer Tot tab badges. The camera menu keeps the preview in place, and the toolbar stands out when revealed.
+- Worker headers show the model and recorded reasoning effort, with live tool names in the activity log.
+
 ## 0.53.1 - 2026-11-22
 
 Published as [`v0.53.1`](https://github.com/hapwi/tot/releases/tag/v0.53.1) from `da616e22d768c0eb0655eeed6ed5c6b1d0c91d87`. GitHub release `454836046` was marked Latest stable with twelve verified assets.

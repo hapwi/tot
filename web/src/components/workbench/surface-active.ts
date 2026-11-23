@@ -7,5 +7,4 @@ export const BrowserToolbarContext = createContext({
   target: null as HTMLDivElement | null,
   overlay: null as RefObject<HTMLDivElement | null> | null,
   show: () => {},
-  setMenuOpen: (_open: boolean) => {},
 });

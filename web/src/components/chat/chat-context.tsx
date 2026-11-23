@@ -14,6 +14,7 @@ import { ChatSession, type ChatSessionState } from "@/lib/chat/session";
 import { SharedBrowserProvider } from "@/components/workbench/shared-browser-context";
 import { watchForeground } from "@/lib/chat/foreground";
 import { useInputClientLink } from "@/hooks/use-input-client-link";
+import { getJson } from "@/lib/api";
 
 const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
@@ -45,6 +46,19 @@ function ConnectedChat({
       threadId,
       new ChatRpc({ origin: location.origin, environmentId }),
       localStorage,
+      async (item) => {
+        const query = new URLSearchParams({
+          id: item.recipient.id,
+          messageId: item.command.messageId,
+          threadId,
+          environmentId,
+        });
+        const receipt = await getJson<{ accepted: boolean }>(
+          `/api/act-as/delivery?${query}`,
+          { signal: AbortSignal.timeout(5000) },
+        );
+        return receipt.accepted === true;
+      },
     );
   }, [environmentId, threadId]);
   useInputClientLink(session);

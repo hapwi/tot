@@ -7,6 +7,7 @@ import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
+import { bindActingFor } from "../src/acting-for.ts";
 import {
   nativeMessage,
   nativeProjection,
@@ -58,7 +59,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   const shellWorkers: object[] = [];
   const main = {
     store,
-    session: () => ({ id: "session" }),
+    session: () => ({ id: "session", threadId: "thread", environmentId: "host" }),
     requireSession: () => ({
       environmentId: "host",
       threadId: "thread",
@@ -350,6 +351,25 @@ test("a project bot remains responsible for detached work and relays its final r
     messages: [wake],
   });
   assert.equal(projectBotBinding(f.store, "host", projection, result.id)?.originId, "request");
+  bindActingFor(f.store, {
+    environmentId: "host", threadId: child.childThreadId, projectId: "calendar",
+    originId: "request", route: "child", dispatch: "project-bot-delegate:child",
+  });
+  const report = nativeRun("report", threadId, "running", { userMessageId: "worker-handoff" });
+  const input = nativeMessage("worker-handoff", {
+    role: "user", createdBy: "agent", creationSource: "mcp",
+    runId: report.id, senderThreadId: child.childThreadId,
+  });
+  const reportProjection = nativeProjection({
+    thread: projection.thread,
+    runs: [run, report],
+    messages: [input],
+    subagents: [{ ...child, threadId }] as never,
+  });
+  assert.equal(projectBotBinding(f.store, "host", reportProjection, report.id)?.originId, "request");
+  assert.equal(projectBotBinding(f.store, "host", {
+    ...reportProjection, messages: [{ ...input, senderThreadId: "unrelated" }],
+  }, report.id), null);
   await check();
   assert.equal(f.threads.working(bot.id), false);
   assert.deepEqual(f.threads.activity(bot.id).workers, []);
@@ -456,6 +476,20 @@ test("an explicit retry uses the saved native command and original workflow pin"
   f.store.set("preferences", { hapstack: false });
   await f.threads.send("reviewer", "Review this", "original");
   assert.deepEqual(f.messages[1], f.messages[0]);
+});
+
+test("persona delivery receipts require the exact recipient and source conversation", async (t) => {
+  const f = fixture(t);
+  f.projection.messages.push({ id: "original", role: "user" });
+  assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "thread", "host"), false);
+  await f.threads.send("reviewer", "Review this", "original");
+  assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "thread", "host"), true);
+  assert.equal(await f.threads.deliveryAccepted("someone-else", "original", "thread", "host"), false);
+  assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "other", "host"), false);
+  assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "thread", "other"), false);
+  f.projection.messages.length = 0;
+  assert.equal(await f.threads.deliveryAccepted("reviewer", "original", "thread", "host"), false);
+  assert.equal(f.dispatches(), 1);
 });
 
 test("quoted persona replies override the sticky recipient and preserve the exact side thread", async (t) => {
