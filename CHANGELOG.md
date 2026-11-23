@@ -5,6 +5,8 @@
 - Old project-bot replies stay in their project threads when Tot catches up. Workers exchange native messages with their project bot, and the final report arrives automatically.
 - Tot checks the project and modes from the thread list before sending a project-bot message, so preparing a send no longer loads conversation histories.
 - Thread activity shows a spinner and “Working…” during a live turn, and a checkmark when the activity finishes.
+- Hidden browser tabs slow down when idle. Active browser automation keeps its tab responsive.
+- Brave Search uses the browser’s appearance for its initial canvas while the site’s styles load.
 
 ## 0.54.2 - 2026-11-22
 

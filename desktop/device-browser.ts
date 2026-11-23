@@ -309,7 +309,15 @@ export class DeviceBrowser {
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
     const focus = new BrowserAutomationFocus(
-      (enabled) => wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled }),
+      async (enabled) => {
+        const owner = this.attached.get(page.id);
+        if (wc.isDestroyed() || (owner && owner.focus !== focus)) return;
+        // Hidden tabs paint only while automation needs them. Keep Chromium's normal
+        // visibility and timer behavior once the tab goes idle again.
+        wc.backgroundThrottling = !enabled;
+        if (wc.debugger.isAttached())
+          await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled });
+      },
       (enabled) => this.painting(page.id, enabled),
     );
     const tab: Attached = {

@@ -1,10 +1,9 @@
 import type { WebContentsView } from "electron";
 import type { ColorScheme } from "../web/src/lib/workbench-bridge.ts";
 
-/** One device-local login profile; automation also works while a pane is covered. */
+/** One device-local login profile shared by the browser tabs. */
 export const BROWSER_SESSION_PREFERENCES = {
   partition: "persist:tot-project-preview",
-  backgroundThrottling: false,
   // A page navigation must not move native keyboard focus away from the user’s editor.
   focusOnNavigation: false,
 } as const;
