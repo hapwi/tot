@@ -4,6 +4,7 @@ import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
 import { createOverlayWatcherCount } from "@/lib/overlay-watchers";
 
 import { useDesktop } from "@/state/desktop-store";
+import type { PreviewBounds } from "@/lib/workbench-bridge";
 
 /** The shared desktop shell state and its command runner. */
 export const useDesktopPreview = useDesktop;
@@ -118,7 +119,10 @@ export function usePreviewBounds(
   const overlayOpen = useOverlayOpen();
   const intersectsPage = useCallback((element: Element) => {
     // Modal overlays cover the page even when their card is off to the side.
-    if (element.getAttribute("aria-modal") === "true" || !element.closest(".tot-browser-menu"))
+    if (
+      element.getAttribute("aria-modal") === "true" ||
+      !element.closest(".tot-browser-menu, .tot-terminal-popover")
+    )
       return true;
     const page = host.current?.getBoundingClientRect();
     if (!page) return false;
@@ -149,8 +153,13 @@ export function usePreviewBounds(
     const current = ++generation.current;
     let disposed = false;
     const id = tabId;
-    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0, inset?: number, hideWindowControls = false) => {
-      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}:${inset ?? ""}:${hideWindowControls}`;
+    const push = (
+      visible: boolean,
+      bounds = NO_BOUNDS,
+      cornerRadius = 0,
+      chrome?: PreviewBounds["toolbar"],
+    ) => {
+      const key = JSON.stringify([visible, bounds, cornerRadius, chrome]);
       if (sent.current.get(id) === key)
         return pendingBounds.current.get(id) ?? Promise.resolve(false);
       sent.current.set(id, key);
@@ -160,7 +169,7 @@ export function usePreviewBounds(
           visible,
           bounds,
           cornerRadius,
-          ...(inset === undefined ? {} : { toolbar: { inset, hideWindowControls } }),
+          ...(chrome ? { toolbar: chrome } : {}),
         })
         .then(
           () => true,
@@ -225,11 +234,6 @@ export function usePreviewBounds(
     const measure = () => {
       const rect = el.getBoundingClientRect();
       const chrome = toolbar?.current?.getBoundingClientRect();
-      const inset = toolbar
-        ? chrome?.height
-          ? Math.max(0, chrome.bottom - rect.top)
-          : 0
-        : undefined;
       const bounds = {
         x: Math.round(rect.x),
         y: Math.round(rect.y),
@@ -242,8 +246,11 @@ export function usePreviewBounds(
           true,
           bounds,
           parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0,
-          inset,
-          toolbar?.current?.dataset.hideWindowControls === "true",
+          chrome && {
+            inset: chrome.height ? Math.max(0, chrome.bottom - rect.top) : 0,
+            edge: { x: chrome.x, y: chrome.y, width: chrome.width, height: chrome.height },
+            hideWindowControls: toolbar?.current?.dataset.hideWindowControls === "true",
+          },
         ).then((updated) => {
           if (!updated || disposed) return;
           // Keep the captured page behind the guest until its restored surface can paint.

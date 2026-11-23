@@ -46,8 +46,10 @@ const composerStyleOnly = process.argv.includes("--composer-style");
 const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
 const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
+const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
+const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
 try {
-  for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
+  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -72,8 +74,10 @@ try {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(
-      ({ mac, png, browserToolbarOnly }) => {
+      ({ mac, png, browserToolbarOnly, recentPages }) => {
         Object.defineProperty(navigator, "platform", { value: mac ? "MacIntel" : "Linux x86_64" });
+        if (recentPages)
+          localStorage.setItem("tot:preview-recent:v1", JSON.stringify({ __all__: recentPages }));
         const snapshot = {
           version: 2,
           revision: 1,
@@ -84,8 +88,11 @@ try {
             {
               id: "fixture-browser",
               projectId: null,
-              url: "https://example.test",
+              url: recentPages ? "about:blank" : "https://example.test",
               title: "Fixture page",
+              origin: "user" as "user" | "tot",
+              controlledBy: null as "tot" | "you" | null,
+              viewport: null as { width: number; height: number } | null,
               loading: false,
               canGoBack: false,
               canGoForward: false,
@@ -95,13 +102,30 @@ try {
           activeTabId: "fixture-browser",
         };
         const calls: unknown[] = [];
+        const listeners = new Set<(snapshot: unknown) => void>();
         const shortcuts = new Set<(shortcut: string) => void>();
+        let captures = 0;
         Object.assign(window, {
-          paneFixture: { calls, shortcut: (shortcut: string) => shortcuts.forEach((fn) => fn(shortcut)) },
+          paneFixture: {
+            calls,
+            shortcut: (shortcut: string) => shortcuts.forEach((fn) => fn(shortcut)),
+            captures: () => captures,
+            setTab: (change: Partial<(typeof snapshot.tabs)[number]>) => {
+              Object.assign(snapshot.tabs[0]!, change);
+              snapshot.revision++;
+              listeners.forEach((listener) => listener(structuredClone(snapshot)));
+            },
+          },
           totDesktop: {
-            getState: async () => snapshot,
-            subscribe: () => () => {},
-            command: async () => snapshot,
+            getState: async () => structuredClone(snapshot),
+            subscribe: (listener: (snapshot: unknown) => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            command: async (input: { type: string }) => {
+              if (recentPages && input.type === "navigate") calls.push(input);
+              return snapshot;
+            },
             ...(browserToolbarOnly
               ? {
                   subscribeBrowserToolbarEdge: () => () => {},
@@ -114,11 +138,19 @@ try {
             setPreviewBounds: async (input: unknown) => {
               calls.push(input);
             },
-            capturePreview: async () => ({ dataUrl: `data:image/png;base64,${png}` }),
+            capturePreview: async () => {
+              captures++;
+              return { dataUrl: `data:image/png;base64,${png}` };
+            },
           },
         });
       },
-      { mac, png, browserToolbarOnly },
+      {
+        mac, png, browserToolbarOnly,
+        recentPages: browserRecentPagesOnly
+          ? ["https://preview.example.test/admin", `https://search.example.test/search?q=${"a".repeat(512)}`]
+          : null,
+      },
     );
     await page.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
@@ -135,8 +167,39 @@ try {
             : { personas: [] };
       return route.fulfill({ json });
     });
+    if (browserRecentPagesOnly) {
+      await page.goto("http://127.0.0.1:5201/__pane");
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      const recent = page.getByRole("region", { name: "Recent pages" });
+      const shortRow = recent.getByRole("button").first();
+      const longRow = recent.getByRole("button").last();
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForFunction((narrow) =>
+          document.querySelector("#workbench")?.hasAttribute("data-overlay") === narrow, width < 640);
+        await shortRow.hover();
+        assert.equal(await recent.evaluate((section) => section.scrollWidth), await recent.evaluate((section) => section.clientWidth));
+        const list = (await recent.getByRole("list").boundingBox())!;
+        for (const row of [shortRow, longRow]) {
+          const bounds = (await row.boundingBox())!;
+          assert.ok(bounds.x > list.x && bounds.x + bounds.width < list.x + list.width,
+            "the row and its hover background stay within the list padding");
+        }
+        assert.ok(await longRow.locator("span").last().evaluate((span) =>
+          span.scrollWidth > span.clientWidth && getComputedStyle(span).textOverflow === "ellipsis"),
+        "the long query is visually truncated");
+      }
+      const url = await longRow.getAttribute("title");
+      await longRow.click();
+      const navigation = await page.evaluate(() => (window as any).paneFixture.calls.at(-1));
+      assert.deepEqual(navigation, { type: "navigate", tabId: "fixture-browser", url });
+      assert.deepEqual(errors, []);
+      console.log("PASS: recent page rows stay within the list and open the full URL");
+      await page.close();
+      continue;
+    }
     if (browserToolbarOnly) {
-      await page.goto(`http://127.0.0.1:5201/__pane?${expanded ? "expanded" : mode === "linux-light" ? "light" : ""}`);
+      await page.goto(`http://127.0.0.1:5201/__pane?${expanded ? "expanded" : mode === "linux-light" ? "light" : mode === "mac" ? "agent-terminals" : ""}`);
       if (mac) await page.addStyleTag({ content: macWindowChromeCss });
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
@@ -154,6 +217,12 @@ try {
       }, expanded);
       const rect = await edge.boundingBox();
       assert.equal(rect?.height, 6);
+      assert.ok(await page.evaluate(() => {
+        const chrome = document.getElementById("workbench-browser-chrome")!.parentElement!.getBoundingClientRect();
+        const edge = (window as any).paneFixture.calls.filter((request: any) => request.visible)
+          .at(-1)?.toolbar?.edge;
+        return edge?.x === chrome.x && edge.y === chrome.y && edge.width === chrome.width;
+      }), "native hover uses the renderer's toolbar position");
       assert.deepEqual(await edge.evaluate((element) => ({
         background: getComputedStyle(element).backgroundColor,
         grip: getComputedStyle(element, "::after").content,
@@ -214,6 +283,36 @@ try {
       await page.evaluate(() => (window as any).paneFixture.shortcut("show-browser-toolbar"));
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
       assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      if (mode === "mac") {
+        const terminalButton = page.getByRole("button", { name: /Agent terminals,/ });
+        const before = await page.evaluate(() => (window as any).paneFixture.captures());
+        await terminalButton.click();
+        const terminals = page.getByRole("dialog", { name: "Agent terminals" });
+        await terminals.waitFor();
+        const menu = (await terminals.boundingBox())!;
+        assert.ok(menu.x + menu.width < hiddenPageBounds!.x);
+        assert.equal(await page.evaluate(() => (window as any).paneFixture.captures()), before);
+        await terminalButton.click();
+        await terminals.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+        await chrome.waitFor({ state: "hidden" });
+        await page.evaluate(() => (window as any).paneFixture.setTab({ origin: "tot", controlledBy: "you" }));
+        await chrome.waitFor({ state: "visible" });
+        assert.equal(await edge.count(), 0);
+        assert.equal(await page.getByRole("button", { name: "Show browser toolbar" }).count(), 0);
+        await page.evaluate(() => (window as any).paneFixture.setTab({ origin: "user", controlledBy: "tot" }));
+        assert.equal(await edge.count(), 0);
+        await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "you" }));
+        await chrome.waitFor({ state: "hidden" });
+        assert.equal(await edge.count(), 1);
+        await page.evaluate(() => (window as any).paneFixture.setTab({ viewport: { width: 390, height: 844 } }));
+        await edge.hover();
+        await chrome.waitFor({ state: "visible" });
+        const toolbar = (await chrome.boundingBox())!;
+        const preview = (await pageSurface.boundingBox())!;
+        assert.ok(preview.y >= toolbar.y + toolbar.height, "responsive preview begins below revealed Mac chrome");
+        await waitForInset(0, 0);
+      }
       assert.deepEqual(errors, []);
       console.log(`PASS: ${mode} rounded browser edge, floating address, and toolbar recovery`);
       await page.close();
@@ -461,7 +560,7 @@ try {
     assert.deepEqual(errors, [], "no page errors");
     await page.close();
   }
-  miniChatChecks: if (!browserToolbarOnly && process.env.TOT_PANE_BASELINE !== "1") {
+  miniChatChecks: if (!focusedWorkbench && process.env.TOT_PANE_BASELINE !== "1") {
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -1110,7 +1209,7 @@ try {
       "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
     );
   }
-  if (!miniChatOnly && !browserToolbarOnly)
+  if (!miniChatOnly && !focusedWorkbench)
     console.log(
       process.env.TOT_PANE_BASELINE === "1"
         ? "BASELINE recorded without acceptance assertions"

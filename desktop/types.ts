@@ -56,6 +56,7 @@ export type NativePreview = {
   clip: View;
   pageBounds: Rectangle;
   toolbarInset: number;
+  toolbarBounds?: Rectangle;
   watchToolbarEdge: boolean;
   hideBrowserWindowControls?: boolean;
   toolbarEdgeHovered?: boolean;

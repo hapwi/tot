@@ -57,7 +57,7 @@ import {
 import { BrowserPasswords, browserPasswordOrigin } from "./browser-passwords.ts";
 import { openBrowserMenu } from "./browser-menu.ts";
 import { BrowserAdBlocker } from "./browser-ad-blocker.ts";
-import { capturePage } from "./capture.ts";
+import { capturePage, cropEmulatedPreviewCapture } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
 import { createServiceScreen } from "./service-screen.ts";
@@ -1193,7 +1193,10 @@ function syncMacToolbarHover() {
     const { owner, tab } = target;
     const content = owner.getContentBounds();
     const pointer = screen.getCursorScreenPoint();
-    const { x, y, width } = tab.pageBounds;
+    const { x, y, width, height } = tab.toolbarBounds ?? {
+      ...tab.pageBounds,
+      height: tab.toolbarInset,
+    };
     const left = content.x + x;
     const top = content.y + y;
     publishToolbarEdge(
@@ -1201,7 +1204,7 @@ function syncMacToolbarHover() {
       pointer.x >= left &&
         pointer.x < left + width &&
         pointer.y >= top - 8 &&
-        pointer.y < top + Math.max(18, tab.toolbarInset),
+        pointer.y < top + Math.max(18, height),
     );
   }, 50);
 }
@@ -1307,7 +1310,8 @@ async function bounds(input: PreviewBounds) {
   if (input.toolbar && (!Number.isFinite(input.toolbar.inset) || input.toolbar.inset < 0))
     throw new Error("Invalid browser toolbar position.");
   const zoom = window.webContents.getZoomFactor();
-  const rectangle = previewBounds(input.bounds, window.getContentSize(), zoom);
+  const size = window.getContentSize();
+  const rectangle = previewBounds(input.bounds, size, zoom);
   if (
     !input.visible ||
     tab.state.id !== activeTabId ||
@@ -1335,6 +1339,7 @@ async function bounds(input: PreviewBounds) {
   const watch = Boolean(input.toolbar);
   if (watch !== tab.watchToolbarEdge) tab.toolbarEdgeHovered = undefined;
   tab.watchToolbarEdge = watch;
+  tab.toolbarBounds = input.toolbar?.edge && previewBounds(input.toolbar.edge, size, zoom);
   tab.hideBrowserWindowControls = input.toolbar?.hideWindowControls === true;
   layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
   const resuming = !tab.attached;
@@ -1892,6 +1897,8 @@ async function start() {
   window.on("leave-full-screen", syncBrowserShield);
   window.on("focus", syncMacToolbarHover);
   window.on("blur", syncMacToolbarHover);
+  window.on("show", syncMacToolbarHover);
+  window.on("restore", syncMacToolbarHover);
   if (process.platform === "darwin")
     window.on("swipe", (event, direction) => {
       const tab = activeTabId ? tabs.get(activeTabId) : undefined;
@@ -2115,13 +2122,14 @@ async function start() {
         const image = await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
           stayHidden: true,
         });
-        const page = tab.view.getBounds();
-        const size = image.getSize();
-        // Device emulation can return a larger backing bitmap with the scaled
-        // page in its top-left corner. An overlay must paint the displayed pixels.
-        const frame = request.input.display === true && (size.width > page.width || size.height > page.height)
-          ? image.crop({ x: 0, y: 0, width: Math.min(size.width, page.width), height: Math.min(size.height, page.height) })
-          : image;
+        const frame =
+          request.input.display === true && tab.state.viewport
+            ? cropEmulatedPreviewCapture(
+                image,
+                tab.view.getBounds(),
+                screen.getDisplayMatching(window.getBounds()).scaleFactor,
+              )
+            : image;
         return {
           dataUrl: frame.toDataURL(),
           url: tab.state.url,

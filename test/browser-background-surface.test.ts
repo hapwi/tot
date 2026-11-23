@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
+import { cropEmulatedPreviewCapture } from "../desktop/capture.ts";
 import type { PreviewTab } from "../web/src/lib/workbench-bridge.ts";
 import {
   MAX_TABS,
@@ -346,6 +347,55 @@ test("native toolbar hover uses the pane edge even when a frame reports its own 
   tab.toolbarInset = 80;
   update(tab, { x: 120, y: 2, globalX: 440, globalY: 10 }); // Chrome is already showing.
   assert.deepEqual(hovered, [false, true, false, false, true, false]);
+});
+
+test("Mac toolbar hover follows the chrome above a responsive page", () => {
+  const start = source.indexOf("function macToolbarTarget(");
+  const functions = source.slice(start, source.indexOf("function syncBrowserShield(", start));
+  const content = { x: 200, y: 100 };
+  const pointer = { x: 700, y: 110 };
+  const tab = {
+    attached: true,
+    watchToolbarEdge: true,
+    toolbarInset: 0,
+    toolbarBounds: { x: 320, y: 8, width: 600, height: 0 },
+    pageBounds: { x: 400, y: 80, width: 450, height: 500 },
+  };
+  let poll: (() => void) | undefined;
+  const hovered: boolean[] = [];
+  const sync = new Function(
+    "process", "window", "tabs", "activeTabId", "screen", "setInterval", "publishToolbarEdge",
+    `let macToolbarHover; ${functions}; return syncMacToolbarHover`,
+  )(
+    { platform: "darwin" },
+    { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, getContentBounds: () => content },
+    new Map([["tab", tab]]), "tab", { getCursorScreenPoint: () => pointer },
+    (callback: () => void) => { poll = callback; return 1; },
+    (_tab: unknown, inside: boolean) => hovered.push(inside),
+  );
+  sync();
+  assert.ok(poll);
+  poll();
+  pointer.y = content.y + tab.pageBounds.y;
+  poll();
+  tab.toolbarBounds.height = 96;
+  pointer.y = 192;
+  poll();
+  pointer.y = 300;
+  poll();
+  assert.deepEqual(hovered, [true, false, true, false]);
+});
+
+test("emulated preview capture crops to physical pixels on a Retina display", () => {
+  const cropped = {};
+  const crops: unknown[] = [];
+  const image = {
+    getSize: () => ({ width: 780, height: 1688 }),
+    crop: (rect: unknown) => { crops.push(rect); return cropped; },
+  } as unknown as Electron.NativeImage;
+  assert.equal(cropEmulatedPreviewCapture(image, { width: 195, height: 422 }, 2), cropped);
+  assert.deepEqual(crops, [{ x: 0, y: 0, width: 390, height: 844 }]);
+  assert.equal(cropEmulatedPreviewCapture(image, { width: 390, height: 844 }, 2), image);
 });
 
 test("repeated menu cover/reveal keeps a scaled page stable without reparenting", async () => {
