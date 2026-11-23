@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.53.2
+
 - Desktop browser tabs can open again as soon as Tot reconnects after an update.
 - Tot confirms messages that reached a project bot even when the send request times out.
 - The empty Terminals popover shows only the status label.
