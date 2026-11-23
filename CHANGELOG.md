@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.54.1
+## 0.54.1 - 2026-11-22
+
+Published as [`v0.54.1`](https://github.com/hapwi/tot/releases/tag/v0.54.1) from `1cbed44c89a0c00fdf806ae7af8ef20dd969199e`. GitHub release `454913681` was marked Latest stable with twelve verified assets.
 
 Project bots can restart development servers during worker handoffs, worker cards stay visible through reconnects, and Recent pages are easier to click.
 
