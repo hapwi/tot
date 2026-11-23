@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { hostBundleFiles } from "../scripts/host-bundle.ts";
+import { bundledProjectGuidance, hostBundleFiles } from "../scripts/host-bundle.ts";
 import {
   hostUpdateAvailable,
   readHostInstallation,
@@ -24,6 +24,7 @@ test("released host source loads host links without the development checkout", a
       name.startsWith("desktop/") ||
       name.startsWith("vendor/hapstack/") ||
       name.startsWith("vendor/shadcn/") ||
+      name === bundledProjectGuidance ||
       name === "scripts/desktop-host-session.ts" ||
       name === "package.json",
   );
