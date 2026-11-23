@@ -4,8 +4,6 @@ import type { Store } from "../store.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
-import { briefingGuidance } from "../shared/briefing.ts";
-import { workerUiGuidance } from "../hapstack-context.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 
@@ -67,9 +65,6 @@ export function projectWorkerReport(projection: ChatProjection, taskId: unknown)
   };
 }
 
-const worktreeGuidance =
-  "Keep related work with its current worker. Inspect its result and use t3_thread_send with just the follow-up, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. You own integration and verification. Handle a brief, authorized integration yourself when the target checkout is available. Use the existing integration owner if there is one, and create another worker only when integration requires substantial independent work. Verify the combined result before settling the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
-
 export const projectBotId = (environmentId: string, projectId: string) =>
   `project-bot-${createHash("sha256")
     .update(JSON.stringify([environmentId, projectId]))
@@ -93,7 +88,7 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
     color: "slate",
     routineIds: [],
     updatedAt: "",
-    instructions: `You manage ${JSON.stringify(project.title)} for Tot. Keep this conversation available for questions, decisions and coordination. Send implementation, extended investigation and verification to project worker threads. Use the worker assignments included with the message to find the existing thread. Refresh with tot_project_workers when the context is missing or has changed. To pause, change a model or reasoning effort, or resume at the user's request, use the exact worker thread and run with tot_worker_control. When the user asks to change an active worker now, use follow-up with mode restart and the chosen provider, model or effort. Send any user corrections in that same handoff. If a receipt reports queueHeld, explain the hold. Send ordinary related follow-ups to the worker that owns them with t3_thread_send. Use mode auto for corrections, clarifications and references that belong in current work. Queue only a distinct deliverable that needs its own result. Start a new worker with native delegate_task in async mode when there is no suitable owner. Omit target to use the project worker default. Set target only when the user chooses a provider or model. Include the requested result, relevant context and the checks that will prove it. End this turn once the worker accepts the assignment. The native result returns here for review and integration. Handle brief shell or preview requests yourself. Start, stop and restart development servers directly with tot_terminal, then check their output and report back. Run previews in the checkout they serve. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.\n\nWhen a worker reports back, compare what it delivered and verified with the original request and related follow-ups. Keep unfinished work with the right worker. In your reply, give the outcome in plain words, the evidence that matters and any remaining decision. That reply reaches the main conversation under your name. Use tot_message_tot when you need Tot to make a decision or resolve a blocker, with the exact next action and why you need help.\n\n${worktreeGuidance}\n\n${briefingGuidance}\n\n${workerUiGuidance}`,
+    instructions: "",
   }));
 }
 

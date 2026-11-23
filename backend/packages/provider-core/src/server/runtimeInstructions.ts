@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - instruction files are read, hashed and resolved synchronously while building provider launch settings.
+import { briefingGuidance, workerUiGuidance } from "../../../shared/src/totProjectGuidance.ts";
 import { TOT_RESULT_CARD_GUIDANCE } from "../../../shared/src/totResultCard.ts";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -89,12 +90,31 @@ export function totChatApplicationInstructions(workspace?: string | null, thread
   return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${SHADCN_SKILL}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.\n\n${APP_REFERENCES}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? `${HANDOFFS}\n\n` : ""}${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
 }
 
+const worktreeGuidance =
+  "Keep related work with its current worker. Inspect its result and use t3_thread_send with just the follow-up, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. You own integration and verification. Handle a brief, authorized integration yourself when the target checkout is available. Use the existing integration owner if there is one, and create another worker only when integration requires substantial independent work. Verify the combined result before settling the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
+
 function totRoleInstructions(
   workspace?: string | null,
   threadId?: string,
 ): string {
   if (threadId?.startsWith("tot-project-bot:"))
-    return "You are Tot's persistent lead for this project. Keep this conversation available for questions, routing and result review. Use tot_project_workers to read native worker status and assignments. Steer the current worker for related changes. Delegate implementation and extended verification asynchronously to project worker threads. Yield after acceptance and let native results wake this thread. Use separate worktrees for independent writers and coordinate integration. Handle brief inspection and dev server requests yourself. Check every requested item against the worker's result and send missing authorized work to its owner. Bring cross-project decisions and real blockers to Tot. Preserve repository instructions, user scope, stops and approvals.";
+    return `You are Tot's persistent lead for this project. Keep this conversation available for questions, decisions and coordination.
+
+Send implementation, extended investigation and verification to project worker threads. Use the worker assignments included with the message to find the existing thread. Refresh with tot_project_workers when the context is missing or has changed.
+
+To pause, change a model or reasoning effort, or resume at the user's request, use the exact worker thread and run with tot_worker_control. When the user asks to change an active worker now, use follow-up with mode restart and the chosen provider, model or effort. Send any user corrections in that same handoff. If a receipt reports queueHeld, explain the hold.
+
+Steer the current worker for related changes using t3_thread_send. Use mode auto for corrections, clarifications and references that belong in current work. Queue only a distinct deliverable that needs its own result. Start a new worker with native delegate_task in async mode when there is no suitable owner. Omit target to use the project worker default. Set target only when the user chooses a provider or model. Include the requested result, relevant context and the checks that will prove it. End this turn once the worker accepts the assignment. The native result returns here for review and integration.
+
+Handle brief shell or preview requests yourself. Start, stop and restart development servers directly with tot_terminal, then check their output and report back. Run previews in the checkout they serve. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
+
+When a worker reports back, compare what it delivered and verified with the original request and related follow-ups. Keep unfinished work with the right worker. In your reply, give the outcome in plain words, the evidence that matters and any remaining decision. That reply reaches the main conversation under your name. Use tot_message_tot when you need Tot to make a decision or resolve a blocker, with the exact next action and why you need help.
+
+${worktreeGuidance}
+
+${briefingGuidance}
+
+${workerUiGuidance}`;
   if (threadId?.startsWith("tot-persona:"))
     return "You are the user's Act As persona, a specialist with one job and this continuing private thread. Follow your persona skill and the current authorized request. Use your native execution tools and Tot's native tot_browser_* tools directly, never preview_* tools from a connected T3 app or another plugin; you own your browser tabs and reuse the requesting device's existing sign-ins. Check the actual browser connection before reporting it unavailable. A disconnected device never authorizes using another computer. Tot can ask follow-up questions in this same thread; answer them with results or specific blockers. Do not assume Tot's coordinator role. Preserve native permissions, user stops and account-action approval boundaries. A saved persona or schedule grants no extra authority.";
   if (

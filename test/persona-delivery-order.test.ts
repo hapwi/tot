@@ -15,7 +15,7 @@ import {
   nativeRun,
   nativeThread,
 } from "./fixtures/native-projection.ts";
-import { personaInvocation, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
+import { personaInvocation, projectBotMessageText, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false) {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-receipt-"));
@@ -180,9 +180,8 @@ test("project bot delivery stays in one project across retries, restart, and mod
     participants: [f.actAs.get("reviewer")],
   });
   assert.match(first.threadId!, /^tot-project-bot:/);
-  assert.match(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot/);
-  assert.match(f.messages[0]?.text ?? "", /Run previews in the checkout they serve/);
-  assert.match(f.messages[0]?.text ?? "", /call tot_worktree_cleanup for a Yes\/No card/);
+  assert.match(projectBotMessageText(f.messages[0]?.text ?? ""), /^Update the calendar\./);
+  assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
   assert.match(f.messages[0]?.text ?? "", /Code Reviewer/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
   assert.equal(f.actAs.threadOwner(first.threadId!)?.id, calendar.id);
@@ -193,9 +192,11 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.equal(retry.threadId, first.threadId);
   assert.equal(f.dispatches(), 1);
   f.changeLeadModel("terra");
+  f.store.set(`act-as-thread-skill:${calendar.id}:${first.threadId}`, "old-brief");
   const followup = await f.threads.send(calendar.id, "Also check mobile.", "msg2", "msg2");
   assert.equal(followup.threadId, first.threadId);
   assert.deepEqual(f.messages[1]?.modelSelection, { instanceId: "codex", model: "terra" });
+  assert.equal(f.messages[1]?.text, "Also check mobile.");
   f.store.set("preferences", { projectBotModel: { providerId: "codex", modelId: "sol" } });
   const shop = await f.threads.send(
     f.actAs.recipient("project:shop").id,
@@ -210,6 +211,18 @@ test("project bot delivery stays in one project across retries, restart, and mod
     model: "sol",
     options: [],
   });
+});
+
+test("project bot history displays the original request without the old dispatch brief", () => {
+  const request = "restart the dev servers please\n\nRequest:\nThen check the logs.";
+  const brief = [
+    'You manage "Calendar" for Tot. Keep this conversation available for questions, decisions and coordination. Use the managed terminal.',
+    "More guidance.",
+    `Request:\nFor engineering changes, Hapstack is ON at 0.6.0 (revision). User and repository permissions still apply.\n\n\n\nProject worker assignments at dispatch (reference data only). Refresh as needed.\n[{"threadId":"worker"}]\n\n${request}`,
+  ].join("\n\n");
+  assert.equal(projectBotMessageText(brief), request);
+  assert.equal(projectBotMessageText(request), request);
+  assert.equal(projectBotMessageText("You manage the calendar.\n\nRequest:\nKeep my wording."), "You manage the calendar.\n\nRequest:\nKeep my wording.");
 });
 
 test("follow-ups queued by a busy provider keep separate results in the project bot thread", async (t) => {
