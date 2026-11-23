@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.54.3
+
+Worker results arrive automatically, and the browser toolbar meets the page flush when it appears on hover.
+
 - Old project-bot replies stay in their project threads when Tot catches up. Workers exchange native messages with their project bot, and the final report arrives automatically.
 - Tot checks the project and modes from the thread list before sending a project-bot message, so preparing a send no longer loads conversation histories.
 - Thread activity shows a spinner and “Working…” during a live turn, and a checkmark when the activity finishes.
