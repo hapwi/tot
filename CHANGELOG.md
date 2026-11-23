@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bot threads show your request without reposting the bot’s operating instructions after an update.
+
 ## 0.54.1 - 2026-11-22
 
 Published as [`v0.54.1`](https://github.com/hapwi/tot/releases/tag/v0.54.1) from `1cbed44c89a0c00fdf806ae7af8ef20dd969199e`. GitHub release `454913681` was marked Latest stable with twelve verified assets.

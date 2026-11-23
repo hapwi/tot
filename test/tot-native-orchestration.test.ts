@@ -617,7 +617,6 @@ test("a project bot delegates in its project and keeps authority when the native
   const actAs = new ActAs(f.directory, f.store);
   f.chat.actAs = actAs;
   const originalBot = actAs.recipient("project:project");
-  assert.match(originalBot.instructions, /Cut eyebrows, redundant subtitles/);
   f.store.set("discovery", {
     projects: [
       { id: "project", title: "Calendar", workspaceRoot: root },
@@ -680,8 +679,12 @@ test("a project bot delegates in its project and keeps authority when the native
   f.projections.set(threadId, project);
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
   assert.equal(isTotConversationThread(threadId, root), true);
-  assert.match(totChatApplicationInstructions(root, threadId), /persistent lead for this project/);
-  assert.match(totChatApplicationInstructions(root, threadId), /Steer the current worker for related changes/);
+  const instructions = totChatApplicationInstructions(root, threadId);
+  assert.match(instructions, /persistent lead for this project/);
+  assert.match(instructions, /Steer the current worker for related changes/);
+  assert.match(instructions, /restart development servers directly with tot_terminal/);
+  assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
+  assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_registry"));

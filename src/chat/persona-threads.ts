@@ -54,7 +54,7 @@ type Pending = {
   awaitingAcceptance?: boolean;
   dispatch?: {
     command: ChatCommand;
-    skillVersion: string;
+    skillVersion?: string;
     workflowVersion: string;
   };
   runId?: string;
@@ -462,10 +462,11 @@ export class PersonaThreads {
 
   private confirm(id: string, pending: Pending) {
     if (pending.dispatch) {
-      this.main.store.set(
-        `act-as-thread-skill:${id}:${pending.threadId}`,
-        pending.dispatch.skillVersion,
-      );
+      if (pending.dispatch.skillVersion !== undefined)
+        this.main.store.set(
+          `act-as-thread-skill:${id}:${pending.threadId}`,
+          pending.dispatch.skillVersion,
+        );
       this.main.store.set(
         `act-as-thread-workflow:${pending.threadId}`,
         pending.dispatch.workflowVersion,
@@ -648,8 +649,8 @@ export class PersonaThreads {
         (threadId === this.actAs.threadOf(id)
           ? this.main.store.get<string>(`act-as-skill:${id}`)
           : undefined);
-      // The thread reads its skill and Tot's rules by path; a change sends a re-read notice.
-      const skillVersion = this.actAs.briefVersion(persona);
+      // Project bots receive their policy through the runtime. Only saved personas read a skill.
+      const skillVersion = persona.projectBot ? undefined : this.actAs.briefVersion(persona);
       const workflow = sourceWorkId
         ? requestWorkflow(this.main.store, sourceWorkId)
         : effectiveWorkflow(this.main.store);
@@ -657,7 +658,7 @@ export class PersonaThreads {
       const workflowKey = `act-as-thread-workflow:${threadId}`;
       const workflowChanged = this.main.store.get(workflowKey) !== workflowVersion;
       const brief =
-        briefed === skillVersion
+        skillVersion === undefined || briefed === skillVersion
           ? ""
           : briefed
             ? this.actAs.briefUpdate(persona)

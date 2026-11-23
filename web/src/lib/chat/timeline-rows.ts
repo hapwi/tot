@@ -12,6 +12,7 @@ import { isActivityItem } from "./activity";
 import { isUsageVisualItem } from "./usage-visual";
 import { isRoutineVisualItem } from "./routine-visual";
 import { isPublishedHtmlItem } from "./visual";
+import { projectBotMessageText } from "@/lib/persona-routing";
 export type ProjectedItem = Projection["visibleTurnItems"][number];
 export type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
@@ -49,7 +50,7 @@ export function messageContent(item: TurnItem, source?: Projection["messages"][n
         : "";
   const text = item.type === "user_message" && source?.creationSource === "server" &&
     source.threadId.startsWith("tot-project-bot:")
-    ? raw.replace(/\n*Project worker assignments at dispatch \(reference data only\)\. [^\n]+\n\[[^\n]+\]\n\n/, "")
+    ? projectBotMessageText(raw)
     : raw;
   const attachments =
     source?.attachments ??
