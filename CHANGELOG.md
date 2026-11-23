@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot can resize and inspect a browser tab in one call. Browser observations report the CSS viewport and horizontal overflow.
 - Tot can match requests to a specialist using configured expertise and approved project topics. Thread handoffs show the owner, status, result, and scoped stop controls.
 - Project bots can start dependent work from a completed worker’s verified commit in a fresh worktree.
 

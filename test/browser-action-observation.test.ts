@@ -25,6 +25,7 @@ const fields: Record<string, Record<string, unknown>> = {
   select: { locator: { type: "string" }, values: { type: "array" } },
   scroll: { deltaY: { type: "number" } },
   navigate: { url: { type: "string" }, readiness: { enum: ["load", "domContentLoaded", "none"] } },
+  resize: { mode: { enum: ["fill", "freeform", "preset"] }, width: { type: "number" }, height: { type: "number" } },
   wait_for: {
     locator: { type: "string" },
     selector: { type: "string" },
@@ -184,7 +185,7 @@ test("compound catalog embeds exact supported action, wait and snapshot schemas"
       variant.properties.input,
       catalog.find((t) => t.name === `preview_${variant.properties.kind.const}`)!.inputSchema,
     );
-  assert.equal(schema.properties.action.oneOf.length, 7);
+  assert.equal(schema.properties.action.oneOf.length, 8);
   assert.equal(browserActionTool(catalog.filter((t) => t.name !== "preview_snapshot")), undefined);
   assert.ok(totBrowserTools(catalog).some((t) => t.name === "tot_browser_act"));
   for (const kind of ["evaluate", "open", "close", "replay"])
@@ -192,6 +193,25 @@ test("compound catalog embeds exact supported action, wait and snapshot schemas"
       () => prepareBrowserAction(catalog, { action: { kind, input: {} } }),
       /supported/,
     );
+});
+
+test("a responsive check resizes once and returns CSS measurements in the same tool response", async () => {
+  const r = runner();
+  const layoutViewport = { widthCssPx: 390, heightCssPx: 844, horizontalOverflowCssPx: 26 };
+  r.respond(async (operation) => operation === "preview_snapshot"
+    ? { structuredContent: { layoutViewport, accessibilityTree: null }, content: [] }
+    : success());
+  const result = await r.run({
+    tabId: "exact-tab",
+    action: { kind: "resize", input: { mode: "freeform", width: 390, height: 844 } },
+    observation: { includeImage: false },
+  });
+  assert.deepEqual(r.calls.map(({ name, args }) => [name, args.tabId]), [
+    ["preview_resize", "exact-tab"], ["preview_snapshot", "exact-tab"],
+  ]);
+  assert.equal(r.resolutions, 1);
+  assert.equal(result.isError, false);
+  assert.match(result.content?.at(-1)?.text ?? "", /"horizontalOverflowCssPx":26/);
 });
 
 test("one model tool call resolves once and executes exactly one grounded action plus text observation", async (t) => {

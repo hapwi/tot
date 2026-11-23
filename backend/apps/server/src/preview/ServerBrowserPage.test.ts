@@ -70,6 +70,17 @@ describe("server browser element refs", () => {
   };
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
 
+  it("measures responsive viewport and horizontal overflow from the same text-only observation", async () => {
+    await page.setContent('<!doctype html><style>body { margin: 0 }</style><main style="width: 415px">Bookings</main>');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const narrow = await takeSnapshot();
+    expect(narrow.layoutViewport).toEqual({ widthCssPx: 390, heightCssPx: 844, horizontalOverflowCssPx: 25 });
+    expect(narrow.screenshot.data).toBeUndefined();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const desktop = await takeSnapshot();
+    expect(desktop.layoutViewport).toEqual({ widthCssPx: 1280, heightCssPx: 800, horizontalOverflowCssPx: 0 });
+  });
+
   it("returns masked page text when the accessibility tree times out", async () => {
     await page.setContent(`<h1>AI UI Helpers</h1><button>Next</button>
       <input type="password" value="protected-test-value"><p>protected-test-value</p>`);

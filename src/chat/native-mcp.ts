@@ -1184,7 +1184,7 @@ export class NativeMcp {
       const plan = prepareBrowserAction(tools, args, visualByDefault);
       return runBrowserAction(
         plan,
-        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId),
+        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId, undefined, assertCurrent),
         assertCurrent,
         (tool, input) => invoke(tool, input).then(totBrowserResult),
       );
@@ -1714,7 +1714,7 @@ export class NativeMcp {
       try {
         const acted = await runBrowserAction(
           plan,
-          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId)),
+          () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId), assertCurrent),
           assertCurrent,
           (tool, input) => invoke(tool, input).then(totBrowserResult),
         );
