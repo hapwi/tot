@@ -47,7 +47,7 @@ const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
 const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 try {
-  for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "mac", "mac-expanded"] : [
+  for (const mode of miniChatOnly ? [] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -136,7 +136,7 @@ try {
       return route.fulfill({ json });
     });
     if (browserToolbarOnly) {
-      await page.goto(`http://127.0.0.1:5201/__pane${expanded ? "?expanded" : ""}`);
+      await page.goto(`http://127.0.0.1:5201/__pane?${expanded ? "expanded" : mode === "linux-light" ? "light" : ""}`);
       if (mac) await page.addStyleTag({ content: macWindowChromeCss });
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
@@ -175,18 +175,22 @@ try {
       );
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
-      assert.deepEqual(await chrome.evaluate((element) => {
+      const hoverStyle = await chrome.evaluate((element) => {
         const style = getComputedStyle(element);
         return {
-          matchesPane: style.backgroundColor === getComputedStyle(element.closest(".tot-workbench")!).backgroundColor,
+          background: style.backgroundColor,
           corners: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
           shadow: style.boxShadow,
         };
-      }), {
-        matchesPane: true,
-        corners: ["12px", "12px", "0px", "0px"],
-        shadow: "none",
-      }, "the hover toolbar meets the page edge to edge");
+      });
+      assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
+      assert.notEqual(
+        hoverStyle.background,
+        await pane.evaluate((el) => getComputedStyle(el).backgroundColor),
+        "the hover toolbar has its own background tone",
+      );
+      assert.deepEqual(hoverStyle.corners, ["12px", "12px", "0px", "0px"]);
+      assert.match(hoverStyle.shadow, /0px -1px 0px 0px inset/, "the separator stays inside the toolbar");
       await pageSurface.hover();
       await chrome.waitFor({ state: "hidden" });
       await waitForInset(0, 0);
@@ -202,6 +206,7 @@ try {
       await chrome.getByRole("button", { name: "Show browser toolbar" }).click();
       assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
       assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
+      assert.equal(await chrome.evaluate((el) => getComputedStyle(el).boxShadow), "none");
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       await page.keyboard.press("Control+Shift+L");
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
