@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, hovering at the top of the browser reliably reveals the hidden toolbar. Expanded work area views hide the window buttons until you return to chat or the split view.
+
 ## 0.55.1 - 2026-11-23
 
 Published as [`v0.55.1`](https://github.com/hapwi/tot/releases/tag/v0.55.1) from `fc9a802b5ccaa81230291f5234f13ffc1476adc1`. GitHub release `455987828` was marked Latest stable with twelve verified assets.

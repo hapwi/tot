@@ -217,6 +217,7 @@ export type DesktopBridge = {
   }): Promise<DesktopSnapshot>;
   command(input: PreviewCommand): Promise<DesktopSnapshot>;
   setPreviewBounds(input: PreviewBounds): Promise<void>;
+  setWorkbenchExpanded?(expanded: boolean): Promise<void>;
   subscribe(listener: (state: DesktopSnapshot) => void): () => void;
   capturePreview(input: {
     tabId: string;

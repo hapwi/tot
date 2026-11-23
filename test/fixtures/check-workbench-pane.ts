@@ -102,12 +102,14 @@ try {
           activeTabId: "fixture-browser",
         };
         const calls: unknown[] = [];
+        const expansions: boolean[] = [];
         const listeners = new Set<(snapshot: unknown) => void>();
         const shortcuts = new Set<(shortcut: string) => void>();
         let captures = 0;
         Object.assign(window, {
           paneFixture: {
             calls,
+            expansions,
             shortcut: (shortcut: string) => shortcuts.forEach((fn) => fn(shortcut)),
             captures: () => captures,
             setTab: (change: Partial<(typeof snapshot.tabs)[number]>) => {
@@ -129,6 +131,7 @@ try {
             ...(browserToolbarOnly
               ? {
                   subscribeBrowserToolbarEdge: () => () => {},
+                  setWorkbenchExpanded: async (expanded: boolean) => { expansions.push(expanded); },
                   subscribeWorkbenchShortcut: (listener: (shortcut: string) => void) => {
                     shortcuts.add(listener);
                     return () => shortcuts.delete(listener);
@@ -210,18 +213,19 @@ try {
           .filter((request) => request.visible).at(-1)?.toolbar?.inset;
         return typeof inset === "number" && inset >= min && inset <= max;
       }, { min, max });
-      await waitForInset(0, 0);
-      await page.waitForFunction((expanded) => {
-        const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
-        return shown.at(-1)?.toolbar?.hideWindowControls === expanded;
-      }, expanded);
+      const hiddenInset = mac ? 6 : 0;
+      await waitForInset(hiddenInset, hiddenInset);
+      if (mac) {
+        await page.waitForFunction((expanded) => (window as any).paneFixture.expansions.at(-1) === expanded, expanded);
+      }
       const rect = await edge.boundingBox();
       assert.equal(rect?.height, 6);
       assert.ok(await page.evaluate(() => {
         const chrome = document.getElementById("workbench-browser-chrome")!.parentElement!.getBoundingClientRect();
         const edge = (window as any).paneFixture.calls.filter((request: any) => request.visible)
           .at(-1)?.toolbar?.edge;
-        return edge?.x === chrome.x && edge.y === chrome.y && edge.width === chrome.width;
+        return edge?.x === chrome.x && edge.y === chrome.y && edge.width === chrome.width &&
+          edge.height === chrome.height;
       }), "native hover uses the renderer's toolbar position");
       assert.deepEqual(await edge.evaluate((element) => ({
         background: getComputedStyle(element).backgroundColor,
@@ -262,20 +266,28 @@ try {
       assert.match(hoverStyle.shadow, /0px -1px 0px 0px inset/, "the separator stays inside the toolbar");
       await pageSurface.hover();
       await chrome.waitFor({ state: "hidden" });
-      await waitForInset(0, 0);
+      await waitForInset(hiddenInset, hiddenInset);
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
       await waitForInset(51, 200);
       assert.deepEqual(await pageSurface.boundingBox(), hiddenPageBounds, "hover chrome floats over the page");
-      await page.waitForFunction(() => {
-        const shown = (window as any).paneFixture.calls.filter((request: any) => request.visible);
-        return shown.at(-1)?.toolbar?.hideWindowControls === false;
-      });
+      if (mac) {
+        assert.equal(await page.evaluate(() => (window as any).paneFixture.expansions.at(-1)), expanded);
+      }
       await chrome.getByRole("button", { name: "Show browser toolbar" }).click();
       assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
       assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
       assert.equal(await chrome.evaluate((el) => getComputedStyle(el).boxShadow), "none");
+      if (expanded) {
+        await page.getByRole("tab", { name: "New tab", exact: true }).click();
+        assert.equal(await page.evaluate(() => (window as any).paneFixture.expansions.at(-1)), true);
+        await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+        await page.getByRole("button", { name: "Restore beside the conversation" }).click();
+        await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === false);
+        await page.getByRole("button", { name: "Expand over the conversation" }).click();
+        await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === true);
+      }
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       await page.keyboard.press("Control+Shift+L");
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();

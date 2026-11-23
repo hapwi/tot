@@ -108,7 +108,7 @@ import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission, mainWindowPermission } from "./browser-permissions.ts";
 import { downloadAllowed } from "./download-security.ts";
 import { closeViewContents, desktopLifecycle } from "./lifecycle.ts";
-import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
+import { macWindowButtonPosition, macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
 import {
   initializeBrowserStorage,
@@ -467,10 +467,12 @@ function closeWorkArea() {
   emit();
 }
 function retainBrowserTabsOnShellReload() {
+  macWorkbenchExpanded = undefined;
   for (const tab of tabs.values()) {
     tab.state.retainedOnReload = true;
     hide(tab);
   }
+  syncMacWindowControls();
 }
 function current(id: string) {
   const tab = tabs.get(id);
@@ -1118,7 +1120,8 @@ function closeNativeTab(tab: NativePreview) {
  */
 let browserShield: { view: WebContentsView; window: BrowserWindow } | null = null;
 let macToolbarHover: ReturnType<typeof setInterval> | undefined;
-let macBrowserButtonsHidden = false;
+let macWorkbenchExpanded: boolean | undefined;
+let macBrowserButtonsHidden: boolean | undefined;
 
 function showBrowserToolbar() {
   if (window && !window.isDestroyed())
@@ -1209,16 +1212,27 @@ function syncMacToolbarHover() {
   }, 50);
 }
 
+function syncMacWindowControls() {
+  if (process.platform !== "darwin" || !window || window.isDestroyed() || window.isFullScreen()) return;
+  const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+  // Older renderers still send the expanded flag with the attached browser.
+  const hidden = macWorkbenchExpanded ?? Boolean(tab?.attached && tab.hideBrowserWindowControls);
+  const changed = macBrowserButtonsHidden !== hidden;
+  if (changed) {
+    window.setWindowButtonVisibility(!hidden);
+    macBrowserButtonsHidden = hidden;
+  }
+  if (hidden) return;
+  const desired = macWindowButtonPosition(window.webContents.getZoomFactor());
+  const current = window.getWindowButtonPosition();
+  if (changed || current?.x !== desired.x || current?.y !== desired.y)
+    window.setWindowButtonPosition(desired);
+}
+
 function syncBrowserShield() {
   if (!window || window.isDestroyed()) return;
+  syncMacWindowControls();
   const tab = activeTabId ? tabs.get(activeTabId) : undefined;
-  if (process.platform === "darwin" && !window.isFullScreen()) {
-    const hidden = Boolean(tab?.attached && tab.hideBrowserWindowControls);
-    if (macBrowserButtonsHidden !== hidden) {
-      window.setWindowButtonVisibility(!hidden);
-      macBrowserButtonsHidden = hidden;
-    }
-  }
   const cover =
     tab?.attached &&
     tab.view.webContents &&
@@ -1279,7 +1293,7 @@ async function applyViewport(tab: NativePreview) {
 }
 function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInset: number) {
   const inset = Math.min(toolbarInset, Math.max(0, rectangle.height - 1));
-  if (tab.toolbarInset > 0 && inset === 0) tab.toolbarEdgeHovered = undefined;
+  if (tab.toolbarInset > inset) tab.toolbarEdgeHovered = undefined;
   const clip = { ...rectangle, y: rectangle.y + inset, height: rectangle.height - inset };
   const page = { x: 0, y: -inset, width: rectangle.width, height: rectangle.height };
   const previousClip = tab.clip.getBounds();
@@ -1894,7 +1908,11 @@ async function start() {
   });
   window.webContents.on("render-process-gone", retainBrowserTabsOnShellReload);
   window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
-  window.on("leave-full-screen", syncBrowserShield);
+  window.webContents.on("zoom-changed", () => setImmediate(syncMacWindowControls));
+  window.on("leave-full-screen", () => {
+    macBrowserButtonsHidden = undefined;
+    syncBrowserShield();
+  });
   window.on("focus", syncMacToolbarHover);
   window.on("blur", syncMacToolbarHover);
   window.on("show", syncMacToolbarHover);
@@ -2115,6 +2133,14 @@ async function start() {
         return command(request.input);
       case "bounds":
         return bounds(request.input);
+      case "workbench-expanded":
+        if (overlayCaller || typeof request.expanded !== "boolean")
+          throw new Error("Workbench layout requires the main window.");
+        if (process.platform === "darwin") {
+          macWorkbenchExpanded = request.expanded;
+          syncMacWindowControls();
+        }
+        return;
       case "capture": {
         const tab = current(request.input.tabId);
         if (tab.state.privateLogin)
@@ -2179,6 +2205,8 @@ async function start() {
     composerView = null;
     annotationQueue.clear();
     window = null;
+    macWorkbenchExpanded = undefined;
+    macBrowserButtonsHidden = undefined;
     floatingPageCovered = false;
   });
   window.once("closed", () => {

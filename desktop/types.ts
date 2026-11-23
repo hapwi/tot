@@ -47,6 +47,7 @@ export type DesktopRequest =
   | { action: "create"; input?: CreatePreview }
   | { action: "command"; input: DesktopCommand }
   | { action: "bounds"; input: PreviewBounds }
+  | { action: "workbench-expanded"; expanded: boolean }
   | { action: "capture"; input: { tabId: string; display?: boolean } }
   | { action: "external"; input: { url: string } };
 export type NativePreview = {
