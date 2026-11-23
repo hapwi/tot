@@ -507,8 +507,16 @@ export class PersonaThreads {
     );
   }
 
-  private rememberRelay(id: string, threadId: string, messageId: string) {
-    this.main.store.set(`act-as-relay:${messageId}`, { id, threadId });
+  private rememberRelay(id: string, threadId: string, messageId: string, workerUpdateDelivered = false) {
+    this.main.store.set(`act-as-relay:${messageId}`, {
+      id, threadId, ...(workerUpdateDelivered ? { workerUpdateDelivered } : {}),
+    });
+  }
+
+  private workerUpdateDelivered(runId: string) {
+    return this.main.store.get<{ workerUpdateDelivered?: boolean }>(
+      `act-as-relay:act-as-reply:${runId}`,
+    )?.workerUpdateDelivered === true;
   }
 
   async replyThread(id: string, replyId: string) {
@@ -1021,6 +1029,16 @@ export class PersonaThreads {
         }
         return projection;
       };
+      const projectThreads = new Set([...(updated ?? []), ...pendingProjectMessages.keys()]);
+      for (const threadId of projectThreads) {
+        if (this.closed) return;
+        if (!threadId.startsWith("tot-project-bot:") || (scope && !scope.has(threadId))) continue;
+        const bot = this.actAs.threadOwner(threadId);
+        if (!bot?.projectBot) continue;
+        const projection = await read(threadId);
+        if (projection?.thread.id === threadId && projection.thread.projectId === bot.projectId)
+          await this.relayCompletedWorkerResults(bot, projection);
+      }
       for (const id of ids) {
         for (const pending of this.pending(id)) {
           if (scope && !scope.has(pending.threadId)) continue;
@@ -1267,6 +1285,7 @@ export class PersonaThreads {
           const attachments = [...publicImages.values()].filter(
             (attachment) => !pending.attachmentIds?.includes(attachment.id),
           );
+          const workerUpdateDelivered = this.workerUpdateDelivered(run.id);
           const text =
             run.status === "completed"
               ? reply || (publicImages.size ? "" : `${name} finished without a reply.`)
@@ -1277,15 +1296,15 @@ export class PersonaThreads {
             text,
             runId: run.id,
             messageId:
-              alreadyPublished && !attachments.length
+              !workerUpdateDelivered && alreadyPublished && !attachments.length
                 ? `act-as-progress:${run.id}:${finalReply!.id}`
                 : `act-as-reply:${run.id}`,
             delivered: false,
           };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
-          this.rememberRelay(id, pending.threadId, result.messageId);
+          if (!workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
           const relayed =
-            alreadyPublished && !attachments.length
+            workerUpdateDelivered || (alreadyPublished && !attachments.length)
               ? true
               : await this.main
                   .recordFact({
@@ -1344,15 +1363,6 @@ export class PersonaThreads {
           this.actAs.changed();
         }
       }
-      for (const threadId of updated ?? []) {
-        if (this.closed) return;
-        if (!threadId.startsWith("tot-project-bot:")) continue;
-        const bot = this.actAs.threadOwner(threadId);
-        if (!bot?.projectBot) continue;
-        const projection = await read(threadId);
-        if (projection?.thread.id === threadId && projection.thread.projectId === bot.projectId)
-          await this.relayLateWorkerResults(bot, projection);
-      }
     } finally {
       this.checking = false;
       if (!this.closed) {
@@ -1362,33 +1372,33 @@ export class PersonaThreads {
     }
   }
 
-  /** A worker can wake the bot after its initial response has already been relayed. */
-  private async relayLateWorkerResults(bot: Persona, projection: ChatProjection) {
+  /** Each native worker handoff can yield an update while the rest of the request is still active. */
+  private async relayCompletedWorkerResults(bot: Persona, projection: ChatProjection) {
     const { id, name } = bot;
     const session = this.main.session();
     if (!session) return;
     const pending = new Set(this.pending(id).map((item) => item.messageId));
-    const anchors = new Set(
-      projection.messages.flatMap((message) => {
-        const completion = message.delegatedCompletion;
-        return completion && message.createdBy === "agent" && message.creationSource === "server"
-          ? [projectBotOriginRun(projection, completion.parentRunId)?.id]
-          : [];
-      }),
-    );
-    for (const anchor of projection.runs) {
-      const source = anchor.userMessageId;
-      if (!anchors.has(anchor.id) || !source || pending.has(source)) continue;
+    for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
+      if (run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
+      const input = projection.messages.find((message) => message.id === run.userMessageId);
+      if (!input?.delegatedCompletion || input.createdBy !== "agent" || input.creationSource !== "server")
+        continue;
+      const anchor = projectBotOriginRun(projection, input.delegatedCompletion.parentRunId);
+      const source = anchor?.userMessageId;
+      if (!anchor || !source || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
+      const outstanding = pending.has(source);
       const key = `act-as-result:${source}` as const;
       const prior = this.main.store.get<{ delivered: boolean; runId: string }>(key);
-      if (!(prior?.delivered ?? this.main.store.get(`act-as-outcome:${source}`)) ||
-          this.main.store.get(`stopped-run:${anchor.id}`)) continue;
-      if (prior && !projectBotRuns(projection, anchor.id).some((member) => member.id === prior.runId)) continue;
-      const run = projectBotOutcomeRun(projection, anchor.id);
-      if (!run || run.status !== "completed" || run.id === prior?.runId ||
-          this.completedBeforeProjectRelay(run)) continue;
+      if (!outstanding && !(prior?.delivered ?? this.main.store.get(`act-as-outcome:${source}`))) continue;
+      if (prior?.delivered) {
+        const previous = projectBotRuns(projection, anchor.id).find((member) => member.id === prior.runId);
+        if (!previous || previous.ordinal >= run.ordinal) continue;
+      }
       const binding = projectBotBinding(this.main.store, session.environmentId, projection, run.id);
       if (binding?.stopped) continue;
+      const settled = !outstanding && projectBotOutcomeRun(projection, anchor.id)?.id === run.id;
+      const delivered = this.workerUpdateDelivered(run.id);
+      if (delivered && !settled) continue;
       const replies = publicReplies(
         projection,
         itemsOf(projection).filter((item) => item.runId === run.id),
@@ -1402,14 +1412,18 @@ export class PersonaThreads {
       ).values()];
       if (!text && !attachments.length) continue;
       const messageId = `act-as-reply:${run.id}`;
-      this.rememberRelay(id, projection.thread.id, messageId);
-      const relayed = await this.main.recordFact({
-        messageId,
-        text: `[[act-as:${id}]]\n\n${text}`,
-        attempt: 1,
-        ...(attachments.length ? { attachments } : {}),
-      }).catch(() => null);
-      if (!relayed) continue;
+      if (!delivered) {
+        this.rememberRelay(id, projection.thread.id, messageId);
+        const relayed = await this.main.recordFact({
+          messageId,
+          text: `[[act-as:${id}]]\n\n${text}`,
+          attempt: 1,
+          ...(attachments.length ? { attachments } : {}),
+        }).catch(() => null);
+        if (!relayed) continue;
+        this.rememberRelay(id, projection.thread.id, messageId, true);
+      }
+      if (!settled) continue;
       this.main.nativeMcp.worktreeCleanup.attach(
         session.id,
         projection.thread.id,

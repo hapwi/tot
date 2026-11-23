@@ -19,7 +19,12 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
         messageRoles: ["user"],
       })).messages
     : [];
-  const recentDeliveries = recent.messages.filter((message) => message.delegatedCompletion).slice(-32);
+  // Progress and unrelated requests can fill the transcript window before Tot reads a result.
+  const recentDeliveries = (yield* readRecords(threadId, ["messages"], {
+    messageRoles: ["user"],
+    delegatedCompletionOnly: true,
+    messageLimit: 32,
+  })).messages;
   const reportTaskIds = recent.messages.filter((message) =>
     message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId,
   ).slice(-32).flatMap((message) => {
@@ -71,7 +76,7 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
     ...bounded,
     runs: merge(bounded.runs, records.runs).sort((a, b) => a.ordinal - b.ordinal),
     subagents: merge(bounded.subagents, [...reportTasks, ...records.subagents]),
-    messages: merge(bounded.messages, [...anchors, ...inputs, ...deliveries, ...latestReplies.values()])
+    messages: merge(bounded.messages, [...anchors, ...inputs, ...recentDeliveries, ...deliveries, ...latestReplies.values()])
       .sort(byTime),
   };
 });
