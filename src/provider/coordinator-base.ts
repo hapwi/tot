@@ -410,6 +410,11 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");
+      const route = () => this.actAs!.route(this.store, work.request, {
+        id: typeof rawArgs.id === "string" ? rawArgs.id : undefined,
+        projectId: this.store.get(`chat-selected-project:${binding.sourceWorkId ?? work.id}`) ?? undefined,
+      });
+      if (rawArgs.action === "route") return route();
       const continuation = personaTotReplyTarget(this.store, work.id, rawArgs);
       if (continuation) {
         const authority = this.source(binding);
@@ -429,6 +434,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();
+      }
+      if (rawArgs.action === "send" && rawArgs.id === undefined) {
+        const suggested = route();
+        if (!suggested.recipient) return suggested;
+        return this.actAs.command(
+          { ...rawArgs, id: suggested.recipient.id }, binding.sourceWorkId ?? work.id, undefined, true,
+        );
       }
       return this.actAs.command(rawArgs, binding.sourceWorkId ?? work.id);
     }

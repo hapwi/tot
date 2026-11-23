@@ -893,6 +893,8 @@ export class NativeMcp {
           throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
       }
       let isolation = args.isolation;
+      if (delegate && args.predecessorTaskId !== undefined && isolation === undefined)
+        isolation = "worktree";
       if (
         delegate &&
         isolation === undefined &&

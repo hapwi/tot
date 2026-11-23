@@ -75,7 +75,7 @@ export async function stopAgent(
   const run = data.recentRuns.find((run) => run.runId === runId);
   if (!run) throw new Error("The selected run could not be verified. Refresh its status.");
   assertCurrent();
-  if (request)
+  if (request && !["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(run.status))
     store.set(`stopped-run:${runId}`, {
       requestedAt: new Date().toISOString(),
       threadId,

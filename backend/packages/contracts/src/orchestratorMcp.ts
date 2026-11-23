@@ -167,6 +167,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "Defaults to shared: use the parent's checkout. Worktree creates a separate checkout from the parent's current local commit before starting the child. Uncommitted edits are not copied.",
     }),
   ),
+  predecessorTaskId: Schema.optional(NodeId.annotate({
+    description: "Project bots only. Build on a completed child task in this project. Starts a fresh worktree from that task's verified committed HEAD. Omit isolation or use worktree.",
+  })),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:

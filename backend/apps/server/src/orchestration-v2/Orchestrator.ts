@@ -6694,6 +6694,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Parent run ${command.parentRunId} is stopping.`,
         });
       }
+      if (command.predecessorTaskId !== undefined && !parentProjection.subagents.some(
+        (task) => task.id === command.predecessorTaskId && task.origin === "app_owned" &&
+          task.status === "completed" && task.threadId === command.parentThreadId,
+      )) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The predecessor must be a completed delegated task in this thread.",
+        });
+      }
       const parentNode = parentProjection.nodes.find(
         (candidate) => candidate.id === command.parentNodeId,
       );
@@ -6767,6 +6777,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: command.modelSelection.instanceId,
         providerThreadId: null,
         childThreadId,
+        ...(command.predecessorTaskId === undefined ? {} : { predecessorTaskId: command.predecessorTaskId }),
         nativeTaskRef: null,
         prompt: command.task,
         title: command.title ?? null,

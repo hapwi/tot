@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { post, type Agent } from "@/lib/api";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { watchForeground } from "@/lib/chat/foreground";
@@ -15,6 +15,8 @@ import { usePreferences } from "@/components/preferences";
 import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent";
 import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
+import { ThreadHandoffs } from "@/components/thread-handoffs";
+import { LocalNavigationContext } from "@/lib/local-navigation";
 import {
   effortOption,
   recordedEffort,
@@ -50,6 +52,7 @@ export function NativeAgentThread({
   embedded?: boolean;
 }) {
   const active = useSurfaceActive();
+  const navigation = useContext(LocalNavigationContext);
   const session = useMemo(
     () => nativeThreadSessions.get(environmentId, agent.threadId),
     [environmentId, agent.threadId],
@@ -80,6 +83,9 @@ export function NativeAgentThread({
     agent: shellAgent,
   });
   const nativeThread = state.projection?.thread;
+  const parentThreadId = nativeThread?.lineage.parentThreadId ?? shellAgent.parentThreadId;
+  const parentTitle = useStoreSelector((shell) => shell.agents?.agents.find((item) =>
+    item.threadId === parentThreadId && item.environmentId === environmentId)?.title);
   const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
   const catalog = useStoreSelector((shell) => {
     const catalog = shell.meta?.coordinator?.composerCatalog;
@@ -123,7 +129,7 @@ export function NativeAgentThread({
   const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
-  const displayedRun = projectionRun ?? latestRun;
+  const displayedRun = projectionRun ?? latestRun ?? null;
   const modelIdentity = nativeThreadModel(state.projection, displayedRun, shellAgent);
   const displayedSelection = displayedRun?.modelSelection ?? nativeThread?.modelSelection;
   const model = useThreadModel(
@@ -188,8 +194,11 @@ export function NativeAgentThread({
     };
   }, [active, agent.threadId, environmentId, interruptedRunId]);
   const hasPendingDecision = state.projection?.runtimeRequests.some(
-    (request) => request.status === "pending",
+    (request) => request.status === "pending" && request.responseCapability.type !== "message",
   );
+  const tasks = state.projection?.subagents ?? [];
+  const handoffRunId = state.projection?.runs.findLast((candidate) =>
+    tasks.some((task) => task.origin === "app_owned" && task.runId === candidate.id))?.id;
   async function control(
     action: "pause" | "resume" | "set-model" | "follow-up",
     selection?: WorkerSelection,
@@ -261,7 +270,7 @@ export function NativeAgentThread({
           <div className="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-2.5 text-ui-xs leading-4 text-muted-foreground">
             <span className="flex shrink-0 items-baseline gap-1.5">
               <span role="status" className={running ? "text-foreground/80" : undefined}>
-                {status}
+                {hasPendingDecision ? "Waiting for you" : status}
               </span>
               {running && (run || shellAgent.startedAt) && (
                 <AgentElapsed
@@ -274,6 +283,16 @@ export function NativeAgentThread({
                 />
               )}
             </span>
+            {parentThreadId && navigation && (
+              <button
+                type="button"
+                className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-1"
+                title={parentTitle ?? "Open parent task"}
+                onClick={() => navigation.thread(parentThreadId, environmentId)}
+              >
+                From {parentTitle ?? "parent task"}
+              </button>
+            )}
             {agent.projectTitle && (
               <span className="truncate" title={agent.projectTitle}>
                 {agent.projectTitle}
@@ -415,6 +434,14 @@ export function NativeAgentThread({
                 <span className="max-sm:sr-only">Read-only</span>
               </span>
             )}
+            <ThreadHandoffs
+              environmentId={environmentId}
+              threadId={agent.threadId}
+              liveRunId={run?.id}
+              runId={handoffRunId}
+              tasks={tasks}
+              canStop={state.status === "live" && Boolean(nativeThread && !nativeThread.archivedAt && !nativeThread.deletedAt)}
+            />
             {!embedded && onBack && (
               <Button variant="ghost" size="xs" onClick={onBack}>
                 Back to {totName}

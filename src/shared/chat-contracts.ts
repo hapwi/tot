@@ -1374,6 +1374,7 @@ type ChatRecord91 = {
   providerThreadId: string | null;
   childThreadId: string | null;
   nativeTaskRef: ChatRecord85 | null;
+  predecessorTaskId?: string;
   prompt: string;
   title: string | null;
   model: string | null;
