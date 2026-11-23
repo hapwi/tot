@@ -4,9 +4,10 @@
 
 Candidate: 0.54.1
 
-Project bots can restart development servers during worker handoffs, and Recent pages are easier to click.
+Project bots can restart development servers during worker handoffs, worker cards stay visible through reconnects, and Recent pages are easier to click.
 
 - Project bots can start and restart dev servers while a worker handoff is queued.
+- The worker activity card stays visible when Tot reconnects while workers are still running.
 - Recent pages on the browser’s new tab have more padding and larger click targets.
 
 ## 0.54.0 - 2026-11-22

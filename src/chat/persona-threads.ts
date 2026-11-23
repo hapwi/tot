@@ -908,14 +908,8 @@ export class PersonaThreads {
       .catch(() => {})
       .finally(() => {
         live.client.close();
-        if (this.live === live) {
-          this.live = null;
-          if (this.liveProjectWorkers) {
-            const hadWorkers = this.liveProjectWorkers.size || this.projectWorkers.size;
-            this.liveProjectWorkers = null;
-            if (hadWorkers) this.actAs.changed();
-          }
-        }
+        // A disconnect says nothing about worker status. The next snapshot reconciles it.
+        if (this.live === live) this.live = null;
         if (!live.closed && (this.pendingIds().length || this.hasProjectBotThreads()))
           setTimeout(() => this.listen(), RELISTEN_MS).unref?.();
       });
