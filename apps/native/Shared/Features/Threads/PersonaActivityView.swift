@@ -8,18 +8,22 @@ struct PersonaActivityView: View {
 
     var body: some View {
         let current = store.personaActivity.first { $0.id == persona.id }
-        let children = current?.children(in: store.agents, environment: environment) ?? []
+        let activity = current ?? persona
+        let children = activity.children(in: store.agents, environment: environment)
         let liveIDs = Set(children.map(\.threadId))
-        let retained = (current ?? persona).workers.filter { !liveIDs.contains($0.id) }
-        let threads = current?.threads ?? persona.threads
+        let retained = activity.workers.filter { !liveIDs.contains($0.id) }
+        let threads = activity.visibleThreads
+        let references = threads.map { $0.reference(title: $0.title ?? persona.name, environment: environment) }
+            + children.map(\.reference)
+            + retained.map { WorkerReference(threadId: $0.id, environmentId: environment, title: $0.title, status: $0.status) }
         List {
             if !threads.isEmpty {
                 Section {
                     ForEach(threads) { thread in
-                        let title = thread.title ?? persona.name
-                        let status = thread.needsInput ? "waiting" : thread.isWorking ? "running" : "completed"
-                        NavigationLink(value: WorkerReference(threadId: thread.id, environmentId: environment, title: title, status: status)) {
-                            threadLabel(title, status: current == nil ? "Open conversation" : threadStatus(thread))
+                        let isBot = thread.id == activity.mainProjectThreadId
+                        let title = isBot ? "Project bot" : thread.title ?? persona.name
+                        NavigationLink(value: thread.reference(title: thread.title ?? persona.name, environment: environment)) {
+                            threadLabel(title, status: current == nil ? "Open conversation" : thread.statusLabel)
                         }
                     }
                 } header: { Text("Conversations") }
@@ -45,6 +49,10 @@ struct PersonaActivityView: View {
         .inlineNavigationTitle()
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        .task(id: references.map(\.id)) {
+            guard let api = store.api, let instance = store.connection?.instanceId else { return }
+            for reference in references.prefix(4) { WorkerThreadCache.warm(reference, instance: instance, api: api) }
+        }
     }
 
     private func threadLabel(_ title: String, status: String) -> some View {
@@ -53,11 +61,5 @@ struct PersonaActivityView: View {
             Text(status).font(.tot(.caption)).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
-    }
-
-    private func threadStatus(_ thread: PersonaActivity.Thread) -> String {
-        if thread.attention == "approval" { return "Approval needed" }
-        if thread.attention == "question" { return "Needs your response" }
-        return thread.isWorking ? "Working" : "Idle"
     }
 }

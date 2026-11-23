@@ -11,6 +11,17 @@ struct ProjectActivityView: View {
 
     var body: some View {
         List {
+            if let bot = store.projectBot(for: group), let thread = bot.mainProjectThread,
+               let environment = store.personaEnvironment {
+                Section {
+                    NavigationLink(value: thread.reference(title: thread.title ?? bot.name, environment: environment)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Project bot").font(.tot(.subheadline, weight: .medium))
+                            Text(thread.statusLabel).font(.tot(.caption)).foregroundStyle(.secondary)
+                        }.padding(.vertical, 4)
+                    }
+                }.listRowBackground(theme.card)
+            }
             if current == nil {
                 Text("This work is no longer in the activity dock. Its conversation is retained.").foregroundStyle(.secondary)
             }

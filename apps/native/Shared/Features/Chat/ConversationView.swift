@@ -232,7 +232,7 @@ struct ConversationView: View {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
                 // Pills keep the same small inset from the composer glass whether it is compact or expanded.
-                AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
+                AgentsBar()
                     .padding(.horizontal, dockMetrics.inset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {

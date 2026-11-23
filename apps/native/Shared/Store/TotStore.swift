@@ -84,6 +84,7 @@ final class TotStore {
     private var personaWaiting = false
     private var personaRevision: String?
     private var activePersonas: [PersonaActivity] = []
+    private var projectBotActivities: [String: PersonaActivity] = [:]
     private var personaImages: [PersonaImageRow] = []
     var selectedPersonas: [String] = []
     var selectedComposerProject: ProjectFolder?
@@ -297,6 +298,11 @@ final class TotStore {
     }
     var personaActivity: [PersonaActivity] { phase == "Connected" ? activePersonas : [] }
     var personaEnvironment: String? { state?.coordinator?.session?.environmentId }
+    func projectBot(for group: ProjectActivity) -> PersonaActivity? {
+        guard phase == "Connected", let projectId = group.projectId, let environment = personaEnvironment,
+              let agent = group.agents.first, (agent.environmentId ?? environment) == environment else { return nil }
+        return projectBotActivities[projectId]
+    }
     var projectActivity: [ProjectActivity] {
         let agents = agents
         guard !personaActivity.isEmpty, let environment = personaEnvironment else { return ProjectActivity.groups(agents) }
@@ -845,26 +851,24 @@ final class TotStore {
                 let projectId: String?
                 let projectBot: Bool?
                 let workers: [PersonaActivity.Worker]?
-                let startedAt: String?
                 let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
-                var activeThreads: [PersonaActivity.Thread] {
-                    let candidates: [PersonaActivity.Thread]
-                    if let threads, !threads.isEmpty { candidates = threads }
-                    else if let threadId {
-                        candidates = [.init(threadId: threadId, title: "Main conversation", working: working, startedAt: startedAt, attention: attention)]
-                    } else { candidates = [] }
-                    return candidates.filter { $0.isWorking || $0.needsInput }
+                var activity: PersonaActivity {
+                    var candidates = threads ?? []
+                    if let threadId, !candidates.contains(where: { $0.id == threadId }) {
+                        candidates.append(.init(threadId: threadId, title: "Main conversation", working: working, attention: attention))
+                    }
+                    return PersonaActivity(id: id, name: name, mainProjectThreadId: projectBot == true ? threadId : nil,
+                                           threads: candidates, workers: workers ?? [])
                 }
             }
             struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }
             if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
                 if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
                 let recipients = catalog.personas + (catalog.projectBots ?? [])
-                activePersonas = recipients.compactMap { persona in
-                    let threads = persona.activeThreads
-                    let activity = PersonaActivity(id: persona.id, name: persona.name, threads: threads, workers: persona.workers ?? [])
-                    return activity.isWorking || activity.needsInput ? activity : nil
-                }
+                activePersonas = recipients.map(\.activity).filter { $0.isWorking || $0.needsInput }
+                projectBotActivities = Dictionary((catalog.projectBots ?? []).compactMap { bot in
+                    bot.projectId.map { ($0, bot.activity) }
+                }, uniquingKeysWith: { _, new in new })
                 personaWaiting = activePersonas.contains(where: \.needsInput)
                 personaWorking = activePersonas.contains(where: \.isWorking) ||
                     recipients.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
@@ -904,6 +908,7 @@ final class TotStore {
         loadedPersonas = false
         personaRevision = nil
         activePersonas = []
+        projectBotActivities = [:]
         personaImages = []
         personaNames = [:]
         personaSummaries = []
