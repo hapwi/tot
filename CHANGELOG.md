@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Thread result cards omit lookup timestamps, and live scores show without a status badge.
+
 ## 0.55.2 - 2026-11-23
 
 Published as [`v0.55.2`](https://github.com/hapwi/tot/releases/tag/v0.55.2) from `98cbe8b161e5b3211037fa4aa391c1c3b9926bcb`. GitHub release `456016965` was marked Latest stable with twelve verified assets.
