@@ -84,7 +84,9 @@ try {
       await profile.protocol.handle("https", (request) => {
         const pinnedLight = new URL(request.url).pathname === "/light";
         return new Response(
-          `<!doctype html><html><head><meta name="color-scheme" content="">
+          `<!doctype html><html><head><style>html{background:Canvas}</style>
+              <script>window.earlyCanvas = getComputedStyle(document.documentElement).backgroundColor</script>
+              <meta name="color-scheme" content="${pinnedLight ? "light" : ""}">
               ${pinnedLight ? "<style>:root{color-scheme:light}</style>" : ""}
               <script>window.initialDark = matchMedia("(prefers-color-scheme: dark)").matches</script></head>
               <body style="background:Canvas">Search fixture</body></html>`,
@@ -101,6 +103,7 @@ try {
         await view.webContents.loadURL(url);
         return view.webContents.executeJavaScript(`({
           background: getComputedStyle(document.body).backgroundColor,
+          earlyCanvas: window.earlyCanvas,
           dark: window.initialDark,
         })`);
       };
@@ -121,6 +124,7 @@ try {
     preloadPath,
   );
   assert.equal(canvases.initial.dark, true, "the first search document sees system dark");
+  assert.notEqual(canvases.initial.earlyCanvas, "rgb(255, 255, 255)", "the canvas is dark before Brave adds its theme metadata");
   assert.notEqual(canvases.initial.background, "rgb(255, 255, 255)", "the initial canvas is dark");
   assert.equal(canvases.siteOverride.background, "rgb(255, 255, 255)", "site styles take precedence");
   assert.equal(canvases.otherSite.background, "rgb(255, 255, 255)", "other origins own their canvas");

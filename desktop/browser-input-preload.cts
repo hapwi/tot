@@ -18,11 +18,21 @@ const { ipcRenderer, contextBridge }: typeof import("electron") = require("elect
 // Brave supplies the themed canvas in its stylesheet. Use the same browser preference
 // for the blank canvas while that stylesheet loads. Its own styles still take precedence.
 if (process.isMainFrame && location.origin === "https://search.brave.com") {
+  const earlyScheme = document.createElement("meta");
+  earlyScheme.name = "color-scheme";
+  earlyScheme.content = "light dark";
   const prepareSearchCanvas = () => {
-    const scheme = document.head?.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
-    if (!scheme) return false;
-    if (!scheme.content.trim()) scheme.content = "light dark";
-    return true;
+    const head = document.head;
+    if (!head) return false;
+    const scheme = [...head.querySelectorAll<HTMLMetaElement>('meta[name="color-scheme"]')]
+      .find((element) => element !== earlyScheme);
+    if (scheme) {
+      if (!scheme.content.trim()) scheme.content = earlyScheme.content;
+      earlyScheme.remove();
+      return true;
+    }
+    if (!earlyScheme.isConnected) head.prepend(earlyScheme);
+    return false;
   };
   if (!prepareSearchCanvas()) {
     const observer = new MutationObserver(() => {
