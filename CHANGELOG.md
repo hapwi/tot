@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New project workers default to High reasoning on models that support it. Desktop worker threads show the recorded effort and can hand off the same task to another provider, model or effort.
+- Project bots relay late worker results to the main conversation even if their initial reply has already appeared.
+- The annotation field can take focus inside an open webpage dialog without dismissing it.
 - iPhone chat and worker threads keep the reader in control when scrolling away from the latest message.
 
 ## 0.53.2 - 2026-11-22

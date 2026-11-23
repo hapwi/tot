@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { withResolvedEffort, workerReasoning } from "../src/shared/reasoning-effort.ts";
+import {
+  selectedEffortLabel,
+  withEffortChoice,
+  withResolvedEffort,
+  workerReasoning,
+} from "../src/shared/reasoning-effort.ts";
 import { workerIdentity } from "../src/work-summary.ts";
 
 const sol = {
@@ -45,6 +50,25 @@ test("an explicit effort is kept and models without effort are unchanged", () =>
   ]);
 });
 
+test("new worker selections prefer High to the advertised lower default", () => {
+  const model = {
+    options: [
+      {
+        ...sol.options[0]!,
+        options: [
+          { id: "high", label: "High" },
+          { id: "low", isDefault: true },
+        ],
+        currentValue: "low",
+      },
+    ],
+  };
+  assert.deepEqual(withResolvedEffort([], model), [{ id: "reasoningEffort", value: "high" }]);
+  assert.deepEqual(withResolvedEffort({ reasoningEffort: "low" }, model), [
+    { id: "reasoningEffort", value: "low" },
+  ]);
+});
+
 test("Tot reports a known effort and distinguishes an unrecorded historic one", () => {
   const providers = [
     { providerInstanceId: "codex", driverKind: "codex", displayName: "Codex", models: [sol] },
@@ -70,4 +94,20 @@ test("Tot reports a known effort and distinguishes an unrecorded historic one", 
   );
   assert.deepEqual(historic.reasoning, { effort: null, label: "Effort unknown" });
   assert.equal(workerReasoning([], { options: [] }), undefined);
+});
+
+test("the thread header distinguishes a recorded choice from provider default effort", () => {
+  assert.equal(selectedEffortLabel([{ id: "reasoningEffort", value: "xhigh" }], sol), "Extra high");
+  assert.equal(selectedEffortLabel([], sol), "Default effort");
+  assert.equal(selectedEffortLabel([], { options: [] }), undefined);
+});
+
+test("choosing effort updates only that model option", () => {
+  assert.deepEqual(
+    withEffortChoice({ reasoningEffort: "medium", fastMode: true }, "reasoningEffort", "xhigh"),
+    [
+      { id: "fastMode", value: true },
+      { id: "reasoningEffort", value: "xhigh" },
+    ],
+  );
 });

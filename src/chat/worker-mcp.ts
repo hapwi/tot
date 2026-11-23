@@ -1021,16 +1021,11 @@ export class WorkerMcp {
         const model = catalog.providers
           ?.find((provider) => provider.providerInstanceId === instanceId)
           ?.models.find((item) => item.id === modelId);
-        const saved = store.get("selection");
         if (model)
           args.modelSelection = {
             instanceId,
             model: model.id,
-            options: withResolvedEffort(
-              selection.options ?? [],
-              model,
-              saved?.providerId === instanceId && saved?.modelId === modelId ? saved?.options : [],
-            ),
+            options: withResolvedEffort(selection.options, model),
           };
       }
       args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;

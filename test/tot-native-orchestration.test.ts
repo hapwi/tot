@@ -878,8 +878,10 @@ test("a project bot delegates in its project and keeps authority when the native
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
   const f = fixture(t);
   const threadId = "worker";
-  const first = nativeRun("worker-run", threadId, "running");
   const terra = { instanceId: "codex", model: "gpt-6.1-terra", options: [] };
+  const first = nativeRun("worker-run", threadId, "running", { modelSelection: terra });
+  const terraHigh = { ...terra, options: [{ id: "effort", value: "high" }] };
+  const alternate = { instanceId: "claude", model: "opus", options: [] };
   const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [{ id: "effort", value: "xhigh" }] };
   const worker = nativeProjection({
     thread: nativeThread(threadId, { projectId: "project", modelSelection: terra }),
@@ -896,10 +898,12 @@ test("native worker controls pause, save Sol and resume the same thread without 
   t.mock.method(f.chat, "composerCatalog", () => ({
     providers: [{
       providerInstanceId: "codex", canRunChildTask: true,
-      models: [{ id: terra.model }, { id: sol.model, options: [{
+      models: [{ id: terra.model, options: [{
+        id: "effort", label: "Reasoning effort", type: "select", options: [{ id: "high", label: "High" }],
+      }] }, { id: sol.model, options: [{
         id: "effort", label: "Reasoning effort", type: "select", options: [{ id: "xhigh", label: "Extra high" }],
       }] }],
-    }],
+    }, { providerInstanceId: alternate.instanceId, canRunChildTask: true, models: [{ id: alternate.model }] }],
   }));
   const commands: ChatCommand[] = [];
   t.mock.method(f.chat, "command", async (command: ChatCommand) => {
@@ -918,6 +922,11 @@ test("native worker controls pause, save Sol and resume the same thread without 
   t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
     if (method !== "orchestration.sendToThread") return request(method as never, input as never);
     assert.equal(input.threadId, threadId);
+    if (input.mode === "restart") {
+      assert.equal(input.targetRunId, first.id);
+      assert.deepEqual(input.modelSelection, alternate);
+      return { threadId, messageId: input.messageId, runId: "handed-off", delivery: "restarted", status: "running" };
+    }
     if (!input.resumeRunId) {
       sentFollowups++;
       assert.deepEqual(input.modelSelection, sol);
@@ -943,6 +952,9 @@ test("native worker controls pause, save Sol and resume the same thread without 
     threadId, runId: first.id, title: worker.thread.title, projectId: "project",
     status: "running", modelSelection: terra,
   }]);
+  await controlProjectWorker(f.chat, { ...run, action: "set-model", modelSelection: terraHigh });
+  assert.deepEqual(worker.thread.modelSelection, terraHigh);
+  assert.deepEqual(first.modelSelection, terra, "Changing only effort selects it for the next turn");
   await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "pause", runId: "stale" }), /moved to another run/);
   await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "follow-up", message: "Continue", clientRequestId: "held" }), /held messages/);
   worker.runs[2]!.queueHeld = false;
@@ -954,6 +966,12 @@ test("native worker controls pause, save Sol and resume the same thread without 
   assert.equal(JSON.parse(accepted.result.content[0].text).delivery, "queued");
   await f.invoke("tot_worker_control", followUp);
   assert.equal(sentFollowups, 1);
+  const handoff = await controlProjectWorker(f.chat, {
+    ...run, action: "follow-up", mode: "restart", modelSelection: alternate,
+    message: "Continue the review.", clientRequestId: "provider-handoff",
+  });
+  assert.equal("delivery" in handoff && handoff.delivery, "restarted");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "handed-off" })?.originId, "input");
   worker.runs[2]!.queueHeld = true;
   assert.equal((await controlProjectWorker(f.chat, { ...run, action: "pause" })).status, "paused");
   await controlProjectWorker(f.chat, { ...run, action: "set-model", modelSelection: sol });
@@ -962,7 +980,7 @@ test("native worker controls pause, save Sol and resume the same thread without 
   assert.equal(resumed.runId, "resumed");
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "resumed" })?.originId, "input");
   assert.deepEqual(commands.map((command) => [command.type, command.threadId]), [
-    ["run.interrupt", threadId], ["thread.model-selection.set", threadId],
+    ["thread.model-selection.set", threadId], ["run.interrupt", threadId], ["thread.model-selection.set", threadId],
   ]);
 });
 

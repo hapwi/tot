@@ -1993,15 +1993,16 @@ const make = Effect.gen(function* () {
           : undefined;
         const options = resolved.modelSelection.options ?? [];
         const defaultEffort = effort?.type === "select"
-          ? effort.options.find((choice) => choice.id === effort.currentValue)?.id ??
+          ? effort.options.find((choice) => choice.id === "high" || /^high$/i.test(choice.label))?.id ??
+            effort.options.find((choice) => choice.id === effort.currentValue)?.id ??
             effort.options.find((choice) => choice.isDefault)?.id
           : undefined;
-        const target = defaultEffort && effort && !options.some((option) => option.id === effort.id)
+        const target = defaultEffort && effort && !input.target?.options?.some((option) => option.id === effort.id)
           ? {
               ...resolved,
               modelSelection: {
                 ...resolved.modelSelection,
-                options: [...options, { id: effort.id, value: defaultEffort }],
+                options: [...options.filter((option) => option.id !== effort.id), { id: effort.id, value: defaultEffort }],
               },
             }
           : resolved;

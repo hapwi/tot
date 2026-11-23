@@ -16,12 +16,27 @@ import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent
 import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
 import {
+  effortOption,
+  recordedEffort,
+  withEffortChoice,
+} from "../../../src/shared/reasoning-effort.ts";
+import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+
+type WorkerSelection = {
+  instanceId: string;
+  model: string;
+  options?: { id: string; value: string | boolean }[];
+};
+
+const modelKey = (instanceId: string, model: string) => JSON.stringify([instanceId, model]);
 
 export function NativeAgentThread({
   agent,
@@ -44,6 +59,9 @@ export function NativeAgentThread({
   const [controlError, setControlError] = useState<string | null>(null);
   const [pauseRunId, setPauseRunId] = useState<string | null>(null);
   const [controlPending, setControlPending] = useState(false);
+  const [handoff, setHandoff] = useState<{ runId: string; selection: WorkerSelection } | null>(
+    null,
+  );
   const jump = useRef<((animated?: boolean) => void) | null>(null);
   const projectionRun = activeChatRun(state.projection);
   // The surface's agent is a navigation snapshot; the shell list carries the host's live status.
@@ -62,19 +80,20 @@ export function NativeAgentThread({
     agent: shellAgent,
   });
   const nativeThread = state.projection?.thread;
-  const nextModel = nativeThread?.modelSelection.model;
   const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
-  const currentProjectWorker = useStoreSelector((shell) => {
+  const catalog = useStoreSelector((shell) => {
     const catalog = shell.meta?.coordinator?.composerCatalog;
-    if (catalog?.environmentId !== environmentId) return null;
-    return (
-      catalog.providers.find(
-        (provider) => provider.providerInstanceId === nativeThread?.modelSelection.instanceId,
-      ) ?? null
-    );
+    return catalog?.environmentId === environmentId ? catalog : null;
   });
+  const workerProviders = catalog?.providers.filter((provider) => provider.canRunChildTask) ?? [];
+  const draft = handoff && handoff.runId === projectionRun?.id ? handoff.selection : null;
+  const nextSelection = draft ?? nativeThread?.modelSelection;
+  const nextModel = nextSelection?.model;
+  const nextProvider = workerProviders.find(
+    (provider) => provider.providerInstanceId === nextSelection?.instanceId,
+  );
   const canControl = Boolean(
-    currentProjectWorker &&
+    catalog &&
     state.status === "live" &&
     nativeThread &&
     !nativeThread.archivedAt &&
@@ -104,24 +123,40 @@ export function NativeAgentThread({
   const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
-  const modelIdentity = nativeThreadModel(state.projection, projectionRun, agent);
+  const displayedRun = projectionRun ?? latestRun;
+  const modelIdentity = nativeThreadModel(state.projection, displayedRun, shellAgent);
+  const displayedSelection = displayedRun?.modelSelection ?? nativeThread?.modelSelection;
   const model = useThreadModel(
     {
       ...modelIdentity,
-      reasoning: shellAgent.model === modelIdentity.model ? shellAgent.reasoning : undefined,
-      options: (projectionRun?.modelSelection ?? state.projection?.thread.modelSelection)?.options,
+      reasoning: shellAgent.reasoning,
+      options: displayedSelection ? (displayedSelection.options ?? []) : undefined,
     },
     environmentId,
   );
   const showControls = canControl && Boolean(paused || run);
   const showModelPicker =
-    showControls && currentProjectWorker && currentProjectWorker.models.length > 1;
-  const modelShownInPicker =
-    showModelPicker &&
+    showControls && workerProviders.some((provider) => provider.models.length);
+  const sameModel =
     modelIdentity.model === nextModel &&
-    modelIdentity.providerInstanceId === currentProjectWorker.providerInstanceId;
-  const reasoning = model.reasoningLabel ?? (model.driverKind === "codex" ? "Effort unknown" : null);
-  const modelDetail = [!modelShownInPicker && model.modelName, reasoning].filter(Boolean).join(" ");
+    modelIdentity.providerInstanceId === nextProvider?.providerInstanceId;
+  const nextAdvertisedModel = nextProvider?.models.find((choice) => choice.id === nextModel);
+  const nextEffortOption = effortOption(nextAdvertisedModel);
+  const nextEffort = recordedEffort(nextSelection?.options, nextAdvertisedModel);
+  const shownEffort = nextEffortOption?.options.some((choice) => choice.id === nextEffort)
+    ? nextEffort
+    : null;
+  const showEffortPicker = showControls && Boolean(nextEffortOption?.options.length);
+  const effortShownInPicker =
+    showEffortPicker &&
+    sameModel &&
+    recordedEffort(displayedSelection?.options, nextAdvertisedModel) === shownEffort;
+  const modelDetail = [
+    !(showModelPicker && sameModel) && model.modelName,
+    !effortShownInPicker && model.reasoningLabel,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const title = state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
@@ -155,7 +190,10 @@ export function NativeAgentThread({
   const hasPendingDecision = state.projection?.runtimeRequests.some(
     (request) => request.status === "pending",
   );
-  async function control(action: "pause" | "resume" | "set-model", newModel?: string) {
+  async function control(
+    action: "pause" | "resume" | "set-model" | "follow-up",
+    selection?: WorkerSelection,
+  ) {
     if (!canControl || !latestRun || controlPending) return;
     setControlPending(true);
     setControlError(null);
@@ -165,22 +203,31 @@ export function NativeAgentThread({
         environmentId,
         threadId: agent.threadId,
         runId: latestRun.id,
-        ...(newModel && currentProjectWorker
+        ...(selection ? { modelSelection: selection } : {}),
+        ...(action === "follow-up"
           ? {
-              modelSelection: {
-                instanceId: currentProjectWorker.providerInstanceId,
-                model: newModel,
-              },
+              mode: "restart",
+              message:
+                "Continue the current task in this checkout. Carry over progress and constraints, and finish the remaining work.",
+              clientRequestId: `worker-handoff:${latestRun.id}:${JSON.stringify(selection)}`,
             }
           : {}),
       });
       if (action === "pause" && ["paused", "pausing"].includes(result.status))
         setPauseRunId(latestRun.id);
       if (action === "resume") setPauseRunId(null);
+      if (action === "follow-up") setHandoff(null);
     } catch (failure) {
       setControlError(failure instanceof Error ? failure.message : "Could not update the worker.");
     } finally {
       setControlPending(false);
+    }
+  }
+  function chooseSelection(selection: WorkerSelection) {
+    if (run) {
+      setHandoff({ runId: run.id, selection });
+    } else {
+      void control("set-model", selection);
     }
   }
   return (
@@ -243,26 +290,110 @@ export function NativeAgentThread({
               <>
                 {showModelPicker && (
                   <Select
-                    value={typeof nextModel === "string" ? nextModel : undefined}
-                    onValueChange={(value) => void control("set-model", value)}
+                    value={
+                      nextProvider && typeof nextModel === "string"
+                        ? modelKey(nextProvider.providerInstanceId, nextModel)
+                        : ""
+                    }
+                    onValueChange={(value) => {
+                      for (const provider of workerProviders) {
+                        const choice = provider.models.find(
+                          (item) => modelKey(provider.providerInstanceId, item.id) === value,
+                        );
+                        if (!choice) continue;
+                        if (
+                          draft &&
+                          nativeThread?.modelSelection.instanceId === provider.providerInstanceId &&
+                          nativeThread.modelSelection.model === choice.id
+                        ) {
+                          setHandoff(null);
+                        } else {
+                          chooseSelection({
+                            instanceId: provider.providerInstanceId,
+                            model: choice.id,
+                          });
+                        }
+                        break;
+                      }
+                    }}
                     disabled={controlPending || hasPendingDecision}
                   >
                     <SelectTrigger
-                      aria-label="Worker model for the next turn"
-                      title="Model for the next turn"
+                      aria-label="Worker provider and model"
+                      title="Worker provider and model"
                       size="sm"
                       className="max-w-36 text-xs data-[size=sm]:h-6 max-sm:max-w-28"
                     >
                       <SelectValue placeholder="Model" />
                     </SelectTrigger>
                     <SelectContent>
-                      {currentProjectWorker.models.map((choice) => (
-                        <SelectItem key={choice.id} value={choice.id}>
-                          {choice.label ?? choice.id}
-                        </SelectItem>
-                      ))}
+                      {workerProviders
+                        .filter((provider) => provider.models.length)
+                        .map((provider) => (
+                          <SelectGroup key={provider.providerInstanceId}>
+                            <SelectLabel>
+                              {provider.displayName ?? provider.providerInstanceId}
+                            </SelectLabel>
+                            {provider.models.map((choice) => {
+                              const value = modelKey(provider.providerInstanceId, choice.id);
+                              return (
+                                <SelectItem key={value} value={value}>
+                                  {choice.label ?? choice.id}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectGroup>
+                        ))}
                     </SelectContent>
                   </Select>
+                )}
+                {showEffortPicker &&
+                  nextProvider &&
+                  nextEffortOption &&
+                  typeof nextModel === "string" && (
+                    <Select
+                      value={shownEffort ?? ""}
+                      onValueChange={(value) =>
+                        chooseSelection({
+                          instanceId: nextProvider.providerInstanceId,
+                          model: nextModel,
+                          options: withEffortChoice(
+                            nextSelection?.options,
+                            nextEffortOption.id,
+                            value,
+                          ),
+                        })
+                      }
+                      disabled={controlPending || hasPendingDecision}
+                    >
+                      <SelectTrigger
+                        aria-label="Worker reasoning effort"
+                        title="Worker reasoning effort"
+                        size="sm"
+                        className="max-w-28 text-xs data-[size=sm]:h-6"
+                      >
+                        <SelectValue placeholder="Default effort" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {nextEffortOption.options.map((choice) => (
+                            <SelectItem key={choice.id} value={choice.id}>
+                              {choice.label ?? choice.id}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  )}
+                {draft && run && (
+                  <Button
+                    size="xs"
+                    title="Apply the selected model and effort to the current task"
+                    disabled={controlPending || hasPendingDecision || run.status !== "running"}
+                    onClick={() => void control("follow-up", draft)}
+                  >
+                    Apply
+                  </Button>
                 )}
                 <Button
                   variant="ghost"
