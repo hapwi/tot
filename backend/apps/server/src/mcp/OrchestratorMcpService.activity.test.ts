@@ -115,6 +115,54 @@ function makeRun(input: {
   };
 }
 
+it("queues a worker message with its exact assignment on the project bot", async () => {
+  const botId = ThreadId.make("tot-project-bot:message-test");
+  const bot = baseThread({ threadId: botId, title: "Project bot", instanceId: parentInstanceId, model: "gpt-5.4" });
+  const worker = baseThread({ threadId: parentThreadId, title: "Worker", instanceId: parentInstanceId, model: "gpt-5.4" });
+  const source = {
+    thread: {
+      ...worker,
+      lineage: { parentThreadId: botId, relationshipToParent: "subagent", rootThreadId: botId },
+      forkedFrom: { type: "node", nodeId: taskId },
+    },
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+  };
+  let accepted = true;
+  const sent: ThreadManagementService.ThreadManagementSendInput[] = [];
+  const layer = layerOrchestratorService.pipe(Layer.provide(Layer.mergeAll(
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: () => Effect.succeed(bot as unknown as OrchestrationV2ThreadShell),
+      getThreadRecords: (id) => Effect.succeed((id === botId ? {
+        subagents: accepted ? [{ id: taskId, origin: "app_owned", childThreadId: worker.id, status: "running" }] : [],
+      } : source) as unknown as OrchestrationV2ThreadProjection),
+      sendToThread: (input) => {
+        sent.push(input);
+        return Effect.succeed({ run: { id: childRunId, status: "queued" }, delivery: "queued" } as unknown as ThreadManagementService.ThreadManagementSendResult);
+      },
+    }),
+    ServerSettings.layerTest(),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+    Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+    Layer.mock(ProjectService.ProjectService)({}),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+    NodeCrypto.layer,
+  )));
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const input = { threadId: botId, message: "Can you confirm the next step?", mode: "steer" as const };
+    yield* service.sendToThread(makeScope(), input);
+    expect(sent[0]).toMatchObject({
+      mode: "queue", senderThreadId: worker.id, text: input.message,
+      notification: { source: { kind: "delegated_task", taskIds: [taskId] } },
+    });
+    accepted = false;
+    const failure = yield* service.sendToThread(makeScope(), input).pipe(Effect.flip);
+    expect(failure.code).toBe("task_not_found");
+    expect(sent).toHaveLength(1);
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});
+
 it("readThread prefers activity-run status over a newer cancelled queued run", async () => {
   const projection = {
     thread: baseThread({

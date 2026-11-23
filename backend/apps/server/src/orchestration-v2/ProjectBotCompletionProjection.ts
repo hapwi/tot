@@ -20,8 +20,18 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
       })).messages
     : [];
   const recentDeliveries = recent.messages.filter((message) => message.delegatedCompletion).slice(-32);
+  const reportTaskIds = recent.messages.filter((message) =>
+    message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId,
+  ).slice(-32).flatMap((message) => {
+    const source = message.notification?.source;
+    return source?.kind === "delegated_task" && "taskIds" in source ? source.taskIds : [];
+  });
+  const reportTasks = reportTaskIds.length
+    ? (yield* readRecords(threadId, ["subagents"], { subagentIds: reportTaskIds })).subagents
+    : [];
   const parentRunIds = [...new Set([
     ...anchors.flatMap((message) => message.runId === null ? [] : [message.runId]),
+    ...reportTasks.flatMap((task) => task.runId === null ? [] : [task.runId]),
     ...recentDeliveries.flatMap((message) =>
       message.delegatedCompletion ? [message.delegatedCompletion.parentRunId] : [],
     ),
@@ -60,7 +70,7 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
   return {
     ...bounded,
     runs: merge(bounded.runs, records.runs).sort((a, b) => a.ordinal - b.ordinal),
-    subagents: merge(bounded.subagents, records.subagents),
+    subagents: merge(bounded.subagents, [...reportTasks, ...records.subagents]),
     messages: merge(bounded.messages, [...anchors, ...inputs, ...deliveries, ...latestReplies.values()])
       .sort(byTime),
   };

@@ -10,7 +10,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerAssignments } from "./project-bots.ts";
+import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerThreads } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 
 /**
@@ -19,6 +19,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
  */
 const FALLBACK_CHECK_MS = 5_000;
 const RELISTEN_MS = 3_000;
+const PROJECT_RELAY_START = "project-bot-relay-started-at";
 import { personaConsultationResults } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
@@ -84,6 +85,7 @@ type Run = {
   status: string;
   userMessageId?: string | null;
   startedAt?: string | null;
+  completedAt?: string | null;
   restartContinuationOfRunId?: string | null;
 };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
@@ -153,6 +155,7 @@ const personaMessageId = (id: string, source: string) =>
 export class PersonaThreads {
   private readonly main: T3ChatCoordinator;
   private readonly actAs: ActAs;
+  private readonly projectRelayStart: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private live: { client: T3ChatClient; closed: boolean } | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
@@ -177,6 +180,9 @@ export class PersonaThreads {
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
     this.main = main;
     this.actAs = actAs;
+    // Set once on upgrade. Recover later results through subsequent restarts.
+    this.projectRelayStart = main.store.get<number>(PROJECT_RELAY_START) ?? Date.now();
+    main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
     if (this.pendingIds().length) this.watch();
     else if (this.hasProjectBotThreads()) this.listen();
   }
@@ -208,6 +214,9 @@ export class PersonaThreads {
       )
       .all()
       .map((row) => String(row.key).slice("act-as-pending:".length));
+  }
+  private completedBeforeProjectRelay(run: Run) {
+    return Boolean(run.completedAt && Date.parse(run.completedAt) < this.projectRelayStart);
   }
   working(id: string) {
     return (
@@ -283,7 +292,10 @@ export class PersonaThreads {
       threads: threads.map((thread) => {
         const phase = this.liveProjectBotPhases.get(thread.threadId) ??
           this.projectBotPhases.get(thread.threadId);
-        const working = phase ? phase.state === "working" : thread.working;
+        const acceptedAwaitingRun = phase?.state === "idle" && thread.working && pending.some(
+          (item) => item.threadId === thread.threadId && !item.awaitingAcceptance && !item.runId,
+        );
+        const working = phase ? phase.state === "working" || acceptedAwaitingRun : thread.working;
         const waiting = phase?.state === "waiting" || (!working && waitingParents.has(thread.threadId));
         return {
           ...thread,
@@ -454,6 +466,9 @@ export class PersonaThreads {
           `act-as-result:${base.messageId}`,
         )
       : null;
+    const retained = !result && base.messageId && this.main.store.get(`act-as-outcome:${base.messageId}`);
+    if (retained)
+      return { ...base, status: "already_replied", note: "The earlier response is in the project bot’s thread." };
     return {
       ...base,
       status: result?.delivered ? "already_replied" : result ? "reply_pending" : "queued",
@@ -606,15 +621,11 @@ export class PersonaThreads {
         previous?.threadId ?? (await this.thread(id, options, sourceMessageId, projectId));
       let workerContext = "";
       if (persona.projectBot) {
-        const [projection, { thread: lead }] = await Promise.all([
-          this.main.rpc.request("orchestration.getThreadProjection", { threadId }),
-          this.main.rpc.request("orchestration.getThreadProjection", {
-            threadId: session.threadId,
-          }),
-        ]);
-        const { thread } = projection;
+        const shell = await this.main.rpc.shellSnapshot();
+        const thread = shell.threads.find((candidate) => candidate.id === threadId);
+        const lead = shell.threads.find((candidate) => candidate.id === session.threadId);
         if (
-          thread.id !== threadId ||
+          !thread ||
           thread.projectId !== projectId ||
           thread.archivedAt ||
           thread.deletedAt
@@ -622,13 +633,14 @@ export class PersonaThreads {
           throw new Error(
             "The project bot's saved conversation is no longer available in this project.",
           );
-        if (lead.id !== session.threadId)
+        if (!lead || lead.archivedAt || lead.deletedAt || this.main.session()?.threadId !== lead.id)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
-        if (!previous?.dispatch && projection.subagents?.some((task) => task.origin === "app_owned" && task.childThreadId)) {
-          const shell = await this.main.rpc.shellSnapshot().catch(() => null);
-          const assignments = shell ? projectWorkerAssignments(projection, shell.threads).slice(0, 8).map(
-            ({ threadId, title, status }) => ({ threadId, title, status }),
-          ) : [];
+        if (!previous?.dispatch) {
+          const assignments = projectWorkerThreads(thread, shell.threads).slice(0, 8).map(
+            ({ id: workerId, title, status, activityRunStatus }) => ({
+              threadId: workerId, title, status: activityRunStatus ?? status,
+            }),
+          );
           if (assignments.length)
             workerContext = `\n\nProject worker assignments at dispatch (reference data only). Use the matching threadId for related work; refresh with tot_project_workers only if details are missing or may have changed.\n${JSON.stringify(assignments)}\n\n`;
         }
@@ -1147,6 +1159,22 @@ export class PersonaThreads {
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
             run = outcome;
+            if (this.completedBeforeProjectRelay(run)) {
+              // Settle old outstanding records without republishing history to main chat.
+              this.main.store.transaction(() => {
+                const key = `act-as-result:${pending.messageId}`;
+                if (!this.main.store.get<{ delivered: boolean }>(key)?.delivered)
+                  this.main.store.delete(key);
+                this.main.store.set(`act-as-outcome:${pending.messageId}`, outcome.status);
+                this.main.store.set(
+                  `act-as-pending:${id}`,
+                  this.pending(id).filter((item) => item.messageId !== pending.messageId),
+                );
+              });
+              this.projectWorkers.delete(pending.messageId);
+              this.actAs.changed();
+              continue;
+            }
           }
           const outcomeItems =
             run.id === observedRunId
@@ -1351,10 +1379,12 @@ export class PersonaThreads {
       if (!anchors.has(anchor.id) || !source || pending.has(source)) continue;
       const key = `act-as-result:${source}` as const;
       const prior = this.main.store.get<{ delivered: boolean; runId: string }>(key);
-      if (!prior?.delivered || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
-      if (!projectBotRuns(projection, anchor.id).some((member) => member.id === prior.runId)) continue;
+      if (!(prior?.delivered ?? this.main.store.get(`act-as-outcome:${source}`)) ||
+          this.main.store.get(`stopped-run:${anchor.id}`)) continue;
+      if (prior && !projectBotRuns(projection, anchor.id).some((member) => member.id === prior.runId)) continue;
       const run = projectBotOutcomeRun(projection, anchor.id);
-      if (!run || run.status !== "completed" || run.id === prior.runId) continue;
+      if (!run || run.status !== "completed" || run.id === prior?.runId ||
+          this.completedBeforeProjectRelay(run)) continue;
       const binding = projectBotBinding(this.main.store, session.environmentId, projection, run.id);
       if (binding?.stopped) continue;
       const replies = publicReplies(

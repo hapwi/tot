@@ -1,8 +1,8 @@
-/** T3 keeps server notifications as full messages and folds messages from other agents. */
+/** Keep system notifications readable and fold native agent handoffs into their own row. */
 export function isAgentMessage(
-  source?: { createdBy?: string | null; creationSource?: string | null } | null,
+  source?: { createdBy?: string | null; creationSource?: string | null; delegatedCompletion?: unknown } | null,
 ) {
-  return source?.createdBy === "agent" && source.creationSource !== "server";
+  return source?.createdBy === "agent" && (source.creationSource !== "server" || source.delegatedCompletion != null);
 }
 export function agentMessageSummary(text: string) {
   const lines = text

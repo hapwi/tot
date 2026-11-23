@@ -844,8 +844,20 @@ export class NativeMcp {
       name === "t3_thread_send" &&
       !projectBot &&
       !projection.subagents.some((child) => child.childThreadId === args.threadId)
-    )
-      throw new Error("A native child can continue only its own accepted research children.");
+    ) {
+      const parentId = projection.thread.lineage.parentThreadId;
+      if (!parentId || args.threadId !== parentId ||
+          projection.thread.lineage.relationshipToParent !== "subagent" ||
+          this.chat.actAs?.threadOwner(parentId)?.projectId !== projection.thread.projectId ||
+          !parentId.startsWith("tot-project-bot:"))
+        throw new Error("Send only to your owning project bot or an accepted child of this thread.");
+      const environmentId = this.chat.requireSession().environmentId;
+      const worker = actingFor(this.chat.store, { environmentId, threadId: projection.thread.id, runId: activeRun?.id }) ??
+        actingFor(this.chat.store, { environmentId, threadId: projection.thread.id });
+      if (!worker || worker.route !== "child" || worker.projectId !== projection.thread.projectId ||
+          worker.stopped || continuationGate(this.chat.store, worker.originId))
+        throw new Error("The owning project assignment is unavailable, stopped or held.");
+    }
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
@@ -903,7 +915,7 @@ export class NativeMcp {
               ...asyncArgs,
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Give the project bot a short handoff with the outcome, what you actually checked, the relevant commit or worktree if needed, and any remaining step or blocker. The project bot owns integration and the reply the user sees.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
+              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. If you need an answer or have an important interim update, use this session’s native t3_thread_send to project bot thread ${projection.thread.id}. Your final reply is delivered there automatically. Keep it short and include the outcome, what you checked, the relevant commit or worktree, and any remaining step or blocker. The project bot owns integration and the reply the user sees.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
           : args;
       const result = await this.client(claims).rpc(

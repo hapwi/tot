@@ -6,6 +6,7 @@ test("only messages from another agent fold; human messages and server notificat
   assert.equal(isAgentMessage({ createdBy: "agent", creationSource: "mcp" }), true);
   assert.equal(isAgentMessage({ createdBy: "agent", creationSource: "provider" }), true);
   assert.equal(isAgentMessage({ createdBy: "agent", creationSource: "server" }), false);
+  assert.equal(isAgentMessage({ createdBy: "agent", creationSource: "server", delegatedCompletion: {} }), true);
   assert.equal(isAgentMessage({ createdBy: "user", creationSource: "web" }), false);
   assert.equal(isAgentMessage(null), false);
   assert.equal(

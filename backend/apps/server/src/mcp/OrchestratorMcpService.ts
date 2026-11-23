@@ -2615,6 +2615,32 @@ const make = Effect.gen(function* () {
           target.thread.id.startsWith("tot-project-bot:") &&
           parent?.thread.lineage.parentThreadId === target.thread.id &&
           parent.thread.lineage.relationshipToParent === "subagent";
+        let workerTaskId: NodeId | undefined;
+        if (workerReport) {
+          let sourceRun = ThreadManagementService.latestActiveRun(parent);
+          if (!sourceRun?.delegatedTaskId && sourceRun?.restartContinuationOfRunId) {
+            const { runs } = yield* threadManagement.getThreadRecords(parent.thread.id, ["runs"])
+              .pipe(Effect.mapError(threadManagementFailure));
+            while (sourceRun && !sourceRun.delegatedTaskId && sourceRun.restartContinuationOfRunId) {
+              const { ordinal, restartContinuationOfRunId } = sourceRun;
+              sourceRun = runs.find((run) => run.id === restartContinuationOfRunId && run.ordinal < ordinal);
+            }
+          }
+          const fork = parent.thread.forkedFrom;
+          const taskId = sourceRun?.delegatedTaskId ??
+            (sourceRun?.ordinal === 1 && fork?.type === "node" ? fork.nodeId : undefined);
+          if (taskId === undefined || parent.thread.projectId !== target.thread.projectId)
+            return yield* failure("task_not_found", "A worker message needs its active project assignment.");
+          const { subagents } = yield* loadTasks(target.thread.id, [taskId]);
+          const assignment = subagents.find((task) => task.id === taskId &&
+            task.origin === "app_owned" && task.childThreadId === parent.thread.id &&
+            task.completionDelivery?.state !== "disposed" &&
+            (task.status === "pending" || task.status === "running" || task.status === "waiting"),
+          );
+          if (!assignment)
+            return yield* failure("task_not_found", "The active assignment does not belong to this project bot.");
+          workerTaskId = assignment.id;
+        }
         const mode = workerReport ? "queue" : (input.mode ?? "auto");
         const key = yield* requestKey(input.clientRequestId);
         const messageId = stableOperationMessageId({
@@ -2633,6 +2659,11 @@ const make = Effect.gen(function* () {
             threadId: input.threadId,
             ...(workerReport || input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+            ...(workerTaskId === undefined ? {} : { notification: {
+              source: { kind: "delegated_task" as const, taskIds: [workerTaskId] },
+              outcome: "updated" as const,
+              summary: "Worker message",
+            } }),
             messageId,
             text: input.message,
             attachments: [],
