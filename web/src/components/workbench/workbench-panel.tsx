@@ -419,7 +419,10 @@ export function WorkbenchPanel({
         <div
           id="workbench-browser-chrome"
           hidden={autoHide && !revealed}
-          className={cn(floatingToolbar && "rounded-t-(--tot-browser-radius) bg-background")}
+          className={cn(
+            floatingToolbar &&
+              "rounded-t-(--tot-browser-radius) bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]",
+          )}
         >
           <div
             data-slot="workbench-header"
