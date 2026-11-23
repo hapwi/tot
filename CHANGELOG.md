@@ -7,6 +7,7 @@ Candidate: 0.54.0
 Switch a worker’s provider mid-task, see completed work in main chat, and annotate open browser dialogs.
 
 - New project workers default to High reasoning on models that support it. Desktop worker threads show the recorded effort and can hand off the same task to another provider, model or effort.
+- When you change the reasoning effort of a running worker, Tot pauses it and resumes the same work using your new setting.
 - Project bots relay late worker results to the main conversation even if their initial reply has already appeared.
 - The annotation field can take focus inside an open webpage dialog without dismissing it.
 - iPhone chat and worker threads keep the reader in control when scrolling away from the latest message.
