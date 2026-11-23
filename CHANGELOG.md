@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.53.2
+## 0.53.2 - 2026-11-22
+
+Published as [`v0.53.2`](https://github.com/hapwi/tot/releases/tag/v0.53.2) from `02cac166a64a88727be7e1dfbe82a9088fdfbba5`. GitHub release `454861995` was marked Latest stable with twelve verified assets.
 
 - Desktop browser tabs can open again as soon as Tot reconnects after an update.
 - Tot confirms messages that reached a project bot even when the send request times out.
