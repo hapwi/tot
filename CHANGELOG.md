@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.55.2
+
+The Mac browser toolbar is easier to reveal, and the window buttons stay out of the way in expanded view.
+
 - On Mac, hovering at the top of the browser reliably reveals the hidden toolbar. Expanded work area views hide the window buttons until you return to chat or the split view.
 
 ## 0.55.1 - 2026-11-23
