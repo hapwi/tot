@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.54.2
+## 0.54.2 - 2026-11-22
+
+Published as [`v0.54.2`](https://github.com/hapwi/tot/releases/tag/v0.54.2) from `c3be3fc34d012d08c39962788f8a69a8fbb1a4da`. GitHub release `454930947` was marked Latest stable with twelve verified assets.
 
 Project bots report completed work back to chat and keep their activity card visible while work is running.
 
