@@ -41,6 +41,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
+  const recorded: string[] = [];
   const followThroughs: { runId: string; sourceWorkId?: string }[] = [];
   let loseAcceptance = false;
   let leadModel = "main-chat-model";
@@ -98,6 +99,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       },
     },
     recordFact: async (fact: { messageId: string; text: string }) => {
+      recorded.push(fact.messageId);
       replies.set(fact.messageId, fact.text);
       return fact;
     },
@@ -152,6 +154,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     messages,
     projection,
     replies,
+    recorded,
     followThroughs,
     childResults,
     shellWorkers,
@@ -357,6 +360,54 @@ test("catch-up retains historical bot replies and publishes a new handoff after 
   await check();
   assert.deepEqual([...f.replies.keys()], ["act-as-reply:fresh-worker-report"]);
   assert.deepEqual(f.followThroughs.map(({ runId }) => runId), ["fresh-worker-report"]);
+});
+
+test("a finished worker update reaches main chat while the project bot's follow-up still runs", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const request = await f.threads.send(bot.id, "Update the calendar.", "request", "request");
+  const threadId = request.threadId!;
+  const parent = nativeRun("initial", threadId, "completed", { userMessageId: request.messageId!, ordinal: 1 });
+  const update = nativeRun("update", threadId, "completed", { userMessageId: "wake", ordinal: 2 });
+  const followup = {
+    id: "followup", runId: update.id, origin: "app_owned", status: "running",
+    completionWake: "always", completionDelivery: { state: "pending" },
+  };
+  f.projection.runs.push({ ...parent, userMessageId: request.messageId! }, { ...update, userMessageId: "wake" });
+  f.projection.messages.push(nativeMessage("wake", {
+    runId: update.id, createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: ["first-worker"] },
+  }));
+  f.childResults.subagents.push(followup);
+  f.projection.turnItems.push({
+    id: "reply", runId: update.id, type: "assistant_message", text: "The layout is ready. A worker is checking mobile.",
+  });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.replies.get("act-as-reply:update"), `[[act-as:${bot.id}]]\n\nThe layout is ready. A worker is checking mobile.`);
+  assert.equal(f.threads.working(bot.id), true);
+  assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), null);
+
+  f.restart();
+  await check();
+  followup.status = "completed";
+  followup.completionDelivery.state = "delivered";
+  const final = nativeRun("final", threadId, "completed", { userMessageId: "final-wake", ordinal: 3 });
+  f.projection.runs.push({ ...final, userMessageId: "final-wake" });
+  f.projection.messages.push(nativeMessage("final-wake", {
+    runId: final.id, createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: update.id, generation: 1, taskIds: ["followup"] },
+  }));
+  f.projection.turnItems.push({
+    id: "final-reply", runId: final.id, type: "assistant_message", text: "The mobile check passed.",
+  });
+  await check();
+  await check();
+  assert.deepEqual(f.recorded.filter((id) => id.startsWith("act-as-reply:")), [
+    "act-as-reply:update", "act-as-reply:final",
+  ]);
+  assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), "completed");
+  assert.equal(f.threads.working(bot.id), false);
 });
 
 test("a project bot remains responsible for detached work and relays its final result after restart", async (t) => {

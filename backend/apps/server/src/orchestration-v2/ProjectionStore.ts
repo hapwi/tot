@@ -295,6 +295,7 @@ export interface ProjectionRecordFilter {
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId | null>;
   readonly delegatedCompletionParentRunIds?: ReadonlyArray<RunId>;
+  readonly delegatedCompletionOnly?: boolean;
   /** Return only the newest matching messages, keeping reads bounded. */
   readonly messageLimit?: number;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
@@ -3315,6 +3316,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
+                  ${filter?.delegatedCompletionOnly ? sql`AND json_type(payload_json, '$.delegatedCompletion') = 'object'` : sql``}
                   ${filter?.delegatedCompletionParentRunIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.delegatedCompletion.parentRunId') IN (SELECT value FROM json_each(${encodeIdList(filter.delegatedCompletionParentRunIds)}))`}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.messageRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
                 ${filter?.messageLimit === undefined
@@ -6553,6 +6555,7 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 (membership.messageRunIds === undefined ||
                   membership.messageRunIds.has(row.runId)) &&
                 (membership.messageIds === undefined || membership.messageIds.has(row.id)) &&
+                (!filter?.delegatedCompletionOnly || row.delegatedCompletion !== undefined) &&
                 (membership.delegatedCompletionParentRunIds === undefined ||
                   (row.delegatedCompletion !== undefined &&
                     membership.delegatedCompletionParentRunIds.has(row.delegatedCompletion.parentRunId))) &&

@@ -27,6 +27,10 @@ it("recovers an old pending request and its exact completed worker after the his
   } as unknown as OrchestrationV2ThreadProjection;
   const read: ThreadManagementServiceShape["getThreadRecords"] = (id, fields, filter) => {
     expect(id).toBe(threadId);
+    if (filter?.delegatedCompletionOnly) {
+      expect(filter?.messageLimit).toBe(32);
+      return Effect.succeed({ ...bounded, messages: [wake] });
+    }
     if (filter?.messageIds?.includes(input.id) && filter.messageRoles?.includes("user"))
       return Effect.succeed({ ...bounded, messages: [input] });
     if (filter?.delegatedCompletionParentRunIds) {
@@ -51,7 +55,7 @@ it("recovers an old pending request and its exact completed worker after the his
   expect(restored.messages).toContainEqual(wake);
 
   const activeWake = await Effect.runPromise(includeProjectBotCompletions(
-    { ...bounded, messages: [wake] }, bounded, read,
+    bounded, bounded, read,
   ));
   expect(activeWake.messages).toEqual(restored.messages);
 
