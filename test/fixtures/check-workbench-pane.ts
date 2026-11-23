@@ -1065,6 +1065,20 @@ try {
         } else await native.keyboard.press("Escape");
         await native.getByRole("menuitem", { name: item, exact: true }).waitFor({ state: "hidden" });
       }
+      const cameraButton = native.getByRole("button", { name: "Screenshot options", exact: true });
+      const cameraIcon = await cameraButton.locator("svg").innerHTML();
+      await native.evaluate(() => {
+        navigator.clipboard.write = async ([item]) => {
+          await item.getType("image/png");
+        };
+      });
+      await cameraButton.click();
+      await native.getByRole("menuitem", { name: "Copy image", exact: true }).click();
+      await native.getByText("Screenshot copied", { exact: true }).waitFor({ state: "attached" });
+      assert.notEqual(await cameraButton.locator("svg").innerHTML(), cameraIcon);
+      await native.locator('button[aria-label="Screenshot options"][title="Screenshot options"]').waitFor();
+      assert.equal(await cameraButton.locator("svg").innerHTML(), cameraIcon);
+      console.log("PASS: the screenshot checkmark returns to the camera after copying");
       await native
         .getByRole("button", { name: "Annotate elements, regions, and drawings", exact: true })
         .click();
