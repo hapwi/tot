@@ -13,7 +13,6 @@ import {
 
 const SCORE_STATUS = {
   scheduled: "Upcoming",
-  live: "Live when checked",
   final: "Final",
   postponed: "Postponed",
   cancelled: "Cancelled",
@@ -49,12 +48,13 @@ function ScoreResult({ card }: { card: ScoreCard }) {
       title={`${card.league} score`}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
       date={card.date}
       action={
-        <Badge variant={card.status === "cancelled" ? "destructive" : "secondary"}>
-          {SCORE_STATUS[card.status]}
-        </Badge>
+        card.status !== "live" && (
+          <Badge variant={card.status === "cancelled" ? "destructive" : "secondary"}>
+            {SCORE_STATUS[card.status]}
+          </Badge>
+        )
       }
     >
       <div className="flex flex-col gap-4">
@@ -98,7 +98,6 @@ export function ResultCard({ card }: { card: TotResultCard }) {
       title={card.title}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
       description={card.detail}
     >
       <ResultFields fields={card.rows} />

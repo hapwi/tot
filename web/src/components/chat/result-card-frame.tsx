@@ -76,7 +76,6 @@ export function ResultFrame({
   leading,
   brand,
   source,
-  checkedAt,
   date,
   details,
   wide = false,
@@ -88,13 +87,11 @@ export function ResultFrame({
   leading?: ReactNode;
   brand?: ResultBrand;
   source: ResultSource;
-  checkedAt?: string;
   date?: string;
   wide?: boolean;
   details?: TotResultCard["details"];
   children: ReactNode;
 }) {
-  const when = date || checkedAt;
   return (
     <section
       aria-label={title}
@@ -128,26 +125,15 @@ export function ResultFrame({
             </ResultDisclosure>
           )}
         </CardContent>
-        {when && (
+        {date && (
           <CardFooter className="border-border bg-transparent py-2.5">
-            <time
-              className="text-xs text-muted-foreground tabular-nums"
-              dateTime={when}
-              title={checkedAt ? `Checked ${new Date(checkedAt).toLocaleString()}` : undefined}
-            >
-              {!date && checkedAt
-                ? `Checked ${new Date(checkedAt).toLocaleString([], {
-                    month: "short",
-                    day: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}`
-                : new Date(`${date}T00:00:00Z`).toLocaleDateString([], {
-                    month: "short",
-                    day: "numeric",
-                    year: "numeric",
-                    timeZone: "UTC",
-                  })}
+            <time className="text-xs text-muted-foreground tabular-nums" dateTime={date}>
+              {new Date(`${date}T00:00:00Z`).toLocaleDateString([], {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+                timeZone: "UTC",
+              })}
             </time>
           </CardFooter>
         )}

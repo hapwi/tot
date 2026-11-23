@@ -194,7 +194,6 @@ export function DomainResultCard({ card }: { card: DomainCard }) {
       action={<Badge variant={statusVariant("work", card.status)}>{card.status}</Badge>}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
     >
       {card.detail && (
         <p className="mb-4 text-xs leading-relaxed text-muted-foreground">{card.detail}</p>
@@ -249,7 +248,6 @@ function TableResult({ card }: { card: Extract<TotResultCard, { type: "table" }>
       description={card.league}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
     >
       <div
         className="overflow-x-auto"
@@ -311,7 +309,6 @@ function WeatherResult({ card }: { card: Extract<TotResultCard, { type: "weather
       title={`${card.location} weather`}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
       description={card.summary || WEATHER_LABELS[card.condition]}
     >
       <div className="flex items-center justify-between gap-4">
@@ -371,7 +368,6 @@ function FlightResult({ card }: { card: Extract<TotResultCard, { type: "flight" 
       action={<Badge variant={statusVariant("flight", card.status)}>{card.status}</Badge>}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
     >
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
         <div>
@@ -416,7 +412,6 @@ function DeliveryResult({ card }: { card: Extract<TotResultCard, { type: "delive
       action={<Badge variant={statusVariant("delivery", card.status)}>{card.status}</Badge>}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
     >
       {card.eta && (
         <div className="flex items-start gap-3">
@@ -476,7 +471,6 @@ function EmailResult({ card }: { card: Extract<TotResultCard, { type: "email" }>
       title={card.title}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
     >
       {!card.messages.length ? (
         <ResultEmpty>No messages in this result</ResultEmpty>
@@ -539,7 +533,6 @@ function QuoteResult({ card }: { card: Extract<TotResultCard, { type: "quote" }>
       action={card.marketState ? <Badge variant="outline">{card.marketState}</Badge> : undefined}
       source={card.source}
       details={card.details}
-      checkedAt={card.checkedAt}
     >
       <p className="text-4xl font-medium tabular-nums">{card.price}</p>
       {(card.change || card.changePercent) && (
