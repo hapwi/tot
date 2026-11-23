@@ -92,6 +92,16 @@ test("private children sharing Tot's workspace receive an execution role rather 
       assert.ok(Buffer.byteLength(value) < 1000);
     }
   assert.match(text("mcp:project", "/projects/example"), /Tot project worker/);
+  const oldGateway = process.env.TOT_CHAT_GATEWAY_URL;
+  process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4321/chat/mcp";
+  try {
+    const worker = text("thread:delegated-task:child", "/projects/example");
+    assert.match(worker, /load tot_browser_status and tot_browser_open from this thread’s native tot MCP server/);
+    assert.match(worker, /computer-use browser, iab, and external T3 preview tools cannot see your Tot tab/);
+  } finally {
+    if (oldGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+    else process.env.TOT_CHAT_GATEWAY_URL = oldGateway;
+  }
   assert.doesNotMatch(
     buildRuntimeInstructions({
       harness: "Claude Code",
