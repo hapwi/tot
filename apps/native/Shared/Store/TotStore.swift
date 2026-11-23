@@ -1061,8 +1061,11 @@ final class TotStore {
             guard let self else { return }
             defer { if self.api === api { voiceDeliveryTask = nil } }
             var delay = 1
+            var drain = VoiceDeliveryDrain()
             while !Task.isCancelled, self.api === api, foreground, phase != "Pairing required",
-                  let delivery = editor.voiceOutbox.first(where: { $0.target == voiceConversationTarget }) {
+                  let delivery = editor.voiceOutbox.first(where: {
+                      $0.target == voiceConversationTarget && drain.canAttempt($0.turn.id)
+                  }) {
                 let turn = delivery.turn
                 do {
                     if delivery.delegated {
@@ -1090,13 +1093,20 @@ final class TotStore {
                     delay = 1
                 } catch {
                     guard !Task.isCancelled, self.api === api else { return }
-                    if let error = error as? TotError, case let .http(status, _) = error,
-                       [400, 401, 403, 404, 409].contains(status) {
-                        self.error = "A voice turn is saved on this iPhone but couldn’t be added to this conversation. \(error.localizedDescription)"
-                        return
+                    let status: Int?
+                    if let error = error as? TotError, case let .http(code, _) = error {
+                        status = code
+                    } else {
+                        status = nil
                     }
-                    try? await Task.sleep(for: .seconds(delay))
-                    delay = min(30, delay * 2)
+                    switch drain.failed(turn.id, httpStatus: status) {
+                    case .skipTurn, .stopQueue:
+                        self.error = "A voice turn is saved on this iPhone but couldn’t be added to this conversation. \(error.localizedDescription)"
+                        delay = 1
+                    case .retry:
+                        try? await Task.sleep(for: .seconds(delay))
+                        delay = min(30, delay * 2)
+                    }
                 }
             }
         }
@@ -1108,14 +1118,17 @@ final class TotStore {
         let history = visible.compactMap { message -> [String: String]? in
             guard message.streaming != true,
                   message.role == "user" || message.role == "assistant" else { return nil }
-            let text = String(message.visibleText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
+            let text = voiceHistoryText(message.visibleText)
             return text.isEmpty ? nil : ["role": message.role, "text": text]
         }
         var seen: Set<UUID> = []
         let unsent = (draft.voiceOutbox.filter { $0.target == voiceConversationTarget }.map(\.turn) + buffered)
             .filter { seen.insert($0.id).inserted && !known.contains($0.id.uuidString)
                 && !known.contains("live-voice:" + $0.id.uuidString.lowercased()) }
-            .map { ["role": $0.role.rawValue, "text": String($0.text.prefix(500))] }
+            .compactMap { turn -> [String: String]? in
+                let text = voiceHistoryText(turn.text)
+                return text.isEmpty ? nil : ["role": turn.role.rawValue, "text": text]
+            }
         return Array((history + unsent).suffix(16))
     }
 

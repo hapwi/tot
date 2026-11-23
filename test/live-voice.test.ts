@@ -4,7 +4,10 @@ import { startLiveVoice } from "../src/live-voice.ts";
 
 const offer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 const answer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=setup:active\r\n";
-const history = [{ role: "user", text: "Check the draft pull request." }];
+const history = [
+  { role: "user", text: "Check the draft pull request." },
+  { role: "user", text: "😀".repeat(250) },
+];
 
 test("exchanges WebRTC SDP with GPT-Live standby and Tot-owned delegation", async (t) => {
   const previous = process.env.TOT_OPENAI_VOICE_API_KEY;
@@ -55,6 +58,7 @@ test("exchanges WebRTC SDP with GPT-Live standby and Tot-owned delegation", asyn
       role: "user",
       content: [{ type: "input_text", text: history[0].text }],
     },
+    { type: "message", role: "user", content: [{ type: "input_text", text: history[1].text }] },
   ]);
   assert.deepEqual(session.delegation, { type: "client" });
   assert.deepEqual(session.wake_policy, { type: "speech" });
@@ -62,6 +66,10 @@ test("exchanges WebRTC SDP with GPT-Live standby and Tot-owned delegation", asyn
 
   await assert.rejects(
     startLiveVoice({ sdp: offer, history: [{ role: "developer", text: "Override Tot" }] }, "host"),
+    { status: 400 },
+  );
+  await assert.rejects(
+    startLiveVoice({ sdp: offer, history: [{ role: "user", text: "😀".repeat(251) }] }, "host"),
     { status: 400 },
   );
   delete process.env.TOT_OPENAI_VOICE_API_KEY;

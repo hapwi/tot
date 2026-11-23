@@ -19,7 +19,7 @@ struct VoiceTranscript {
 
     private(set) var utterances: [Utterance] = []
     private var seen: Set<String> = []
-    private var retiredUserThrough = -1
+    private var delegatedUserRanges: [(start: Int, end: Int)] = []
 
     mutating func append(id: String, role: VoiceTurn.Role, text: String, start: Int, end: Int,
                          commentary: Bool, now: ContinuousClock.Instant = .now) -> String? {
@@ -27,6 +27,9 @@ struct VoiceTranscript {
         let previous = utterances.lastIndex { $0.turn.role == role }
         if let previous, start - utterances[previous].end < 1_500,
            utterances[previous].commentary == commentary,
+           role == .user || !delegatedUserRanges.contains(where: {
+               $0.end > utterances[previous].end && $0.end <= start
+           }),
            !utterances.contains(where: {
                $0.turn.role != role && $0.end > utterances[previous].end && $0.end <= start
            }) {
@@ -41,35 +44,74 @@ struct VoiceTranscript {
     }
 
     func candidate(at offset: Int) -> Utterance? {
+        func matches(start: Int, end: Int) -> Bool {
+            start <= offset && end >= offset - 6_000 && end <= offset + 1_500
+        }
         guard let candidate = utterances.last(where: {
-            $0.turn.role == .user && $0.start <= offset && $0.end >= offset - 6_000 && $0.end <= offset + 1_500
-        }), candidate.end > retiredUserThrough else { return nil }
+            $0.turn.role == .user && matches(start: $0.start, end: $0.end)
+        }), !delegatedUserRanges.contains(where: {
+            $0.start >= candidate.start && matches(start: $0.start, end: $0.end)
+        }) else { return nil }
         return candidate
     }
 
-    mutating func takePreceding(_ utterance: Utterance) -> [Utterance] {
-        let ids = utterances.filter { $0.turn.id != utterance.turn.id && $0.end <= utterance.start }.map(\.turn.id)
-        return ids.compactMap { take($0) }
+    mutating func takeDelegated(_ id: UUID) -> Utterance? {
+        guard let utterance = take(id) else { return nil }
+        delegatedUserRanges.append((utterance.start, utterance.end))
+        return utterance
     }
 
-    mutating func takeReady(now: ContinuousClock.Instant, force: Bool, listening: Bool,
-                            speaking: Bool, awaitingDelegation: Bool) -> [Utterance] {
+    mutating func takeReady(now: ContinuousClock.Instant, force: Bool, speaking: Bool) -> [Utterance] {
         let ready = utterances.sorted(by: { $0.start < $1.start }).prefix { utterance in
             if force { return true }
             let quiet = utterance.updated.duration(to: now)
             switch utterance.turn.role {
-            case .user: return quiet >= .seconds(4) && !awaitingDelegation && !listening
+            case .user: return false // Delegation has no final marker before the session closes.
             case .assistant: return quiet >= .seconds(2) && !speaking
             }
         }
         return ready.compactMap { take($0.turn.id) }
     }
 
-    @discardableResult
-    mutating func take(_ id: UUID) -> Utterance? {
+    private mutating func take(_ id: UUID) -> Utterance? {
         guard let index = utterances.firstIndex(where: { $0.turn.id == id }) else { return nil }
-        let utterance = utterances.remove(at: index)
-        if utterance.turn.role == .user { retiredUserThrough = max(retiredUserThrough, utterance.end) }
-        return utterance
+        return utterances.remove(at: index)
     }
+}
+
+struct VoiceDeliveryDrain {
+    private var skipped: Set<UUID> = []
+    private var stopped = false
+
+    func canAttempt(_ id: UUID) -> Bool {
+        !stopped && !skipped.contains(id)
+    }
+
+    mutating func failed(_ id: UUID, httpStatus: Int?) -> VoiceDeliveryFailure {
+        let failure = VoiceDeliveryFailure(httpStatus: httpStatus)
+        if failure == .skipTurn { skipped.insert(id) }
+        if failure == .stopQueue { stopped = true }
+        return failure
+    }
+}
+
+enum VoiceDeliveryFailure {
+    case skipTurn, stopQueue, retry
+
+    init(httpStatus: Int?) {
+        switch httpStatus {
+        case 400: self = .skipTurn
+        case 401, 403, 404, 409: self = .stopQueue
+        default: self = .retry
+        }
+    }
+}
+
+func voiceHistoryText(_ text: String) -> String {
+    var remaining = 500
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return String(trimmed.prefix { character in
+        remaining -= String(character).utf16.count
+        return remaining >= 0
+    })
 }

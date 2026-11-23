@@ -30,7 +30,6 @@ final class VoiceMode {
     private var quietSince: ContinuousClock.Instant?
     private var lastAudioReportAt: ContinuousClock.Instant?
     private var lastTranscriptAt: ContinuousClock.Instant?
-    private var inputActive = false
     private var reopenOnClose = false
     private var transcript = VoiceTranscript()
     private var requests: [Request] = []
@@ -238,7 +237,6 @@ final class VoiceMode {
             lastAudioReportAt = .now
             quietSince = active ? nil : quietSince ?? .now
             speaking = event["outputActive"] as? Bool ?? false
-            inputActive = event["inputActive"] as? Bool ?? false
         case "error":
             caption = "Live Voice couldn’t complete an update. You can continue in the thread."
         default: break
@@ -285,20 +283,18 @@ final class VoiceMode {
                 if candidate == nil, request.received.duration(to: now) < .seconds(4) { break }
             }
             requests.removeFirst()
-            guard let candidate, var turn = transcript.take(candidate.turn.id)?.turn else {
+            guard let candidate, var turn = transcript.takeDelegated(candidate.turn.id)?.turn else {
                 if call != .closing && !force {
                     append("Ask the caller to repeat the request. Tot has not received it.", delegation: request.delegation)
                 }
                 continue
             }
-            for utterance in transcript.takePreceding(candidate) { archive(utterance) }
             turn.text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !turn.text.isEmpty else { continue }
             pending[turn.id.uuidString] = request.delegation
             deliveries.append((candidate.start, .init(turn: turn, target: target, delegated: true)))
         }
-        let ready = transcript.takeReady(now: now, force: force, listening: inputActive,
-                                         speaking: speaking, awaitingDelegation: !requests.isEmpty)
+        let ready = transcript.takeReady(now: now, force: force, speaking: speaking)
         for utterance in ready { archive(utterance) }
         let ordered = deliveries.sorted { $0.0 < $1.0 }.map(\.1)
         recentTurns = Array((recentTurns + ordered.map(\.turn)).suffix(16))
@@ -366,7 +362,6 @@ final class VoiceMode {
         transport = nil
         call = .closed
         speaking = false
-        inputActive = false
         standbySince = nil
         quietSince = nil
         lastAudioReportAt = nil
