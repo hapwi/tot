@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.54.1
+
+Project bots can restart development servers during worker handoffs, and Recent pages are easier to click.
+
 - Project bots can start and restart dev servers while a worker handoff is queued.
 - Recent pages on the browser’s new tab have more padding and larger click targets.
 
