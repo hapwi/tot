@@ -1953,6 +1953,9 @@ const make = Effect.gen(function* () {
           requestKey: key,
           operation: "delegate-task",
         });
+        if (input.predecessorTaskId !== undefined &&
+            (!scope.thread.threadId.startsWith("tot-project-bot:") || input.isolation === "shared"))
+          return yield* failure("invalid_request", "Only a project bot can use a predecessor, in a fresh worktree.");
         const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
         const selection = {
           parent,
@@ -2016,19 +2019,64 @@ const make = Effect.gen(function* () {
           input.interactionMode,
         );
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-        if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+        if ((input.isolation === "worktree" || input.predecessorTaskId !== undefined) && !isRetryOfAcceptedDelegation) {
           const project = yield* requireProject(parent.thread.projectId);
-          const base = yield* gitDriver
-            .resolveCommit({
-              cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-              revision: "HEAD",
-            })
-            .pipe(
-              Effect.mapError(() =>
-                failure("invalid_request", "Unable to resolve the parent checkout commit."),
-              ),
+          let cwd = parent.thread.worktreePath ?? project.workspaceRoot;
+          if (input.predecessorTaskId !== undefined) {
+            const previous = yield* loadTasks(parent.thread.id, [input.predecessorTaskId]);
+            const task = previous.subagents.find((item) =>
+              item.id === input.predecessorTaskId && item.origin === "app_owned" &&
+              item.threadId === parent.thread.id && item.status === "completed",
             );
-          workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+            if (!task?.childThreadId)
+              return yield* failure("invalid_request", "Choose a completed worker task owned by this project bot.");
+            const child = yield* threadManagement.getThreadRecords(task.childThreadId, ["runs"])
+              .pipe(Effect.mapError(threadManagementFailure));
+            const check = (projection: typeof child) => {
+              const latest = projection.runs.at(-1);
+              return projection.thread.projectId === parent.thread.projectId &&
+                projection.thread.lineage.parentThreadId === parent.thread.id &&
+                projection.thread.lineage.relationshipToParent === "subagent" &&
+                projection.thread.deletedAt === null && projection.thread.archivedAt === null &&
+                latest?.status === "completed" &&
+                (latest.delegatedTaskId === task.id ||
+                  (latest.ordinal === 1 && projection.thread.forkedFrom?.type === "node" &&
+                    projection.thread.forkedFrom.nodeId === task.id));
+            };
+            if (!check(child))
+              return yield* failure("invalid_request", "The predecessor is unavailable or its checkout has advanced to other work.");
+            cwd = child.thread.worktreePath ?? project.workspaceRoot;
+            const status = yield* gitDriver.statusDetailsLocal(cwd, {
+              includeDivergence: false, includeBranchChanges: false,
+            }).pipe(Effect.mapError(() =>
+              failure("invalid_request", "The predecessor checkout could not be verified."),
+            ));
+            if (!status.isRepo || status.hasWorkingTreeChanges)
+              return yield* failure(
+                "invalid_request",
+                "The predecessor has no clean committed starting point. Preserve its changes and continue its existing checkout, or request a committed handoff.",
+              );
+            const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" })
+              .pipe(Effect.mapError(() =>
+                failure("invalid_request", "The predecessor's commit could not be resolved."),
+              ));
+            yield* gitDriver.resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+              .pipe(Effect.mapError(() =>
+                failure("invalid_request", "The predecessor's commit is unavailable in this project's repository."),
+              ));
+            const current = yield* threadManagement.getThreadRecords(task.childThreadId, ["runs"])
+              .pipe(Effect.mapError(threadManagementFailure));
+            if (!check(current) || current.thread.worktreePath !== child.thread.worktreePath)
+              return yield* failure("invalid_request", "The predecessor changed while checking its checkout.");
+            workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+          }
+          if (workspaceStrategy === undefined) {
+            const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" })
+              .pipe(Effect.mapError(() =>
+                failure("invalid_request", "Unable to resolve the parent checkout commit."),
+              ));
+            workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
+          }
         }
         // ThreadManagementService.dispatch is the chokepoint for this command
         // type's own enablement check, using the same command id and its
@@ -2042,7 +2090,10 @@ const make = Effect.gen(function* () {
             parentThreadId: scope.thread.threadId,
             parentRunId: parentRun.id,
             parentNodeId: parentRun.rootNodeId,
-            task: taskPrompt(input),
+            ...(input.predecessorTaskId === undefined ? {} : { predecessorTaskId: input.predecessorTaskId }),
+            task: taskPrompt(input) + (input.predecessorTaskId
+              ? `\n\nBuilds on delegated task ${input.predecessorTaskId}. This checkout starts from that task's committed work.`
+              : ""),
             ...(input.title === undefined ? {} : { title: input.title }),
             modelSelection: target.modelSelection,
             runtimeMode,

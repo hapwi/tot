@@ -40,6 +40,7 @@ export type Persona = {
   id: string;
   name: string;
   description: string;
+  capabilities?: string[];
   instructions: string;
   projectBot?: true;
   projectId?: string;
@@ -133,6 +134,7 @@ type Draft = {
   id: string;
   name: string;
   description: string;
+  capabilities: string;
   icon: string | null;
   color: PersonaColor;
   instructions: string;
@@ -143,6 +145,7 @@ const blank: Draft = {
   id: "",
   name: "",
   description: "",
+  capabilities: "",
   icon: "hi:acting",
   color: "violet",
   instructions: "",
@@ -321,6 +324,7 @@ function Editor({
         id: draft.id,
         name: draft.name,
         description: draft.description,
+        capabilities: draft.capabilities.split(",").map((label) => label.trim()).filter(Boolean),
         instructions: draft.instructions,
         icon: draft.icon ?? "",
         color: draft.color,
@@ -452,6 +456,15 @@ function Editor({
                 maxLength={300}
                 onChange={(event) => set({ description: event.target.value.replace(/\n/g, " ") })}
                 className="max-h-40 min-h-16 resize-none text-sm leading-relaxed text-pretty"
+              />
+            </Field>
+            <Field label="Routing expertise">
+              <Input
+                value={draft.capabilities}
+                placeholder="Accessibility, design systems"
+                aria-label="Routing expertise"
+                maxLength={500}
+                onChange={(event) => set({ capabilities: event.target.value })}
               />
             </Field>
           </TabsContent>
@@ -717,6 +730,7 @@ export function ActAsSettings() {
                     id: persona.id,
                     name: persona.name,
                     description: persona.description,
+                    capabilities: persona.capabilities?.join(", ") ?? "",
                     icon: persona.icon ?? "hi:acting",
                     color: persona.color,
                     instructions: persona.instructions,

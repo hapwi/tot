@@ -174,6 +174,48 @@ test("uncertain native dispatch replays the persisted brief and deterministic na
   assert.deepEqual(f.calls[0], f.calls[1]);
 });
 
+test("failed child reports stay inspectable and the parent can ask an alternate specialist", async (t) => {
+  const f = fixture(t);
+  let n = 0;
+  t.mock.method(f.nativeMcp, "client", () => ({
+    rpc: async (_method: string, input: Record<string, unknown>) => {
+      f.calls.push(input);
+      n++;
+      return { structuredContent: {
+        taskId: `consult-${n}`, childThreadId: `child-${n}`,
+        status: n === 1 ? "failed" : "completed", summary: n === 1 ? "Unavailable" : "Alternate result",
+      } };
+    },
+  }));
+  const args = { action: "consult", id: "calendar", task: "Check the supplied plans." };
+  await f.call(args);
+  const result = await f.call({ action: "status", taskId: "consult-1" });
+  assert.deepEqual(result.structuredContent, {
+    taskId: "consult-1", childThreadId: "child-1", status: "failed", result: "Unavailable",
+  });
+  await f.call({ ...args, task: "Check the supplied\nplans." });
+  await f.call({ ...args, id: "finance" });
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.store.get("stop:original-work"), null);
+});
+
+test("two outstanding handoffs bound the request across retries", async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.nativeMcp, "client", () => ({
+    rpc: async (_method: string, input: Record<string, unknown>) => {
+      f.calls.push(input);
+      return { structuredContent: {
+        taskId: `task-${f.calls.length}`, childThreadId: `child-${f.calls.length}`,
+        status: "running",
+      } };
+    },
+  }));
+  await f.call({ action: "consult", id: "calendar", task: "Check the schedule." });
+  await f.call({ action: "consult", id: "travel", task: "Check the travel plan." });
+  await assert.rejects(f.call({ action: "consult", id: "finance", task: "Check the budget." }), /Two specialist handoffs/);
+  assert.equal(f.calls.length, 2);
+});
+
 test("self consultation, a fourth follow-up to one peer and a seventh consultation are rejected", async (t) => {
   const f = fixture(t);
   await assert.rejects(f.call({ action: "consult", id: "lead", task: "Help" }), /itself/);

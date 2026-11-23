@@ -12,7 +12,8 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
   recoverCompletions = false,
 ) {
   const threadId = bounded.thread.id;
-  if (!threadId.startsWith("tot-project-bot:")) return bounded;
+  if (!threadId.startsWith("tot-project-bot:") &&
+      (!threadId.startsWith("tot-persona:") || pendingMessageIds.length === 0)) return bounded;
 
   const boundedMessages = new Set(bounded.messages.map((message) => message.id));
   const pendingIds = new Set(pendingMessageIds);

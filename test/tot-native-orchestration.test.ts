@@ -1484,7 +1484,7 @@ test("shared connections reach only registered personas with exact grants and a 
   assert.equal(calls, 1);
 });
 
-test("signed persona consultation stays on its exact native source and cannot chain peer helpers", async (t) => {
+test("signed specialist handoffs cross projects through the bounded advisory route", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
   actAs.save({
@@ -1501,6 +1501,13 @@ test("signed persona consultation stays on its exact native source and cannot ch
   });
   const threadId = "tot-persona:lead";
   actAs.bindThread("lead", threadId);
+  f.store.set("connection", { owner: "tot", environmentId: "native" } as never);
+  f.store.set("chat-t3-runtime", { environmentId: "native" } as never);
+  f.store.set("discovery", { projects: [{ id: "billing", title: "Billing", workspaceRoot: "/billing" }] } as never);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, messageId: "persona-message",
+    originId: "input", route: "persona", dispatch: "fixture",
+  });
   const projection = nativeProjection({
     thread: nativeThread(threadId, {
       projectId: "scratch",
@@ -1565,7 +1572,9 @@ test("signed persona consultation stays on its exact native source and cannot ch
           rootThreadId: threadId,
         },
       }),
-      runs: [nativeRun("helper-run", "child", "running", { providerThreadId: "helper-provider" })],
+      runs: [nativeRun("helper-run", "child", "running", {
+        providerThreadId: "helper-provider", userMessageId: "helper-input", delegatedTaskId: "task",
+      })],
       providerThreads: [
         {
           id: "helper-provider",
@@ -1580,7 +1589,6 @@ test("signed persona consultation stays on its exact native source and cannot ch
   assert.equal(
     helperList.some((tool: { name: string }) =>
       [
-        "tot_personas",
         "tot_act_as",
         "delegate_task",
         "request_secret",
@@ -1590,10 +1598,19 @@ test("signed persona consultation stays on its exact native source and cannot ch
     ),
     false,
   );
-  assert.equal(
-    (await f.invoke("tot_personas", { action: "list" }, helperClaims)).result.isError,
-    true,
-  );
+  assert.ok(helperList.some((tool: { name: string }) => tool.name === "tot_personas"));
+  const list = await f.invoke("tot_personas", { action: "list" }, helperClaims);
+  const billing = list.result.structuredContent.personas.find((peer: { name: string }) => peer.name === "Billing");
+  assert.equal(billing.projectId, "billing");
+  const cycle = await f.invoke("tot_personas", { action: "consult", id: "lead", task: "Ask again." }, helperClaims);
+  assert.match(cycle.result.content[0].text, /cycle/);
+  const bounded = { action: "consult", id: billing.id, task: "Explain the supplied billing dependency." };
+  const delegated = await f.invoke("tot_personas", bounded, helperClaims);
+  assert.notEqual(delegated.result.isError, true, delegated.result.content?.[0]?.text);
+  const nested = f.nativeCalls.filter((call) => call.name === "delegate_task").at(-1)!.arguments as Record<string, unknown>;
+  assert.equal(nested.interactionMode, "plan");
+  assert.match(String(nested.task), /Explain the supplied billing dependency/);
+  assert.doesNotMatch(String(nested.task), /Compare Monday and Tuesday|\/billing/);
   assert.equal(
     (await f.invoke("delegate_task", { task: "Chain more helpers" }, helperClaims)).result.isError,
     true,
@@ -1647,6 +1664,26 @@ test("persona handoff can recover with a quote from the current user message", a
   });
   assert.notEqual(accepted.result.isError, true, accepted.result.content[0].text);
   assert.equal(delivered.mock.callCount(), 1);
+});
+
+test("the native Tot gateway routes an authorized specialist request and honors explicit choice", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.save({ id: "analyst", name: "Analyst", capabilities: ["risk analysis"], instructions: "Analyze." });
+  actAs.save({ id: "designer", name: "Designer", capabilities: ["accessibility"], instructions: "Review UI." });
+  const request = "Review the accessibility of this dialog.";
+  f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request });
+  const send = t.mock.fn(async (_id: string, _message: string) => ({ delivered: true }));
+  actAs.delivery = { send, read: async () => ({ messages: [] }), working: () => false };
+  const automatic = await f.invoke("tot_act_as", { action: "send", message: request, evidence: request });
+  assert.notEqual(automatic.result.isError, true, automatic.result.content?.[0]?.text);
+  assert.deepEqual(send.mock.calls[0]?.arguments.slice(0, 2), ["designer", request]);
+  const explicit = await f.invoke("tot_act_as", { action: "send", id: "analyst", message: request, evidence: request });
+  assert.notEqual(explicit.result.isError, true, explicit.result.content?.[0]?.text);
+  assert.equal(send.mock.calls[1]?.arguments[0], "analyst");
+  actAs.delete("designer");
+  await f.invoke("tot_act_as", { action: "send", message: request, evidence: request });
+  assert.equal(send.mock.callCount(), 2, "an inconclusive route does not dispatch");
 });
 
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {

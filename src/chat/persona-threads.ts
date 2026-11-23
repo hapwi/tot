@@ -20,7 +20,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 const FALLBACK_CHECK_MS = 5_000;
 const RELISTEN_MS = 3_000;
 const PROJECT_RELAY_START = "project-bot-relay-started-at";
-import { personaConsultationResults } from "./persona-collaboration.ts";
+import { personaConsultationResults, personaHasConsultation } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
 import {
@@ -999,7 +999,8 @@ export class PersonaThreads {
       const pendingProjectMessages = new Map<string, string[]>();
       for (const id of ids)
         for (const pending of this.pending(id)) {
-          if (!pending.threadId.startsWith("tot-project-bot:")) continue;
+          if (!pending.threadId.startsWith("tot-project-bot:") &&
+              !personaHasConsultation(this.main, pending.threadId, pending.messageId)) continue;
           const messages = pendingProjectMessages.get(pending.threadId) ?? [];
           if (messages.length < 32) messages.push(pending.messageId);
           pendingProjectMessages.set(pending.threadId, messages);
@@ -1022,7 +1023,8 @@ export class PersonaThreads {
           projection = this.main.rpc
             .request("orchestration.getThreadProjection", {
               threadId,
-              ...(threadId.startsWith("tot-project-bot:") ? { recoverProjectBotCompletions: true } : {}),
+              ...(threadId.startsWith("tot-project-bot:") || projectBotMessageIds
+                ? { recoverProjectBotCompletions: true } : {}),
               ...(projectBotMessageIds ? { projectBotMessageIds } : {}),
             })
             .catch(() => null);
@@ -1174,13 +1176,14 @@ export class PersonaThreads {
             this.actAs.changed();
           }
           if (
-            pending.threadId.startsWith("tot-project-bot:") &&
+            (pending.threadId.startsWith("tot-project-bot:") ||
+              personaHasConsultation(this.main, pending.threadId, pending.messageId)) &&
             terminalRunStatuses.has(run.status)
           ) {
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
             run = outcome;
-            if (this.completedBeforeProjectRelay(run)) {
+            if (pending.threadId.startsWith("tot-project-bot:") && this.completedBeforeProjectRelay(run)) {
               // Settle old outstanding records without republishing history to main chat.
               this.main.store.transaction(() => {
                 const key = `act-as-result:${pending.messageId}`;

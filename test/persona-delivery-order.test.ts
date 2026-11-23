@@ -224,6 +224,48 @@ test("project bot delivery stays in one project across retries, restart, and mod
   });
 });
 
+test("a late stopped specialist handoff keeps the original persona request until one final result", async (t) => {
+  const f = fixture(t);
+  const sent = await f.threads.send("reviewer", "Assess the supplied proposal.", "advice", "advice");
+  const threadId = sent.threadId!;
+  f.store.set(`persona-consultations:${threadId}`, [{ messageId: sent.messageId }]);
+  const original = nativeRun("advice-run", threadId, "completed", {
+    userMessageId: sent.messageId!, ordinal: 1,
+  });
+  const child = {
+    id: "child-task", threadId, runId: original.id, origin: "app_owned",
+    childThreadId: "specialist", status: "running", completionWake: "always",
+    completionDelivery: { state: "pending" },
+  };
+  f.projection.runs.push(original);
+  f.childResults.subagents.push(child);
+  f.projection.turnItems.push({ id: "waiting", type: "assistant_message", runId: original.id, text: "Waiting for advice." });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.threads.working("reviewer"), true);
+  assert.equal(f.recorded.length, 0);
+  child.status = "interrupted";
+  child.completionDelivery.state = "delivered";
+  const report = nativeRun("advice-report", threadId, "completed", {
+    userMessageId: "advice-wake", ordinal: 2,
+  });
+  f.projection.runs.push(report);
+  f.projection.messages.push(nativeMessage("advice-wake", {
+    runId: report.id, role: "user", createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: original.id, generation: 1, taskIds: [child.id] },
+  }));
+  f.projection.turnItems.push({
+    id: "review-result", type: "assistant_message", runId: report.id,
+    text: "The specialist was stopped. My review still found one missing acceptance criterion.",
+  });
+  f.restart();
+  await check();
+  await check();
+  assert.deepEqual(f.recorded, [`act-as-reply:${report.id}`]);
+  assert.equal(f.threads.working("reviewer"), false);
+  assert.match(f.replies.get(f.recorded[0]!)!, /one missing acceptance criterion/);
+});
+
 test("project bot history displays the original request without the old dispatch brief", () => {
   const request = "restart the dev servers please\n\nRequest:\nThen check the logs.";
   const brief = [

@@ -50,6 +50,8 @@ import * as Schema from "effect/Schema";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
+import { execFileSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -84,8 +86,16 @@ import { delegatedTaskRun, hasPendingChildRuns } from "./OrchestratorMcpService.
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
-  Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
-  Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+  Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({ prepareRun: () => Effect.void })),
+  Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({
+    statusDetailsLocal: (cwd) => Effect.sync(() => ({
+      isRepo: true,
+      hasWorkingTreeChanges: Boolean(execFileSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).trim()),
+    }) as GitVcsDriver.GitStatusDetails),
+    resolveCommit: ({ cwd, revision }) => Effect.sync(() => ({
+      commitSha: execFileSync("git", ["rev-parse", "--verify", revision], { cwd, encoding: "utf8" }).trim(),
+    })),
+  })),
 );
 
 // Effect returns a declared tool failure as `isError` with its encoded payload
@@ -693,7 +703,7 @@ describe("orchestrator MCP toolkit", () => {
                 getById: (id) =>
                   Effect.succeed(
                     id === projectId
-                      ? Option.some({ id, defaultModelSelection: null } as never)
+                      ? Option.some({ id, workspaceRoot: cwd, defaultModelSelection: null } as never)
                       : Option.none(),
                   ),
               }),
@@ -3757,6 +3767,73 @@ describe("orchestrator MCP toolkit", () => {
                 thirdFanoutDelivery.messageId,
               ]),
             );
+
+            const ownedWorkspace = yield* checkpointWorkspace("owned-predecessor");
+            const predecessorCheckout = `${ownedWorkspace}/linked`;
+            execFileSync("git", ["worktree", "add", "-b", "predecessor", predecessorCheckout], { cwd });
+            writeFileSync(`${predecessorCheckout}/predecessor.txt`, "Dependency from the predecessor.");
+            execFileSync("git", ["add", "predecessor.txt"], { cwd: predecessorCheckout });
+            execFileSync("git", ["commit", "-m", "Predecessor change"], { cwd: predecessorCheckout });
+            const projectBot = ThreadId.make("tot-project-bot:predecessor-fixture");
+            parentTerminalGates.set(projectBot, yield* Deferred.make<void>());
+            yield* orchestrator.dispatch({
+              type: "thread.create", createdBy: "user", creationSource: "server",
+              commandId: CommandId.make("command:predecessor-bot:create"),
+              threadId: projectBot, projectId, title: "Predecessor project bot",
+              modelSelection: codexSelection, runtimeMode: "full-access", interactionMode: "default",
+              branch: null, worktreePath: predecessorCheckout,
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch", createdBy: "user", creationSource: "server",
+              commandId: CommandId.make("command:predecessor-bot:start"), threadId: projectBot,
+              messageId: MessageId.make("message:predecessor-bot:start"), text: "Build a dependent feature.",
+              attachments: [], modelSelection: codexSelection, dispatchMode: { type: "start_immediately" },
+            });
+            const bot = yield* waitForProjection(orchestrator, projectBot,
+              (projection) => projection.providerTurns.some((turn) => turn.status === "running"));
+            const botScope = {
+              ...invocation,
+              requestNamespace: "mcp-predecessor-bot",
+              thread: {
+                ...invocation.thread!,
+                threadId: projectBot,
+                providerSessionId: bot.providerThreads[0]!.providerSessionId!,
+              },
+            };
+            const first = yield* invokeAs(botScope, "delegate_task", {
+              task: "Prepare the predecessor.", mode: "wait", clientRequestId: "prepare-predecessor",
+            });
+            const predecessor = yield* decodeDelegateTaskResult(first.structuredContent).pipe(Effect.orDie);
+            expect(predecessor.status).toBe("completed");
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update", commandId: CommandId.make("command:predecessor-bot:move"),
+              threadId: projectBot, worktreePath: cwd,
+            });
+            const followup = {
+              task: "Build on the verified predecessor.", mode: "async",
+              predecessorTaskId: predecessor.taskId, clientRequestId: "dependent-worker",
+            };
+            expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", {
+              ...followup, predecessorTaskId: delegated.taskId,
+            }))?.message).toMatch(/completed worker task owned/);
+            const localDraft = `${predecessorCheckout}/local-draft.txt`;
+            writeFileSync(localDraft, "Keep this draft.");
+            expect(declaredFailure(yield* invokeAs(botScope, "delegate_task", followup))?.message)
+              .toMatch(/no clean committed starting point/);
+            expect(readFileSync(localDraft, "utf8")).toBe("Keep this draft.");
+            rmSync(localDraft);
+            const started = yield* invokeAs(botScope, "delegate_task", followup);
+            const dependent = yield* decodeDelegateTaskResult(started.structuredContent).pipe(Effect.orDie);
+            const dependentProjection = yield* orchestrator.getThreadProjection(dependent.childThreadId);
+            const pinnedCommit = execFileSync("git", ["rev-parse", "HEAD"], {
+              cwd: predecessorCheckout, encoding: "utf8",
+            }).trim();
+            expect(pinnedCommit).not.toBe(execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim());
+            expect(dependentProjection.runs[0]?.workspacePreparation).toMatchObject({
+              type: "worktree", baseRef: pinnedCommit, startFromOrigin: false,
+            });
+            expect((yield* orchestrator.getThreadProjection(projectBot)).subagents
+              .find((task) => task.id === dependent.taskId)?.predecessorTaskId).toBe(predecessor.taskId);
           }).pipe(Effect.provide(layerTest));
         }),
       ),
