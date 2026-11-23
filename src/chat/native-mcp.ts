@@ -315,7 +315,7 @@ export class NativeMcp {
     return (await this.tools(claims)).some((tool) => tool.name === operation) ? operation : null;
   }
   /** Children retain their native credential and can never borrow Tot's persistent head-developer tools. */
-  async childScope(claims: unknown, requireActive: boolean) {
+  async childScope(claims: unknown, requireActive: boolean, recoverProjectBotCompletions = false) {
     const session = this.chat.requireSession();
     if (
       !isRecord(claims) ||
@@ -326,6 +326,7 @@ export class NativeMcp {
       throw new Error("This is not a Tot child tool session.");
     const projection = await this.chat.rpc.request("orchestration.getThreadProjection", {
       threadId: claims.threadId,
+      ...(recoverProjectBotCompletions ? { recoverProjectBotCompletions } : {}),
     });
     if (projection.thread.id !== claims.threadId)
       throw new Error("The child conversation identity changed.");
@@ -705,7 +706,7 @@ export class NativeMcp {
     assertCurrent();
     if (projectBot && name === "t3_thread_wait")
       throw new Error(
-        "Keep the project conversation available. The worker's result wakes this thread automatically. Use tot_project_workers for a status question.",
+        "The worker's result wakes this thread automatically. Use the dispatch roster for status, or refresh it with tot_project_workers when needed.",
       );
     if (workers) {
       if (Object.keys(args).length) throw new Error("The worker list uses this project's identity.");

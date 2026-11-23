@@ -1916,6 +1916,7 @@ const layerWsRpc = (
                       }).projection,
                       threadManagement.getThreadRecords,
                       input.projectBotMessageIds,
+                      input.recoverProjectBotCompletions,
                     ),
                   ),
                   Effect.mapError(

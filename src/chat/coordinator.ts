@@ -3905,7 +3905,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const childProjection =
         child &&
         (body.method === "tools/call" || (body.method === "tools/list" && !registeredPersona()))
-          ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
+          ? await this.nativeMcp.childScope(
+              claims,
+              body.method === "tools/call",
+              projectBot && body.params?.name === "task_status",
+            )
           : undefined;
       assertInvocation();
       if (projectBot && childProjection && body.method === "tools/call") {

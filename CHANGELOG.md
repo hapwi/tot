@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tot posts a completed worker’s update in chat even when the project bot starts follow-up work.
+- Project bots reuse worker status, skip old handoff lookups during routine calls, and fetch the project snapshot once when listing terminals.
 
 - Recent pages keeps long addresses and row highlights within the list.
 - The browser toolbar stays visible on Tot’s tabs. On Mac, the toolbar appears above the responsive preview when revealed on hover.

@@ -9,24 +9,43 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
   bounded: OrchestrationV2ThreadProjection,
   readRecords: ThreadManagementServiceShape["getThreadRecords"],
   pendingMessageIds: readonly MessageId[] = [],
+  recoverCompletions = false,
 ) {
   const threadId = bounded.thread.id;
   if (!threadId.startsWith("tot-project-bot:")) return bounded;
 
-  const anchors = pendingMessageIds.length
+  const boundedMessages = new Set(bounded.messages.map((message) => message.id));
+  const pendingIds = new Set(pendingMessageIds);
+  const missingAnchors = pendingMessageIds.filter((id) => !boundedMessages.has(id));
+  const anchors = [
+    ...bounded.messages.filter((message) => message.role === "user" && pendingIds.has(message.id)),
+    ...(missingAnchors.length
+      ? (yield* readRecords(threadId, ["messages"], {
+          messageIds: missingAnchors,
+          messageRoles: ["user"],
+        })).messages
+      : []),
+  ];
+  const activeRuns = new Set(recent.runs.filter((run) =>
+    ["preparing", "starting", "running", "waiting"].includes(run.status),
+  ).map((run) => run.id));
+  // Relay recovery can outlive the transcript window. A live handoff also needs its original
+  // assignment and ancestor handoffs for tool authorization.
+  const activeHandoff = recent.messages.some((message) =>
+    message.runId !== null && activeRuns.has(message.runId) &&
+    (message.delegatedCompletion ||
+      (message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId)),
+  );
+  const recentDeliveries = recoverCompletions || activeHandoff
     ? (yield* readRecords(threadId, ["messages"], {
-        messageIds: pendingMessageIds,
         messageRoles: ["user"],
+        delegatedCompletionOnly: true,
+        messageLimit: 32,
       })).messages
     : [];
-  // Progress and unrelated requests can fill the transcript window before Tot reads a result.
-  const recentDeliveries = (yield* readRecords(threadId, ["messages"], {
-    messageRoles: ["user"],
-    delegatedCompletionOnly: true,
-    messageLimit: 32,
-  })).messages;
   const reportTaskIds = recent.messages.filter((message) =>
-    message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId,
+    message.createdBy === "agent" && message.creationSource === "mcp" && message.senderThreadId &&
+    (recoverCompletions || (message.runId !== null && activeRuns.has(message.runId))),
   ).slice(-32).flatMap((message) => {
     const source = message.notification?.source;
     return source?.kind === "delegated_task" && "taskIds" in source ? source.taskIds : [];
@@ -61,7 +80,13 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
       messageLimit: 100,
     }),
   ], { concurrency: 2 });
-  const inputIds = records.runs.flatMap((run) => run.userMessageId === null ? [] : [run.userMessageId]);
+  const knownInputs = new Set([
+    ...boundedMessages,
+    ...[...anchors, ...recentDeliveries, ...deliveries].map((message) => message.id),
+  ]);
+  const inputIds = records.runs.flatMap((run) =>
+    run.userMessageId === null || knownInputs.has(run.userMessageId) ? [] : [run.userMessageId],
+  );
   const inputs = inputIds.length
     ? (yield* readRecords(threadId, ["messages"], { messageIds: inputIds })).messages
     : [];

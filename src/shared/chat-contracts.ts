@@ -6010,6 +6010,7 @@ export type ChatInput5 = {
   [key: string]: unknown;
   threadId: string;
   projectBotMessageIds?: Array<string>;
+  recoverProjectBotCompletions?: boolean;
 };
 type ChatOutput5_Objects_ = ChatRecord67;
 export type ChatOutput5 = ChatRecord176;
