@@ -487,6 +487,50 @@ test("a compound browser target preserves a completed action but rejects observa
   );
 });
 
+test("compound resize confirms the exact desktop viewport before observation", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const mac = connect("mac");
+  const other = connect("other");
+  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-1" });
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
+  const order: string[] = [];
+  const viewport = { width: 390, height: 844 };
+  const write = mac.res.write.bind(mac.res);
+  t.mock.method(mac.res, "write", ((line: string) => {
+    write(line);
+    const frame = JSON.parse(line);
+    if (frame.type === "manage-tabs") {
+      assert.equal(frame.operation, "resize");
+      assert.equal(frame.localTabId, "local-1");
+      assert.deepEqual(frame.binding, { threadId: "parent", tabId: tab.tabId });
+      assert.deepEqual(frame.viewport, viewport);
+      order.push("desktop-resize");
+      queueMicrotask(() => void browsers.event(mac.clientId, mac.auth, {
+        type: "managed-tabs", requestId: frame.requestId, result: { status: "resized", viewport },
+      }));
+    }
+    return true;
+  }) as typeof mac.res.write);
+  let allowed = true;
+  const target = await browsers.pin(mac.clientId, "parent", tab.tabId, undefined, () => {
+    if (!allowed) throw new Error("Request stopped");
+  });
+  const invoke = async (name: string) => {
+    order.push(name);
+    return { structuredContent: name === "preview_resize" ? { setting: { _tag: "freeform", ...viewport } } : {} };
+  };
+  const resized = await target.run("preview_resize", {}, invoke);
+  assert.deepEqual((resized.structuredContent as { viewport: unknown }).viewport, viewport);
+  await target.run("preview_snapshot", {}, invoke);
+  assert.deepEqual(order, ["preview_resize", "desktop-resize", "preview_snapshot"]);
+  await assert.rejects(target.run("preview_resize", {}, async () => {
+    allowed = false;
+    return { structuredContent: { setting: { _tag: "freeform", ...viewport } } };
+  }), /Request stopped/);
+  assert.equal(order.filter((step) => step === "desktop-resize").length, 1);
+  assert.equal(other.frames.filter((frame) => frame.type === "manage-tabs").length, 0);
+});
+
 test("open waits for the attached page's backend status without creating another page or replaying navigation", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");

@@ -4,7 +4,7 @@ import type { DesktopBrowsers } from "../desktop-browser.ts";
 import { browserTiming } from "./browser-performance.ts";
 
 export const BROWSER_ACT = "tot_browser_act";
-const actions = ["click", "type", "press", "hover", "select", "scroll", "drag", "navigate"];
+const actions = ["click", "type", "press", "hover", "select", "scroll", "drag", "navigate", "resize"];
 const toolFor = (tools: McpTool[], name: string) =>
   tools.find((tool) => tool.name === `preview_${name}` && isRecord(tool.inputSchema));
 
@@ -29,7 +29,7 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   return {
     name: BROWSER_ACT,
     description:
-      "Perform one action, optionally wait for a visible result, then inspect the same owned tab. For UI reviews, click rendered links, tabs, menus and thumbnails, and scroll the actual page or feed. Use URLs for entry points or supplied permalinks. Open images in the site's full-size viewer, then set observation.includeImage=true to see them. Use the viewer's next and previous controls for galleries. A text snapshot or thumbnail does not establish what the full image shows. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree, or coordinates grounded in the current screenshot when no accessible target exists. Inspect the new state before acting again. Navigation defaults to domContentLoaded; explicit readiness is preserved. Semantic waits default to 5s and allow up to 30s. A failed action or wait returns an image when possible (observation.includeImage=false opts out). Use observation.confirm to check requested literal facts before truncation. Bounded or unread-frame text cannot prove absence. A failed read never replays a successful action. Unknown outcomes need inspection before retry. Children use their own authorized tabs.",
+      "Perform one action, optionally wait for a visible result, then inspect the same owned tab. Use resize with observation.includeImage=true for a responsive visual check in one call. The observation includes the top-level layout viewport and horizontal overflow in CSS pixels. For UI reviews, click rendered links, tabs, menus and thumbnails, and scroll the actual page or feed. Use URLs for entry points or supplied permalinks. Open images in the site's full-size viewer, then set observation.includeImage=true to see them. Use the viewer's next and previous controls for galleries. A text snapshot or thumbnail does not establish what the full image shows. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree, or coordinates grounded in the current screenshot when no accessible target exists. Inspect the returned state before acting again. Navigation defaults to domContentLoaded; explicit readiness is preserved. Semantic waits default to 5s and allow up to 30s. A failed action or wait returns an image when possible (observation.includeImage=false opts out). Use observation.confirm to check requested literal facts before truncation. Bounded or unread-frame text cannot prove absence. A failed read never replays a successful action. Unknown outcomes need inspection before retry. Children use their own authorized tabs.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -732,6 +732,13 @@ export const PreviewAutomationSnapshot = Schema.Struct({
   title: Schema.String,
   loading: Schema.Boolean,
   visibleText: Schema.String,
+  layoutViewport: Schema.optional(
+    Schema.Struct({
+      widthCssPx: Schema.Int,
+      heightCssPx: Schema.Int,
+      horizontalOverflowCssPx: Schema.Int,
+    }),
+  ),
   interactiveElements: Schema.Array(PreviewAutomationElement),
   accessibilityTree: Schema.Unknown,
   consoleEntries: Schema.Array(PreviewAutomationConsoleEntry),

@@ -1364,19 +1364,6 @@ export class DesktopBrowsers {
       }
     }
     if (name === "preview_resize" && !value.isError) {
-      const data = value.structuredContent;
-      if (!tab.localTabId || !channel || !isRecord(data) || !isRecord(data.setting))
-        throw new Error("The desktop viewport could not be confirmed.");
-      const { setting } = data;
-      const viewport =
-        setting._tag === "fill"
-          ? null
-          : {
-              width: Number(setting.width),
-              height: Number(setting.height),
-              ...(typeof setting.presetId === "string" && { presetId: setting.presetId }),
-            };
-      const binding = { threadId, tabId: tab.tabId };
       const current = () => {
         discovery?.assertCurrent();
         if (
@@ -1387,21 +1374,37 @@ export class DesktopBrowsers {
         )
           throw this.connectionChanged();
       };
-      const reply = await this.requestTab(clientId, channel, current, {
-        operation: "resize",
-        localTabId: tab.localTabId,
-        binding,
-        viewport,
-      });
-      if (reply.status !== "resized" || !isRecord(reply.viewport))
-        throw new Error("The desktop viewport could not be confirmed.");
-      value = result({ ...data, viewport: reply.viewport });
+      value = await this.confirmDesktopViewport(tab, channel, current, value);
     }
     if (name === "preview_close") {
       tab.closed = true;
       this.write(this.client(clientId).response, { type: "close", threadId, tabId: tab.tabId });
     }
     return this.filtered(value, owned, label);
+  }
+  private async confirmDesktopViewport(
+    tab: Tab,
+    channel: BrowserSink | undefined | null,
+    assertCurrent: () => void,
+    value: NativeResult,
+  ) {
+    const data = value.structuredContent;
+    if (!tab.localTabId || !channel || !isRecord(data) || !isRecord(data.setting))
+      throw new Error("The desktop viewport could not be confirmed.");
+    const { setting } = data;
+    const reply = await this.requestTab(tab.clientId, channel, assertCurrent, {
+      operation: "resize",
+      localTabId: tab.localTabId,
+      binding: { threadId: tab.threadId, tabId: tab.tabId },
+      viewport: setting._tag === "fill" ? null : {
+        width: Number(setting.width),
+        height: Number(setting.height),
+        ...(typeof setting.presetId === "string" && { presetId: setting.presetId }),
+      },
+    });
+    if (reply.status !== "resized" || !isRecord(reply.viewport))
+      throw new Error("The desktop viewport could not be confirmed.");
+    return result({ ...data, viewport: reply.viewport });
   }
   private async reuseWorkerPreview(
     clientId: string, threadId: string, url: unknown, discovery: BrowserDiscovery,
@@ -1648,7 +1651,10 @@ export class DesktopBrowsers {
     return this.filtered(await invoke(name, { ...args, tabId: tab.tabId }), owned);
   }
   /** Resolve once for a compound action; a changed channel invalidates the lease, never retries it. */
-  async pin(clientId: string | null, threadId: string, tabId?: unknown, ownerId?: string) {
+  async pin(
+    clientId: string | null, threadId: string, tabId?: unknown, ownerId?: string,
+    verifyInvocation?: () => void,
+  ) {
     if (tabId !== undefined && !identity(tabId)) throw new Error("Invalid browser tab.");
     const client = clientId ? this.connected(clientId) : null;
     const channel = client?.response;
@@ -1684,6 +1690,7 @@ export class DesktopBrowsers {
       }
     }
     const assertCurrent = () => {
+      verifyInvocation?.();
       if (!clientId) return;
       const current = this.connected(clientId);
       if (
@@ -1709,7 +1716,9 @@ export class DesktopBrowsers {
           throw new Error("The browser target changed.");
         if (operation === "preview_open" || operation === "preview_close")
           throw new Error("Open and close tabs separately.");
-        const value = await invoke(operation, { ...args, tabId: tab.tabId });
+        let value = await invoke(operation, { ...args, tabId: tab.tabId });
+        if (operation === "preview_resize" && clientId && !value.isError)
+          value = await this.confirmDesktopViewport(tab as Tab, channel, assertCurrent, value);
         if (operation === "preview_snapshot" || operation === "preview_wait_for") assertCurrent();
         return this.filtered(value, owned, client?.label);
       },

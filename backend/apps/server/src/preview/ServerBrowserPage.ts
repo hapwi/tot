@@ -173,11 +173,19 @@ const targetPoint = async (
 };
 
 const SNAPSHOT_SCRIPT = `(() => {
+  const viewport = document.compatMode === "BackCompat" ? document.body : document.documentElement;
+  const availableWidth = viewport?.clientWidth ?? window.innerWidth;
+  const contentWidth = document.scrollingElement?.scrollWidth ?? availableWidth;
   return {
     url: location.href,
     title: document.title,
     loading: document.readyState !== "complete",
     visibleText: document.body?.innerText || "",
+    layoutViewport: {
+      widthCssPx: window.innerWidth,
+      heightCssPx: window.innerHeight,
+      horizontalOverflowCssPx: Math.max(0, contentWidth - availableWidth),
+    },
     interactiveElements: [],
   };
 })()`;
@@ -506,7 +514,7 @@ const capture = async (
       input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
         Pick<
           PreviewAutomationSnapshot,
-          "url" | "title" | "loading" | "visibleText" | "interactiveElements"
+          "url" | "title" | "loading" | "visibleText" | "layoutViewport" | "interactiveElements"
         >
       >,
     ),
