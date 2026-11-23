@@ -370,7 +370,7 @@ export class NativeMcp {
           (item) => item.id === run.providerThreadId,
         );
         return (
-          ["preparing", "queued", "starting", "running", "waiting"].includes(run.status) &&
+          ["preparing", "starting", "running", "waiting"].includes(run.status) &&
           provider?.providerInstanceId === claims.providerInstanceId &&
           provider?.providerSessionId === claims.runtimeProviderSessionId
         );
@@ -686,7 +686,7 @@ export class NativeMcp {
           (item) => item.id === run.providerThreadId,
         );
         return (
-          ["preparing", "queued", "starting", "running", "waiting"].includes(run.status) &&
+          ["preparing", "starting", "running", "waiting"].includes(run.status) &&
           provider?.providerInstanceId === claims.providerInstanceId &&
           provider?.providerSessionId === claims.runtimeProviderSessionId
         );
@@ -744,16 +744,7 @@ export class NativeMcp {
     }
     if (cleanup) {
       const { id: sessionId, environmentId } = this.chat.requireSession();
-      const run = projection.runs.findLast((item) => {
-        const provider = projection.providerThreads.find(
-          (entry) => entry.id === item.providerThreadId,
-        );
-        return (
-          !terminalRunStatuses.has(item.status) &&
-          provider?.providerSessionId === claims.runtimeProviderSessionId &&
-          provider?.providerInstanceId === claims.providerInstanceId
-        );
-      });
+      const run = activeRun;
       const origin = run && projectBotOriginRun(projection, run.id);
       const binding = run && projectBotBinding(this.chat.store, environmentId, projection, run.id);
       if (
