@@ -122,10 +122,17 @@ export function WorkbenchPanel({
     nativeBrowser && browserTab && browserTab.origin !== "tot" && browserTab.controlledBy !== "tot";
   const autoHide = Boolean(state.open && canHideToolbar && toolbarHidden);
   const bridge = desktopBridge();
+  const mac = /mac/i.test(navigator.platform);
+  const setWorkbenchExpanded = mac ? bridge?.setWorkbenchExpanded : undefined;
+  const macExpanded = state.open && overlay && Boolean(setWorkbenchExpanded);
+  useLayoutEffect(() => {
+    if (!setWorkbenchExpanded) return;
+    void setWorkbenchExpanded(macExpanded).catch(() => {});
+    if (macExpanded) return () => void setWorkbenchExpanded(false).catch(() => {});
+  }, [macExpanded, setWorkbenchExpanded]);
   const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
   // A responsive native view on macOS can paint beyond its clip when the chrome overlaps it.
-  const toolbarOverlaysPage =
-    floatingToolbar && !(/mac/i.test(navigator.platform) && browserTab?.viewport);
+  const toolbarOverlaysPage = floatingToolbar && !(mac && browserTab?.viewport);
   const browserToolbar = useMemo(
     () => ({
       target: toolbarSlot,
@@ -358,6 +365,7 @@ export function WorkbenchPanel({
       id="workbench"
       aria-label="Work area"
       data-overlay={overlay || undefined}
+      data-mac-workbench-expanded={macExpanded || undefined}
       data-browser-borderless={floatingToolbar || undefined}
       data-composer-floating={(overlay && composerInset > 0 && !composerReserved) || undefined}
       onKeyDown={onPanelKey}
@@ -401,8 +409,14 @@ export function WorkbenchPanel({
       )}
       <div
         ref={toolbar}
-        data-hide-window-controls={floatingToolbar && overlay && !revealed ? "true" : undefined}
-        className={toolbarOverlaysPage ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
+        data-hide-window-controls={
+          !setWorkbenchExpanded && floatingToolbar && overlay && !revealed ? "true" : undefined
+        }
+        className={cn(
+          toolbarOverlaysPage ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0",
+          // Keep the reveal button above the native page's clip so it receives pointer input.
+          floatingToolbar && mac && "min-h-1.5",
+        )}
       >
         {autoHide && (
           <button

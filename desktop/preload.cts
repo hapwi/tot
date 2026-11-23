@@ -75,6 +75,7 @@ const bridge: DesktopBridge = {
   command: (input) => invoke({ action: "command", input }),
   toggleVideoPictureInPicture: (input) => invoke({ action: "video-picture-in-picture", input }),
   setPreviewBounds: (input) => invoke({ action: "bounds", input }),
+  setWorkbenchExpanded: (expanded) => invoke({ action: "workbench-expanded", expanded }),
   capturePreview: (input) => invoke({ action: "capture", input }),
   openExternal: (input) => invoke({ action: "external", input }),
   subscribe: (listener) => {
