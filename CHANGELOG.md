@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.54.3
+## 0.54.3 - 2026-11-22
+
+Published as [`v0.54.3`](https://github.com/hapwi/tot/releases/tag/v0.54.3) from `2bd41623538c1c58e7884a916c6b608a24e52315`. GitHub release `454964889` was marked Latest stable with twelve verified assets.
 
 Worker results arrive automatically, and the browser toolbar meets the page flush when it appears on hover.
 
