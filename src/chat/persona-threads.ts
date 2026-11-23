@@ -925,6 +925,8 @@ export class PersonaThreads {
         {
           onItem: (item) => {
             if (this.live !== live || this.closed) return;
+            // Repository enrichment snapshots carry project metadata, with no thread inventory.
+            if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) return;
             this.observeProjectWorkerActivity(item);
             if (item.kind === "snapshot") {
               if (this.watchedThreads.size) this.fullCheckPending = true;
