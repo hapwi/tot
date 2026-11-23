@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Candidate: 0.55.1
+
+The browser’s screenshot button resets after a copy, and iPhone project activity is easier to open and read.
+
+- The browser screenshot button returns to the camera icon after confirming a copy.
 - On iPhone, the activity card stays compact without a timer. Project activity includes the project bot, and threads open without resizing or darkening the activity sheet.
 
 ## 0.55.0 - 2026-11-23

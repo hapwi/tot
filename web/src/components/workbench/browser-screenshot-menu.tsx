@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircleIcon,
   CameraIcon,
@@ -25,19 +25,26 @@ export function BrowserScreenshotMenu({
   disabled?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedAt, setCopiedAt] = useState<number | null>(null);
+  const copied = copiedAt !== null;
   const [error, setError] = useState("");
   const canCopy = typeof ClipboardItem !== "undefined" && Boolean(navigator.clipboard?.write);
 
+  useEffect(() => {
+    if (copiedAt === null) return;
+    const timeout = setTimeout(() => setCopiedAt(null), 1200);
+    return () => clearTimeout(timeout);
+  }, [copiedAt]);
+
   const takeScreenshot = async (destination: "composer" | "clipboard") => {
     setBusy(true);
-    setCopied(false);
+    setCopiedAt(null);
     setError("");
     try {
       if (destination === "clipboard") {
         // Start the clipboard write inside the selection gesture. The capture can finish later.
         await navigator.clipboard.write([new ClipboardItem({ "image/png": capture() })]);
-        setCopied(true);
+        setCopiedAt(performance.now());
       } else {
         onAttach(await capture());
       }
