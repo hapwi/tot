@@ -175,6 +175,18 @@ try {
       );
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
+      assert.deepEqual(await chrome.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          matchesPane: style.backgroundColor === getComputedStyle(element.closest(".tot-workbench")!).backgroundColor,
+          corners: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+          shadow: style.boxShadow,
+        };
+      }), {
+        matchesPane: true,
+        corners: ["12px", "12px", "0px", "0px"],
+        shadow: "none",
+      }, "the hover toolbar meets the page edge to edge");
       await pageSurface.hover();
       await chrome.waitFor({ state: "hidden" });
       await waitForInset(0, 0);
