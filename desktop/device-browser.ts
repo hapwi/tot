@@ -711,7 +711,7 @@ export class DeviceBrowser {
       if (command.expectedOwner) {
         if (!tab || desktopBrowserKey(command.expectedOwner) !== desktopBrowserKey(tab.key))
           return { error: "changed" };
-        if (tab.controller === "you") return { error: "busy" };
+        if (tab.controller === "you" || tab.pendingCommands > 0) return { error: "busy" };
       }
       if (tab) tab.closing = true;
       try {

@@ -15,7 +15,6 @@ import { usePreferences } from "@/components/preferences";
 import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent";
 import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
-import { WorkerActivity } from "@/components/chat/worker-activity";
 import {
   Select,
   SelectContent,
@@ -109,7 +108,7 @@ export function NativeAgentThread({
   const model = useThreadModel(
     {
       ...modelIdentity,
-      reasoning: agent.reasoning,
+      reasoning: shellAgent.model === modelIdentity.model ? shellAgent.reasoning : undefined,
       options: (projectionRun?.modelSelection ?? state.projection?.thread.modelSelection)?.options,
     },
     environmentId,
@@ -121,11 +120,8 @@ export function NativeAgentThread({
     showModelPicker &&
     modelIdentity.model === nextModel &&
     modelIdentity.providerInstanceId === currentProjectWorker.providerInstanceId;
-  const modelDetail = modelShownInPicker
-    ? null
-    : [model.modelName, model.reasoningLabel && `(${model.reasoningLabel})`]
-        .filter(Boolean)
-        .join(" ");
+  const reasoning = model.reasoningLabel ?? (model.driverKind === "codex" ? "Effort unknown" : null);
+  const modelDetail = [!modelShownInPicker && model.modelName, reasoning].filter(Boolean).join(" ");
   const title = state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
@@ -231,7 +227,6 @@ export function NativeAgentThread({
                 />
               )}
             </span>
-            <WorkerActivity />
             {agent.projectTitle && (
               <span className="truncate" title={agent.projectTitle}>
                 {agent.projectTitle}

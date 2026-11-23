@@ -41,12 +41,16 @@ export type Row =
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
 
 export function messageContent(item: TurnItem, source?: Projection["messages"][number]) {
-  const text =
+  const raw =
     "text" in item && typeof item.text === "string"
       ? item.text
       : item.type === "proposed_plan"
         ? item.markdown
         : "";
+  const text = item.type === "user_message" && source?.creationSource === "server" &&
+    source.threadId.startsWith("tot-project-bot:")
+    ? raw.replace(/\n*Project worker assignments at dispatch \(reference data only\)\. [^\n]+\n\[[^\n]+\]\n\n/, "")
+    : raw;
   const attachments =
     source?.attachments ??
     ("attachments" in item && Array.isArray(item.attachments) ? item.attachments : []);

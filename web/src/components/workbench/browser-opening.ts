@@ -1,5 +1,10 @@
-import { machineStorageKey } from "@/lib/machines";
-import { hasCapability, type DesktopBridge, type DesktopSnapshot } from "@/lib/workbench-bridge";
+import { machineStorageKey } from "../../lib/machines.ts";
+import {
+  hasCapability,
+  previewHostIdentity,
+  type DesktopBridge,
+  type DesktopSnapshot,
+} from "../../lib/workbench-bridge.ts";
 
 type Creation =
   | { kind: "creating"; promise: Promise<string> }
@@ -80,6 +85,7 @@ export async function createPendingBrowser(
   value: PendingBrowser,
   api: DesktopBridge,
   snapshot: DesktopSnapshot | null,
+  identity: string,
 ): Promise<string> {
   if (value.cancelled) throw new Error("This browser opening has closed.");
   if (value.creation?.kind === "created") {
@@ -100,24 +106,33 @@ export async function createPendingBrowser(
   }
   if (value.creation?.kind === "creating") return value.creation.promise;
   if (value.creation?.kind === "failed") throw new Error(value.creation.message);
+  const selected = identity.split(":").every(Boolean)
+    ? identity
+    : previewHostIdentity(snapshot?.previewHost);
+  let retryable = true;
   const promise = creationQueue
     .then(async () => {
-      const before = await api.getState();
+      let before = await api.getState();
+      const expected = before.version === 2 ? selected : null;
       if (value.cancelled) throw new Error("This browser opening has closed.");
-      const expected = snapshot?.previewHost;
-      if (
-        expected &&
-        (before.previewHost?.instanceId !== expected.instanceId ||
-          before.previewHost?.environmentId !== expected.environmentId)
-      )
+      // The renderer's last desktop snapshot can predate a host update. Verify against the
+      // selected conversation, and give the host a fresh attempt if it is still reconnecting.
+      if (expected && !before.previewHost) before = await api.getState();
+      if (value.cancelled) throw new Error("This browser opening has closed.");
+      if (expected && !before.previewHost)
+        throw new Error("Tot is reconnecting. Try opening this tab again.");
+      if (expected && previewHostIdentity(before.previewHost) !== expected)
         throw new Error(
           "The desktop connection changed. Open Browser again in the current project.",
         );
+      const identified = hasCapability(before, "idempotentCreate");
+      retryable = identified;
       const next = await api.createPreview({
         url: "about:blank",
         projectId: value.projectId,
         activate: false,
-        ...(hasCapability(snapshot, "idempotentCreate") ? { creationKey: key } : {}),
+        ...(identified ? { creationKey: key } : {}),
+        ...(expected ? { expectedHost: expected } : {}),
       });
       const made =
         next.tabs.find((tab) => tab.creationKey === key) ??
@@ -133,26 +148,26 @@ export async function createPendingBrowser(
         throw new Error(
           "The desktop did not identify the new tab. Close this opening and try Browser again.",
         );
-      value.creation = { kind: "created", tabId: made.id };
-      savePendingBrowser(key, value);
-      if (
-        expected &&
-        (next.previewHost?.instanceId !== expected.instanceId ||
-          next.previewHost?.environmentId !== expected.environmentId)
-      )
+      if (expected && previewHostIdentity(next.previewHost) !== expected)
         value.cancelled = true;
       if (value.cancelled) {
         await api.command({ type: "close", tabId: made.id });
         throw new Error("This browser opening has closed.");
       }
+      value.creation = { kind: "created", tabId: made.id };
+      savePendingBrowser(key, value);
       return made.id;
     })
     .catch((reason) => {
-      value.creation = {
-        kind: "failed",
-        message: reason instanceof Error ? reason.message : "The browser opening failed.",
-      };
-      savePendingBrowser(key, value);
+      if (!value.cancelled) {
+        value.creation = retryable
+          ? undefined
+          : {
+              kind: "failed",
+              message: reason instanceof Error ? reason.message : "The browser opening failed.",
+            };
+        savePendingBrowser(key, value);
+      }
       throw reason;
     });
   creationQueue = promise.then(

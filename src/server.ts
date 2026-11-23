@@ -2792,6 +2792,17 @@ const server = createServer(async (req, res) => {
         runtimeSource(readFileSync(new URL("../public/push-worker.ts", import.meta.url), "utf8")),
       );
     }
+    if (req.method === "GET" && url.pathname === "/api/act-as/delivery") {
+      const { id, messageId, threadId, environmentId } = strings(
+        Object.fromEntries(url.searchParams),
+        ["id", "messageId", "threadId", "environmentId"],
+      );
+      if (!/^[a-zA-Z0-9-]{16,80}$/.test(messageId) || id.length > 512)
+        return json(res, 400, { error: "Choose an exact persona message." });
+      return json(res, 200, {
+        accepted: await personaThreads.deliveryAccepted(id, messageId, threadId, environmentId),
+      });
+    }
     if (url.pathname === "/api/act-as")
       return json(res, 200, {
         projectBots: actAs.projectBots().map((bot) => ({

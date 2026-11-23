@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
 import { createOverlayWatcherCount } from "@/lib/overlay-watchers";
@@ -115,7 +115,21 @@ export function usePreviewBounds(
   toolbar: RefObject<HTMLElement | null> | null = null,
 ) {
   const { bridge } = useDesktop();
-  const overlay = useOverlayOpen();
+  const overlayOpen = useOverlayOpen();
+  const intersectsPage = useCallback((element: Element) => {
+    // Modal overlays cover the page even when their card is off to the side.
+    if (element.getAttribute("aria-modal") === "true" || !element.closest(".tot-browser-menu"))
+      return true;
+    const page = host.current?.getBoundingClientRect();
+    if (!page) return false;
+    const chrome = toolbar?.current?.getBoundingClientRect();
+    const top = chrome?.height ? Math.max(page.top, chrome.bottom) : page.top;
+    // Radix animates the menu inside this wrapper. Use its settled placement.
+    const menu = (element.closest("[data-radix-popper-content-wrapper]") ?? element)
+      .getBoundingClientRect();
+    return menu.left < page.right && menu.right > page.left && menu.top < page.bottom && menu.bottom > top;
+  }, [host, toolbar]);
+  const overlay = useOverlayOpen(Boolean(bridge && active), intersectsPage);
   const documentHidden = useDocumentHidden();
   const shown = active && !documentHidden;
   const sent = useRef(new Map<string, string>());
@@ -123,6 +137,10 @@ export function usePreviewBounds(
   const generation = useRef(0);
   const surface = useNativeOverlaySurface(Boolean(bridge && tabId && shown));
   const [frozen, setFrozen] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (overlayOpen && !overlay) surface.current?.ticket()();
+  }, [overlayOpen, overlay, surface]);
 
   // The snapshot decode checks disposed before publishing; cleanup releases this generation.
   // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect
@@ -179,7 +197,7 @@ export function usePreviewBounds(
         if (!disposed) reveal();
       };
       void bridge
-        .capturePreview({ tabId: id })
+        .capturePreview({ tabId: id, display: true })
         .then(async ({ dataUrl }) => {
           const image = new Image();
           image.src = dataUrl;

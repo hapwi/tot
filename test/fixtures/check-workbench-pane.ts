@@ -794,11 +794,9 @@ try {
         ],
       };
       const composerPlacements: boolean[] = [];
-      const browserMenuRequests: string[] = [];
       const previewActions: string[] = [];
       Object.assign(window, {
         composerPlacements,
-        browserMenuRequests,
         previewActions,
         totDesktop: {
           getState: async () => snapshot,
@@ -857,8 +855,7 @@ try {
             previewActions.push(visible ? "show" : "hide");
           },
           openBrowserMenu: async ({ tabId }: { tabId: string }) => {
-            browserMenuRequests.push(tabId);
-            return null;
+            throw new Error(`Unexpected native menu for ${tabId}`);
           },
           capturePreview: async () => {
             previewActions.push("capture");
@@ -928,9 +925,11 @@ try {
         .first();
       assert.match((await sendIcon.getAttribute("d")) ?? "", /^M8\.87038/);
       await native.getByRole("button", { name: "More browser controls", exact: true }).click();
-      await native.waitForFunction(() =>
-        (window as unknown as { browserMenuRequests: string[] }).browserMenuRequests.includes("native"),
-      );
+      const browserMenu = native.getByRole("menu").filter({ hasText: "Developer tools" });
+      await browserMenu.waitFor();
+      assert.equal(await browserMenu.getAttribute("data-slot"), "dropdown-menu-content");
+      await native.keyboard.press("Escape");
+      await browserMenu.waitFor({ state: "hidden" });
       for (const [trigger, item] of [
         ["Add to work area", "Browser"],
         ["Screenshot options", "Attach to composer"],
@@ -940,6 +939,11 @@ try {
         assert.equal(await native.locator(".tot-mini-chat").count(), 0);
         assert.ok(await draftEditor!.evaluate((node) => node.isConnected), trigger);
         if (trigger === "Screenshot options") {
+          const indicator = await native.getByRole("menuitem", { name: item, exact: true }).evaluate((element) => {
+            element.focus();
+            return getComputedStyle(element).boxShadow;
+          });
+          assert.equal(indicator, "none", "the camera menu uses its row highlight instead of an outline");
           await native.getByRole("menuitem", { name: item, exact: true }).click();
           await guestChat.getByRole("img", { name: /^preview-example\.test-/ }).waitFor();
         } else await native.keyboard.press("Escape");

@@ -24,6 +24,7 @@ import {
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import {
   activeChatRun,
+  foregroundChatRun,
   chatMessageCommand,
   chatWorking,
   type MessageCommand,
@@ -34,6 +35,7 @@ import { PersonaIcon } from "@/components/act-as";
 import { ProjectFavicon } from "@/components/agent-task";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
+import { isPersonaDeliveryTimeout } from "@/lib/chat/persona-outbox";
 import { localAttachment } from "@/lib/chat/attachment-draft";
 import { clipboardImages } from "@/lib/clipboard-images";
 import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
@@ -459,7 +461,7 @@ function useDirectComposerController({
   const sendStarted = useRef(false);
   const stagingOwner = useRef(0);
   const active = activeChatRun(state.projection);
-  const working = Boolean(active) || chatWorking(state);
+  const working = Boolean(foregroundChatRun(state.projection)) || chatWorking(state);
   const attachments = useAttachmentDraft(
     typeof state.projection?.thread.modelSelection.model === "string"
       ? state.projection.thread.modelSelection.model
@@ -897,7 +899,7 @@ function useDirectComposerController({
         void shell.refresh();
       } catch (error) {
         // A staged failure keeps the exact persona receipt for an explicit retry, never a Tot turn.
-        report(error);
+        if (!staged || !isPersonaDeliveryTimeout(error)) report(error);
       } finally {
         if (!staged && stagingOwner.current === owner) {
           sendStarted.current = false;
@@ -1316,7 +1318,9 @@ function DirectComposerContent(
               variant="ghost"
               size="xs"
               onClick={() =>
-                void session.personas.deliver(item.command.messageId, deliverPersona).catch(report)
+                void session.personas.deliver(item.command.messageId, deliverPersona).catch((error) => {
+                  if (!isPersonaDeliveryTimeout(error)) report(error);
+                })
               }
             >
               Retry send

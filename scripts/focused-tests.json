@@ -113,6 +113,7 @@
   "test/device-browser.test.ts",
   "test/device-browser-transport.test.ts",
   "test/browser-background-surface.test.ts",
+  "test/browser-opening.test.ts",
   "test/workbench-tabs.test.ts",
   "test/browser-automation-focus.test.ts",
   "test/browser-viewport-resize.test.ts",

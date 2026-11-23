@@ -68,7 +68,7 @@ export function projectWorkerReport(projection: ChatProjection, taskId: unknown)
 }
 
 const worktreeGuidance =
-  "Keep related work with its current worker. Inspect its result and use t3_thread_send with just the follow-up, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. Integrate and verify the combined result. Then settle the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
+  "Keep related work with its current worker. Inspect its result and use t3_thread_send with just the follow-up, including when its last turn finished. Use a separate worktree for a genuinely independent writer on committed source. Read-only work may inspect the live checkout. Use the checkout behind the preview and preserve unrelated edits, unpublished prerequisites and running servers. You own integration and verification. Handle a brief, authorized integration yourself when the target checkout is available. Use the existing integration owner if there is one, and create another worker only when integration requires substantial independent work. Verify the combined result before settling the finished worker. A settled thread stays in history and worktree cleanup is separate. For an integrated worktree, call tot_worktree_cleanup for a Yes/No card. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. Pass the integration thread ID when another thread owns that checkout. Keep the worktree if cleanup is refused.";
 
 export const projectBotId = (environmentId: string, projectId: string) =>
   `project-bot-${createHash("sha256")
@@ -131,7 +131,29 @@ export function projectBotBinding(
     ...target,
     messageId: latest?.id ?? origin.userMessageId,
   });
-  return binding?.projectId === projection.thread.projectId ? binding : null;
+  if (binding) return binding.projectId === projection.thread.projectId ? binding : null;
+
+  // Native worker reports have a server-stamped sender. Derive their scope from
+  // the exact accepted delegation, never from the report text or another live request.
+  const input = projection.messages.find((message) => message.id === origin.userMessageId);
+  if (input?.createdBy !== "agent" || input.creationSource !== "mcp" || !input.senderThreadId)
+    return null;
+  const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
+  if (
+    owner?.route !== "child" ||
+    owner.projectId !== projection.thread.projectId ||
+    !projection.subagents.some(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.threadId === target.threadId &&
+        task.childThreadId === input.senderThreadId &&
+        task.runId &&
+        !store.get(`stopped-run:${task.runId}`) &&
+        owner.dispatch === `project-bot-delegate:${task.id}`,
+    )
+  )
+    return null;
+  return owner;
 }
 
 export function projectBotRuns(projection: ChatProjection, anchorRunId: string) {

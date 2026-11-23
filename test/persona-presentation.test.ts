@@ -62,6 +62,9 @@ test("a project lead waits while worker rows keep their own timers", () => {
   assert.deepEqual(personaActivityPill([{ ...lead, waitingForWorkers: false, working: true }], [worker]), {
     needsInput: false, waiting: false, count: 2, singleStartedAt: null,
   });
+  assert.deepEqual(personaActivityPill([{ ...lead, waitingForWorkers: false, working: true }], [worker], true), {
+    needsInput: false, waiting: false, count: 1, singleStartedAt: null,
+  });
 });
 
 test("persona status retains concurrent working threads", () => {

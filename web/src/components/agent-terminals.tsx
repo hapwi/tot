@@ -106,9 +106,6 @@ function HostTerminalsMenu() {
                 <TerminalIcon className="size-4" />
               </span>
               <p className="text-sm font-medium">No running agent terminals</p>
-              <p className="text-xs text-muted-foreground">
-                Terminals Tot starts will appear here.
-              </p>
             </div>
           )}
         </div>

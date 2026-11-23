@@ -1970,7 +1970,7 @@ const make = Effect.gen(function* () {
                   provider.models.some((model) => model.slug === PROJECT_WORKER_MODEL),
               )
             : [];
-        const target = yield* (
+        const resolved = yield* (
           workerProviders.length
             ? resolveTarget({
                 ...selection,
@@ -1984,6 +1984,27 @@ const make = Effect.gen(function* () {
               )
             : resolveTargetRechecking(selection)
         );
+        const effort = scope.thread.threadId.startsWith("tot-project-bot:") && !isRetryOfAcceptedDelegation
+          ? providers.find((provider) => provider.instanceId === resolved.modelSelection.instanceId)
+              ?.models.find((model) => model.slug === resolved.modelSelection.model)
+              ?.capabilities?.optionDescriptors?.find(
+                (option) => option.type === "select" && /reason|effort/i.test(option.id),
+              )
+          : undefined;
+        const options = resolved.modelSelection.options ?? [];
+        const defaultEffort = effort?.type === "select"
+          ? effort.options.find((choice) => choice.id === effort.currentValue)?.id ??
+            effort.options.find((choice) => choice.isDefault)?.id
+          : undefined;
+        const target = defaultEffort && effort && !options.some((option) => option.id === effort.id)
+          ? {
+              ...resolved,
+              modelSelection: {
+                ...resolved.modelSelection,
+                options: [...options, { id: effort.id, value: defaultEffort }],
+              },
+            }
+          : resolved;
         const runtimeMode = yield* resolveRuntimeMode(
           parent.thread.runtimeMode,
           input.runtimeMode,
@@ -2587,7 +2608,13 @@ const make = Effect.gen(function* () {
         yield* resolveRuntimeMode(limits.runtimeMode, target.thread.runtimeMode);
         yield* resolveInteractionMode(limits.interactionMode, target.thread.interactionMode);
 
-        const mode = input.mode ?? "auto";
+        // A worker report must not steer or restart the project bot's current reply.
+        // The user's own messages still use the normal active-turn steering path.
+        const workerReport =
+          target.thread.id.startsWith("tot-project-bot:") &&
+          parent?.thread.lineage.parentThreadId === target.thread.id &&
+          parent.thread.lineage.relationshipToParent === "subagent";
+        const mode = workerReport ? "queue" : (input.mode ?? "auto");
         const key = yield* requestKey(input.clientRequestId);
         const messageId = stableOperationMessageId({
           scope,
@@ -2603,7 +2630,7 @@ const make = Effect.gen(function* () {
               operation: "thread-send",
             }),
             threadId: input.threadId,
-            ...(input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
+            ...(workerReport || input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             messageId,
             text: input.message,

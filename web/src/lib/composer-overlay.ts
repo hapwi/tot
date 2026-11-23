@@ -168,7 +168,8 @@ export function useComposerOverlayHost(
       return true;
     const panel = overlayBounds.current;
     if (!panel) return false;
-    const menu = element.getBoundingClientRect();
+    const menu = (element.closest("[data-radix-popper-content-wrapper]") ?? element)
+      .getBoundingClientRect();
     return (
       menu.width > 0 &&
       menu.height > 0 &&

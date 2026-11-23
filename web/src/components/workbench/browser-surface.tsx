@@ -15,7 +15,6 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   MousePointer2Icon,
-  CheckIcon,
   ExternalLinkIcon,
   GlobeIcon,
   LockIcon,
@@ -34,7 +33,6 @@ import {
   desktopBridge,
   hasCapability,
   type BridgeCapability,
-  type BrowserMenuAction,
   type DesktopBridge,
   type DesktopSnapshot,
   type PreviewCommand,
@@ -52,10 +50,17 @@ import {
 import { resolveBrowserAddress } from "../../../../desktop/browser-address";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
+  DropdownMenuPortal,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SurfaceState } from "./surface-state";
@@ -591,7 +596,6 @@ export function BrowserMenu({
   command,
   onToggleDeviceToolbar,
   onToggleVideoPictureInPicture,
-  onOpenNative,
 }: {
   tab: PreviewTab;
   web: boolean;
@@ -599,129 +603,145 @@ export function BrowserMenu({
   command: (input: PreviewCommand) => void;
   onToggleDeviceToolbar?: () => void;
   onToggleVideoPictureInPicture?: (mode?: "feed" | "page") => void;
-  onOpenNative?: (x: number, y: number) => void;
 }) {
-  const control = (capability: BridgeCapability) => ({
-    disabled: unavailable(capability),
-    title: unavailable(capability) ? unadvertised : undefined,
+  const locked = tab.controlledBy === "tot";
+  const control = (capability: BridgeCapability, allowLocked = false) => ({
+    disabled: unavailable(capability) || (locked && !allowLocked),
+    title: unavailable(capability) ? unadvertised : locked && !allowLocked ? "Take over to use this control" : undefined,
   });
-  if (onOpenNative)
-    return (
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="More browser controls"
-        aria-haspopup="menu"
-        onClick={(event) => {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          onOpenNative(bounds.left, bounds.bottom + 3);
-        }}
-      >
-        <MoreHorizontalIcon />
-      </Button>
-    );
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="More browser controls">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="More browser controls"
+          data-tot-browser-menu-trigger
+          className="aria-expanded:focus-visible:border-transparent aria-expanded:focus-visible:ring-0"
+        >
           <MoreHorizontalIcon />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-52">
-        {!unavailable("browserPasswords") && /^https:/i.test(tab.url) && (
-          <DropdownMenuItem onSelect={() => command({ type: "passwords", tabId: tab.id })}>
-            {tab.privateLogin ? "Saved passwords…" : "Sign in privately…"}
-          </DropdownMenuItem>
-        )}
-        {onToggleVideoPictureInPicture && web && (
-          <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
-            {tab.floatingPage
-              ? "Return page to tab"
-              : tab.videoPictureInPicture
-                ? "Return video to tab"
-                : "Picture-in-picture"}
-          </DropdownMenuItem>
-        )}
-        {onToggleVideoPictureInPicture &&
-          web &&
-          !tab.floatingPage &&
-          !tab.floatingVideo &&
-          !unavailable("floatingPage") && (
-            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("page")}>
-              Float page
+      <DropdownMenuContent align="end" className="tot-browser-menu max-h-72 min-w-52 outline-hidden">
+        <DropdownMenuGroup>
+          {!unavailable("browserPasswords") && !locked && /^https:/i.test(tab.url) && (
+            <DropdownMenuItem onSelect={() => command({ type: "passwords", tabId: tab.id })}>
+              {tab.privateLogin ? "Saved passwords…" : "Sign in privately…"}
             </DropdownMenuItem>
           )}
-        {onToggleVideoPictureInPicture &&
-          web &&
-          !tab.floatingPage &&
-          !tab.videoPictureInPicture &&
-          !unavailable("floatingVideo") && (
-            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("feed")}>
-              Float video feed
+          {web && tab.adBlocking !== undefined && (
+            <DropdownMenuCheckboxItem
+              checked={tab.adBlocking}
+              onCheckedChange={() => command({ type: "adBlocking", tabId: tab.id })}
+            >
+              Block ads and trackers on this site
+            </DropdownMenuCheckboxItem>
+          )}
+          {onToggleVideoPictureInPicture && web && (!tab.privateLogin || tab.floatingPage) && (
+            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
+              {tab.floatingPage
+                ? "Return page to tab"
+                : tab.videoPictureInPicture
+                  ? "Return video to tab"
+                  : "Picture-in-picture"}
             </DropdownMenuItem>
           )}
-        <DropdownMenuItem
-          {...control("deviceToolbar")}
-          disabled={unavailable("deviceToolbar") || !onToggleDeviceToolbar}
-          onSelect={onToggleDeviceToolbar}
-        >
-          {tab.viewport ? "Hide device toolbar" : "Show device toolbar"}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          {...control("hardReload")}
-          onSelect={() => command({ type: "hardReload", tabId: tab.id })}
-        >
-          Hard reload
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          {...control("devtools")}
-          onSelect={() => command({ type: "devtools", tabId: tab.id })}
-        >
-          Developer tools
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Zoom · {Math.round((tab.zoomFactor ?? 1) * 100)}%</DropdownMenuLabel>
-        {(
-          [
-            ["out", "Zoom out"],
-            ["in", "Zoom in"],
-            ["reset", "Reset zoom"],
-          ] as const
-        ).map(([value, label]) => (
-          <DropdownMenuItem
-            key={value}
-            {...control("zoom")}
-            onSelect={() => command({ type: "zoom", tabId: tab.id, value })}
-          >
-            {label}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>Appearance</DropdownMenuLabel>
-        {(["system", "light", "dark"] as const).map((value) => (
-          <DropdownMenuItem
-            key={value}
-            {...control("colorScheme")}
-            onSelect={() => command({ type: "colorScheme", tabId: tab.id, value })}
-          >
-            {value[0].toUpperCase() + value.slice(1)}
-            {value === (tab.colorScheme ?? "system") && (
-              <CheckIcon aria-label="Selected" className="ml-auto" />
+          {onToggleVideoPictureInPicture &&
+            web &&
+            !tab.floatingPage &&
+            !tab.floatingVideo &&
+            !unavailable("floatingPage") && (
+              <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("page")}>
+                Float page
+              </DropdownMenuItem>
             )}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        {(["cookies", "cache"] as const).map((data) => (
+          {onToggleVideoPictureInPicture &&
+            web &&
+            !tab.floatingPage &&
+            !tab.videoPictureInPicture &&
+            !tab.privateLogin &&
+            !unavailable("floatingVideo") && (
+              <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("feed")}>
+                Float video feed
+              </DropdownMenuItem>
+            )}
           <DropdownMenuItem
-            key={data}
-            disabled={unavailable("clearData") || !web}
-            title={unavailable("clearData") ? unadvertised : "For this site"}
-            onSelect={() => command({ type: "clearData", tabId: tab.id, data })}
+            {...control("deviceToolbar")}
+            disabled={control("deviceToolbar").disabled || !onToggleDeviceToolbar}
+            onSelect={onToggleDeviceToolbar}
           >
-            Clear site {data}
+            {tab.viewport ? "Hide device toolbar" : "Show device toolbar"}
           </DropdownMenuItem>
-        ))}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            {...control("hardReload")}
+            onSelect={() => command({ type: "hardReload", tabId: tab.id })}
+          >
+            Hard reload
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            {...control("devtools", true)}
+            onSelect={() => command({ type: "devtools", tabId: tab.id })}
+          >
+            Developer tools
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger {...control("zoom")}>
+              Zoom ({Math.round((tab.zoomFactor ?? 1) * 100)}%)
+            </DropdownMenuSubTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuSubContent className="tot-browser-menu outline-hidden">
+                <DropdownMenuGroup>
+                  {([["in", "Zoom in"], ["out", "Zoom out"], ["reset", "Reset zoom"]] as const)
+                    .map(([value, label]) => (
+                      <DropdownMenuItem key={value} onSelect={() => command({ type: "zoom", tabId: tab.id, value })}>
+                        {label}
+                      </DropdownMenuItem>
+                    ))}
+                </DropdownMenuGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuPortal>
+          </DropdownMenuSub>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger {...control("colorScheme")}>Appearance</DropdownMenuSubTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuSubContent className="tot-browser-menu outline-hidden">
+                <DropdownMenuRadioGroup value={tab.colorScheme ?? "system"}>
+                  {(["system", "light", "dark"] as const).map((value) => (
+                    <DropdownMenuRadioItem
+                      key={value}
+                      value={value}
+                      onSelect={() => command({ type: "colorScheme", tabId: tab.id, value })}
+                    >
+                      {value[0].toUpperCase() + value.slice(1)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuPortal>
+          </DropdownMenuSub>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger {...control("clearData")} disabled={control("clearData").disabled || !web}>
+              Site data
+            </DropdownMenuSubTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuSubContent className="tot-browser-menu outline-hidden">
+                <DropdownMenuGroup>
+                  {(["cookies", "cache"] as const).map((data) => (
+                    <DropdownMenuItem key={data} onSelect={() => command({ type: "clearData", tabId: tab.id, data })}>
+                      Clear site {data}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuPortal>
+          </DropdownMenuSub>
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -746,7 +766,6 @@ function BrowserToolbar({
   onToggleDeviceToolbar: () => void;
   onVideoMessage: (message: string) => void;
 }) {
-  const { setMenuOpen } = useContext(BrowserToolbarContext);
   const [picking, setPicking] = useState(false);
   const cancelPicking = () =>
     run(async (api) => {
@@ -781,38 +800,6 @@ function BrowserToolbar({
             : "",
       );
     }, tab.id);
-  const selectMenuAction = (action: BrowserMenuAction | null | undefined) => {
-    const tabId = tab.id;
-    switch (action) {
-      case "pip":
-        return toggleVideo();
-      case "page":
-      case "feed":
-        return toggleVideo(action);
-      case "device":
-        return onToggleDeviceToolbar();
-      case "system":
-      case "light":
-      case "dark":
-        return command({ type: "colorScheme", tabId, value: action });
-      case "zoomIn":
-      case "zoomOut":
-      case "zoomReset":
-        return command({
-          type: "zoom",
-          tabId,
-          value: action === "zoomIn" ? "in" : action === "zoomOut" ? "out" : "reset",
-        });
-      case "cache":
-      case "cookies":
-        return command({ type: "clearData", tabId, data: action });
-      case "passwords":
-      case "adBlocking":
-      case "hardReload":
-      case "devtools":
-        return command({ type: action, tabId });
-    }
-  };
   return (
     <BrowserChrome
       navigation={{
@@ -917,21 +904,8 @@ function BrowserToolbar({
         unavailable={unavailable}
         command={command}
         onToggleDeviceToolbar={onToggleDeviceToolbar}
-        onOpenNative={
-          unavailable("browserMenu")
-            ? undefined
-            : (x, y) => {
-                const open = desktopBridge()?.openBrowserMenu;
-                if (!open) return;
-                setMenuOpen(true);
-                void open({ tabId: tab.id, x, y })
-                  .then(selectMenuAction)
-                  .catch(() => {})
-                  .finally(() => setMenuOpen(false));
-              }
-        }
         onToggleVideoPictureInPicture={
-          unavailable("videoPictureInPicture") || tab.privateLogin || tab.controlledBy === "tot"
+          unavailable("videoPictureInPicture") || tab.controlledBy === "tot"
             ? undefined
             : toggleVideo
         }
@@ -1047,8 +1021,10 @@ function PendingBrowser({
       savePendingBrowser(key, session);
     }
     if (automatic && (session.manual || !live.current.active)) return;
+    if (automatic) session.intent = url;
+    setOpenError(null);
     setOpening(true);
-    void createPendingBrowser(key, session, bridge, snapshot)
+    void createPendingBrowser(key, session, bridge, snapshot, identity)
       .then((tabId) => {
         if (live.current.key !== key) {
           session.cancelled = true;
@@ -1129,6 +1105,8 @@ function PendingBrowser({
     open(url);
   };
   const failure = openError || error;
+  const retryAddress =
+    openError && !session.cancelled && !session.creation ? session.intent : null;
   const retry = () => {
     setOpenError(null);
     setRefresh((value) => value + 1);
@@ -1149,7 +1127,13 @@ function PendingBrowser({
           large
         />
       </BrowserChrome>
-      {failure && <SurfaceState kind="error" message={failure} />}
+      {failure && (
+        <SurfaceState
+          kind="error"
+          message={failure}
+          onRetry={retryAddress ? () => open(retryAddress) : undefined}
+        />
+      )}
       <NewTabPage
         onOpen={manualOpen}
         loading={opening}

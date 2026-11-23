@@ -1212,6 +1212,80 @@ test("routine cleanup closes only an agent-created page still owned by this exac
   assert.equal(browsers.tabs.size, 0);
 });
 
+test("idle project workers hand off one same-origin development page and close it after use", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const device = connect("desktop");
+  t.after(() => browsers.close());
+  const projectId = "calendar";
+  const url = "http://127.0.0.1:3413/admin";
+  const pages = new Map<string, { localTabId: string; url: string; binding: { threadId: string; tabId: string } }>();
+  const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
+  t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) =>
+    name === "orchestration.getThreadProjection"
+      ? { thread: { id: input.threadId, projectId }, runs: [], runtimeRequests: [] }
+      : rpc(name as never, input as never)) as typeof browsers.chat.rpc.request);
+  const open = browsers.open.bind(browsers);
+  t.mock.method(browsers, "open", async (...args: Parameters<typeof open>) => {
+    const tab = await open(...args);
+    if (!args[4]) {
+      const localTabId = `page:${tab.tabId}`;
+      const binding = { threadId: tab.threadId, tabId: tab.tabId };
+      pages.set(localTabId, { localTabId, url: String(args[2].url), binding });
+      await browsers.event(device.clientId, device.auth, { type: "attached", ...binding, localTabId });
+    }
+    return tab;
+  });
+  const write = device.res.write.bind(device.res);
+  t.mock.method(device.res, "write", ((line: string) => {
+    write(line);
+    const command = JSON.parse(line);
+    if (command.type !== "manage-tabs") return true;
+    queueMicrotask(async () => {
+      let reply: unknown;
+      if (command.operation === "list")
+        reply = { tabs: [...pages.values()], ownedTabCleanup: true };
+      else if (command.operation === "claim") {
+        pages.get(command.localTabId)!.binding = command.target;
+        await browsers.event(device.clientId, device.auth, {
+          type: "attached", ...command.target, localTabId: command.localTabId,
+        });
+        reply = { status: "claimed" };
+      } else {
+        pages.delete(command.localTabId);
+        reply = { status: "closed" };
+      }
+      await browsers.event(device.clientId, device.auth, {
+        type: "managed-tabs", requestId: command.requestId, result: reply,
+      });
+    });
+    return true;
+  }) as typeof device.res.write);
+  const calls: string[] = [];
+  const browse = (threadId: string, args: Record<string, unknown> = { url }) => browsers.call(
+    device.clientId, threadId, "preview_open", args,
+    async (name, input) => {
+      calls.push(name);
+      return { structuredContent: { tabId: input.tabId } };
+    },
+    undefined, { workerProject: projectId, scopeId: threadId, assertCurrent() {} },
+  );
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await browse("worker-one");
+  const samePage = [...pages.keys()][0];
+  browsers.workerActivity("worker-one", projectId, false);
+  await browse("worker-two");
+  assert.deepEqual([...pages.keys()], [samePage]);
+  assert.equal(pages.get(samePage!)?.binding.threadId, "worker-two");
+  assert.deepEqual(calls, ["preview_status", "preview_status"]);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, 2, "one page with two bindings");
+  await browse("worker-two", { url, reuseExistingTab: false, open: true });
+  browsers.workerActivity("worker-two", projectId, false);
+  t.mock.timers.tick(12000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(pages.has(samePage!), false);
+  assert.equal(pages.size, 1, "the explicitly kept preview stays open");
+});
+
 test("independent jobs in Tot's same conversation never borrow or implicitly navigate each other's tabs", async (t) => {
   const { browsers, connect } = fixture(t);
   const device = connect("desktop");
