@@ -33,7 +33,8 @@ export const personaCollaborationTool: McpTool = {
   },
 };
 
-const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+// A queued handoff can already name the same provider session as the executing run.
+const active = new Set(["preparing", "starting", "running", "waiting"]);
 const keyOf = (threadId: string) => `persona-consultations:${threadId}`;
 type Receipt = {
   key: string;

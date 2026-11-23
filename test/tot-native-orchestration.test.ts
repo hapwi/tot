@@ -708,6 +708,33 @@ test("a project bot delegates in its project and keeps authority when the native
     f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
   assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);
   assert.match((await directControl("user approved some other change")).result.content[0].text, /current user's exact instruction/);
+  const queuedReport = nativeRun("queued-report", threadId, "queued", {
+    userMessageId: "queued-worker-message",
+    providerThreadId: "bot-provider",
+    ordinal: 3,
+  });
+  project.runs.push(queuedReport);
+  let starts = 0;
+  t.mock.method(f.chat.terminals, "call", async (
+    _projection: ChatProjection, _args: unknown, _coordinator: boolean, guard: () => void,
+  ) => {
+    guard();
+    starts++;
+    return { status: "started" };
+  });
+  const startTerminal = () => f.invoke("tot_terminal", {
+    action: "start", command: "npm run dev", name: "Preview",
+  }, claims);
+  const started = await startTerminal();
+  assert.ok(!started.result.isError, JSON.stringify(started.result));
+  f.store.set("stop:direct-main", true);
+  assert.equal((await startTerminal()).result.isError, true);
+  f.store.delete("stop:direct-main");
+  botRun.status = "completed";
+  assert.equal((await startTerminal()).result.isError, true);
+  assert.equal(starts, 1);
+  botRun.status = "running";
+  project.runs.pop();
   botRun.userMessageId = "wake-message";
   f.parent.messages.pop();
   const workerPath = join(f.directory, "worker");
