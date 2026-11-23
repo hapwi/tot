@@ -25,7 +25,7 @@ import type {
   BridgeCapability,
   PreviewBounds,
 } from "../web/src/lib/workbench-bridge.ts";
-import { previewHostIdentity } from "../web/src/lib/workbench-bridge.ts";
+import { previewHostIdentity } from "./preview-host.ts";
 import type { CreatePreview, DesktopCommand, DesktopRequest, NativePreview } from "./types.ts";
 import {
   app,
