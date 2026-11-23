@@ -147,6 +147,7 @@ const seedParentWithTerminalTask = (input: {
   readonly runId: RunId;
   readonly rootNodeId: NodeId;
   readonly taskId: NodeId;
+  readonly childThreadId?: ThreadId;
   readonly deliveryState: "delivered" | "claimed" | "acknowledged" | "disposed";
   readonly completionWake?: "always" | "settled_only";
   readonly deliveryTaskIds?: ReadonlyArray<NodeId>;
@@ -271,7 +272,7 @@ const seedParentWithTerminalTask = (input: {
             driver,
             providerInstanceId: modelSelection.instanceId,
             providerThreadId: null,
-            childThreadId: null,
+            childThreadId: input.childThreadId ?? null,
             nativeTaskRef: null,
             prompt: "Inspect the delivered ownership edge.",
             title: null,
@@ -474,6 +475,47 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         accepted.subagents.find((row) => row.id === siblingId)?.completionDelivery?.state,
         "claimed",
       );
+    }),
+  );
+
+  it.effect("queues the worker's result as a native project bot message", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("tot-project-bot:report");
+      const runId = RunId.make("run:worker-report-parent");
+      const taskId = NodeId.make("node:worker-report");
+      const messageId = MessageId.make(`message:delegated-delivery:${threadId}`);
+      yield* seedParentWithTerminalTask({
+        threadId,
+        projectId: ProjectId.make("project:worker-report"),
+        runId,
+        rootNodeId: NodeId.make("node:worker-report-parent"),
+        taskId,
+        childThreadId: ThreadId.make("thread:report-worker"),
+        deliveryState: "claimed",
+        completionWake: "always",
+        deliveryTaskIds: [taskId],
+        now,
+      });
+      const completion = { parentRunId: runId, generation: 1, taskIds: [taskId] };
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("command:project-worker-report"),
+        threadId,
+        messageId,
+        text: "Placeholder from the wake-up service",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: completion,
+      });
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const message = projection.messages.find((item) => item.id === messageId);
+      assert.equal(message?.text, "Worker handoff\n\nProject worker (completed)\n> child finished");
+      assert.deepEqual(message?.delegatedCompletion, completion);
+      assert.equal(projection.runs.find((run) => run.userMessageId === messageId)?.status, "queued");
     }),
   );
 

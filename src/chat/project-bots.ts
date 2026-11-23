@@ -16,19 +16,26 @@ export const projectWorkersTool: McpTool = {
 
 type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];
 
-export function projectWorkerAssignments(projection: ChatProjection, threads: readonly ShellThread[]) {
-  const tasks = projection.subagents
-    .filter((task) => task.origin === "app_owned" && task.childThreadId)
-    .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+export function projectWorkerThreads(
+  projectBot: Pick<ChatProjection["thread"], "id" | "projectId">,
+  threads: readonly ShellThread[],
+) {
   return threads.filter((thread) =>
-    thread.projectId === projection.thread.projectId &&
-    thread.lineage.parentThreadId === projection.thread.id &&
+    thread.projectId === projectBot.projectId &&
+    thread.lineage.parentThreadId === projectBot.id &&
     thread.lineage.relationshipToParent === "subagent" &&
     !thread.archivedAt && !thread.deletedAt && !thread.settledAt && thread.settledOverride !== "settled",
   ).toSorted((a, b) =>
     Number(Boolean(b.activeRunId)) - Number(Boolean(a.activeRunId)) ||
     String(b.updatedAt).localeCompare(String(a.updatedAt)),
-  ).map((thread) => {
+  );
+}
+
+export function projectWorkerAssignments(projection: ChatProjection, threads: readonly ShellThread[]) {
+  const tasks = projection.subagents
+    .filter((task) => task.origin === "app_owned" && task.childThreadId)
+    .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return projectWorkerThreads(projection.thread, threads).map((thread) => {
     const assigned = tasks.filter((task) => task.childThreadId === thread.id);
     const pending = assigned.filter((task) => ["pending", "running", "waiting"].includes(task.status));
     return {
@@ -111,7 +118,7 @@ export function projectBotBinding(
   environmentId: string,
   projection: ChatProjection,
   runId: string,
-) {
+): ReturnType<typeof actingFor> {
   const origin = projectBotOriginRun(projection, runId);
   if (!origin?.userMessageId) return null;
   const target = { environmentId, threadId: projection.thread.id };
@@ -133,6 +140,17 @@ export function projectBotBinding(
   const input = projection.messages.find((message) => message.id === origin.userMessageId);
   if (input?.createdBy !== "agent" || input.creationSource !== "mcp" || !input.senderThreadId)
     return null;
+  const source = input.notification?.source;
+  if (source?.kind === "delegated_task" && "taskIds" in source) {
+    const task = projection.subagents.find((candidate) =>
+      candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
+      candidate.threadId === target.threadId && candidate.childThreadId === input.senderThreadId,
+    );
+    const parent = projection.runs.find((run) => run.id === task?.runId);
+    if (!parent || parent.ordinal >= origin.ordinal || store.get(`stopped-run:${parent.id}`))
+      return null;
+    return projectBotBinding(store, environmentId, projection, parent.id);
+  }
   const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
   if (
     owner?.route !== "child" ||

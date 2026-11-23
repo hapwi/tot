@@ -1,6 +1,6 @@
 import { providerRecovery } from "@/lib/chat/provider-recovery";
 import { useCallback, useEffect, useState } from "react";
-import { ChevronRightIcon, CircleDotIcon } from "@/components/icons";
+import { ChevronRightIcon, CircleCheckIcon, CircleDotIcon } from "@/components/icons";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/ui/spinner";
@@ -282,6 +282,7 @@ function ActivityGroup({
   const open = expanded ?? current;
   const details = open && current ? rows.slice(-8) : rows;
   const [showAll, setShowAll] = useState(false);
+  const finished = rows.length > 0 && rows.every(({ item }) => ["completed", "failed"].includes(item.status));
   return (
     <div className="py-1 text-xs text-muted-foreground">
       <button
@@ -290,13 +291,17 @@ function ActivityGroup({
         onClick={() => setExpanded(!open)}
         className="flex max-w-full items-center gap-2 rounded-md py-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {project ? (
+        {current ? (
+          <Spinner aria-hidden className="size-3.5 shrink-0 motion-reduce:animate-none" />
+        ) : finished ? (
+          <CircleCheckIcon aria-hidden className="size-3.5 shrink-0" />
+        ) : project ? (
           <ProjectFavicon project={project} className="size-3.5" />
         ) : (
           <CircleDotIcon className="size-3.5 shrink-0" />
         )}
         <span className="min-w-0 truncate" title={summary(rows)}>
-          {current ? "Current activity" : projectActivityLabel(rows, project)}
+          {current ? "Working…" : projectActivityLabel(rows, project)}
         </span>
         <ChevronRightIcon
           className={cn(

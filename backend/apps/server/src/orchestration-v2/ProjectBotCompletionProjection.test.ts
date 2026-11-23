@@ -54,4 +54,23 @@ it("recovers an old pending request and its exact completed worker after the his
     { ...bounded, messages: [wake] }, bounded, read,
   ));
   expect(activeWake.messages).toEqual(restored.messages);
+
+  const interim = message("worker-question", "worker-question-run", {
+    role: "user", createdBy: "agent", creationSource: "mcp", senderThreadId: "calendar-worker",
+    notification: { source: { kind: "delegated_task", taskIds: [task.id] }, outcome: "updated", summary: "Worker message" },
+  });
+  const fromInterim = await Effect.runPromise(includeProjectBotCompletions(
+    { ...bounded, messages: [interim] }, { ...bounded, messages: [interim] },
+    (id, fields, filter) => {
+      if (fields.length === 1 && fields[0] === "subagents") {
+        expect(id).toBe(threadId);
+        expect(filter?.subagentIds).toEqual([task.id]);
+        return Effect.succeed({ ...bounded, subagents: [task] } as unknown as OrchestrationV2ThreadProjection);
+      }
+      return read(id, fields, filter);
+    },
+  ));
+  expect(fromInterim.runs).toContainEqual(parent);
+  expect(fromInterim.subagents).toEqual([task]);
+  expect(fromInterim.messages).toContainEqual(input);
 });

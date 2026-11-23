@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Old project-bot replies stay in their project threads when Tot catches up. Workers exchange native messages with their project bot, and the final report arrives automatically.
+- Tot checks the project and modes from the thread list before sending a project-bot message, so preparing a send no longer loads conversation histories.
+- Thread activity shows a spinner and “Working…” during a live turn, and a checkmark when the activity finishes.
+
 ## 0.54.2 - 2026-11-22
 
 Published as [`v0.54.2`](https://github.com/hapwi/tot/releases/tag/v0.54.2) from `c3be3fc34d012d08c39962788f8a69a8fbb1a4da`. GitHub release `454930947` was marked Latest stable with twelve verified assets.
