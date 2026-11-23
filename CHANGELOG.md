@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The browser toolbar is easier to distinguish from the page when revealed on hover. A thin divider marks its lower edge.
+- The activity card above the composer stays visible while a project worker runs, including when Tot refreshes repository details.
 
 ## 0.54.3 - 2026-11-22
 

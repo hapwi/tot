@@ -526,6 +526,13 @@ test("native project workers stay visible while the lead is idle and the shell r
     kind: "snapshot",
     snapshot: { threads: [worker, { ...worker, id: "foreign", projectId: "shop" }] },
   });
+  const revision = f.store.get("act-as-revision");
+  streams[0]!.emit({
+    kind: "snapshot",
+    snapshot: { threads: [], archivedThreads: [], projects: [] },
+    resolvedRepositoryIdentityRoots: ["/calendar"],
+  });
+  assert.equal(f.store.get("act-as-revision"), revision, "repository metadata does not reset project activity");
   assert.equal(f.threads.activity(bot.id).working, false);
   assert.deepEqual(f.threads.activity(bot.id).workers, [{
     threadId: worker.id,
