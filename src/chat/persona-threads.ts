@@ -100,6 +100,10 @@ type LiveProjectWorker = {
   startedAt: string | null;
   driverKind: string | null;
 };
+type ProjectBotPhase = {
+  state: "working" | "waiting" | "idle";
+  startedAt: string | null;
+};
 
 function publicReplies(
   projection: { messages?: readonly ChatMessage[] },
@@ -161,10 +165,8 @@ export class PersonaThreads {
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
   private attention = new Map<string, "approval" | "question">();
-  private projectBotPhases = new Map<string, {
-    state: "working" | "waiting" | "idle";
-    startedAt: string | null;
-  }>();
+  private projectBotPhases = new Map<string, ProjectBotPhase>();
+  private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
   // The engine names each thread the way T3 Code's sidebar does; the menu shows those names.
   private titles = new Map<string, string>();
   private titling = new Set<string>();
@@ -189,6 +191,7 @@ export class PersonaThreads {
     this.soon = null;
     this.imageGenerations.clear();
     this.projectBotPhases.clear();
+    this.liveProjectBotPhases.clear();
     this.projectWorkers.clear();
     this.liveProjectWorkers = null;
   }
@@ -278,7 +281,8 @@ export class PersonaThreads {
       ),
       workers,
       threads: threads.map((thread) => {
-        const phase = this.projectBotPhases.get(thread.threadId);
+        const phase = this.liveProjectBotPhases.get(thread.threadId) ??
+          this.projectBotPhases.get(thread.threadId);
         const working = phase ? phase.state === "working" : thread.working;
         const waiting = phase?.state === "waiting" || (!working && waitingParents.has(thread.threadId));
         return {
@@ -827,6 +831,19 @@ export class PersonaThreads {
   }
 
   private observeProjectWorkerActivity(item: ShellEvent) {
+    const observeBot = (thread: ShellThread) => {
+      if (!thread.id.startsWith("tot-project-bot:")) return false;
+      const owner = this.actAs.threadOwner(thread.id);
+      if (!owner?.projectBot || owner.projectId !== thread.projectId) return false;
+      const status = thread.activityRunStatus ?? thread.status;
+      const working = Boolean(thread.activeRunId) || ["preparing", "starting", "running"].includes(status);
+      const state = working ? "working" : status === "waiting" ? "waiting" : "idle";
+      const startedAt = working ? (thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null) : null;
+      const previous = this.liveProjectBotPhases.get(thread.id);
+      if (previous?.state === state && previous.startedAt === startedAt) return false;
+      this.liveProjectBotPhases.set(thread.id, { state, startedAt });
+      return true;
+    };
     const observeBrowser = (thread: ShellThread) => {
       const owner = this.actAs.threadOwner(
         thread.lineage.relationshipToParent === "subagent"
@@ -843,27 +860,36 @@ export class PersonaThreads {
     };
     if (item.kind === "snapshot") {
       const workers = new Map<string, LiveProjectWorker>();
+      const hadBots = this.liveProjectBotPhases.size;
+      this.liveProjectBotPhases.clear();
       for (const thread of item.snapshot.threads) {
+        observeBot(thread);
         observeBrowser(thread);
         const worker = this.liveProjectWorker(thread);
         if (worker) workers.set(worker.threadId, worker);
       }
       const hadWorkers = this.liveProjectWorkers?.size ?? this.projectWorkers.size;
       this.liveProjectWorkers = workers;
-      if (hadWorkers || workers.size) this.actAs.changed();
+      if (hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
       return;
     }
     const workers = this.liveProjectWorkers;
     if (!workers) return;
     if (item.kind === "thread.removed") {
-      if (item.location === "active" && workers.delete(item.threadId)) this.actAs.changed();
+      if (item.location !== "active") return;
+      const removedBot = this.liveProjectBotPhases.delete(item.threadId);
+      if (removedBot) this.projectBotPhases.delete(item.threadId);
+      if (workers.delete(item.threadId) || removedBot) this.actAs.changed();
     } else if (item.kind === "thread.updated") {
       observeBrowser(item.thread);
+      const changedBot = item.location === "active" && observeBot(item.thread);
       const worker = item.location === "active" ? this.liveProjectWorker(item.thread) : undefined;
       if (!worker) {
-        if (workers.delete(item.thread.id)) this.actAs.changed();
+        if (workers.delete(item.thread.id) || changedBot) this.actAs.changed();
       } else if (JSON.stringify(worker) !== JSON.stringify(workers.get(worker.threadId))) {
         workers.set(worker.threadId, worker);
+        this.actAs.changed();
+      } else if (changedBot) {
         this.actAs.changed();
       }
     }
@@ -948,6 +974,14 @@ export class PersonaThreads {
     try {
       const ids = this.pendingIds();
       const projections = new Map<string, Promise<ChatProjection | null>>();
+      const pendingProjectMessages = new Map<string, string[]>();
+      for (const id of ids)
+        for (const pending of this.pending(id)) {
+          if (!pending.threadId.startsWith("tot-project-bot:")) continue;
+          const messages = pendingProjectMessages.get(pending.threadId) ?? [];
+          if (messages.length < 32) messages.push(pending.messageId);
+          pendingProjectMessages.set(pending.threadId, messages);
+        }
       if (!ids.length && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
@@ -962,8 +996,12 @@ export class PersonaThreads {
       const read = (threadId: string) => {
         let projection = projections.get(threadId);
         if (!projection) {
+          const projectBotMessageIds = pendingProjectMessages.get(threadId);
           projection = this.main.rpc
-            .request("orchestration.getThreadProjection", { threadId })
+            .request("orchestration.getThreadProjection", {
+              threadId,
+              ...(projectBotMessageIds ? { projectBotMessageIds } : {}),
+            })
             .catch(() => null);
           projections.set(threadId, projection);
         }

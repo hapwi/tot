@@ -1,0 +1,67 @@
+import { type MessageId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import type { ThreadManagementServiceShape } from "./ThreadManagementService.ts";
+
+/** Completion ownership follows native run and task IDs, independent of transcript pagination. */
+export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompletions")(function* (
+  recent: OrchestrationV2ThreadProjection,
+  bounded: OrchestrationV2ThreadProjection,
+  readRecords: ThreadManagementServiceShape["getThreadRecords"],
+  pendingMessageIds: readonly MessageId[] = [],
+) {
+  const threadId = bounded.thread.id;
+  if (!threadId.startsWith("tot-project-bot:")) return bounded;
+
+  const anchors = pendingMessageIds.length
+    ? (yield* readRecords(threadId, ["messages"], {
+        messageIds: pendingMessageIds,
+        messageRoles: ["user"],
+      })).messages
+    : [];
+  const recentDeliveries = recent.messages.filter((message) => message.delegatedCompletion).slice(-32);
+  const parentRunIds = [...new Set([
+    ...anchors.flatMap((message) => message.runId === null ? [] : [message.runId]),
+    ...recentDeliveries.flatMap((message) =>
+      message.delegatedCompletion ? [message.delegatedCompletion.parentRunId] : [],
+    ),
+  ])];
+  if (!parentRunIds.length) return bounded;
+
+  const deliveries = (yield* readRecords(threadId, ["messages"], {
+    messageRoles: ["user"],
+    delegatedCompletionParentRunIds: parentRunIds,
+    messageLimit: 64,
+  })).messages;
+  const runIds = [...new Set([
+    ...parentRunIds,
+    ...deliveries.flatMap((message) => message.runId === null ? [] : [message.runId]),
+  ])];
+  const subagentIds = [...new Set(deliveries.flatMap((message) => message.delegatedCompletion?.taskIds ?? []))];
+  const [records, replies] = yield* Effect.all([
+    readRecords(threadId, ["runs", "subagents"], { runIds, subagentIds }),
+    readRecords(threadId, ["messages"], {
+      messageRoles: ["assistant"],
+      messageRunIds: runIds,
+      messageLimit: 100,
+    }),
+  ], { concurrency: 2 });
+  const inputIds = records.runs.flatMap((run) => run.userMessageId === null ? [] : [run.userMessageId]);
+  const inputs = inputIds.length
+    ? (yield* readRecords(threadId, ["messages"], { messageIds: inputIds })).messages
+    : [];
+  const byTime = (a: OrchestrationV2ThreadProjection["messages"][number],
+    b: OrchestrationV2ThreadProjection["messages"][number]) =>
+    DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id);
+  const latestReplies = new Map(replies.messages.filter((message) => !message.streaming)
+    .sort(byTime).map((message) => [message.runId, message]));
+  const merge = <T extends { readonly id: string }>(base: readonly T[], extra: readonly T[]) =>
+    [...new Map([...extra, ...base].map((row) => [row.id, row])).values()];
+  return {
+    ...bounded,
+    runs: merge(bounded.runs, records.runs).sort((a, b) => a.ordinal - b.ordinal),
+    subagents: merge(bounded.subagents, records.subagents),
+    messages: merge(bounded.messages, [...anchors, ...inputs, ...deliveries, ...latestReplies.values()])
+      .sort(byTime),
+  };
+});

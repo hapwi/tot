@@ -294,6 +294,7 @@ export interface ProjectionRecordFilter {
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
   readonly messageRunIds?: ReadonlyArray<RunId | null>;
+  readonly delegatedCompletionParentRunIds?: ReadonlyArray<RunId>;
   /** Return only the newest matching messages, keeping reads bounded. */
   readonly messageLimit?: number;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
@@ -3314,6 +3315,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
+                  ${filter?.delegatedCompletionParentRunIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.delegatedCompletion.parentRunId') IN (SELECT value FROM json_each(${encodeIdList(filter.delegatedCompletionParentRunIds)}))`}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.messageRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
                 ${filter?.messageLimit === undefined
                   ? sql`ORDER BY created_at ASC, message_id ASC`
@@ -6535,6 +6537,8 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             messageRunIds: filter?.messageRunIds && new Set(filter.messageRunIds),
             messageIds: filter?.messageIds && new Set(filter.messageIds),
             messageRoles: filter?.messageRoles && new Set(filter.messageRoles),
+            delegatedCompletionParentRunIds: filter?.delegatedCompletionParentRunIds &&
+              new Set(filter.delegatedCompletionParentRunIds),
             runIds: filter?.runIds && new Set(filter.runIds),
             runStatuses: filter?.runStatuses && new Set(filter.runStatuses),
             subagentIds: filter?.subagentIds && new Set(filter.subagentIds),
@@ -6549,6 +6553,9 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                 (membership.messageRunIds === undefined ||
                   membership.messageRunIds.has(row.runId)) &&
                 (membership.messageIds === undefined || membership.messageIds.has(row.id)) &&
+                (membership.delegatedCompletionParentRunIds === undefined ||
+                  (row.delegatedCompletion !== undefined &&
+                    membership.delegatedCompletionParentRunIds.has(row.delegatedCompletion.parentRunId))) &&
                 (membership.messageRoles === undefined || membership.messageRoles.has(row.role)),
             ).sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id))
               .slice(filter?.messageLimit === undefined ? 0 : -Math.max(1, Math.min(100, filter.messageLimit))),

@@ -500,6 +500,23 @@ test("native project workers stay visible while the lead is idle and the shell r
     thread: { ...worker, status: "completed", activeRunId: null },
   });
   assert.deepEqual(f.threads.activity(bot.id).workers, []);
+  streams[1]!.emit({
+    kind: "thread.updated",
+    location: "active",
+    thread: {
+      ...worker, id: leadId, lineage: {}, activityRunStatus: "running", activeRunId: "result-run",
+    },
+  });
+  assert.equal(f.threads.activity(bot.id).threads[0]?.working, true, "a native result wake keeps the lead visible");
+  assert.equal(f.threads.activity(bot.id).threads[0]?.startedAt, worker.activityRunStartedAt);
+  streams[1]!.emit({
+    kind: "thread.updated",
+    location: "active",
+    thread: {
+      ...worker, id: leadId, lineage: {}, status: "completed", activeRunId: null,
+    },
+  });
+  assert.equal(f.threads.activity(bot.id).threads[0]?.working, false);
   streams[1]!.disconnect(new Error("Shell connection closed"));
 });
 
