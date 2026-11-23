@@ -10,7 +10,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerAssignments } from "./project-bots.ts";
+import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerAssignments } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 
 /**
@@ -887,8 +887,17 @@ export class PersonaThreads {
           onItem: (item) => {
             if (this.live !== live || this.closed) return;
             this.observeProjectWorkerActivity(item);
-            if (item.kind === "snapshot" && this.watchedThreads.size) this.fullCheckPending = true;
-            else if (item.kind === "thread.updated" && this.watchedThreads.has(item.thread.id)) {
+            if (item.kind === "snapshot") {
+              if (this.watchedThreads.size) this.fullCheckPending = true;
+              for (const thread of item.snapshot.threads)
+                if (!thread.activeRunId && thread.id.startsWith("tot-project-bot:") &&
+                    this.actAs.threadOwner(thread.id)?.projectBot)
+                  this.dirtyThreads.add(thread.id);
+            } else if (item.kind === "thread.updated" && (
+              this.watchedThreads.has(item.thread.id) ||
+              (!item.thread.activeRunId && item.thread.id.startsWith("tot-project-bot:") &&
+                this.actAs.threadOwner(item.thread.id)?.projectBot)
+            )) {
               this.dirtyThreads.add(item.thread.id);
               if (item.thread.title) this.titles.set(item.thread.id, item.thread.title);
             } else return;
@@ -925,15 +934,16 @@ export class PersonaThreads {
     this.soon ??= setTimeout(() => {
       this.soon = null;
       const scope = this.fullCheckPending ? undefined : this.dirtyThreads;
+      const updated = this.dirtyThreads;
       this.dirtyThreads = new Set();
       this.fullCheckPending = false;
-      void this.check(scope);
+      void this.check(scope, updated);
     }, 100);
     this.soon.unref?.();
   }
 
   /** Relays each finished run's reply into the user's conversation, once. */
-  private async check(scope?: ReadonlySet<string>) {
+  private async check(scope?: ReadonlySet<string>, updated = scope) {
     if (this.closed) return;
     if (this.checking) {
       this.fullCheckPending = true;
@@ -954,18 +964,21 @@ export class PersonaThreads {
           persona.name,
         ]),
       );
+      const read = (threadId: string) => {
+        let projection = projections.get(threadId);
+        if (!projection) {
+          projection = this.main.rpc
+            .request("orchestration.getThreadProjection", { threadId })
+            .catch(() => null);
+          projections.set(threadId, projection);
+        }
+        return projection;
+      };
       for (const id of ids) {
         for (const pending of this.pending(id)) {
           if (scope && !scope.has(pending.threadId)) continue;
           const name = names.get(id) ?? pending.personaName ?? id;
-          let reading = projections.get(pending.threadId);
-          if (!reading) {
-            reading = this.main.rpc
-              .request("orchestration.getThreadProjection", { threadId: pending.threadId })
-              .catch(() => null);
-            projections.set(pending.threadId, reading);
-          }
-          const projection = await reading;
+          const projection = await read(pending.threadId);
           if (this.closed) return;
           if (!projection) continue;
           if (pending.threadId.startsWith("tot-project-bot:")) {
@@ -1268,12 +1281,93 @@ export class PersonaThreads {
           this.actAs.changed();
         }
       }
+      for (const threadId of updated ?? []) {
+        if (this.closed) return;
+        if (!threadId.startsWith("tot-project-bot:")) continue;
+        const bot = this.actAs.threadOwner(threadId);
+        if (!bot?.projectBot) continue;
+        const projection = await read(threadId);
+        if (projection?.thread.id === threadId && projection.thread.projectId === bot.projectId)
+          await this.relayLateWorkerResults(bot, projection);
+      }
     } finally {
       this.checking = false;
       if (!this.closed) {
         this.watchedThreads = this.pendingThreads();
         this.checkSoon();
       }
+    }
+  }
+
+  /** A worker can wake the bot after its initial response has already been relayed. */
+  private async relayLateWorkerResults(bot: Persona, projection: ChatProjection) {
+    const { id, name } = bot;
+    const session = this.main.session();
+    if (!session) return;
+    const pending = new Set(this.pending(id).map((item) => item.messageId));
+    const anchors = new Set(
+      projection.messages.flatMap((message) => {
+        const completion = message.delegatedCompletion;
+        return completion && message.createdBy === "agent" && message.creationSource === "server"
+          ? [projectBotOriginRun(projection, completion.parentRunId)?.id]
+          : [];
+      }),
+    );
+    for (const anchor of projection.runs) {
+      const source = anchor.userMessageId;
+      if (!anchors.has(anchor.id) || !source || pending.has(source)) continue;
+      const key = `act-as-result:${source}` as const;
+      const prior = this.main.store.get<{ delivered: boolean; runId: string }>(key);
+      if (!prior?.delivered || this.main.store.get(`stopped-run:${anchor.id}`)) continue;
+      if (!projectBotRuns(projection, anchor.id).some((member) => member.id === prior.runId)) continue;
+      const run = projectBotOutcomeRun(projection, anchor.id);
+      if (!run || run.status !== "completed" || run.id === prior.runId) continue;
+      const binding = projectBotBinding(this.main.store, session.environmentId, projection, run.id);
+      if (binding?.stopped) continue;
+      const replies = publicReplies(
+        projection,
+        itemsOf(projection).filter((item) => item.runId === run.id),
+        run.id,
+      );
+      const text = replies.at(-1)?.text.trim() ?? "";
+      const attachments = [...new Map(
+        replies.flatMap((reply) => reply.attachments.map(
+          (attachment) => [attachment.id, attachment] as const,
+        )),
+      ).values()];
+      if (!text && !attachments.length) continue;
+      const messageId = `act-as-reply:${run.id}`;
+      this.rememberRelay(id, projection.thread.id, messageId);
+      const relayed = await this.main.recordFact({
+        messageId,
+        text: `[[act-as:${id}]]\n\n${text}`,
+        attempt: 1,
+        ...(attachments.length ? { attachments } : {}),
+      }).catch(() => null);
+      if (!relayed) continue;
+      this.main.nativeMcp.worktreeCleanup.attach(
+        session.id,
+        projection.thread.id,
+        new Set(projectBotRuns(projection, anchor.id).map((member) => member.id)),
+        messageId,
+      );
+      if (this.main.store.get(`persona-request-kind:${projection.thread.id}:${source}`) !== "routine") {
+        const sourceWorkId = binding?.originId;
+        const request = sourceWorkId
+          ? this.main.store.all("work", "id=?", sourceWorkId)[0]?.request
+          : undefined;
+        this.main.personaTot?.followThrough({
+          personaId: id,
+          personaName: name,
+          threadId: projection.thread.id,
+          runId: run.id,
+          reply: text,
+          userRequest: false,
+          sourceWorkId,
+          requestText: request?.slice(0, 4000),
+        });
+      }
+      this.main.store.set(key, { text, runId: run.id, messageId, delivered: true });
     }
   }
 }

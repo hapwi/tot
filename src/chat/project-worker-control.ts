@@ -13,7 +13,7 @@ import { nativeModelSelection, type ChatThread } from "./contracts.ts";
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "List active workers on Tot's host, optionally by projectId. Read the exact thread and run before changing it. Send follow-up with message and a stable clientRequestId. Use auto for related work, steer when it must reach the active turn, and queue for a separate turn. Optional modelSelection {instanceId, model, options?} selects the next model. A different model needs its own turn. Use resume with an optional message and model for a paused worker. Check the delivery receipt and report any hold. Pass the user's exact words as evidence for a change.",
+    "List active workers on Tot's host, optionally by projectId. Read the exact thread and run before changing it. Send follow-up with message and a stable clientRequestId. Use auto for related work, steer to redirect the active turn, and queue for a separate turn. When the user asks to switch an active worker's provider, model or reasoning now, use follow-up with mode restart and modelSelection {instanceId, model, options?}. The host hands the existing thread and checkout to the new selection. Use resume with an optional message and model for a paused worker. Check the receipt and pass the user's exact words as evidence.",
   inputSchema: {
     type: "object",
     properties: {
@@ -27,7 +27,7 @@ export const projectWorkerControlTool: McpTool = {
         description: "Exact provider instance and model. Include the model's advertised reasoning effort in options when the user requests it.",
       },
       message: { type: "string" },
-      mode: { enum: ["auto", "steer", "queue"] },
+      mode: { enum: ["auto", "steer", "queue", "restart"] },
       clientRequestId: { type: "string" },
       evidence: { type: "string" },
     },
@@ -165,8 +165,14 @@ export async function controlProjectWorker(
     .digest("hex");
   const followupKey = `worker-follow-up:${commandKey}` as const;
   const deliveryMode = input.mode ?? "auto";
-  if (action === "follow-up" && deliveryMode !== "auto" && deliveryMode !== "steer" && deliveryMode !== "queue")
-    throw new Error("Choose auto, steer, or queue for this follow-up.");
+  if (
+    action === "follow-up" &&
+    deliveryMode !== "auto" &&
+    deliveryMode !== "steer" &&
+    deliveryMode !== "queue" &&
+    deliveryMode !== "restart"
+  )
+    throw new Error("Choose auto, steer, queue, or restart for this follow-up.");
   const request = JSON.stringify([input.message, input.modelSelection, deliveryMode]);
   const followup = action === "follow-up" ? store.get(followupKey) : null;
   if (followup) {
@@ -207,8 +213,9 @@ export async function controlProjectWorker(
         })();
 
   if (action === "set-model") {
-    if (!requestedModel || requestedModel.instanceId !== savedModel.instanceId)
-      throw new Error("Choose an available model from this worker's current provider.");
+    if (!requestedModel) throw new Error("Choose an available worker model.");
+    if (active && requestedModel.instanceId !== savedModel.instanceId)
+      throw new Error("Use a handoff to switch the provider of an active worker.");
     current();
     await chat.command({
       type: "thread.model-selection.set",
@@ -303,12 +310,17 @@ export async function controlProjectWorker(
       (requestedModel !== undefined &&
         JSON.stringify(selected.options) !== JSON.stringify(activeSelection.options)));
   if (action === "follow-up" && deliveryMode === "steer" && requestedModel && changesActiveModel)
-    throw new Error("Steering keeps the active model. Choose auto for a different model, or pause and resume with it.");
-  const mode = action === "follow-up" && deliveryMode === "steer"
-    ? "steer"
-    : action === "follow-up" && (deliveryMode === "queue" || changesActiveModel)
-      ? "queue"
-      : "auto";
+    throw new Error("Steering keeps the active model. Use a handoff to apply the new selection now.");
+  const handoff = action === "follow-up" && deliveryMode === "restart";
+  if (handoff && (!requestedModel || (!active && !replay)))
+    throw new Error("Choose a new model or effort for the exact active worker run.");
+  const mode = action === "follow-up"
+    ? deliveryMode === "restart" || deliveryMode === "steer"
+      ? deliveryMode
+      : deliveryMode === "queue" || changesActiveModel
+        ? "queue"
+        : "auto"
+    : "auto";
   const accepted = await rpc.request(
     "orchestration.sendToThread",
     {
@@ -326,6 +338,7 @@ export async function controlProjectWorker(
               .join("\n\n")
           : message,
       mode,
+      ...(handoff ? { targetRunId: runId } : {}),
       ...(requestedModel ? { modelSelection: requestedModel } : {}),
       ...(thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
       ...(action === "resume"

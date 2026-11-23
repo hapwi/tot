@@ -747,8 +747,20 @@ function strokeBounds(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+function annotationDialog(): Element | null {
+  const selector = "dialog[open], [role=dialog], [role=alertdialog]";
+  const focused = document.activeElement?.closest(selector);
+  const nativeModal = [...document.querySelectorAll("dialog:modal")].at(-1);
+  if (nativeModal && !nativeModal.contains(focused ?? null)) return nativeModal;
+  if (focused?.checkVisibility({ visibilityProperty: true })) return focused;
+  return [...document.querySelectorAll(selector)].findLast(
+    (dialog) => dialog.checkVisibility({ visibilityProperty: true }) && dialog.getClientRects().length > 0,
+  ) ?? null;
+}
+
 function startAnnotation(sendEnabled: boolean): void {
   activeSession?.teardown(false);
+  const dialog = annotationDialog();
   let finished = false;
   const host = document.createElement("div");
   host.setAttribute(OVERLAY_ATTRIBUTE, "");
@@ -887,9 +899,9 @@ function startAnnotation(sendEnabled: boolean): void {
     stylePanel.style.display = editorExpanded && selected.size > 0 ? "grid" : "none";
     queueEditorLayout();
     if (hasTargets && !editorWasShown) {
-      editorWasShown = true;
       window.setTimeout(() => comment.focus({ preventScroll: true }), 0);
     }
+    editorWasShown = hasTargets;
   };
 
   const refreshToolButtons = (): void => {
@@ -1694,7 +1706,15 @@ function startAnnotation(sendEnabled: boolean): void {
     document.documentElement.appendChild(inputLayer);
     inputLayer.focus({ preventScroll: true });
   }
-  document.documentElement.appendChild(host);
+  if (dialog) {
+    // Stay inside the page's focus trap while keeping viewport-relative overlay geometry.
+    host.popover = "manual";
+    host.style.cssText += ";margin:0;border:0;padding:0;max-width:none;max-height:none;width:auto;height:auto;background:transparent;overflow:visible";
+    dialog.appendChild(host);
+    host.showPopover();
+  } else {
+    document.documentElement.appendChild(host);
+  }
   rootResizeObserver.observe(document.documentElement);
   refreshToolButtons();
   updateStatus();

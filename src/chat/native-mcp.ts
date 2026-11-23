@@ -714,7 +714,14 @@ export class NativeMcp {
     if (workerControl && isRecord(claims)) {
       if (args.action !== "read" && args.action !== "list") {
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, projection);
-        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${run.userMessageId}`);
+        const binding = projectBotBinding(
+          this.chat.store,
+          this.chat.requireSession().environmentId,
+          projection,
+          run.id,
+        );
+        const messageId = binding?.messageId ?? run.userMessageId;
+        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
         const work = sourceWorkId && this.chat.work(sourceWorkId);
         workerControlEvidence(kind === "user" && work ? work.request : undefined, args.evidence);
       }
@@ -891,7 +898,7 @@ export class NativeMcp {
               ...asyncArgs,
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Tell the project bot what changed, how you checked it and what still needs doing. The bot owns integration and the user's final reply.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
+              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. Give the project bot a short handoff with the outcome, what you actually checked, the relevant commit or worktree if needed, and any remaining step or blocker. The project bot owns integration and the reply the user sees.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
           : args;
       const result = await this.client(claims).rpc(

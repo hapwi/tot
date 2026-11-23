@@ -3546,6 +3546,7 @@ type ChatRecord209 = {
   restartContinuationOfRunId?: string | null;
   usageLimitContinuationOfRunId?: string | null;
   manualContinuationOfRunId?: string | null;
+  resumeQueuedRunIds?: Array<string> | null;
   usageLimitRecoveryRequestId?: string | null;
   deliveryIntent?: "auto" | "steer" | "restart" | null;
   delegatedCompletion?: {
@@ -5718,10 +5719,11 @@ type ChatRecord335 = {
   messageId: string;
   text: string;
   mode: "auto" | "queue" | "steer" | "restart";
+  targetRunId?: string | null;
   resumeRunId?: string | null;
-  resumeQueuedRunIds?: string[];
-  senderThreadId?: string;
-  modelSelection?: ChatRecord31;
+  resumeQueuedRunIds?: Array<string> | null;
+  senderThreadId?: string | null;
+  modelSelection?: ChatRecord31 | null;
 };
 type ChatRecord336 = {
   [key: string]: unknown;
@@ -5741,7 +5743,7 @@ type ChatRecord336 = {
     | "rolled_back";
   delivery: "started" | "queued" | "steered" | "restarted";
   taskId?: string | null;
-  queueHeld?: boolean;
+  queueHeld?: boolean | null;
 };
 type ChatRecord337 = {
   [key: string]: unknown;

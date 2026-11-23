@@ -3202,6 +3202,7 @@ export const OrchestrationV2ThreadSendInput = Schema.Struct({
   messageId: MessageId,
   text: Schema.String,
   mode: Schema.Literals(["auto", "queue", "steer", "restart"]),
+  targetRunId: Schema.optional(RunId),
   resumeRunId: Schema.optional(RunId),
   resumeQueuedRunIds: Schema.optional(Schema.Array(RunId)),
   senderThreadId: Schema.optional(ThreadId),
