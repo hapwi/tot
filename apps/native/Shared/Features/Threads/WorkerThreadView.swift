@@ -71,7 +71,9 @@ struct WorkerThreadView: View {
             .scrollIndicators(.hidden)
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { _, _ in
+                if following && !userScrolling { position.scrollTo(edge: .bottom) }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height + geometry.contentInsets.bottom
                     - (geometry.contentOffset.y + geometry.containerSize.height) <= 40
@@ -79,35 +81,35 @@ struct WorkerThreadView: View {
                 atEnd = end
                 if end {
                     showJump = false
-                    following = true
+                    if !userScrolling { following = true }
                 } else if userScrolling {
                     following = false
                     showJump = true
                 }
             }
             .onScrollPhaseChange { _, phase in
+                let wasScrolling = userScrolling
                 userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                if phase == .idle {
-                    if atEnd { following = true; showJump = false }
-                    else if !following { showJump = true }
+                if userScrolling && !atEnd {
+                    following = false
+                    showJump = true
+                } else if phase == .idle && wasScrolling {
+                    following = atEnd
+                    showJump = !atEnd
                 }
             }
             .task(id: rows.isEmpty) {
                 guard !rows.isEmpty, !initialBottomApplied else { return }
                 await Task.yield()
-                position.scrollTo(edge: .bottom)
-                try? await Task.sleep(for: .milliseconds(120))
-                guard following else { return }
-                position.scrollTo(edge: .bottom)
+                guard !Task.isCancelled else { return }
                 initialBottomApplied = true
+                if following && !userScrolling { position.scrollTo(edge: .bottom) }
             }
             // The opened question shows expanded in the dock; the transcript keeps its own place.
             .onAppear { if let requestKey { dockFocus = requestKey } }
-            .onChange(of: rows.last?.id) { _, _ in
-                if following && !userScrolling { position.scrollTo(edge: .bottom) }
-            }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(visible: initialBottomApplied && showJump && !atEnd) {
+                    following = true
                     position.scrollTo(edge: .bottom)
                 }
             }

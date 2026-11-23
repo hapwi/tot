@@ -137,6 +137,29 @@ final class ViewportTests: XCTestCase {
         assertLatest(latest, above: composer)
     }
 
+    func testFirstDragAwayFromLatestKeepsItsMovement() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let transcript = app.scrollViews["tot.transcript"]
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        assertLatest(latest, above: composer)
+        let history = visibleRow(app, above: composer, clearance: 155)
+        let restingY = history.frame.minY
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: app.frame.width * 0.28, dy: 200))
+        let end = start.withOffset(CGVector(dx: 0, dy: 134))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertGreaterThan(history.frame.minY - restingY, 95,
+                             "One short drag from the latest message should move the history without snapping back")
+        let jump = app.buttons["tot.jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3), transcript.value as? String ?? "")
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 3))
+        assertLatest(latest, above: composer)
+    }
+
     func testThreadCardsAndWorkingPills() {
         let app = launch()
         app.buttons["Short"].tap()
@@ -614,9 +637,9 @@ final class ViewportTests: XCTestCase {
     }
 
     /// The lowest history row fully visible above `element`, pinned by its own identifier.
-    private func visibleRow(_ app: XCUIApplication, above element: XCUIElement,
+    private func visibleRow(_ app: XCUIApplication, above element: XCUIElement, clearance: CGFloat = 8,
                             file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let limit = element.frame.minY - 8
+        let limit = element.frame.minY - clearance
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
         guard let id = rows.allElementsBoundByIndex.last(where: { $0.frame.minY > 100 && $0.frame.maxY < limit })?.identifier else {
             XCTFail("No history row is fully visible above the composer", file: file, line: line)
