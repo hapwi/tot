@@ -661,11 +661,11 @@ test("a launch that omits its model uses the saved supported selection and effor
     model: "gpt-5",
     options: [{ id: "reasoningEffort", value: "low" }],
   });
-  // A saved effort the model no longer advertises yields to the model's advertised current effort.
+  // An unsupported saved effort falls back to High when the model offers it.
   assert.deepEqual(await launched({ reasoningEffort: "xhigh" }), {
     instanceId: "codex",
     model: "gpt-5",
-    options: [{ id: "reasoningEffort", value: "medium" }],
+    options: [{ id: "reasoningEffort", value: "high" }],
   });
 });
 
