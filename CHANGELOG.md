@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone chat and worker threads keep the reader in control when scrolling away from the latest message.
+
 ## 0.53.2 - 2026-11-22
 
 Published as [`v0.53.2`](https://github.com/hapwi/tot/releases/tag/v0.53.2) from `02cac166a64a88727be7e1dfbe82a9088fdfbba5`. GitHub release `454861995` was marked Latest stable with twelve verified assets.
