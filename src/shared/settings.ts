@@ -854,6 +854,7 @@ export interface Settings {
         threadId?: string;
         stopMode?: "pause" | "stop";
         pausedQueueRunIds?: string[];
+        effortChangeId?: string;
       }
     | boolean;
   [key: `release-required:${string}`]: boolean;

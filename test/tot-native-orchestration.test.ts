@@ -693,6 +693,23 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
+  const directText = "use high reasoning for the coupon thing please";
+  f.parent.messages.push(nativeMessage("direct-main", {
+    role: "user", createdBy: "user", creationSource: "server", text: directText,
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, messageId: "direct-project", originId: "direct-main",
+    route: "persona", projectId: "project", dispatch: "direct-address",
+  });
+  f.store.set(`persona-request-kind:${threadId}:direct-project`, "user");
+  const botRun = project.runs[1]!;
+  botRun.userMessageId = "direct-project";
+  const directControl = (evidence: string) =>
+    f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
+  assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);
+  assert.match((await directControl("user approved some other change")).result.content[0].text, /current user's exact instruction/);
+  botRun.userMessageId = "wake-message";
+  f.parent.messages.pop();
   const workerPath = join(f.directory, "worker");
   git("worktree", "add", "-qb", "calendar-worker", workerPath);
   const workerProjection = nativeProjection({
@@ -880,7 +897,6 @@ test("native worker controls pause, save Sol and resume the same thread without 
   const threadId = "worker";
   const terra = { instanceId: "codex", model: "gpt-6.1-terra", options: [] };
   const first = nativeRun("worker-run", threadId, "running", { modelSelection: terra });
-  const terraHigh = { ...terra, options: [{ id: "effort", value: "high" }] };
   const alternate = { instanceId: "claude", model: "opus", options: [] };
   const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [{ id: "effort", value: "xhigh" }] };
   const worker = nativeProjection({
@@ -952,9 +968,6 @@ test("native worker controls pause, save Sol and resume the same thread without 
     threadId, runId: first.id, title: worker.thread.title, projectId: "project",
     status: "running", modelSelection: terra,
   }]);
-  await controlProjectWorker(f.chat, { ...run, action: "set-model", modelSelection: terraHigh });
-  assert.deepEqual(worker.thread.modelSelection, terraHigh);
-  assert.deepEqual(first.modelSelection, terra, "Changing only effort selects it for the next turn");
   await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "pause", runId: "stale" }), /moved to another run/);
   await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "follow-up", message: "Continue", clientRequestId: "held" }), /held messages/);
   worker.runs[2]!.queueHeld = false;
@@ -980,8 +993,66 @@ test("native worker controls pause, save Sol and resume the same thread without 
   assert.equal(resumed.runId, "resumed");
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "resumed" })?.originId, "input");
   assert.deepEqual(commands.map((command) => [command.type, command.threadId]), [
-    ["thread.model-selection.set", threadId], ["run.interrupt", threadId], ["thread.model-selection.set", threadId],
+    ["run.interrupt", threadId], ["thread.model-selection.set", threadId],
   ]);
+});
+
+test("an effort change confirms the pause before saving and resuming the same worker", async (t) => {
+  const f = fixture(t);
+  const threadId = "effort-worker";
+  const low = { instanceId: "codex", model: "sol", options: [{ id: "reasoningEffort", value: "low" }] };
+  const high = { ...low, options: [{ id: "reasoningEffort", value: "high" }] };
+  const first = nativeRun("low-run", threadId, "running", { modelSelection: low });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project", modelSelection: low }),
+    runs: [first, nativeRun("queued", threadId, "queued"), nativeRun("held", threadId, "queued", { queueHeld: true })],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, { environmentId: "native", threadId, runId: first.id, projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
+  t.mock.method(f.chat, "composerCatalog", () => ({
+    providers: [{ providerInstanceId: "codex", canRunChildTask: true, models: [
+      { id: "sol", options: [{ id: "reasoningEffort", label: "Reasoning", type: "select", options: [{ id: "high", label: "High" }] }] },
+    ] }],
+  }));
+  const steps: string[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    steps.push(command.type);
+    if (command.type === "run.interrupt") assert.equal(command.holdQueue, true);
+    if (command.type === "thread.model-selection.set") {
+      assert.equal(first.status, "interrupted");
+      assert.deepEqual(command.modelSelection, high);
+      worker.thread.modelSelection = command.modelSelection;
+    }
+    return { sequence: steps.length };
+  });
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: any, options: any) => {
+    if (method === "orchestration.subscribeThread") {
+      steps.push("pause-confirmed");
+      assert.equal(input.threadId, threadId);
+      first.status = "interrupted";
+      options.onItem({ kind: "event", event: { type: "run.updated", payload: first } });
+      return;
+    }
+    if (method !== "orchestration.sendToThread") return request(method as never, input as never);
+    steps.push("resume");
+    assert.equal(input.threadId, threadId);
+    assert.equal(input.resumeRunId, first.id);
+    assert.deepEqual(input.resumeQueuedRunIds, ["queued"]);
+    assert.deepEqual(worker.thread.modelSelection, high);
+    assert.deepEqual(input.modelSelection, high);
+    assert.match(input.text, /Check the coupon scope/);
+    return { threadId, messageId: input.messageId, runId: "high-run", delivery: "started", status: "running" };
+  });
+  const input = {
+    threadId, runId: first.id, action: "follow-up", mode: "restart", modelSelection: high,
+    message: "Check the coupon scope.", clientRequestId: "high-effort",
+  };
+  const result = await controlProjectWorker(f.chat, input);
+  assert.equal("runId" in result && result.runId, "high-run");
+  assert.deepEqual(await controlProjectWorker(f.chat, input), result);
+  assert.deepEqual(steps, ["run.interrupt", "pause-confirmed", "thread.model-selection.set", "resume"]);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "high-run" })?.originId, "input");
 });
 
 test("shared connections use the exact main conversation gateway and preserve native tools", async (t) => {
