@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import {
@@ -434,14 +435,22 @@ test("selected personas reuse their own threads inside the attached project", as
   assert.notEqual(ordinary.threadId, review.threadId);
 });
 
-test("native project workers stay visible while the lead is idle and clear on completion", (t) => {
+test("native project workers stay visible while the lead is idle and the shell reconnects", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
   const leadId = "tot-project-bot:calendar";
   f.actAs.bindThread(bot.id, leadId);
-  const observe = (event: unknown) =>
-    (f.threads as unknown as { observeProjectWorkerActivity(event: unknown): void })
-      .observeProjectWorkerActivity(event);
+  const streams: { emit: (event: unknown) => void; disconnect: (error: Error) => void }[] = [];
+  t.mock.method(T3ChatClient.prototype, "request", (
+    name: string, _input: unknown, { onItem }: { onItem: (event: unknown) => void },
+  ) => {
+    assert.equal(name, "orchestration.subscribeShell");
+    const stream = Promise.withResolvers<never>();
+    streams.push({ emit: onItem, disconnect: stream.reject });
+    return stream.promise;
+  });
+  const startStream = () => (f.threads as unknown as { listen(): void }).listen();
+  startStream();
   const worker = {
     id: "calendar-worker",
     projectId: "calendar",
@@ -451,7 +460,7 @@ test("native project workers stay visible while the lead is idle and clear on co
     activityRunStartedAt: "2026-11-22T20:00:00.000Z",
     lineage: { parentThreadId: leadId, relationshipToParent: "subagent" },
   };
-  observe({
+  streams[0]!.emit({
     kind: "snapshot",
     snapshot: { threads: [worker, { ...worker, id: "foreign", projectId: "shop" }] },
   });
@@ -464,12 +473,21 @@ test("native project workers stay visible while the lead is idle and clear on co
     startedAt: worker.activityRunStartedAt,
     driverKind: null,
   }]);
-  observe({
+  streams[0]!.disconnect(new Error("Shell connection lost"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(f.threads.activity(bot.id).workers[0]?.threadId, worker.id);
+  assert.equal(f.threads.activity(bot.id).threads[0]?.waitingForWorkers, true);
+
+  startStream();
+  streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [worker] } });
+  assert.equal(f.threads.activity(bot.id).workers[0]?.threadId, worker.id);
+  streams[1]!.emit({
     kind: "thread.updated",
     location: "active",
     thread: { ...worker, status: "completed", activeRunId: null },
   });
   assert.deepEqual(f.threads.activity(bot.id).workers, []);
+  streams[1]!.disconnect(new Error("Shell connection closed"));
 });
 
 test("a lost acknowledgement and removed persona still relay an accepted result exactly once", async (t) => {
