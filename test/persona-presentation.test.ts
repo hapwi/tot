@@ -48,21 +48,21 @@ test("running workers keep the activity card alive independently of the lead", (
     workers: [{ ...worker, status: "completed" }],
   }).state, "ready");
 });
-test("a project lead waits while worker rows keep their own timers", () => {
+test("a project lead waits while the activity pill counts workers", () => {
   const startedAt = "2026-11-22T22:00:00.000Z";
   const lead = { threadId: "lead", waitingForWorkers: true };
   const worker = { threadId: "build", title: "Build", status: "running", startedAt };
   assert.deepEqual(personaActivityThreads({ threads: [lead] }), [lead]);
   assert.deepEqual(personaActivityPill([lead], [worker]), {
-    active: true, needsInput: false, waiting: true, count: 1, singleStartedAt: startedAt,
+    active: true, needsInput: false, waiting: true, count: 1,
   });
   assert.deepEqual(personaActivityPill([lead], [worker, { ...worker, threadId: "review" }]), {
-    active: true, needsInput: false, waiting: true, count: 2, singleStartedAt: null,
+    active: true, needsInput: false, waiting: true, count: 2,
   });
   assert.deepEqual(personaActivityPill([{ ...lead, waitingForWorkers: false, working: true }], [worker]), {
-    active: true, needsInput: false, waiting: false, count: 2, singleStartedAt: null,
+    active: true, needsInput: false, waiting: false, count: 2,
   });
-  const active = { active: true, needsInput: false, waiting: false, count: 0, singleStartedAt: null };
+  const active = { active: true, needsInput: false, waiting: false, count: 0 };
   const runningLead = { ...lead, waitingForWorkers: false, working: true, startedAt };
   assert.deepEqual(personaActivityPill([runningLead], [], true), active);
   assert.deepEqual(personaActivityPill([lead], [worker], true), active);

@@ -166,7 +166,7 @@ function PersonaActivityCard({
       startedAt: agent.startedAt ?? workers.get(agent.threadId)?.startedAt,
       driverKind: agent.driverKind ?? workers.get(agent.threadId)?.driverKind,
     });
-  const { active: working, needsInput, waiting, count, singleStartedAt } = personaActivityPill(
+  const { active: working, needsInput, waiting, count } = personaActivityPill(
     roots,
     [...workers.values()],
     persona.projectBot,
@@ -222,9 +222,6 @@ function PersonaActivityCard({
               >
                 {label}
               </span>
-              {singleStartedAt && (
-                <AgentElapsed status="running" startedAt={singleStartedAt} />
-              )}
               {count > 1 && (
                 <span className="text-muted-foreground tabular-nums">
                   {count}
@@ -432,7 +429,7 @@ function ActivityCard({
                   {members.length}
                 </span>
               )}
-              {<ActivityCardElapsedTime sectionState={{ row, members, animate }} />}
+              <ActivityCardIndicator sectionState={{ row, members, animate }} />
             </button>
           </PopoverTrigger>
           {(row.project || row.agent) && (
@@ -449,37 +446,6 @@ function ActivityCard({
         </p>
       )}
     </li>
-  );
-}
-
-function elapsedLabel(since: number) {
-  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}
-
-/** A quiet running clock. It writes its own text each second, so the pill never re-renders for it. */
-function ElapsedTime({ since }: { since: number }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    const update = () => {
-      if (ref.current) ref.current.textContent = elapsedLabel(since);
-    };
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [since]);
-  return (
-    <span
-      ref={ref}
-      aria-hidden
-      title="Time working"
-      className="shrink-0 text-ui-2xs text-muted-foreground/80 tabular-nums"
-    >
-      {elapsedLabel(since)}
-    </span>
   );
 }
 
@@ -732,7 +698,7 @@ function chatActivityRows({
   return { projection, run, local, rows };
 }
 
-function ActivityCardElapsedTime({
+function ActivityCardIndicator({
   sectionState,
 }: {
   sectionState: {
@@ -742,22 +708,17 @@ function ActivityCardElapsedTime({
   };
 }) {
   const { row, members, animate } = sectionState;
-  if (members.length !== 1) return null;
-  const since = row.startedAt ? Date.parse(row.startedAt) : NaN;
+  if (members.length !== 1 || !row.project ||
+      (!row.attention && (!row.spinning || Number.isFinite(Date.parse(row.startedAt ?? "")))))
+    return null;
   return (
-    row.project &&
-    (row.attention || row.spinning) &&
-    (!row.attention && Number.isFinite(since) ? (
-      <ElapsedTime since={since} />
-    ) : (
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          row.attention ? "bg-(--tot-waiting)" : "bg-primary",
-          !row.attention && animate && "animate-pulse motion-reduce:animate-none",
-        )}
-      />
-    ))
+    <span
+      aria-hidden
+      className={cn(
+        "size-1.5 shrink-0 rounded-full",
+        row.attention ? "bg-(--tot-waiting)" : "bg-primary",
+        !row.attention && animate && "animate-pulse motion-reduce:animate-none",
+      )}
+    />
   );
 }

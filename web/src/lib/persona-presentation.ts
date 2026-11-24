@@ -32,17 +32,12 @@ export function personaActivityPill(
       needsInput: false,
       waiting: false,
       count: 0,
-      singleStartedAt: null,
     };
   const workingRoots = roots.filter((root) => root.working && !root.attention);
   const needsInput = roots.some((root) => root.attention);
   const waiting = !workingRoots.length && roots.some((root) => root.waitingForWorkers);
   const count = workers.length + workingRoots.length;
-  const singleStartedAt =
-    !needsInput && workers.length + workingRoots.length === 1
-      ? workingRoots[0]?.startedAt ?? (workers[0]?.status === "running" ? workers[0].startedAt : null)
-      : null;
-  return { active: roots.length > 0 || workers.length > 0, needsInput, waiting, count, singleStartedAt };
+  return { active: roots.length > 0 || workers.length > 0, needsInput, waiting, count };
 }
 
 export type PersonaActivity = {

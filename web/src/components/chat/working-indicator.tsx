@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { AgentElapsed } from "@/components/agent-task";
 import { Companion } from "@/components/companion";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
 import { steadyStart } from "@/lib/chat/work-started";
@@ -91,21 +92,35 @@ export function WorkingCard({
         <div
           role={open ? "status" : undefined}
           aria-label={open ? `${name}: ${label}` : undefined}
-          className="inline-flex h-7 items-center gap-1.5 tot-card rounded-lg pr-2.5 pl-[5px] text-ui-xs whitespace-nowrap"
+          className="tot-card inline-flex h-7 rounded-lg"
         >
-          {avatar ?? <Companion className="size-4 shrink-0" mood={mood} label={name} />}
-          <span
-            className={cn(
-              "truncate",
-              attention ? "text-(--tot-waiting)" : "tot-activity-text text-foreground/80",
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label={`View ${name} activity`}
+                disabled={!open || since === null}
+                className="inline-flex h-full items-center gap-1.5 rounded-lg pr-2.5 pl-[5px] text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {avatar ?? <Companion className="size-4 shrink-0" mood={mood} label={name} />}
+                <span
+                  className={cn(
+                    "truncate",
+                    attention ? "text-(--tot-waiting)" : "tot-activity-text text-foreground/80",
+                  )}
+                  data-motion={animate ? "on" : "off"}
+                >
+                  {label}
+                </span>
+              </button>
+            </PopoverTrigger>
+            {since !== null && (
+              <PopoverContent side="top" align="start" aria-label={`${name} activity`} className="w-auto flex-row items-center gap-4 px-3 py-2">
+                <span className="text-ui-xs">Time working</span>
+                <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />
+              </PopoverContent>
             )}
-            data-motion={animate ? "on" : "off"}
-          >
-            {label}
-          </span>
-          {since !== null && (
-            <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />
-          )}
+          </Popover>
         </div>
       </div>
     </div>
