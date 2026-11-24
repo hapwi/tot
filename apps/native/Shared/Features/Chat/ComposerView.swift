@@ -186,6 +186,9 @@ struct ComposerView: View {
     private var editorInput: some View {
         @Bindable var composer = store
         let controls = ComposerInputLayout.controlProgress(at: expansion)
+        let compactLines = CGFloat(min(3, maxEditorLines))
+        // Focus can end before the software keyboard reaches its resting position.
+        let lineLimit = compactLines + (CGFloat(maxEditorLines) - compactLines) * (focused ? 1 : keyboardExpansion)
         return ComposerInputLayout(expansion: expansion, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44, compactInset: Self.compactInset) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
@@ -196,7 +199,7 @@ struct ComposerView: View {
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
                 placeholder: (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything",
-                maximumLines: focused ? maxEditorLines : min(3, maxEditorLines),
+                maximumLines: lineLimit,
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
                     Task {

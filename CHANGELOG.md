@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
+
 ## 0.58.1 - 2026-11-24
 
 Published as [`v0.58.1`](https://github.com/hapwi/tot/releases/tag/v0.58.1) from `8d004d56e409430b087ba6c11fad2e80c3a92e60`. GitHub release `456634724` was marked Latest stable with twelve verified assets.

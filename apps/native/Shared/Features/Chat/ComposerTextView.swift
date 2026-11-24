@@ -12,7 +12,7 @@ struct ComposerTextView: UIViewRepresentable {
     let editable: Bool
     let voiceActive: Bool
     let placeholder: String
-    let maximumLines: Int
+    let maximumLines: CGFloat
     let pasteAttachments: ([NSItemProvider]) -> Void
     /// The caret's UTF-16 offset as the person moves it; programmatic text changes do not report.
     var caretChanged: ((Int) -> Void)? = nil
@@ -47,6 +47,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.alwaysBounceHorizontal = false
         view.alwaysBounceVertical = false
         view.bounces = false
+        view.showsHorizontalScrollIndicator = false
         view.showsVerticalScrollIndicator = false
         view.isScrollEnabled = true
         view.adjustsFontForContentSizeCategory = true
@@ -65,9 +66,9 @@ struct ComposerTextView: UIViewRepresentable {
             // A clear tint hides the caret, selection and cursor accessories while speech is captured.
             view.tintColor = voiceActive ? .clear : nil
         }
-        view.placeholderLabel.text = placeholder
-        view.placeholderLabel.font = font
-        view.placeholderLabel.isHidden = !text.isEmpty
+        if view.placeholderLabel.text != placeholder { view.placeholderLabel.text = placeholder }
+        if view.placeholderLabel.font != font { view.placeholderLabel.font = font }
+        if view.placeholderLabel.isHidden == text.isEmpty { view.placeholderLabel.isHidden = !text.isEmpty }
         let color = UIColor(theme.foreground)
         if view.textColor != color { view.textColor = color }
         view.pasteAttachments = pasteAttachments
@@ -103,13 +104,12 @@ struct ComposerTextView: UIViewRepresentable {
         guard let width = proposal.width, width > 0 else { return nil }
         let font = view.font ?? TotTypography.uiFont(.callout, size: 16)
         let minimum = ceil(font.lineHeight) + 16
-        let cap = ceil(font.lineHeight) * CGFloat(maximumLines) + 16
+        let cap = ceil(font.lineHeight) * maximumLines + 16
         let measured = container.measuredHeight(for: text, width: width, font: font)
         let overflow = measured > cap + 1
         // Text has a scroll range, bounce and indicator only when it genuinely exceeds the height cap.
         if !view.isScrollEnabled { view.isScrollEnabled = true }
         view.overflows = overflow
-        view.showsHorizontalScrollIndicator = false
         return CGSize(width: width, height: min(cap, max(minimum, measured)))
     }
 
@@ -120,20 +120,24 @@ struct ComposerTextView: UIViewRepresentable {
         private let sizingContainer = NSTextContainer(size: .zero)
         private var measuredText: String?
         private var measuredFont: UIFont?
+        private var measuredHeight: CGFloat = 0
 
         func measuredHeight(for text: String, width: CGFloat, font: UIFont) -> CGFloat {
             guard !text.isEmpty else { return ceil(font.lineHeight) + 16 }
-            if measuredText != text || measuredFont != font {
+            let size = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
+            let textChanged = measuredText != text || measuredFont != font
+            if !textChanged && sizingContainer.size == size { return measuredHeight }
+            if textChanged {
                 // The final empty line needs a glyph to measure its line fragment.
                 let sizingText = text.last?.isNewline == true ? text + " " : text
                 storage.setAttributedString(NSAttributedString(string: sizingText, attributes: [.font: font, .kern: -0.15]))
                 measuredText = text
                 measuredFont = font
             }
-            let size = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
             if sizingContainer.size != size { sizingContainer.size = size }
             layout.ensureLayout(for: sizingContainer)
-            return ceil(layout.usedRect(for: sizingContainer).height) + 16
+            measuredHeight = ceil(layout.usedRect(for: sizingContainer).height) + 16
+            return measuredHeight
         }
 
         override init(frame: CGRect) {

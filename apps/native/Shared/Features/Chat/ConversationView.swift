@@ -135,10 +135,11 @@ struct ConversationView: View {
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
-            // A drag must not reconfigure the scroll view. Follow only actual changes in
-            // content or viewport size, and only when the reader is not controlling it.
-            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { _, _ in
-                guard tail.following, !userScrolling, !returning, !scroller.readerControlsScroll else { return }
+            // UIKit clamps the offset when the keyboard retreats and the visible area grows.
+            // Only pull the tail into view if layout has moved it farther below the viewport.
+            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { old, new in
+                guard new.endOffset > old.endOffset, tail.following, !userScrolling,
+                      !returning, !scroller.readerControlsScroll else { return }
                 if scroller.view != nil { scroller.moveToBottom(animated: false) }
                 else { position.scrollTo(edge: .bottom) }
             }
@@ -254,37 +255,26 @@ struct ConversationView: View {
     }
 
     private func transcriptRow(_ row: ConversationRow) -> some View {
-        rowView(row, after: store.precedingSpeakers[row.id])
+        let arriving = if case .user(let message) = row { store.sendEntrances.contains(message.id) } else { false }
+        return TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id],
+                                    arriving: arriving, dockFocus: $dockFocus)
+            .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.bottom, 16)
             .background {
-                GeometryReader { row in
-                    Color.clear.onChange(of: row.size.height) { old, new in
-                        guard !tail.following, !tail.atEnd, !returning, !userScrolling,
+                GeometryReader { geometry in
+                    Color.clear.onChange(of: geometry.size.height) { old, new in
+                        guard !row.isStreaming, !tail.following, !tail.atEnd, !returning, !userScrolling,
                               !scroller.readerControlsScroll else { return }
                         // Only a resize needs a viewport coordinate. Scrolling alone leaves the
                         // geometry of every message on the page out of the scroll update.
-                        scroller.keepReaderPlace(rowTop: row.frame(in: .scrollView(axis: .vertical)).minY,
+                        scroller.keepReaderPlace(rowTop: geometry.frame(in: .scrollView(axis: .vertical)).minY,
                                                  grownBy: new - old)
                     }
                 }
                 .allowsHitTesting(false)
             }
             .id(row.id)
-    }
-
-    @ViewBuilder
-    private func rowView(_ row: ConversationRow, after speaker: Speaker?) -> some View {
-        switch row {
-        case .day(let date): DayMarker(date: date)
-        case .user(let message): UserMessageView(message: message, arriving: store.sendEntrances.contains(message.id))
-        case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
-        case .response(let workId, let messages):
-            ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })
-        case .routine(let run, let messages): RoutineRunView(run: run, messages: messages)
-        case .workLog(let workId): WorkLogRowView(workId: workId)
-        case .visual(_, let card): ConversationVisualView(card: card)
-        }
     }
 
     /// The top of the list: "Load earlier" while the host has older messages. The first row stays
@@ -334,13 +324,37 @@ struct ConversationView: View {
 
 }
 
+/// A streaming update should only rebuild the content of rows whose inputs actually changed.
+private struct TranscriptRowContent: View, Equatable {
+    let row: ConversationRow
+    let speaker: Speaker?
+    let arriving: Bool
+    @Binding var dockFocus: String?
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row && lhs.speaker == rhs.speaker && lhs.arriving == rhs.arriving
+    }
+
+    var body: some View {
+        switch row {
+        case .day(let date): DayMarker(date: date)
+        case .user(let message): UserMessageView(message: message, arriving: arriving)
+        case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
+        case .response(let workId, let messages):
+            ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })
+        case .routine(let run, let messages): RoutineRunView(run: run, messages: messages)
+        case .workLog(let workId): WorkLogRowView(workId: workId)
+        case .visual(_, let card): ConversationVisualView(card: card)
+        }
+    }
+}
 
 /// Layout changes which can move the end of a transcript. Offset changes alone do not count.
 struct TranscriptScrollExtent: Equatable {
     let contentHeight: CGFloat
     let viewportHeight: CGFloat
     let bottomInset: CGFloat
+    var endOffset: CGFloat { contentHeight + bottomInset - viewportHeight }
 
     init(_ geometry: ScrollGeometry) {
         contentHeight = geometry.contentSize.height

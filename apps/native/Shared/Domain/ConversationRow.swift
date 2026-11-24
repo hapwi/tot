@@ -58,6 +58,14 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         }
     }
 
+    var isStreaming: Bool {
+        switch self {
+        case .response(_, let messages), .routine(_, let messages): messages.contains { $0.streaming == true }
+        case .workerResult(let message): message.streaming == true
+        case .day, .user, .workLog, .visual: false
+        }
+    }
+
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
     static func build(messages: [ChatMessage], activityStarts: [String: Date],
                       routines: [ConversationRoutineRun] = [],
@@ -168,7 +176,9 @@ struct ConversationInput: Sendable {
 
     static let knownLimit = 300
 
-    func project() -> (messages: [ChatMessage], rows: [ConversationRow], order: [String]) {
+    typealias Projection = (messages: [ChatMessage], rows: [ConversationRow], order: [String], speakers: [String: Speaker])
+
+    func project() -> Projection {
         var items = optimistic
         for message in older + recent + replies {
             if message.role == "user" && items[message.id] != nil && !message.hasContent { continue }
@@ -193,8 +203,9 @@ struct ConversationInput: Sendable {
         Self.arrange(&next, by: thread.map(\.id))
         let evidence = Set(known).union(thread.map(\.id))
         let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
-        return (next, ConversationRow.build(messages: next, activityStarts: activity,
-                                             routines: routines, personaImages: personaImages), Array(order))
+        let rows = ConversationRow.build(messages: next, activityStarts: activity,
+                                         routines: routines, personaImages: personaImages)
+        return (next, rows, Array(order), ConversationRow.precedingSpeakers(rows))
     }
 
     private static func arrange(_ messages: inout [ChatMessage], by order: [String]) {
