@@ -427,6 +427,33 @@ test("Mac toolbar hover follows the chrome above a responsive page", () => {
   assert.deepEqual(hovered, [true, false, true, false]);
 });
 
+test("Mac repaints an attached responsive view after changing its bounds or metrics", async () => {
+  const start = source.indexOf("async function applyViewport(");
+  const bind = new Function(
+    "process", "applyBrowserViewport",
+    `${source.slice(start, source.indexOf("function layoutBrowserPage(", start))}; return applyViewport`,
+  );
+  const frames: string[] = [];
+  let metricsChanged = false;
+  const viewport = { width: 1092, height: 812 };
+  const view = {
+    webContents: { isDestroyed: () => false, invalidate: () => frames.push("repaint") },
+    getBounds: () => ({ width: 795, height: 591 }),
+  };
+  const tab = { view, viewportReady: true, attached: true, state: { viewport } };
+  const apply = bind({ platform: "darwin" }, async () => {
+    frames.push("metrics");
+    return metricsChanged;
+  });
+  await apply(tab);
+  await apply(tab, true);
+  metricsChanged = true;
+  await apply(tab);
+  tab.attached = false;
+  await apply(tab, true);
+  assert.deepEqual(frames, ["metrics", "metrics", "repaint", "metrics", "repaint", "metrics"]);
+});
+
 test("a failed native screenshot falls back only while the same tab is current", async () => {
   let current = true;
   const wc = {

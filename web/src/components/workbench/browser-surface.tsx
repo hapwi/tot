@@ -1383,7 +1383,11 @@ function OpenBrowser({
   const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = deriveOpenBrowserBlank(tab);
-  const frozen = usePreviewBounds(host, tab.id, active && !blank && !floating, toolbarOverlay, coversPage);
+  const frozen = usePreviewBounds(host, tab.id, active && !blank && !floating, {
+    layoutRoot: viewportArea,
+    toolbar: toolbarOverlay,
+    toolbarCoversPage: coversPage,
+  });
   const runForTab: DesktopRun = (fn) => run(fn, tab.id);
   const activateSurface = useEffectEvent(() => {
     if (active && snapshot?.activeTabId !== tab.id)
