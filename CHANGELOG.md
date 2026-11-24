@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.58.0
+
 - Click or tap a project bot’s or persona’s name in chat to make it the composer’s only recipient.
 
 - On iPhone, the slash menu shows projects first and Backspace at the start of the composer removes the last recipient.
