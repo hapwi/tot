@@ -6,7 +6,7 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 if [[ "${1:-}" == "--live-voice" ]]; then
   swiftc -swift-version 6 -parse-as-library -o "$out/tot-voice-checks" \
-    Shared/Features/Voice/VoiceTranscript.swift Tests/VoiceTranscriptChecks.swift
+    Shared/Features/Voice/VoiceTranscript.swift Shared/Features/Voice/VoiceReply.swift Tests/VoiceTranscriptChecks.swift
   "$out/tot-voice-checks"
   exit
 fi

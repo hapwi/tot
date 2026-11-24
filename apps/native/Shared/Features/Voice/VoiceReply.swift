@@ -15,7 +15,6 @@ enum VoiceReply: Equatable {
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !plain.isEmpty else { return "My reply is in the thread." }
 
-        // Live accepts 500 tokens per commentary update. A UTF-8 byte budget is safe across languages.
         let limit = 500
         guard plain.utf8.count > limit else { return plain }
         let suffix = "… The full reply is in the thread."

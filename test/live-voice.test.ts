@@ -76,3 +76,35 @@ test("exchanges WebRTC SDP with GPT-Live standby and Tot-owned delegation", asyn
   await assert.rejects(startLiveVoice({ sdp: offer, history }, "host"), { status: 503 });
   assert.equal(request.mock.callCount(), 1);
 });
+
+test("starts a Realtime-2.1 call with final transcription and no automatic model reply", async (t) => {
+  const previous = process.env.TOT_OPENAI_VOICE_API_KEY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOT_OPENAI_VOICE_API_KEY;
+    else process.env.TOT_OPENAI_VOICE_API_KEY = previous;
+  });
+  process.env.TOT_OPENAI_VOICE_API_KEY = "test-project-key";
+  const request = t.mock.method(
+    globalThis,
+    "fetch",
+    async (..._args: Parameters<typeof fetch>) => new Response(answer, { status: 201 }),
+  );
+  const result = await startLiveVoice({ sdp: offer, mode: "realtime" }, "host");
+  assert.deepEqual(result, { sdp: answer, model: "gpt-realtime-2.1" });
+  const [url, init] = request.mock.calls[0].arguments;
+  assert.equal(url, "https://api.openai.com/v1/realtime/calls");
+  assert.ok(init?.body instanceof FormData);
+  assert.equal(init.body.get("sdp"), offer);
+  const configuration = JSON.parse(String(init.body.get("session")));
+  assert.equal(configuration.model, "gpt-realtime-2.1");
+  assert.deepEqual(configuration.audio.input, {
+    transcription: { model: "gpt-transcribe" },
+    turn_detection: {
+      type: "semantic_vad",
+      eagerness: "auto",
+      create_response: false,
+      interrupt_response: false,
+    },
+  });
+  assert.deepEqual(configuration.output_modalities, ["audio"]);
+});

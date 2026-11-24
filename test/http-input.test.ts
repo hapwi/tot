@@ -164,6 +164,7 @@ test("isolated HTTP actions validate requests and guard Live Voice transcripts",
       TOT_PUBLIC_ORIGIN: endpoint,
       TOT_ALLOWED_ORIGINS: "",
       TOT_T3_PUBLIC_ENDPOINT: "",
+      TOT_OPENAI_VOICE_API_KEY: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -211,6 +212,21 @@ test("isolated HTTP actions validate requests and guard Live Voice transcripts",
     assert.equal(response.status, 400, path);
     await response.arrayBuffer();
   }
+  const startVoice = (token?: string, marker = "1") =>
+    fetch(`${endpoint}/api/voice/session`, {
+      method: "POST",
+      headers: {
+        origin: endpoint,
+        "content-type": "application/json",
+        "x-tot-request": marker,
+        ...(token ? { "x-tot-instance": instanceId, authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ sdp: "v=0\r\n", mode: "realtime" }),
+    });
+  assert.equal((await startVoice()).status, 503, "trusted local desktop reaches key setup");
+  assert.equal((await startVoice(tokens.writer)).status, 503, "paired writer reaches key setup");
+  assert.equal((await startVoice(tokens.reader)).status, 403);
+  assert.equal((await startVoice(undefined, "0")).status, 403);
   const archive = (value: unknown, token?: string, marker = "1") =>
     fetch(`${endpoint}/api/voice/transcript`, {
       method: "POST",

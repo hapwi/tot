@@ -3378,7 +3378,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (!key || key === "chat-t3-runtime") {
           const current = this.store.get("chat-t3-runtime");
           if (
-            current?.environmentId !== runtime.environmentId ||
+            !current ||
+            current.environmentId !== runtime.environmentId ||
             current.endpoint !== runtime.endpoint ||
             current.secretFile !== runtime.secretFile
           )

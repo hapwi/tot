@@ -1128,26 +1128,6 @@ final class TotStore {
         }
     }
 
-    func liveVoiceHistory(including buffered: [VoiceTurn]) -> [[String: String]] {
-        let visible = messages.suffix(32)
-        let known = Set(visible.map(\.sourceID))
-        let history = visible.compactMap { message -> [String: String]? in
-            guard message.streaming != true,
-                  message.role == "user" || message.role == "assistant" else { return nil }
-            let text = voiceHistoryText(message.visibleText)
-            return text.isEmpty ? nil : ["role": message.role, "text": text]
-        }
-        var seen: Set<UUID> = []
-        let unsent = (draft.voiceOutbox.filter { $0.target == voiceConversationTarget }.map(\.turn) + buffered)
-            .filter { seen.insert($0.id).inserted && !known.contains($0.id.uuidString)
-                && !known.contains("live-voice:" + $0.id.uuidString.lowercased()) }
-            .compactMap { turn -> [String: String]? in
-                let text = voiceHistoryText(turn.text)
-                return text.isEmpty ? nil : ["role": turn.role.rawValue, "text": text]
-            }
-        return Array((history + unsent).suffix(16))
-    }
-
     func voiceReply(to id: String) -> VoiceReply? {
         guard phase == "Connected", !restoredSnapshot else { return nil }
         let work = work(id)

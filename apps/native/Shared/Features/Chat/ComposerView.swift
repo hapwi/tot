@@ -18,7 +18,7 @@ struct ComposerView: View {
     @State private var settings = false
     @State private var openTask: TaskSheet?
     @Environment(\.scenePhase) private var scene
-    @Environment(\.voiceModeExpanded) private var voiceModeExpanded
+    @Environment(\.liveVoiceActive) private var liveVoiceActive
     @State private var dictation = ComposerDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
@@ -134,7 +134,7 @@ struct ComposerView: View {
         .onChange(of: scene) { _, phase in
             if phase == .background { cancelVoice() }
         }
-        .onChange(of: voiceModeExpanded) { _, expanded in
+        .onChange(of: liveVoiceActive) { _, expanded in
             if expanded && voiceActive { cancelVoice() }
         }
         .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
@@ -615,7 +615,7 @@ struct ComposerView: View {
     private var submissionControl: some View {
         let submitting = store.sending || store.draft.pending != nil
         let voice = voiceActive || (emptyInput && !store.uploading && !submitting)
-        let enabled = voiceActive ? voicePhase == .recording : voice ? canDictate : store.canSend && store.composerNotice == nil
+        let enabled = voiceActive ? voicePhase == .recording : voice ? canDictate && !liveVoiceActive : store.canSend && store.composerNotice == nil
         let dimIcon = voicePhase == .preparing || !(voiceActive || enabled || submitting)
         let symbol = switch voicePhase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"

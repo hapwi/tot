@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tap the Tot orb on iPhone for Live Voice with GPT-Live-1.1. Full replies and casual exchanges are saved in chat, including speech resolved when the call ends. Spoken replies are usually brief and can go into more detail when needed. Quiet calls enter standby and disconnect after sustained inactivity. Tap to resume with recent context while submitted work continues in the thread.
+- Start Live Voice from the iPhone orb or desktop chat. Keep typing and reviewing work or approvals during the call. Completed spoken turns appear in the same conversation, and voice reads back Tot’s replies.
 - The composer’s slash picker has a clearer outline and a more visible highlighted row.
 
 ## 0.56.2 - 2026-11-24

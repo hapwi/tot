@@ -1272,3 +1272,29 @@ test("a legacy receipt migrates without resending or preventing a new message", 
   assert.equal(restored.getState().pending?.command.commandId, original.commandId);
   assert.equal(f.calls.length, 1);
 });
+
+test("a rejected voice turn remains retryable while later voice turns enter the same chat", async () => {
+  const fixture = setup();
+  fixture.request(async () => { throw new Error("Command rejected"); });
+  await assert.rejects(fixture.session.sendVoiceTurn("voice-first", "First spoken request"), /rejected/);
+  const saved = fixture.session.getState().pending;
+  assert.equal(saved?.phase, "unconfirmed");
+  assert.equal(saved?.command.messageId, "voice-first");
+  assert.equal(saved?.command.threadId, "thread");
+  assert.deepEqual(saved?.command.dispatchMode, { type: "queue_after_active" });
+  assert.equal(saved?.draft?.text, "First spoken request");
+  fixture.request(async (tag) =>
+    tag === "orchestration.getThreadProjection" ? nativeProjection() : { sequence: 3 },
+  );
+  await fixture.session.sendVoiceTurn("voice-next", "Next spoken request");
+  assert.equal(fixture.session.getState().accepted?.messageId, "voice-next");
+  await fixture.session.retryPending("voice-first");
+  const writes = fixture.calls.filter((call) => call.tag === "orchestration.dispatchCommand");
+  assert.deepEqual(writes.map((call) => (call.input as MessageCommand).messageId),
+    ["voice-first", "voice-next", "voice-first"]);
+  assert.deepEqual(writes.at(-1)?.input, saved?.command);
+  await fixture.session.sendVoiceTurn("voice-auth-stopped", "Wait for access", { defer: true });
+  assert.equal(fixture.session.getState().pending?.command.messageId, "voice-auth-stopped");
+  assert.equal(fixture.calls.filter((call) => call.tag === "orchestration.dispatchCommand").length, 3);
+  fixture.session.close();
+});

@@ -12,6 +12,7 @@ import {
   useSharedBrowserState,
 } from "@/components/workbench/shared-browser-context";
 import { DirectTimeline } from "@/components/chat/timeline";
+import { LiveVoiceControls } from "@/components/chat/live-voice";
 import { DirectComposer } from "@/components/chat/composer";
 import { ConversationRequests } from "@/components/chat/requests-band";
 import { WorkSummary } from "@/components/work-summary";
@@ -1462,6 +1463,7 @@ function ShellComposerDock({
             dockTrayHidden(stage, directChat, pendingInputs.length, notice) && "hidden",
           )}
         >
+          {directChat && <LiveVoiceControls />}
           <ConversationRequests
             directChat={directChat}
             name={name}

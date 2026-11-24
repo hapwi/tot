@@ -2,18 +2,15 @@ import AVFAudio
 import SwiftUI
 
 extension EnvironmentValues {
-    @Entry var voiceModeExpanded = false
+    @Entry var liveVoiceActive = false
 }
 
 struct RootView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("Tot.voice.greetingName") private var greetingName = ""
     @State private var voice = VoiceMode()
     @State private var headerOrb = CGRect.zero
-    @State private var showGreetingSetup = false
-    @State private var setupName = ""
     @State private var section: TotSection?
     @State private var showPairing = false
     @State private var browser = BrowserModel()
@@ -46,14 +43,14 @@ struct RootView: View {
             } else {
                 ConversationView(questionTarget: $questionTarget)
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if voice.presentation == .minimized { resumeVoice }
+                        VoiceModeView(voice: voice) { voice.open(store: store) }
                     }
                     .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         // Principal centers on the screen, not between the leading and trailing items.
                         ToolbarItem(placement: .principal) {
-                            Button(action: openVoice) {
+                            Button { voice.open(store: store) } label: {
                                 Color.clear
                                     .frame(width: 56, height: 56)
                                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { headerOrb = $0 }
@@ -62,9 +59,10 @@ struct RootView: View {
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(voice.presentation == .minimized ? "Resume voice mode" : "Open voice mode")
+                            .accessibilityLabel("Start Live Voice")
+                            .accessibilityHint("Sends microphone audio to OpenAI during the call.")
                             .accessibilityIdentifier("tot.voice.open")
-                            .disabled(store.connection?.canChat != true)
+                            .disabled(store.connection?.canChat != true || voice.connection == .connected || voice.connection == .connecting || voice.connection == .closing)
                         }.sharedBackgroundVisibility(.hidden)
                         // Hide the bar's automatic capsule so the button's own circle is the only glass.
                         ToolbarItem(placement: .topBarTrailing) {
@@ -73,32 +71,24 @@ struct RootView: View {
                     }
             }
         }
-        .environment(\.voiceModeExpanded, voice.presentation == .expanded)
-        .accessibilityHidden(voice.presentation == .expanded)
-        .allowsHitTesting(voice.presentation != .expanded)
+        .environment(\.liveVoiceActive, voice.connection == .connected || voice.connection == .connecting || voice.connection == .closing)
         .background {
             if let transport = voice.transport {
                 LiveVoiceMediaView(transport: transport)
                     .frame(width: 1, height: 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
             }
         }
         .overlay {
             if store.state != nil, store.connection != nil, !showPairing, store.phase != "Pairing required" {
-                VoiceModeView(voice: voice, headerOrb: headerOrb)
+                GeometryReader { viewport in
+                    let frame = viewport.frame(in: .global)
+                    CompanionView(working: voice.speaking || voice.workStatus != nil, highDefinition: true)
+                        .frame(width: headerOrb.width, height: headerOrb.height)
+                        .position(x: headerOrb.midX - frame.minX, y: headerOrb.midY - frame.minY)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-        }
-        .alert("What should Tot call you?", isPresented: $showGreetingSetup) {
-            TextField("First name", text: $setupName).textContentType(.givenName)
-            Button("Continue") {
-                greetingName = String(setupName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-                openVoice()
-            }
-            .disabled(setupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your greeting name stays on this iPhone. During a Live Voice call, OpenAI processes microphone audio and recent conversation context.")
         }
         .onChange(of: voiceReplies) { _, replies in voice.receive(replies) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification,
@@ -131,7 +121,7 @@ struct RootView: View {
         })
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .background { voice.minimize() }
+            if phase == .background { voice.interrupted() }
             if phase != .inactive { store.setForeground(phase == .active) }
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
             if phase == .active { openNotification(); openLiveActivity() }
@@ -161,41 +151,17 @@ struct RootView: View {
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
         }
         .onChange(of: store.phase) { _, phase in
-            if phase == "Pairing required" { voice.end(resetContext: true) }
+            if phase == "Pairing required" { voice.end() }
             if phase == "Connected" {
                 openNotification(); openLiveActivity()
                 Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
             }
         }
+        .onChange(of: store.voiceConversationTarget) { _, _ in voice.interrupted() }
         .onChange(of: store.connection?.deviceId) { _, _ in
-            voice.end(resetContext: true)
+            voice.end()
             showPairing = false; section = nil; questionTarget = nil; notificationWorker = nil
         }
-    }
-
-    private var resumeVoice: some View {
-        Button(action: openVoice) {
-            Label("Voice mode paused", systemImage: "waveform")
-                .font(.tot(.footnote, weight: .medium))
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityHint("Returns to voice mode")
-        .accessibilityIdentifier("tot.voice.resume")
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 3)
-    }
-
-    private func openVoice() {
-        guard !greetingName.isEmpty else {
-            setupName = ""
-            showGreetingSetup = true
-            return
-        }
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        voice.open(name: greetingName, store: store)
     }
 
     @ViewBuilder private var moreMenu: some View {
@@ -229,7 +195,6 @@ struct RootView: View {
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
-        voice.minimize()
         showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
         if let group = store.projectActivity.first(where: { $0.id == key }) { activityProject = group }
         else if key.hasPrefix("thread:") {
@@ -250,7 +215,6 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
-        voice.minimize()
         activityProject = nil; section = nil; showBrowser = false
         notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil

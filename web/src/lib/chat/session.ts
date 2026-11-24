@@ -428,6 +428,36 @@ export class ChatSession {
     }
   }
 
+  async sendVoiceTurn(id: string, text: string, { defer = false } = {}) {
+    const command: MessageCommand = {
+      type: "message.dispatch",
+      commandId: `tot-voice:${id}`,
+      messageId: id,
+      threadId: this.thread.threadId,
+      text,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      preserveActiveModel: true,
+      dispatchMode: { type: "queue_after_active" },
+    };
+    const draft = { text, photoIds: [] };
+    const retain = () => {
+      if (!this.closed && !this.state.pendingSends.some((item) => item.command.messageId === id))
+        this.save({ command, draft, phase: "unconfirmed" });
+    };
+    if (defer) {
+      retain();
+      return;
+    }
+    try {
+      await this.send(command, draft);
+    } catch (error) {
+      retain();
+      throw error;
+    }
+  }
+
   async reconcile(messageId?: string) {
     if (this.closed || !this.state.pendingSends.some((item) => item.phase !== "uploading"))
       return false;

@@ -191,7 +191,7 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
               let event = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
               let type = Self.eventType(event) else { return }
 
-        if type == "session.started", state == .connecting {
+        if type == "session.created", state == .connecting {
             state = .open
             if !pendingEvents.isEmpty {
                 let events = pendingEvents
@@ -466,7 +466,7 @@ final class LiveVoiceTransport: NSObject, WKNavigationDelegate, WKScriptMessageH
                         let event;
                         try { event = JSON.parse(data); } catch { return; }
                         if (typeof event?.type !== "string") return;
-                        if (event.type === "session.started" && connectTimeout !== undefined) {
+                        if (event.type === "session.created" && connectTimeout !== undefined) {
                             clearTimeout(connectTimeout);
                             connectTimeout = undefined;
                             sampleAudio();

@@ -9,10 +9,71 @@ function voiceError(status: number, message: string) {
   return Object.assign(new Error(message), { status });
 }
 
+export const realtimeVoiceModel = "gpt-realtime-2.1";
+
+async function startRealtimeVoice(sdp: string, key: string, instanceId: string) {
+  const form = new FormData();
+  form.set("sdp", sdp);
+  form.set(
+    "session",
+    JSON.stringify({
+      type: "realtime",
+      model: realtimeVoiceModel,
+      instructions:
+        "Read the reply supplied by Tot. Speak naturally and concisely without adding new facts or taking actions.",
+      output_modalities: ["audio"],
+      audio: {
+        input: {
+          transcription: { model: "gpt-transcribe" },
+          turn_detection: {
+            type: "semantic_vad",
+            eagerness: "auto",
+            create_response: false,
+            interrupt_response: false,
+          },
+        },
+      },
+    }),
+  );
+  let response: Response;
+  try {
+    response = await fetch("https://api.openai.com/v1/realtime/calls", {
+      method: "POST",
+      body: form,
+      redirect: "error",
+      signal: AbortSignal.timeout(20_000),
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "OpenAI-Safety-Identifier": createHash("sha256").update(instanceId).digest("hex"),
+      },
+    });
+  } catch {
+    throw voiceError(502, "Could not connect to OpenAI voice. Try again.");
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status === 401 || response.status === 403 || response.status === 404)
+      throw voiceError(503, "The Tot host’s OpenAI project needs access to GPT-Realtime-2.1.");
+    if (response.status === 429)
+      throw voiceError(429, "OpenAI limited new voice calls. Try again in a moment.");
+    throw voiceError(502, `OpenAI could not start voice (HTTP ${response.status}).`);
+  }
+  const answer = await response.text();
+  if (answer.length > 64_000 || !/^v=0\r?\n/.test(answer))
+    throw voiceError(502, "OpenAI returned an invalid voice connection answer.");
+  return { sdp: answer, model: realtimeVoiceModel };
+}
+
 export async function startLiveVoice(input: Record<string, unknown>, instanceId: string) {
   const { sdp, history } = input;
   if (typeof sdp !== "string" || !/^v=0\r?\n/.test(sdp) || sdp.length > 64_000)
     throw voiceError(400, "A valid WebRTC offer is required.");
+  if (input.mode === "realtime") {
+    const key = process.env.TOT_OPENAI_VOICE_API_KEY?.trim();
+    if (!key)
+      throw voiceError(503, "Set TOT_OPENAI_VOICE_API_KEY on the Tot host to enable voice.");
+    return startRealtimeVoice(sdp, key, instanceId);
+  }
   if (!Array.isArray(history) || history.length > 16)
     throw voiceError(400, "Invalid voice conversation history.");
   const messages = history.map((entry: unknown) => {

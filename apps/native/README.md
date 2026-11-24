@@ -8,7 +8,7 @@ The main screen contains the continuing conversation, paginated history, native 
 
 ## Development
 
-Live Voice requires `TOT_OPENAI_VOICE_API_KEY` in the Tot host service environment. Use an OpenAI project API key with GPT-Live-1.1 access. The iPhone sends a WebRTC offer through its chat-enabled pairing and receives the SDP answer. The key stays on the host. Standby keeps the microphone available for speech. After the call closes, tap the orb to resume with recent context. Submitted requests continue in Tot even when the call ends.
+Live Voice requires an OpenAI project key with GPT-Realtime-2.1 access in the Tot host’s `TOT_OPENAI_VOICE_API_KEY` environment variable. The host exchanges WebRTC offers without sending the key to clients. OpenAI transcribes the microphone audio. Completed turns are sent through Tot’s existing conversation, and the voice session reads back Tot’s replies. Typing, work and approvals stay available in the conversation during the call. The same voice controls are available in Tot’s connected desktop chat.
 
 Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Copy `Config/Local.xcconfig.example` to the ignored `Config/Local.xcconfig` to select a development team. Do not commit credentials, pairing links, device IDs or local build products. Numeric bundle metadata is development metadata, not release evidence.
 

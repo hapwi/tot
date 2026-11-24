@@ -831,14 +831,19 @@ const server = createServer(async (req, res) => {
       req.method === "POST" &&
       (url.pathname === "/api/voice/session" || url.pathname === "/api/voice/transcript")
     ) {
+      const voiceInput =
+        url.pathname === "/api/voice/session" && req.headers["x-tot-request"] === "1"
+          ? await body(req)
+          : undefined;
+      const realtime = voiceInput?.mode === "realtime";
       if (
-        !access.device?.scopes.includes("chat:write") ||
-        !req.headers.authorization ||
-        req.headers["x-tot-request"] !== "1"
+        req.headers["x-tot-request"] !== "1" ||
+        (realtime
+          ? Boolean(access.device && !access.device.scopes.includes("chat:write"))
+          : !access.device?.scopes.includes("chat:write") || !req.headers.authorization)
       )
         return json(res, 403, { error: "Live Voice requires a paired Tot app with chat access." });
-      if (url.pathname === "/api/voice/session")
-        return json(res, 201, await startLiveVoice(await body(req), pairing.instanceId));
+      if (voiceInput) return json(res, 201, await startLiveVoice(voiceInput, pairing.instanceId));
 
       const { id, role, text, conversation } = await body(req);
       if (
