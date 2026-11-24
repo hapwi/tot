@@ -107,6 +107,9 @@ try {
           personas: [
             { id: "reviewer", name: "Code Reviewer", description: "Review code" },
             { id: "designer", name: "Designer", description: "Review layouts" },
+            ...Array.from({ length: 12 }, (_, index) => ({
+              id: `specialist-${index + 1}`, name: `Specialist ${index + 1}`,
+            })),
           ],
           projectBots: [
             {
@@ -158,6 +161,27 @@ try {
     await page.getByRole("option", { name: /Google Drive/ }).click();
     await editor.fill("@review");
     await page.getByRole("option", { name: /Review Notes/ }).click();
+    await editor.fill("/");
+    const commands = page.getByRole("listbox", { name: "Commands" });
+    await commands.getByRole("option", { name: /Code Reviewer/ }).waitFor();
+    const options = commands.getByRole("option");
+    assert.match(await options.nth(0).innerText(), /Calendar Studio/);
+    assert.match(await options.nth(1).innerText(), /Notes Studio/);
+    assert.equal(await options.nth(0).getAttribute("aria-selected"), "true");
+    const scroll = () => commands.evaluate((node) => node.parentElement!.scrollTop);
+    assert.equal(await scroll(), 0);
+    await editor.press("ArrowUp");
+    assert.equal(await options.last().getAttribute("aria-selected"), "true");
+    const end = await scroll();
+    assert.ok(end > 0, "the menu scrolls to the highlighted last option");
+    await editor.press("ArrowDown");
+    assert.equal(await options.first().getAttribute("aria-selected"), "true");
+    assert.ok(await scroll() < end, "the menu scrolls back to the highlighted first option");
+    assert.ok(await options.first().evaluate((row) =>
+      row.getBoundingClientRect().top >= row.closest('[data-slot="popover-content"]')!.getBoundingClientRect().top,
+    ));
+    await editor.press("ArrowDown");
+    assert.equal(await options.nth(1).getAttribute("aria-selected"), "true");
     await editor.fill("/studio");
     const project = page.getByRole("option", { name: /Calendar Studio/ });
     await project.locator("img").waitFor({ state: "visible" });
@@ -203,7 +227,7 @@ try {
     assert.equal(wire.id, "project:calendar");
     assert.deepEqual(wire.participants, ["reviewer", "designer"]);
     assert.deepEqual(errors, []);
-    console.log("PASS Backspace removes slash chips and recipients and app mentions send together");
+    console.log("PASS projects lead the slash menu, arrow keys scroll, and Backspace removes chips");
   }
   for (const [platform, shortcut] of (recipientsOnly || signInOnly ? [] : [
     ["MacIntel", "Meta+s"],
