@@ -433,6 +433,12 @@ it.effect("saves the snapshot PNG on request and reports its path", () =>
       const [, text] = snapshot.content;
       expect(text?.type === "text" ? text.text : "").toContain(screenshotPath);
 
+      const fileOnly = yield* callSnapshot({ save: true, includeImage: false });
+      expect(fileOnly.isError).toBe(false);
+      expect(inputs.at(-1)).toEqual({ captureImage: true, imageOnly: true });
+      expect(fileOnly.structuredContent).toHaveProperty("screenshotPath");
+      expect(fileOnly.content.map((content) => content.type)).toEqual(["text"]);
+
       const unsaved = yield* callSnapshot({});
       expect(unsaved.structuredContent).not.toHaveProperty("screenshotPath");
 

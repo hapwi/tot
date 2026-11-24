@@ -113,7 +113,7 @@ const descriptions: Record<string, string> = {
   preview_open:
     "Open a known entry URL in the background and keep the returned tabId for the whole task. Opening the same page again reuses your matching agent tab. The user's tabs stay separate, even at the same URL. After a timeout, check your tab with tot_browser_status. Pass reuseExistingTab=false only when you need another page for parallel work. For navigation within a site, inspect and click the rendered controls with tot_browser_act. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
   preview_navigate:
-    "Load a known URL, such as the initial page or a supplied permalink. Pass exactly one of url, or target {kind:'environment-port',port}. To verify a site's navigation, follow the page's visible controls with tot_browser_act. Localhost means the browser's own computer.",
+    "Refresh a broken page after a fix with the exact tabId and reload=true. Reuse that tab and take a fresh snapshot. For a different destination, pass url or target {kind:'environment-port',port}. For navigation within a site, use visible controls. Localhost means the browser's own computer.",
   preview_click:
     "Click one visible link, tab, button, thumbnail or viewer control in the chosen tab on the requesting device or Tot host. Prefer locator='aria-ref=<ref>' from a fresh snapshot. If necessary use x and y from the current screenshot. For visual review prefer tot_browser_act with observation.includeImage=true to inspect the result of the click.",
   preview_resize:
@@ -187,7 +187,7 @@ export function projectBrowserTools(tools: McpTool[]) {
       : tool.name === "tot_browser_snapshot"
         ? " Start with a snapshot when the page state is unknown. Worker snapshots include a screenshot by default, including the rendered state of menus, dialogs and custom controls. Set includeImage=false for text-only reading."
         : tool.name === "tot_browser_open"
-          ? " Keep one tab for the development URL. If the user asks to leave the preview open, pass open=true, or release your existing tab to leave it open for them. Temporary desktop tabs are cleaned up when the worker is idle."
+          ? " Keep one tab for the development URL. After fixing a page error, use tot_browser_navigate with its tabId and reload=true. If the user asks to leave the preview open, pass open=true, or release your existing tab to leave it open for them. Temporary desktop tabs are cleaned up when the worker is idle."
           : "";
     return {
       ...tool,

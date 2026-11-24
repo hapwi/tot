@@ -52,6 +52,7 @@ const toolbarPreference = "tot:browser-toolbar-hidden";
 const inlineToolbar = {
   target: null,
   overlay: null,
+  coversPage: false,
   show: () => {},
 };
 
@@ -112,6 +113,7 @@ export function WorkbenchPanel({
     setToolbarHidden(false);
   }, []);
   const current = activeSurface(state);
+  const mac = /mac/i.test(navigator.platform);
   const nativeBrowser =
     add.desktop &&
     current?.kind === "browser" &&
@@ -120,10 +122,11 @@ export function WorkbenchPanel({
   const browserTabId = current?.kind === "browser" ? current.tabId : null;
   const browserTab = useDesktopTab(browserTabId ?? "");
   const canHideToolbar =
-    nativeBrowser && browserTab && browserTab.origin !== "tot" && browserTab.controlledBy !== "tot";
+    nativeBrowser && browserTab && browserTab.origin !== "tot" && browserTab.controlledBy !== "tot" &&
+    // A private sign-in page must never be captured to show hovering chrome.
+    !(mac && browserTab.privateLogin);
   const autoHide = Boolean(state.open && canHideToolbar && toolbarHidden);
   const bridge = desktopBridge();
-  const mac = /mac/i.test(navigator.platform);
   const setWorkbenchExpanded = mac ? bridge?.setWorkbenchExpanded : undefined;
   const macExpanded = state.open && overlay && Boolean(setWorkbenchExpanded);
   useLayoutEffect(() => {
@@ -132,17 +135,15 @@ export function WorkbenchPanel({
     if (macExpanded) return () => void setWorkbenchExpanded(false).catch(() => {});
   }, [macExpanded, setWorkbenchExpanded]);
   const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
-  const macToolbarEdge = mac && floatingToolbar;
-  // On macOS the revealed toolbar occupies the same space as the pinned toolbar,
-  // so the native page can sit directly below either one.
-  const toolbarOverlaysPage = floatingToolbar && !mac;
+  const coversPage = mac && floatingToolbar && revealed;
   const browserToolbar = useMemo(
     () => ({
       target: toolbarSlot,
       overlay: floatingToolbar ? toolbar : null,
+      coversPage,
       show: showToolbar,
     }),
-    [toolbarSlot, floatingToolbar, showToolbar],
+    [toolbarSlot, floatingToolbar, coversPage, showToolbar],
   );
   useEffect(() => {
     const unsubscribe = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
@@ -369,7 +370,7 @@ export function WorkbenchPanel({
       aria-label="Work area"
       data-overlay={overlay || undefined}
       data-mac-workbench-expanded={macExpanded || undefined}
-      data-browser-borderless={toolbarOverlaysPage || undefined}
+      data-browser-borderless={(floatingToolbar && !mac) || undefined}
       data-composer-floating={(overlay && composerInset > 0 && !composerReserved) || undefined}
       onKeyDown={onPanelKey}
       style={
@@ -415,10 +416,7 @@ export function WorkbenchPanel({
         data-hide-window-controls={
           !setWorkbenchExpanded && floatingToolbar && overlay && !revealed ? "true" : undefined
         }
-        className={cn(
-          toolbarOverlaysPage ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0",
-          macToolbarEdge && "min-h-3.5",
-        )}
+        className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
       >
         {autoHide && (
           <button
@@ -429,27 +427,28 @@ export function WorkbenchPanel({
             tabIndex={revealed ? -1 : 0}
             className={cn(
               "block h-1.5 w-full rounded-t-(--tot-browser-radius) [-webkit-app-region:no-drag] focus-visible:bg-ring",
-              macToolbarEdge && "flex h-3.5 items-center justify-center",
               floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
-              revealed && "opacity-0 focus-visible:opacity-100",
+              revealed && "pointer-events-none opacity-0",
             )}
             onPointerEnter={() => {
               setHovered(true);
               showToolbar();
             }}
+            onFocus={() => {
+              setKeyboardFocused(true);
+              showToolbar();
+            }}
             onClick={pinToolbar}
-          >
-            {macToolbarEdge && (
-              <span aria-hidden className="pointer-events-none h-0.5 w-6 rounded-full bg-muted-foreground/50" />
-            )}
-          </button>
+          />
         )}
         <div
           id="workbench-browser-chrome"
           hidden={autoHide && !revealed}
           className={cn(
-            toolbarOverlaysPage &&
-              "rounded-t-(--tot-browser-radius) bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]",
+            floatingToolbar && "rounded-t-(--tot-browser-radius)",
+            floatingToolbar && (mac
+              ? "bg-background"
+              : "bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]"),
           )}
         >
           <div
@@ -510,7 +509,7 @@ export function WorkbenchPanel({
         className={cn(
           "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
           (current?.kind === "browser" || current?.kind === "agent") && "p-0",
-          toolbarOverlaysPage && "rounded-t-(--tot-browser-radius)",
+          floatingToolbar && "rounded-t-(--tot-browser-radius)",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
       >

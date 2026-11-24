@@ -6,5 +6,6 @@ export const useSurfaceActive = () => useContext(SurfaceActiveContext);
 export const BrowserToolbarContext = createContext({
   target: null as HTMLDivElement | null,
   overlay: null as RefObject<HTMLDivElement | null> | null,
+  coversPage: false,
   show: () => {},
 });

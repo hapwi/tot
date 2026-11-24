@@ -1421,6 +1421,7 @@ function DirectComposerContent(
             side="top"
             align="start"
             sideOffset={8}
+            outsideMiniChat={viewState.compact}
             className="max-h-[min(22rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1 ring-foreground/20"
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}

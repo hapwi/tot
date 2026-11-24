@@ -229,6 +229,9 @@ export type BrowserNavigationTarget = typeof BrowserNavigationTarget.Type;
 
 export const PreviewAutomationNavigateInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
+  reload: Schema.optional(Schema.Literal(true)).annotate({
+    description: "Reload the current document in the specified tab. Omit url and target.",
+  }),
   url: Schema.optional(BoundedUrl).annotate({
     description: `Website URL. ${URL_GUIDANCE} Use this for public pages and directly reachable URLs.`,
   }),
@@ -255,13 +258,13 @@ export const PreviewAutomationNavigateInput = Schema.Struct({
   .check(
     Schema.makeFilter(
       (input) =>
-        Number(input.url !== undefined) + Number(input.target !== undefined) === 1 ||
-        "Provide exactly one of url or target.",
+        Number(input.url !== undefined) + Number(input.target !== undefined) + Number(input.reload === true) === 1 ||
+        "Provide exactly one of url, target, or reload=true.",
     ),
   )
   .annotate({
     description:
-      "Navigates the active browser tab. Provide exactly one of url or target; for most public pages use url.",
+      "Navigate or reload the chosen browser tab.",
   });
 export type PreviewAutomationNavigateInput = typeof PreviewAutomationNavigateInput.Type;
 
@@ -722,6 +725,7 @@ export type PreviewAutomationActionEvent = typeof PreviewAutomationActionEvent.T
 /** Internal capture policy: absent preserves image capture for existing consumers. */
 export const PreviewAutomationSnapshotInput = Schema.Struct({
   captureImage: Schema.optional(Schema.Boolean),
+  imageOnly: Schema.optional(Schema.Boolean),
   /** Literal strings searched before truncation. Bounds are enforced by the snapshot. */
   confirm: Schema.optional(Schema.Array(Schema.String)),
 });

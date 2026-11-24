@@ -446,7 +446,7 @@ export class DeviceBrowser {
       {
         send: async (method, params, sessionId) => {
           if (tab.closing) throw new Error("This browser tab is closing on the user's request.");
-          const interactive = /^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(
+          const interactive = /^(Input\.|Page\.(?:navigate|reload)|Runtime\.(evaluate|callFunctionOn))/.test(
             method,
           );
           const passive = PASSIVE_CDP.test(method);
@@ -507,15 +507,26 @@ export class DeviceBrowser {
                 params.format === "png" &&
                 !params.clip
               ) {
-                const png = await captureBrowserSnapshot(
+                await waitForBrowserViewport(tab.wc);
+                const data = await captureBrowserSnapshot(
                   tab.wc,
                   () =>
+                    !tab.closing &&
                     this.attached.get(tab.id) === tab &&
                     tab.relay === relay &&
                     this.connection === connection &&
                     !connection?.signal.aborted,
+                  async () => {
+                    const screenshot = await tab.wc.debugger.sendCommand("Page.captureScreenshot", {
+                      ...params,
+                      fromSurface: true,
+                    });
+                    if (typeof screenshot.data !== "string" || !screenshot.data)
+                      throw new Error("The preview has not painted yet.");
+                    return screenshot.data;
+                  },
                 );
-                return { data: png.toString("base64") };
+                return { data };
               }
               // A queued viewport or focus update must finish before mapping CSS input.
               await waitForBrowserViewport(tab.wc);

@@ -59,6 +59,7 @@ export type NativePreview = {
   toolbarInset: number;
   toolbarBounds?: Rectangle;
   watchToolbarEdge: boolean;
+  toolbarCovered?: boolean;
   hideBrowserWindowControls?: boolean;
   toolbarEdgeHovered?: boolean;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;

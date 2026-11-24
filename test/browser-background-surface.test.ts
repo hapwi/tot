@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
-import { cropEmulatedPreviewCapture } from "../desktop/capture.ts";
+import { captureBrowserSnapshot, cropEmulatedPreviewCapture } from "../desktop/capture.ts";
 import type { PreviewTab } from "../web/src/lib/workbench-bridge.ts";
 import {
   MAX_TABS,
@@ -398,6 +398,7 @@ test("Mac toolbar hover follows the chrome above a responsive page", () => {
     toolbarInset: 0,
     toolbarBounds: { x: 320, y: 8, width: 600, height: 0 },
     pageBounds: { x: 400, y: 80, width: 450, height: 500 },
+    toolbarCovered: false,
   };
   let poll: (() => void) | undefined;
   const hovered: boolean[] = [];
@@ -416,12 +417,30 @@ test("Mac toolbar hover follows the chrome above a responsive page", () => {
   poll();
   pointer.y = content.y + tab.pageBounds.y;
   poll();
+  tab.attached = false;
+  tab.toolbarCovered = true;
   tab.toolbarBounds.height = 96;
   pointer.y = 192;
   poll();
   pointer.y = 300;
   poll();
   assert.deepEqual(hovered, [true, false, true, false]);
+});
+
+test("a failed native screenshot falls back only while the same tab is current", async () => {
+  let current = true;
+  const wc = {
+    isDestroyed: () => false,
+    capturePage: async () => { throw new Error("Preview capture timed out."); },
+  };
+  assert.equal(await captureBrowserSnapshot(wc, () => current, async () => "image"), "image");
+  await assert.rejects(
+    captureBrowserSnapshot(wc, () => current, async () => {
+      current = false;
+      return "stale";
+    }),
+    /closed or changed/,
+  );
 });
 
 test("emulated preview capture crops to physical pixels on a Retina display", () => {

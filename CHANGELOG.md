@@ -14,6 +14,12 @@
 
 - The browser control banner says when a worker is using the tab.
 
+- The Mac browser toolbar stays out of sight until you hover at the top and opens over the page without shifting it.
+
+- Slash commands open above the minimized mini chat without expanding the chat.
+
+- Browser workers can reload their current tab after a page error, and saved screenshots no longer wait for a page inspection.
+
 ## 0.57.1 - 2026-11-24
 
 Published as [`v0.57.1`](https://github.com/hapwi/tot/releases/tag/v0.57.1) from `d47011928a49580e8f22d982d0d7f7d49a329658`. GitHub release `456539418` was marked Latest stable with twelve verified assets.

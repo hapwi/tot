@@ -1385,11 +1385,11 @@ const make = Effect.gen(function* () {
 
   const navigate = async (
     tab: ServerTab,
-    url: string,
+    url: string | undefined,
     readiness: "load" | "domContentLoaded" | "none",
     timeout: number,
   ) => {
-    const navigation = tab.page.goto(url, {
+    const options = {
       timeout,
       waitUntil:
         readiness === "domContentLoaded"
@@ -1397,7 +1397,8 @@ const make = Effect.gen(function* () {
           : readiness === "none"
             ? "commit"
             : "load",
-    });
+    } as const;
+    const navigation = url ? tab.page.goto(url, options) : tab.page.reload(options);
     if (readiness === "none") {
       tab.control.track(navigation);
       return;
@@ -1407,13 +1408,13 @@ const make = Effect.gen(function* () {
       if (message.includes("Download is starting")) {
         throw new ServerBrowserPage.ServerBrowserOperationError(
           "PreviewAutomationExecutionError",
-          `${url} is a file this browser cannot show, so it was downloaded instead. preview_status lists it under downloads.`,
+          `${url ?? tab.page.url()} is a file this browser cannot show, so it was downloaded instead. preview_status lists it under downloads.`,
         );
       }
       if (/ERR_[A-Z_]+/.test(message)) {
         throw new ServerBrowserPage.ServerBrowserOperationError(
           "PreviewAutomationExecutionError",
-          `Navigation to ${url} failed: ${ServerBrowserPage.parseNetError(message).description}`,
+          `Navigation to ${url ?? tab.page.url()} failed: ${ServerBrowserPage.parseNetError(message).description}`,
         );
       }
       throw cause;
@@ -1860,7 +1861,7 @@ const make = Effect.gen(function* () {
         await recordAction(tab, "navigate", () =>
           navigate(
             tab,
-            resolveNavigationUrl(navigateInput),
+            navigateInput.reload ? undefined : resolveNavigationUrl(navigateInput),
             navigateInput.readiness ?? "load",
             navigateInput.timeoutMs ?? request.timeoutMs,
           ),
@@ -1895,6 +1896,7 @@ const make = Effect.gen(function* () {
             ...tab,
             renderScale: RENDER_SCALE,
             captureImage,
+            imageOnly: snapshotInput.imageOnly,
             ...(snapshotInput.confirm === undefined ? {} : { confirm: snapshotInput.confirm }),
             ...(captureTimingEnabled
               ? {

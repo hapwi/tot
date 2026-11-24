@@ -504,6 +504,35 @@ const capture = async (
   const viewport = input.page.viewportSize() ?? { width: 1280, height: 800 };
   const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * input.renderScale));
   const state = refsFor(input.page);
+  const screenshot = () => measure("screenshot", () =>
+    captureViewport(input.page, input.cdp, { format: "png", scale, native: Boolean(input.desktop) }),
+  );
+  if (input.imageOnly && input.captureImage !== false) {
+    // A saved screenshot returns a URL and file path only. Slow frames and the accessibility
+    // tree need not delay the image, and existing observation refs stay usable.
+    const url = input.page.url();
+    const generation = state.generation;
+    const data = await screenshot();
+    if (input.page.url() !== url || state.generation !== generation) throw pageChanged();
+    const png = input.desktop ? Buffer.from(data, "base64") : undefined;
+    return {
+      url,
+      title: "",
+      loading: false,
+      visibleText: "",
+      interactiveElements: [],
+      accessibilityTree: null,
+      consoleEntries: [],
+      networkEntries: [],
+      actionTimeline: [],
+      screenshot: {
+        mimeType: "image/png",
+        data,
+        width: png ? png.readUInt32BE(16) : Math.round(viewport.width * input.renderScale * scale),
+        height: png ? png.readUInt32BE(20) : Math.round(viewport.height * input.renderScale * scale),
+      },
+    };
+  }
   invalidateRefs(input.page);
   const generation = state.generation;
   const { readers, read } = await measure("readers", () => openReaders(input.page, input.cdp));
@@ -518,11 +547,7 @@ const capture = async (
         >
       >,
     ),
-    input.captureImage === false
-      ? undefined
-      : measure("screenshot", () =>
-          captureViewport(input.page, input.cdp, { format: "png", scale, native: Boolean(input.desktop) }),
-        ),
+    input.captureImage === false ? undefined : screenshot(),
   ]);
   void pageAndScreenshot.catch(constVoid);
   // A slow frame can hold the tree even when the main page has readable text.

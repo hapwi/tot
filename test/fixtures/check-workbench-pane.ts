@@ -106,12 +106,15 @@ try {
         const expansions: boolean[] = [];
         const listeners = new Set<(snapshot: unknown) => void>();
         const shortcuts = new Set<(shortcut: string) => void>();
+        const toolbarEdges = new Set<(tabId: string, hovered: boolean) => void>();
         let captures = 0;
         Object.assign(window, {
           paneFixture: {
             calls,
             expansions,
             shortcut: (shortcut: string) => shortcuts.forEach((fn) => fn(shortcut)),
+            toolbarEdge: (hovered: boolean) =>
+              toolbarEdges.forEach((fn) => fn("fixture-browser", hovered)),
             captures: () => captures,
             setTab: (change: Partial<(typeof snapshot.tabs)[number]>) => {
               Object.assign(snapshot.tabs[0]!, change);
@@ -131,7 +134,10 @@ try {
             },
             ...(browserToolbarOnly
               ? {
-                  subscribeBrowserToolbarEdge: () => () => {},
+                  subscribeBrowserToolbarEdge: (listener: (tabId: string, hovered: boolean) => void) => {
+                    toolbarEdges.add(listener);
+                    return () => toolbarEdges.delete(listener);
+                  },
                   setWorkbenchExpanded: async (expanded: boolean) => { expansions.push(expanded); },
                   subscribeWorkbenchShortcut: (listener: (shortcut: string) => void) => {
                     shortcuts.add(listener);
@@ -296,7 +302,6 @@ try {
       });
       const pinnedChrome = await chrome.boundingBox();
       const pinnedPage = await pageSurface.boundingBox();
-      const pinnedStyle = await chromeStyle();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       const edge = page.getByRole("button", { name: "Reveal browser toolbar" });
       const waitForInset = (min: number, max: number) => page.waitForFunction(({ min, max }) => {
@@ -309,7 +314,8 @@ try {
         await page.waitForFunction((expanded) => (window as any).paneFixture.expansions.at(-1) === expanded, expanded);
       }
       const rect = await edge.boundingBox();
-      assert.equal(rect?.height, mac ? 14 : 6);
+      assert.equal(rect?.height, 6);
+      assert.equal(await edge.locator("span").count(), 0, "hidden chrome has no grip");
       assert.ok(await page.evaluate(() => {
         const chrome = document.getElementById("workbench-browser-chrome")!.parentElement!.getBoundingClientRect();
         const edge = (window as any).paneFixture.calls.filter((request: any) => request.visible)
@@ -324,17 +330,16 @@ try {
       assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), mac ? "1px" : "0px");
       const hiddenPageBounds = await pageSurface.boundingBox();
       const paneBounds = (await pane.boundingBox())!;
-      const revealSpace = mac ? rect!.height : 0;
       const border = mac ? 1 : 0;
       assert.deepEqual(hiddenPageBounds, {
         x: paneBounds.x + border,
-        y: paneBounds.y + border + revealSpace,
+        y: paneBounds.y + border,
         width: paneBounds.width - 2 * border,
-        height: paneBounds.height - 2 * border - revealSpace,
-      }, "Mac reserves the hit area outside the native view");
+        height: paneBounds.height - 2 * border,
+      }, "hidden chrome reserves no space");
       assert.equal(
         await pane.locator(".tot-workbench-content").evaluate((el) => getComputedStyle(el).borderTopLeftRadius),
-        mac ? "0px" : "12px",
+        mac ? "11px" : "12px",
         "the outer page container follows the toolbar layout",
       );
       assert.equal(
@@ -342,20 +347,20 @@ try {
         mac ? 11 : 12,
         "the native surface keeps the same rounded corners when the toolbar is hidden",
       );
-      await edge.hover();
+      if (mac) await page.evaluate(() => (window as any).paneFixture.toolbarEdge(true));
+      else await edge.hover();
       await chrome.waitFor({ state: "visible" });
       const hoverStyle = await chromeStyle();
       if (mac) {
-        assert.deepEqual(hoverStyle, pinnedStyle, "the Mac hover toolbar shares the pinned toolbar's paint");
+        assert.equal(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));
         assert.deepEqual(await chrome.boundingBox(), pinnedChrome);
-        assert.deepEqual(await pageSurface.boundingBox(), pinnedPage);
-        const { y, height } = (await chrome.boundingBox())!;
-        assert.equal(pinnedPage!.y, y + height, "the browser meets the toolbar without a gap or overlap");
-        await page.waitForFunction((expected) => {
-          const native = (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1);
-          return native?.toolbar?.inset === 0 && native?.bounds?.y === Math.round(expected!.y) &&
-            native?.bounds?.height === Math.round(expected!.height);
-        }, pinnedPage);
+        assert.deepEqual(await pageSurface.boundingBox(), hiddenPageBounds);
+        assert.ok(hiddenPageBounds!.y < pinnedPage!.y, "the page stays behind the revealed toolbar");
+        await page.waitForFunction(() => {
+          const native = (window as any).paneFixture.calls.at(-1);
+          return native?.visible === false && native.toolbar?.inset === 0 && native.toolbar.edge.height > 0;
+        });
+        await page.getByAltText("Browser page behind the open menu").waitFor();
       } else {
         assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
         assert.notEqual(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));
@@ -369,7 +374,7 @@ try {
       await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
       await waitForInset(mac ? 0 : 51, mac ? 0 : 200);
-      assert.deepEqual(await pageSurface.boundingBox(), mac ? pinnedPage : hiddenPageBounds);
+      assert.deepEqual(await pageSurface.boundingBox(), hiddenPageBounds);
       if (mac) {
         assert.equal(await page.evaluate(() => (window as any).paneFixture.expansions.at(-1)), expanded);
       }
@@ -387,12 +392,6 @@ try {
         await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === true);
       }
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
-      if (mac) {
-        await edge.click();
-        await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
-        assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
-        await page.getByRole("button", { name: "Hide browser toolbar" }).click();
-      }
       await page.keyboard.press("Control+Shift+L");
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
@@ -422,11 +421,11 @@ try {
         await chrome.waitFor({ state: "hidden" });
         assert.equal(await edge.count(), 1);
         await page.evaluate(() => (window as any).paneFixture.setTab({ viewport: { width: 390, height: 844 } }));
+        await page.getByRole("button", { name: "Resize browser viewport from right edge" }).waitFor();
+        const responsive = await pageSurface.boundingBox();
         await edge.hover();
         await chrome.waitFor({ state: "visible" });
-        const toolbar = (await chrome.boundingBox())!;
-        const preview = (await pageSurface.boundingBox())!;
-        assert.ok(preview.y >= toolbar.y + toolbar.height, "responsive preview begins below revealed Mac chrome");
+        assert.deepEqual(await pageSurface.boundingBox(), responsive, "responsive preview keeps its bounds");
         await waitForInset(0, 0);
       }
       if (mode === "linux") {
@@ -1242,6 +1241,29 @@ try {
       await guestEditor.waitFor();
       assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
       console.log("PASS: a modal can cover the floating chat without losing the draft");
+      await guest.goto(`${url}?tot-composer-overlay=1&directFixture=1`);
+      await guestEditor.waitFor();
+      const expanded = (await guestChat.boundingBox())!;
+      await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
+      await guestChat.getByRole("button", { name: "Expand mini chat" }).waitFor();
+      await guestEditor.fill("");
+      await guest.waitForFunction((bottom) => {
+        const chat = document.querySelector(".tot-mini-chat[data-minimized]");
+        return chat && Math.abs(chat.getBoundingClientRect().bottom - bottom) <= 2;
+      }, expanded.y + expanded.height);
+      const editor = await guestEditor.elementHandle();
+      const panel = (await guestChat.boundingBox())!;
+      await guestEditor.press("/");
+      const commands = guest.getByRole("listbox", { name: "Commands" });
+      await commands.waitFor();
+      assert.equal(await guestChat.locator('[aria-label="Commands"]').count(), 0);
+      assert.deepEqual(await guestChat.boundingBox(), panel);
+      assert.ok((await commands.boundingBox())!.y < panel.y);
+      assert.ok(await editor!.evaluate((node) => node.isConnected && node === document.activeElement));
+      await guestEditor.press("Escape");
+      await commands.waitFor({ state: "hidden" });
+      assert.deepEqual(await guestChat.boundingBox(), panel);
+      console.log("PASS: the slash menu opens above compact mini chat without moving its composer");
       await context.close();
       break miniChatChecks;
     }
