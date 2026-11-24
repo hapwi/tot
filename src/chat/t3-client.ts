@@ -1,6 +1,7 @@
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import { MAX_PHOTO_BYTES } from "../photo-limits.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { ProjectPullRequestListInput, ProjectPullRequestListPage } from "./project-pull-requests.ts";
 import type { PluginSessionRefresh } from "../shared/provider-plugins.ts";
 import type {
   ManagedWorktreeCleanup,
@@ -14,6 +15,11 @@ export type DiscoveredServers = {
   }[];
 };
 type NativeMethods = ChatMethods & {
+  "pullRequests.list": {
+    input: ProjectPullRequestListInput;
+    output: ProjectPullRequestListPage;
+    event: never;
+  };
   subscribeDiscoveredLocalServers: {
     input: { configuredUrls?: string[] };
     output: void;

@@ -7,6 +7,7 @@ import {
   PullRequestOperationError,
   type OrchestrationProjectShell,
   type PullRequestRef,
+  type PullRequestListInput,
   type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -26,6 +27,7 @@ import {
 } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -135,6 +137,7 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly list?: (input: PullRequestListInput) => void;
   readonly thread?: PullRequestTestThread | null;
   readonly projectBot?: PullRequestTestThread;
   readonly project?: OrchestrationProjectShell | null;
@@ -170,6 +173,19 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerDependencies = Layer.mergeAll(
+    Layer.mock(PullRequestService.PullRequestService)({
+      list: (input) => Effect.sync(() => {
+        options.list?.(input);
+        return {
+          viewers: {},
+          providers: [],
+          entries: [],
+          errors: [],
+          truncated: true,
+          nextCursors: { "github.com acme/web": "cursor" },
+        };
+      }),
+    }),
     Layer.mock(ProjectService.ProjectService)({
       getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
@@ -229,6 +245,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
 });
 
 describe("pull request toolkit handlers", () => {
+  it.effect("lists the bound project's forge PRs without requiring thread links", () =>
+    Effect.gen(function* () {
+      const calls: PullRequestListInput[] = [];
+      const harness = yield* makeHarness({ list: (input) => calls.push(input) });
+      const page = yield* harness.call("pull_request_list", { state: "merged" });
+      expect(calls).toEqual([{ state: "merged", projectId: PROJECT_ID, limit: 20 }]);
+      expect(page.nextCursors).toEqual({ "github.com acme/web": "cursor" });
+    }),
+  );
+
   it.effect("links a stack once and removes only links with matching known state", () =>
     Effect.gen(function* () {
       const first = makeLink(1, { headBranch: "first" });

@@ -4,6 +4,12 @@ import {
   PositiveInt,
   PullRequestReviewGuide,
   PullRequestReviewGuideRun,
+  PullRequestListCursors,
+  PullRequestListEntry,
+  PullRequestListProjectError,
+  PullRequestListState,
+  PullRequestMergeWindow,
+  PullRequestProviderSummary,
   PullRequestState,
   ThreadPullRequestLinkSource,
   TrimmedNonEmptyString,
@@ -18,6 +24,7 @@ import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -271,6 +278,31 @@ export const ListThreadPullRequestsResult = Schema.Struct({
 });
 export type ListThreadPullRequestsResult = typeof ListThreadPullRequestsResult.Type;
 
+const ListPullRequestsTool = Tool.make("pull_request_list", {
+  description: "List live pull requests in this thread’s project repository, even when they are not linked to a thread. Default: open. For a merge report, set state:merged and mergedBetween:{from,before} using timestamps with offsets. Continue while nextCursors is nonempty.",
+  parameters: Schema.Struct({
+    state: Schema.optional(PullRequestListState),
+    query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+    limit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(30))),
+    cursors: Schema.optional(PullRequestListCursors),
+    mergedBetween: Schema.optional(PullRequestMergeWindow),
+  }),
+  success: Schema.Struct({
+    pullRequests: Schema.Array(PullRequestListEntry),
+    providers: Schema.Array(PullRequestProviderSummary),
+    errors: Schema.Array(PullRequestListProjectError),
+    truncated: Schema.Boolean,
+    nextCursors: PullRequestListCursors,
+  }),
+  failure: PullRequestToolError,
+  dependencies: [...dependencies, PullRequestService.PullRequestService],
+})
+  .annotate(Tool.Title, "List pull requests")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true);
+
 const LinkPullRequestTool = Tool.make("link_pull_request", {
   description: `${REGISTER_EVERY_PR} Links a pull request to this thread so T3 Code tracks it, shows its status beside the thread, and settles the thread when it merges. Pass the URL, or repository plus number. Linking an already-linked pull request succeeds with alreadyLinked=true.`,
   parameters: PullRequestTargetInput,
@@ -457,6 +489,7 @@ export const PullRequestsToolkit = Toolkit.make(
   UnlinkPullRequestTool,
   UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
+  ListPullRequestsTool,
   WatchPullRequestTool,
   UnwatchPullRequestTool,
   WritePullRequestGuidesTool,

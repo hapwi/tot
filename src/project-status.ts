@@ -9,7 +9,7 @@ const commitPattern = /^[a-f0-9]{40,64}$/;
 export const projectStatusTool = {
   name: "tot_project_status",
   description:
-    "Check the current registered local checkout and its remote. Use this first for project status, local changes, recent merges and what shipped. GitHub results include recent open and merged PRs. Set production when asked what shipped or is live to check releases and production deployment records. Returned deployment metadata verifies a commit, while live feature settings need their own read when they matter.",
+    "Check the current registered local checkout and its remote. GitHub PRs here are a five-item sample. Use tot_pull_requests for PR inventories and historical merge reports. Set production when asked what shipped or is live to check releases and production deployment records. Returned deployment metadata verifies a commit, while live feature settings need their own read when they matter.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
