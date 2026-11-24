@@ -136,6 +136,7 @@ function makeLink(
 
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread | null;
+  readonly projectBot?: PullRequestTestThread;
   readonly project?: OrchestrationProjectShell | null;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
@@ -193,7 +194,11 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) =>
-        Effect.succeed(id === THREAD_ID && thread ? v2PullRequestThread(thread) : null),
+        Effect.succeed(id === THREAD_ID && thread
+          ? { ...v2PullRequestThread(thread), ...(options.projectBot ? { creationSource: "mcp" as const } : {}) }
+          : options.projectBot?.id === id
+            ? v2PullRequestThread(options.projectBot)
+            : null),
       dispatch,
     }),
     Layer.succeed(Crypto.Crypto, testCrypto),
@@ -380,6 +385,27 @@ describe("pull request toolkit handlers", () => {
         .pipe(Effect.flip);
       expect(error).toMatchObject({ _tag: "PullRequestWatchFromSubagentError" });
       expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("starts a project worker's watch on its project bot and leaves stopping to the owner", () =>
+    Effect.gen(function* () {
+      const botId = ThreadId.make("tot-project-bot:project-1");
+      const harness = yield* makeHarness({
+        projectBot: { ...makeThread([]), id: botId },
+        thread: {
+          ...makeThread([]),
+          lineage: { rootThreadId: botId, parentThreadId: botId, relationshipToParent: "subagent" },
+        },
+      });
+      const target = { url: "https://github.com/t3tools/t3code/pull/7" };
+      const result = yield* harness.call("watch_pull_request", target);
+      expect(result.threadId).toBe(botId);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.watch", threadId: botId, number: 7, watching: true },
+      ]);
+      const denied = yield* harness.call("unwatch_pull_request", target).pipe(Effect.flip);
+      expect(denied).toMatchObject({ _tag: "PullRequestWatchFromSubagentError" });
     }),
   );
 

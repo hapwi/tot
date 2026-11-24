@@ -19,6 +19,8 @@ import { taskLifecycle, taskReview, taskRows } from "../task-lifecycle.ts";
 import { continuationGate, type DurableWake } from "../autonomous-coordination.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
 import { pullRequestIdentity } from "../pull-requests.ts";
+import { prWatchNotice } from "./pr-watch-notice.ts";
+import { isPullRequestWatchRead } from "../tool-boundaries.ts";
 import type { ProofPost } from "../proof-attachments.ts";
 import { firstBy } from "../shared/first-by.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -200,6 +202,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     values: Map<string, boolean>;
   } | null = null;
   private publicFactsRead: { key: string; promise: Promise<void> } | null = null;
+  private pullRequestNotices = new Set<string>();
   synchronized = false;
   subscription = false;
   /** The chat thread whose predicted next prompt is being followed. */
@@ -2254,6 +2257,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.adoptNativeCompletion(message);
     const session = this.session(),
       enabledAt = this.store.get("chat-native-client-since");
+    if (session && message.threadId === session.threadId && prWatchNotice(message)) {
+      void this.relayPullRequestNotice(message).catch(() => {});
+      return;
+    }
     if (
       !enabledAt ||
       !session ||
@@ -3352,6 +3359,32 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     );
     return { messageId: fact.messageId };
   }
+  async relayPullRequestNotice(message: PublicChatMessage, personaId?: string) {
+    const notice = prWatchNotice(message);
+    const session = this.session();
+    if (!notice || !session) return;
+    const key = `pr-watch-relay:${session.environmentId}:${message.id}`;
+    if (this.store.get(key) || this.pullRequestNotices.has(key)) return;
+    const assertCurrent = () => {
+      const current = this.session();
+      if (current?.id !== session.id || current.epoch !== session.epoch ||
+          (personaId ? this.actAs?.threadOwner(message.threadId)?.id !== personaId
+            : message.threadId !== current.threadId))
+        throw new Error("The pull request watch owner changed.");
+    };
+    assertCurrent();
+    this.pullRequestNotices.add(key);
+    try {
+      const recorded = await this.recordFact({
+        ...notice,
+        text: personaId ? `[[act-as:${personaId}]]\n\n${notice.text}` : notice.text,
+        attempt: 1,
+      }, assertCurrent);
+      if (recorded) this.store.set(key, true);
+    } finally {
+      this.pullRequestNotices.delete(key);
+    }
+  }
   retainedEventWork(event: WorkerEventReference) {
     const original = this.work(event.workId),
       session = this.session(),
@@ -3912,6 +3945,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             )
           : undefined;
       assertInvocation();
+      if (childProjection && body.method === "tools/call" && registeredPersona()) {
+        const provider = childProjection.providerThreads.find((thread) =>
+          thread.providerInstanceId === claims.providerInstanceId &&
+          thread.providerSessionId === claims.runtimeProviderSessionId);
+        const run = provider && childProjection.runs.findLast((item) =>
+          item.providerThreadId === provider.id && !terminalRunStatuses.has(item.status) &&
+          item.status !== "queued");
+        const monitor = run && prWatchNotice(childProjection.messages.find((message) =>
+          message.id === run.userMessageId));
+        if (monitor && !isPullRequestWatchRead(body.params?.name))
+          throw new Error("Pull request watches can read status and report updates. Further action needs an authorized request.");
+      }
       if (projectBot && childProjection && body.method === "tools/call") {
         const args = body.params?.arguments;
         const tool = body.params?.name;
@@ -3919,6 +3964,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const workerRead = tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
+        const monitor = prWatchNotice(childProjection.messages.find((message) =>
+          message.id === owner.run.userMessageId));
         const binding = projectBotBinding(
           this.store,
           session.environmentId,
@@ -3934,7 +3981,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           if (
             !this.actAs?.ownsThread(claims.threadId) ||
             this.store.get(`stopped-run:${owner.run.id}`) ||
-            (!workerRead && !readStoredResult && !canContinue())
+            (!workerRead && !readStoredResult && !(monitor && isPullRequestWatchRead(tool)) && !canContinue())
           )
             throw new Error("The project bot's original request is unavailable, stopped or held.");
         };

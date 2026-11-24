@@ -1,8 +1,13 @@
 import { isIssueTool } from "./task-issues.ts";
 export const isReadTool = (name: string) =>
   name === "read_pull_request_guide" ||
+  name === "ci_logs" ||
   /(?:_read|_list|_status|_capabilities|_search|_wait)$/.test(name) ||
   /^(?:list_|get_)/.test(name);
+export const isPullRequestWatchTool = (name: string) =>
+  name === "watch_pull_request" || name === "unwatch_pull_request";
+export const isPullRequestWatchRead = (name: unknown) =>
+  name === "pull_request_read" || name === "list_thread_pull_requests" || name === "ci_logs";
 const parentTools = new Set([
   "delegate_task",
   "task_status",
@@ -27,7 +32,7 @@ const projectTools = new Set([
 /** Native setup can register folders; project execution retains its contract/lifecycle boundaries. */
 export const nativeToolAllowed = (name: string) =>
   !isIssueTool(name) &&
-  (isReadTool(name) || parentTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name));
+  (isReadTool(name) || isPullRequestWatchTool(name) || parentTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name));
 export const projectToolAllowed = (name: string) =>
   !isIssueTool(name) && (isReadTool(name) || projectTools.has(name));
 export const toolBoundaryMessage =

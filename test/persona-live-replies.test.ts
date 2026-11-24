@@ -15,6 +15,8 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
   actAs.save({ id: "designer", name: "Designer", instructions: "Create requested images." });
   actAs.save({ id: "writer", name: "Writer", instructions: "Write documentation." });
   const reads: string[] = [];
+  const relays: string[] = [];
+  let monitor = false;
   let delayRead: (() => Promise<void>) | undefined;
   const main = {
     store,
@@ -25,11 +27,28 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
       request: async (_tag: string, input: { threadId: string }) => {
         reads.push(input.threadId);
         await delayRead?.();
-        return { runs: [], turnItems: [], messages: [] };
+        return {
+          thread: { id: input.threadId },
+          runs: [],
+          turnItems: [],
+          messages: monitor ? [{
+            id: "message:pr-watch:one",
+            role: "user",
+            createdBy: "agent",
+            creationSource: "server",
+            threadId: input.threadId,
+            notification: {
+              source: { kind: "monitor" },
+              summary: "#7: merged, watch ended",
+              detail: "https://github.com/o/r/pull/7",
+            },
+          }] : [],
+        };
       },
     },
     command: async () => {},
     recordFact: async () => ({}),
+    relayPullRequestNotice: async (_message: unknown, id: string) => { relays.push(id); },
   };
   let onItem: ((item: unknown) => void) | undefined;
   const streams = t.mock.method(
@@ -97,4 +116,10 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
   release();
   await new Promise((resolve) => setTimeout(resolve, 250));
   assert.deepEqual(reads.slice(before), [sent.threadId, sent.threadId, other.threadId]);
+
+  store.set("act-as-pending:designer", []);
+  monitor = true;
+  onItem!({ kind: "thread.updated", thread: { id: sent.threadId, pullRequests: [{ number: 7 }] } });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual(relays, ["designer"], "a linked PR's update reaches chat after the persona's request has ended");
 });

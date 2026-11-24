@@ -229,8 +229,9 @@ export type UnlinkPullRequestResult = typeof UnlinkPullRequestResult.Type;
 
 export const WatchPullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
+  threadId: Schema.optional(ThreadId),
   watching: Schema.Boolean.annotate({
-    description: "Whether T3 Code now watches the pull request for this thread.",
+    description: "Whether the pull request is watched by the returned owning thread.",
   }),
   wasWatching: Schema.Boolean.annotate({
     description: "Whether it was already watched before the call.",
@@ -362,7 +363,7 @@ const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
 
 const WatchPullRequestTool = Tool.make("watch_pull_request", {
   description:
-    "Watch an open PR for this thread, linking it first if needed. T3 wakes you on failed checks, passed required checks, new comments or reviews, or conflicts. Handle old comments first. Only later ones wake you. After this call, end your turn. The watch stays on after each wake, so do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+    "Watch an open PR, linking it first. Project workers can start a watch owned by their project bot. Use the full PR URL. The watch reports checks, approvals needed, review activity, conflicts and closure. End the turn once the watch is confirmed and let it notify you. Watching grants no authority to push, reply, approve or merge.",
   parameters: PullRequestTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
@@ -375,7 +376,7 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   .annotate(Tool.OpenWorld, false);
 
 const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
-  description: "Stop watching a PR for this thread. It stays linked.",
+  description: "Stop watching a PR owned by this thread. It stays linked.",
   parameters: PullRequestTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,

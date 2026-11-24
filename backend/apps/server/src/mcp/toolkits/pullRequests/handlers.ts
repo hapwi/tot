@@ -255,16 +255,29 @@ const make = Effect.gen(function* () {
     input: PullRequestTargetInput,
     watching: boolean,
   ) {
-    const thread = yield* requireThread(PullRequestWatchFailedError, input.threadId);
+    const caller = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+    if (caller.thread && input.threadId !== undefined && caller.thread.threadId !== input.threadId) {
+      return yield* new PullRequestWatchFailedError({ cause: "A thread can manage its own watches." });
+    }
+    const requester = yield* requireThread(PullRequestWatchFailedError, input.threadId);
+    let thread = requester;
+    if (requester.lineage.relationshipToParent === "subagent") {
+      const parentId = requester.lineage.parentThreadId;
+      if (!watching || requester.creationSource !== "mcp" || !parentId?.startsWith("tot-project-bot:")) {
+        return yield* new PullRequestWatchFromSubagentError();
+      }
+      const parent = yield* requireThread(PullRequestWatchFailedError, parentId);
+      if (parent.projectId !== requester.projectId) {
+        return yield* new PullRequestWatchFromSubagentError();
+      }
+      thread = parent;
+    }
     const project = yield* projectOf(thread, PullRequestWatchFailedError);
     const target = yield* resolveTarget(input, project);
     const watchedLink = (shell: OrchestrationV2ThreadShell) =>
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
       );
-    if (watching && thread.lineage.relationshipToParent === "subagent") {
-      return yield* new PullRequestWatchFromSubagentError();
-    }
     const before = watchedLink(thread);
     if (watching && before?.snapshot?.state === "merged") {
       return yield* new PullRequestNotOpenError({ state: "merged" });
@@ -289,6 +302,7 @@ const make = Effect.gen(function* () {
       url: target.url,
       watching: watchedLink(after)?.watch !== undefined,
       wasWatching: before?.watch !== undefined,
+      threadId: thread.id,
     };
   });
 
