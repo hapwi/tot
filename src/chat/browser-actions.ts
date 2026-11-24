@@ -1,6 +1,6 @@
 import { isRecord } from "../shared/json.ts";
 import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
-import type { DesktopBrowsers } from "../desktop-browser.ts";
+import { BrowserHeldByUser, type DesktopBrowsers } from "../desktop-browser.ts";
 import { browserTiming } from "./browser-performance.ts";
 
 export const BROWSER_ACT = "tot_browser_act";
@@ -105,6 +105,9 @@ export function prepareBrowserAction(
   for (const key of ["includeImage", "save"])
     if (observation[key] !== undefined && typeof observation[key] !== "boolean")
       throw new Error(`Observation ${key} must be boolean.`);
+  const visualAction =
+    action.kind === "resize" || action.kind === "hover" || action.kind === "drag" ||
+    (typeof input.x === "number" && typeof input.y === "number");
   return {
     tabId: targets[0],
     operation: `preview_${action.kind}`,
@@ -112,7 +115,7 @@ export function prepareBrowserAction(
     wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,
     observation: {
       ...observation,
-      includeImage: observation.includeImage ?? (visualByDefault && action.kind !== "navigate"),
+      includeImage: observation.includeImage ?? (visualByDefault && visualAction),
     },
     imageRequired: observation.includeImage === true,
     recoveryObservation: { ...observation, includeImage: observation.includeImage ?? true },
@@ -184,6 +187,7 @@ export async function runBrowserAction(
     const wait: Step = { status: "not_started" };
     const observation: Step = { status: "not_started" };
     let step = action;
+    let heldByUser = false;
     let tabId: string | undefined;
     let run:
       | ((
@@ -236,10 +240,14 @@ export async function runBrowserAction(
       }
     } catch (error) {
       step.error = stepError(error);
+      if (error instanceof BrowserHeldByUser) {
+        heldByUser = true;
+        step.status = "failed";
+      }
     }
     // Keep the action's failure/uncertainty, but give the model evidence of a blocking modal.
     // Reuse the pinned route and authority checks; never replay an action or move devices.
-    if (run && action.status !== "not_started" && observation.status === "not_started") {
+    if (run && !heldByUser && action.status !== "not_started" && observation.status === "not_started") {
       step = observation;
       try {
         await run("observation", "preview_snapshot", plan.recoveryObservation);
@@ -261,7 +269,9 @@ export async function runBrowserAction(
       action,
       ...(plan.wait ? { wait } : {}),
       observation,
-      ...(action.status === "success" &&
+      ...(heldByUser
+        ? { guidance: step.error }
+        : action.status === "success" &&
       (observation.status !== "success" || (plan.wait && wait.status !== "success"))
         ? {
             guidance:

@@ -13,6 +13,7 @@ import type { WebSocket } from "ws";
 import type { BrowserTabRequest } from "./shared/browser-tab-management.ts";
 
 class BrowserTabRejected extends Error {}
+export class BrowserHeldByUser extends Error {}
 
 type NativeResult = Awaited<ReturnType<T3["rpc"]>>;
 type Tab = DesktopBrowserKey & {
@@ -1428,6 +1429,7 @@ export class DesktopBrowsers {
   ) {
     if (!["preview_status", "preview_snapshot", "preview_wait_for"].includes(name)) {
       const state = controlStatus(tab);
+      if (tab.controlledBy === "you") throw new BrowserHeldByUser(state.controlNote);
       if (state.controlNote) throw new Error(state.controlNote);
     }
     const revision = tab.controlRevision;
