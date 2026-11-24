@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.56.2
+
 - The project bot activity popover has even padding above and below its rows.
 
 - On Mac, the hover toolbar matches the pinned toolbar's color and sits flush against the browser page.
