@@ -828,22 +828,20 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   };
   const composerOverlay = useRef<HTMLDivElement>(null);
   const measuredInset = useComposerInset(composerOverlay, !overlay);
-  const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(
-    overlay && Boolean(current),
-  );
+  const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(overlay);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
   const nativeBrowser = deriveShellContentNativeBrowser(current, browsers);
   const composerHost = useComposerOverlayHost(
-    overlay && Boolean(current),
+    overlay,
     composerCollapsed,
     nativeBrowser,
     toggleComposer,
     "workbench",
     attachRef,
   );
-  const miniChat = overlay && Boolean(current) && !composerCollapsed && composerHost.domComposer;
+  const miniChat = overlay && !composerCollapsed && composerHost.domComposer;
   const frame = composerHost.frame;
   const reserveNativePage =
     miniChat && nativeBrowser && !composerHost.hostMenuOpen && desktopAvailable();
@@ -874,7 +872,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     else composerRef.current?.focus({ preventScroll: true });
   });
 
-  const preferMini = !mobile && overlay && Boolean(current) && !composerCollapsed;
+  const preferMini = !mobile && overlay && !composerCollapsed;
   const showContextComposer = useStableCallback(() => {
     if (overlay && !preferMini) dispatch({ type: "hide" });
     returnToComposer();
@@ -932,7 +930,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(animate), [animate]);
 
   const add = useShellAddContext(current, projects, capabilities, open, newBrowser, connected);
-  const miniShortcutEnabled = overlay && Boolean(current) && !onboarding;
+  const miniShortcutEnabled = overlay && !onboarding;
   useEffect(() => {
     const bridge = desktopBridge();
     if (!miniShortcutEnabled || !bridge?.setMiniChatShortcut) return;
@@ -1105,7 +1103,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               />
             </div>
           </MiniChatPortals>
-          {current && !onboarding && (
+          {bench.open && !onboarding && (
             <WorkbenchPanel
               state={bench}
               dispatch={dispatch}

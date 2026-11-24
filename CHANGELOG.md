@@ -4,6 +4,8 @@
 
 - Resized browser previews on Mac stay within their frame and keep the resize handles reachable.
 
+- The work area opens even when it has no tabs. Choose New tab or Open project from the empty state.
+
 ## 0.58.0 - 2026-11-24
 
 Published as [`v0.58.0`](https://github.com/hapwi/tot/releases/tag/v0.58.0) from `7713f379925fc630971c8c0f74e5271fb390a917`. GitHub release `456600094` was marked Latest stable with twelve verified assets.
