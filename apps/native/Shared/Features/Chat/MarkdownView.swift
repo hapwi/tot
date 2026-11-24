@@ -2,7 +2,7 @@ import SwiftUI
 import EnrichedMarkdown
 
 /// The native SDK keeps a stable text view and renders updated Markdown off the main actor.
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     let text: String
@@ -15,10 +15,16 @@ struct MarkdownView: View {
     private var paragraphLineHeight: CGFloat { lead ? leadLineHeight : bodyLineHeight }
     @ScaledMetric(relativeTo: .footnote) private var tableLineHeight: CGFloat = 22
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.resultDetails == rhs.resultDetails &&
+            lhs.lead == rhs.lead && lhs.streaming == rhs.streaming
+    }
+
     var body: some View {
-        // Keep a single renderer and measurement through partial Markdown updates.
+        // New prose can paint in this layout pass. Only actual Markdown needs the background renderer.
         let entry = streaming ? streamingLayout : store.replyLayout.entry(for: text)
-        if let paragraphs = entry.paragraphs {
+        let paragraphs = streaming ? ReplyLayoutCache.proseParagraphs(text) : entry.paragraphs
+        if let paragraphs {
             VStack(alignment: .leading, spacing: resultDetails ? 8 : 12) {
                 ForEach(paragraphs.indices, id: \.self) { index in
                     Text(verbatim: String(paragraphs[index]))
