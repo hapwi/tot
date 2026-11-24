@@ -123,6 +123,33 @@ test("Tot and personas open host browser tabs in the background unless visibilit
   }
 });
 
+test("browser tools see takeover and require a fresh observation on the same tab after handback", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const mac = connect("mac");
+  const tab = await browsers.open(mac.clientId, "owner", { url: "https://example.test" }, true);
+  const key = { threadId: tab.threadId, tabId: tab.tabId };
+  const event = (data: Record<string, unknown>) => browsers.event(mac.clientId, mac.auth, { ...data, ...key });
+  await event({ type: "attached", localTabId: "local", controlledBy: "tot", controlRevision: 0 });
+  const invoke = t.mock.fn(async () => ({ structuredContent: { tabId: tab.tabId, tabs: [key] } }));
+  const call = (name: string) => browsers.call(mac.clientId, "owner", name, { tabId: tab.tabId }, invoke);
+  await event({ type: "control-changed", controlledBy: "you", controlRevision: 1 });
+  const taken = (await call("preview_status")).structuredContent;
+  assert.equal(taken?.controlledBy, "you");
+  assert.equal(taken?.attached, true);
+  await assert.rejects(call("preview_click"), /user is using this tab/);
+
+  await event({ type: "control-changed", controlledBy: "tot", controlRevision: 2, returnedToTot: true });
+  await event({ type: "control-changed", controlledBy: "you", controlRevision: 1 });
+  const returned = (await call("preview_status")).structuredContent;
+  assert.equal(returned?.controlledBy, "tot");
+  assert.equal(returned?.observationRequired, true);
+  const lease = await browsers.pin(mac.clientId, "owner", tab.tabId);
+  await assert.rejects(lease.run("preview_click", {}, invoke), /fresh snapshot/);
+  await lease.run("preview_snapshot", {}, invoke);
+  await lease.run("preview_click", {}, invoke);
+  assert.equal(requests.filter(({ name }) => name === "preview.open").length, 1);
+});
+
 test("desktop browser routes automation to its exact owner, reuses a local tab, and fails closed on disconnect", async (t) => {
   const { browsers, requests, runtime, connect } = fixture(t);
   const mac = connect("mac"),
@@ -1035,8 +1062,14 @@ test("workers claim and release individual local tabs without navigating, creati
     presetId: "iphone-12-pro",
   });
   assert.equal(device.takeOver("local"), true);
+  await events;
   await assert.rejects(resize("fill"), /using this tab/);
   device.handBack("local");
+  await events;
+  await assert.rejects(resize("fill"), /fresh snapshot/);
+  await browsers.call(mac.clientId, "worker-one", "preview_snapshot", { tabId }, async () => ({
+    structuredContent: { tabId },
+  }));
   await resize("fill");
   assert.deepEqual(viewports, [{ width: 390, height: 844, presetId: "iphone-12-pro" }, null]);
   await assert.rejects(

@@ -34,6 +34,8 @@ type Attached = Page & {
   lastRelease?: string;
   closing: boolean;
   controller: BrowserTabController;
+  controlRevision: number;
+  returnedToTot: boolean;
   focus: BrowserAutomationFocus;
   dispose: () => void;
 };
@@ -41,7 +43,7 @@ type Attached = Page & {
 const PASSIVE_CDP =
   /^(?:(?!Fetch\.)[A-Za-z]+\.(?:enable|disable|get[A-Z]\w*)|DOM\.(?:describeNode|querySelector|querySelectorAll|resolveNode|requestChildNodes|pushNodesByBackendIdsToFrontend)|Page\.(?:captureScreenshot|startScreencast|stopScreencast|screencastFrameAck)|Runtime\.runIfWaitingForDebugger|Target\.setAutoAttach)$/;
 const TAKEN_OVER =
-  "The user took over this browser tab. Do not act on it until they hand it back; if the work cannot wait, open a separate tab with tot_browser_open.";
+  "The user took over this browser tab. When it is handed back, take a fresh snapshot of this same tab before continuing.";
 const GUARDED_MOUSE = new Set(["mouseDown", "mouseUp", "mouseWheel", "contextMenu"]);
 /** The page stays in Electron on this device; only native automation messages reach the host. */
 export class DeviceBrowser {
@@ -302,7 +304,7 @@ export class DeviceBrowser {
     if (existing && desktopBrowserKey(existing.key) === desktopBrowserKey(key)) {
       if (!page.wc.debugger.isAttached()) page.wc.debugger.attach("1.3");
       if (reserve && !existing.controller) this.setControl(existing, "tot");
-      this.send({ type: "attached", ...key, localTabId: page.id });
+      this.reportAttached(existing);
       return;
     }
     existing?.dispose();
@@ -332,6 +334,8 @@ export class DeviceBrowser {
       dispatchingInput: 0,
       closing: false,
       controller,
+      controlRevision: existing?.controlRevision ?? 0,
+      returnedToTot: existing?.returnedToTot ?? false,
       focus,
       dispose: () => {},
     };
@@ -387,8 +391,20 @@ export class DeviceBrowser {
       wc.off("devtools-closed", reopenDebugger);
     };
     this.attached.set(page.id, tab);
-    if (tab.controller !== (existing?.controller ?? null)) this.changed();
-    this.send({ type: "attached", ...key, localTabId: page.id });
+    if (tab.controller !== (existing?.controller ?? null) || (existing && existing.key.threadId !== key.threadId))
+      this.changed();
+    this.reportAttached(tab);
+  }
+  private reportAttached(tab: Attached) {
+    this.send({ type: "attached", ...tab.key, localTabId: tab.id, ...this.controlState(tab) });
+  }
+
+  private controlState(tab: Attached) {
+    return { controlledBy: tab.controller, controlRevision: tab.controlRevision, returnedToTot: tab.returnedToTot };
+  }
+
+  threadOf(pageId: string) {
+    return this.attached.get(pageId)?.key.threadId;
   }
   /** The tab's single controller, as shown to the user and enforced on both input paths. */
   controlOf(pageId: string): BrowserTabController {
@@ -396,8 +412,13 @@ export class DeviceBrowser {
   }
   private setControl(tab: Attached, next: BrowserTabController) {
     if (tab.controller === next) return;
+    tab.returnedToTot = tab.controller === "you" && next === "tot";
     tab.controller = next;
-    if (this.attached.get(tab.id) === tab) this.changed();
+    tab.controlRevision++;
+    if (this.attached.get(tab.id) === tab) {
+      this.send({ type: "control-changed", ...tab.key, ...this.controlState(tab) });
+      this.changed();
+    }
   }
   /** The user takes the tab from Tot. In-flight Tot input is invalidated, and new actions are refused. */
   takeOver(pageId: string) {

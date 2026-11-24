@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Browser tabs name their controlling agent and keep its badge blue while selected. Tot recognizes takeover and observes the same page after handback.
+- The composer's Tab shortcut hint has a clearer border and text.
+
 - Tot, project bots, and personas can watch pull requests and report changes in chat. Project workers can start watches for their project bot. Watch updates distinguish CI failures, approvals needed, and merged or closed pull requests.
 
 - Tot reuses a matching browser tab for the current task and ignores duplicate requests to create the same desktop tab.

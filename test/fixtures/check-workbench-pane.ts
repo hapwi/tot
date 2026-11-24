@@ -202,6 +202,15 @@ try {
       continue;
     }
     if (browserToolbarOnly) {
+      await page.route("**/api/act-as", (route) => route.fulfill({
+        json: {
+          personas: [{ id: "fixture-persona", name: "Researcher", threadId: "persona:fixture" }],
+          projectBots: [{
+            id: "fixture-project", name: "Demo project", projectBot: true,
+            threadId: "tot-project-bot:fixture", workers: [{ threadId: "fixture-worker", title: "Verify layout" }],
+          }],
+        },
+      }));
       await page.goto(`http://127.0.0.1:5201/__pane?${expanded ? "expanded" : mode === "linux-light" ? "light" : mode === "mac" ? "agent-terminals" : ""}`);
       if (mac) await page.addStyleTag({ content: macWindowChromeCss });
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
@@ -335,6 +344,32 @@ try {
         const preview = (await pageSurface.boundingBox())!;
         assert.ok(preview.y >= toolbar.y + toolbar.height, "responsive preview begins below revealed Mac chrome");
         await waitForInset(0, 0);
+      }
+      if (mode === "linux") {
+        const tab = page.getByRole("tab", { name: /^Fixture page/ });
+        const badge = tab.locator('[data-slot="badge"]');
+        for (const [agentThreadId, name] of [
+          ["tot-chat:fixture", /Tot$/],
+          ["tot-project-bot:fixture", "Demo project"],
+          ["persona:fixture", "Researcher"],
+          ["fixture-worker", "Worker"],
+        ]) {
+          await page.evaluate((id) => (window as any).paneFixture.setTab({
+            agentThreadId: id, origin: "tot", controlledBy: "tot",
+          }), agentThreadId);
+          await badge.getByText(name, { exact: true }).waitFor();
+        }
+        assert.match((await tab.getAttribute("title")) ?? "", /Controlled by Verify layout/);
+        const activeColor = await badge.evaluate((el) => getComputedStyle(el).backgroundColor);
+        assert.notEqual(activeColor, "rgba(0, 0, 0, 0)");
+        await page.getByRole("tab", { name: "New tab", exact: true }).click();
+        assert.equal(await badge.evaluate((el) => getComputedStyle(el).backgroundColor), activeColor);
+        await tab.click();
+        await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "you" }));
+        await badge.getByText("You", { exact: true }).waitFor();
+        await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "tot" }));
+        await badge.getByText("Worker", { exact: true }).waitFor();
+        assert.equal(await badge.evaluate((el) => getComputedStyle(el).backgroundColor), activeColor);
       }
       assert.deepEqual(errors, []);
       console.log(`PASS: ${mode} rounded browser edge, floating address, and toolbar recovery`);

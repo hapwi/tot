@@ -76,6 +76,7 @@ export type PreviewTab = {
    * "you": the user took over; Tot cannot act here until the user hands it back.
    */
   controlledBy?: "tot" | "you" | null;
+  agentThreadId?: string;
 };
 
 export type DesktopSnapshot = {

@@ -29,6 +29,9 @@ type Tab = DesktopBrowserKey & {
   claimPending?: boolean;
   workerProject?: string;
   keepOpen?: boolean;
+  controlledBy?: "tot" | "you" | null;
+  controlRevision?: number;
+  observationRequired?: boolean;
 };
 type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
 type Client = { id: string; device: string; response?: BrowserSink; label: string };
@@ -51,6 +54,28 @@ const result = (value: Record<string, unknown>) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
 });
+function observeBrowserControl(tab: Tab, value: Record<string, unknown>) {
+  const { controlledBy, controlRevision } = value;
+  if ((controlledBy !== "tot" && controlledBy !== "you" && controlledBy !== null) ||
+      typeof controlRevision !== "number" || !Number.isSafeInteger(controlRevision) ||
+      controlRevision <= (tab.controlRevision ?? -1)) return;
+  tab.controlledBy = controlledBy;
+  tab.controlRevision = controlRevision;
+  tab.observationRequired = controlledBy === "tot" && value.returnedToTot === true;
+}
+type ControlStatus = Pick<Tab, "controlledBy" | "observationRequired" | "attached">;
+function controlStatus(tab?: ControlStatus) {
+  return {
+    ...(tab?.controlledBy !== undefined && { controlledBy: tab.controlledBy }),
+    ...(tab?.controlledBy === "you" && {
+      controlNote: "The user is using this tab. Wait for Hand back and keep this tab ID.",
+    }),
+    ...(tab?.observationRequired && {
+      observationRequired: true,
+      controlNote: "The user handed back this tab. Take a fresh snapshot before continuing.",
+    }),
+  };
+}
 function tabSite(value: string) {
   try {
     const url = new URL(value);
@@ -249,7 +274,8 @@ export class DesktopBrowsers {
     this.store.set(
       "desktop-browser-tabs",
       [...this.tabs.values()].map(
-        ({ attached: _attached, failure: _failure, claimPending: _claimPending, ...tab }) => tab,
+        ({ attached: _attached, failure: _failure, claimPending: _claimPending,
+          controlledBy: _controller, controlRevision: _revision, observationRequired: _observation, ...tab }) => tab,
       ),
     );
   }
@@ -578,9 +604,13 @@ export class DesktopBrowsers {
       tab = this.tabs.get(id);
     // Final debugger frames and close notifications may outlive the tab binding.
     // Discard them without forwarding anything or dropping the shared device socket.
-    if (!tab && (value.type === "closed" || value.type === "detached" || value.type === "cdp"))
+    if (!tab && ["closed", "detached", "cdp", "control-changed"].includes(String(value.type)))
       return;
     if (!tab || tab.clientId !== client.id) throw new Error("This tab belongs to another device.");
+    if (value.type === "control-changed") {
+      observeBrowserControl(tab, value);
+      return;
+    }
     if (value.type === "control-released") {
       if (tab.pendingRelease && tab.pendingRelease === value.releaseId) {
         delete tab.pendingRelease;
@@ -612,6 +642,7 @@ export class DesktopBrowsers {
       }
     } else if (value.type === "attached") {
       delete tab.failure;
+      observeBrowserControl(tab, value);
       if (identity(value.localTabId)) {
         if (tab.localTabId && tab.localTabId !== value.localTabId)
           throw new Error("The local browser identity changed.");
@@ -907,6 +938,7 @@ export class DesktopBrowsers {
               tabId: owner.tabId,
             }),
           ...(row.selected === true && { selected: true }),
+          ...controlStatus(owner),
           owner: owner?.claimed
             ? owner.threadId === threadId
               ? ownerId && owner.ownerId !== ownerId
@@ -1290,7 +1322,7 @@ export class DesktopBrowsers {
         ...(isRecord(inventory?.structuredContent) && {
           existingTabs: inventory.structuredContent.tabs,
         }),
-        note: "This request has no attached tab. On the requesting desktop, use an existing tab's fresh tabRef with tot_browser_claim. Use tot_browser_open only for a new tab.",
+        note: "This request has no attached tab. If the user handed back the requested page, find it in existingTabs and claim the same tab with its fresh tabRef. Use tot_browser_open only for a new page.",
       });
     };
     if (!tab) {
@@ -1335,16 +1367,18 @@ export class DesktopBrowsers {
       this.save();
     }
     if (reused && !keepPage && typeof args.url === "string") {
-      const navigated = await invoke("preview_navigate", {
+      const navigated = await this.runDeviceOperation(tab, "preview_navigate", {
         tabId: tab.tabId,
         url: args.url,
         readiness: "domContentLoaded",
-      });
+      }, invoke);
       return this.filtered(navigated, owned, label);
     }
-    let value = await invoke(
+    let value = await this.runDeviceOperation(
+      tab,
       name === "preview_open" ? "preview_status" : name,
       name === "preview_open" ? { tabId: tab.tabId } : { ...args, tabId: tab.tabId },
+      invoke,
     );
     if ((name === "preview_open" || name === "preview_status") && unavailable(value)) {
       // Device attachment precedes the backend's async CDP initialization. Only
@@ -1385,6 +1419,22 @@ export class DesktopBrowsers {
       this.write(this.client(clientId).response, { type: "close", threadId, tabId: tab.tabId });
     }
     return this.filtered(value, owned, label);
+  }
+  private async runDeviceOperation(
+    tab: Tab,
+    name: string,
+    args: Record<string, unknown>,
+    invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
+  ) {
+    if (!["preview_status", "preview_snapshot", "preview_wait_for"].includes(name)) {
+      const state = controlStatus(tab);
+      if (state.controlNote) throw new Error(state.controlNote);
+    }
+    const revision = tab.controlRevision;
+    const value = await invoke(name, args);
+    if (name === "preview_snapshot" && !value.isError && !unavailable(value) &&
+        tab.controlRevision === revision) tab.observationRequired = false;
+    return value;
   }
   private async confirmDesktopViewport(
     tab: Tab,
@@ -1717,7 +1767,10 @@ export class DesktopBrowsers {
           throw new Error("The browser target changed.");
         if (operation === "preview_open" || operation === "preview_close")
           throw new Error("Open and close tabs separately.");
-        let value = await invoke(operation, { ...args, tabId: tab.tabId });
+        const input = { ...args, tabId: tab.tabId };
+        let value = clientId
+          ? await this.runDeviceOperation(tab as Tab, operation, input, invoke)
+          : await invoke(operation, input);
         if (operation === "preview_resize" && clientId && !value.isError)
           value = await this.confirmDesktopViewport(tab as Tab, channel, assertCurrent, value);
         if (operation === "preview_snapshot" || operation === "preview_wait_for") assertCurrent();
@@ -1737,12 +1790,14 @@ export class DesktopBrowsers {
    */
   filtered(
     value: NativeResult,
-    owned: { tabId: string; attached?: boolean }[],
+    owned: ({ tabId: string } & ControlStatus)[],
     label?: string,
   ): NativeResult {
     const rows = new Map(owned.map((tab) => [tab.tabId, tab]));
     const filter = (item: unknown): unknown => {
-      if (!isRecord(item) || !Array.isArray(item.tabs)) return item;
+      if (!isRecord(item)) return item;
+      if (!Array.isArray(item.tabs))
+        return label && typeof item.tabId === "string" ? { ...item, ...controlStatus(rows.get(item.tabId)) } : item;
       const tabs = item.tabs.filter((row) => isRecord(row) && rows.has(row.tabId as string));
       if (!label)
         return { ...item, tabs, browser: { owner: "tot", route: "host", device: "Tot host" } };
@@ -1750,11 +1805,12 @@ export class DesktopBrowsers {
       return {
         ...status,
         ...(typeof item.tabId === "string"
-          ? { attached: rows.get(item.tabId)?.attached === true }
+          ? { attached: rows.get(item.tabId)?.attached === true, ...controlStatus(rows.get(item.tabId)) }
           : {}),
         tabs: tabs.map((row) => {
           const { visible: _hidden, ...tab } = row as Record<string, unknown>;
-          return { ...tab, attached: rows.get(tab.tabId as string)?.attached === true };
+          const state = rows.get(tab.tabId as string);
+          return { ...tab, attached: state?.attached === true, ...controlStatus(state) };
         }),
         profiles: [],
         device: label,
