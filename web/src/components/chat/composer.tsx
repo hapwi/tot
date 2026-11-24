@@ -1399,7 +1399,7 @@ function DirectComposerContent(
             side="top"
             align="start"
             sideOffset={8}
-            className="max-h-[min(22rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1"
+            className="max-h-[min(22rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1 ring-foreground/20"
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onEscapeKeyDown={() =>
@@ -1422,7 +1422,8 @@ function DirectComposerContent(
                     onClick={() => chooseSlash(option.id)}
                     className={cn(
                       "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
-                      option === slashPick && "bg-accent",
+                      option === slashPick &&
+                        "bg-[color-mix(in_oklab,var(--accent),var(--accent-foreground)_10%)] ring-1 ring-foreground/20 ring-inset",
                     )}
                   >
                     {option.persona ? (
