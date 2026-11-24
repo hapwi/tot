@@ -131,6 +131,7 @@ export function WorkbenchPanel({
     if (macExpanded) return () => void setWorkbenchExpanded(false).catch(() => {});
   }, [macExpanded, setWorkbenchExpanded]);
   const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
+  const macToolbarEdge = mac && floatingToolbar;
   // A responsive native view on macOS can paint beyond its clip when the chrome overlaps it.
   const toolbarOverlaysPage = floatingToolbar && !(mac && browserTab?.viewport);
   const browserToolbar = useMemo(
@@ -378,6 +379,8 @@ export function WorkbenchPanel({
       className={cn(
         "tot-workbench flex min-h-0 min-w-0 flex-col",
         overlay ? "absolute inset-0 z-20" : "relative w-(--workbench-width) shrink-0",
+        // The native Mac view must start below the reveal target even while the toolbar floats.
+        macToolbarEdge && toolbarOverlaysPage && "pt-3.5",
       )}
     >
       {!overlay && (
@@ -414,8 +417,7 @@ export function WorkbenchPanel({
         }
         className={cn(
           toolbarOverlaysPage ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0",
-          // Keep the reveal button above the native page's clip so it receives pointer input.
-          floatingToolbar && mac && "min-h-1.5",
+          macToolbarEdge && "min-h-3.5",
         )}
       >
         {autoHide && (
@@ -427,6 +429,7 @@ export function WorkbenchPanel({
             tabIndex={revealed ? -1 : 0}
             className={cn(
               "block h-1.5 w-full rounded-t-(--tot-browser-radius) [-webkit-app-region:no-drag] focus-visible:bg-ring",
+              macToolbarEdge && "flex h-3.5 items-center justify-center",
               floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
               revealed && "opacity-0 focus-visible:opacity-100",
             )}
@@ -435,7 +438,11 @@ export function WorkbenchPanel({
               showToolbar();
             }}
             onClick={pinToolbar}
-          />
+          >
+            {macToolbarEdge && (
+              <span aria-hidden className="pointer-events-none h-0.5 w-6 rounded-full bg-muted-foreground/50" />
+            )}
+          </button>
         )}
         <div
           id="workbench-browser-chrome"
