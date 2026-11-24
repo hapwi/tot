@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.56.1
+
 - On Mac, the browser page stays below the floating toolbar when you reveal it by hovering.
 
 ## 0.56.0 - 2026-11-23
