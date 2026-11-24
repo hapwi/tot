@@ -58,6 +58,7 @@ import type { PreviewAnnotationPayload } from "../../../../desktop/browser-annot
 import { contextId, draftContextRecords } from "@/lib/chat/draft-context";
 import {
   REPLY_EVENT,
+  MESSAGE_RECIPIENT_EVENT,
   REPLY_JUMP_EVENT,
   asReplyRecord,
   replyExcerpt,
@@ -317,6 +318,25 @@ function useDirectComposerController({
   };
   const setInvoked = (id: string | null) => saveRecipients(id ? [id] : []);
   const removePersona = (id: string) => saveRecipients(selectedIds.filter((item) => item !== id));
+  const receiveRecipient = useEffectEvent((event: Event) => {
+    const { detail } = event as CustomEvent<{ environmentId: string; personaId: string }>;
+    if (
+      locked.current ||
+      detail?.environmentId !== session.environmentId ||
+      !personas.some((item) => item.id === detail.personaId)
+    )
+      return;
+    saveRecipients([detail.personaId], null);
+    const quote = recordsRef.current.map(asReplyRecord).find(Boolean);
+    if (quote && quote.payload.personaId !== detail.personaId)
+      changeRecords(withReply(recordsRef.current, null));
+    editorRef.current?.focus();
+  });
+  useEffect(() => {
+    const receive = (event: Event) => receiveRecipient(event);
+    window.addEventListener(MESSAGE_RECIPIENT_EVENT, receive);
+    return () => window.removeEventListener(MESSAGE_RECIPIENT_EVENT, receive);
+  }, [session]);
   const resetPersonaSelection = useEffectEvent(() => {
     setPersonaSelection({ key: personaKey, ...readPersonaSelection() });
   });

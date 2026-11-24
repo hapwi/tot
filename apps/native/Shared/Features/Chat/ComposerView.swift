@@ -209,7 +209,7 @@ struct ComposerView: View {
                             } catch { store.error = error.localizedDescription }
                         }
                     }
-                }, caretChanged: { caret = $0 }, caretRequest: caretRequest)
+                }, caretChanged: { caret = $0 }, caretRequest: caretRequest, removeRecipient: removeLastRecipient)
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
@@ -291,9 +291,10 @@ struct ComposerView: View {
         options += store.personaSummaries.map { SlashOption(id: $0.id, name: $0.name) }
         options = options.filter { $0.id.hasPrefix(token.query) || $0.name.lowercased().contains(token.query) }
         if store.draft.reply == nil, store.customizeRequest == nil {
-            options += projects.filter {
+            let matchingProjects = projects.filter {
                 token.query.isEmpty || $0.title.replacingOccurrences(of: " ", with: "").localizedCaseInsensitiveContains(token.query)
             }.map { SlashOption(id: "project:" + $0.id, name: $0.title, project: $0) }
+            options.insert(contentsOf: matchingProjects, at: 0)
         }
         return options
     }
@@ -427,7 +428,7 @@ struct ComposerView: View {
     }
 
     private func personaChip(_ id: String) -> some View {
-        let known = id == "actas" || store.personaSummaries.contains { $0.id == id }
+        let known = store.personaProfiles[id] != nil
         let name = id == "actas" ? "Create a persona" : known ? store.personaName(id) : "/" + id
         return recipientChip {
             HStack(spacing: 6) {
@@ -443,6 +444,13 @@ struct ComposerView: View {
             }
                 .accessibilityIdentifier("tot.persona.remove")
         }
+    }
+
+    private func removeLastRecipient() -> Bool {
+        guard store.recipientSelectionApplies, store.draft.pending == nil, !store.sending else { return false }
+        if store.selectedPersonas.isEmpty { store.selectedComposerProject = nil }
+        else { store.selectedPersonas.removeLast() }
+        return true
     }
 
     private func recipientChip<Content: View>(@ViewBuilder content: () -> Content) -> some View {

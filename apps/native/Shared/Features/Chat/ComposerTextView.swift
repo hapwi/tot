@@ -18,6 +18,7 @@ struct ComposerTextView: UIViewRepresentable {
     var caretChanged: ((Int) -> Void)? = nil
     /// A one-time caret placement, applied after the text it belongs to.
     var caretRequest: CaretRequest? = nil
+    var removeRecipient: (() -> Bool)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     struct CaretRequest: Equatable {
@@ -70,6 +71,7 @@ struct ComposerTextView: UIViewRepresentable {
         let color = UIColor(theme.foreground)
         if view.textColor != color { view.textColor = color }
         view.pasteAttachments = pasteAttachments
+        view.removeRecipient = removeRecipient
         // Assigning isEditable can end editing; only a real change of chat access may close the keyboard.
         if view.isEditable != editable { view.isEditable = editable }
         if !view.isSelectable { view.isSelectable = true }
@@ -184,6 +186,12 @@ struct ComposerTextView: UIViewRepresentable {
         }
 
         var pasteAttachments: (([NSItemProvider]) -> Void)?
+        var removeRecipient: (() -> Bool)?
+        override func deleteBackward() {
+            if isEditable, !voiceActive, markedTextRange == nil,
+               selectedRange.location == 0, selectedRange.length == 0, removeRecipient?() == true { return }
+            super.deleteBackward()
+        }
         private var clipboardHasAttachment: Bool {
             UIPasteboard.general.hasImages || UIPasteboard.general.contains(pasteboardTypes: [UTType.fileURL.identifier, UTType.pdf.identifier])
         }

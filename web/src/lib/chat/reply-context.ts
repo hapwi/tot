@@ -7,6 +7,7 @@ import { contextId } from "./draft-context.ts";
  */
 export const REPLY_KIND = "tot-reply";
 export const REPLY_EVENT = "tot-chat-reply";
+export const MESSAGE_RECIPIENT_EVENT = "tot-chat-message-recipient";
 export const REPLY_JUMP_EVENT = "tot-chat-reply-jump";
 const QUOTE_MAX = 2000;
 const EXCERPT_MAX = 240;

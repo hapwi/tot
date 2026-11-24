@@ -7,7 +7,7 @@ import {
 } from "@/lib/chat/timeline-rows";
 import { refreshPersonas, usePersonas } from "@/lib/act-as";
 import { connectionRecovery } from "@/lib/connection-recovery";
-import { PersonaIcon, type Persona } from "@/components/act-as";
+import { type Persona } from "@/components/act-as";
 import {
   memo,
   useCallback,
@@ -60,7 +60,7 @@ import {
   MAINTAIN_VISIBLE_CONTENT_POSITION,
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
-import { TotTurn } from "./turn";
+import { PersonaSpeaker, TotTurn } from "./turn";
 import { timelineTurns, turnWork, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 import { ImageGeneration } from "./image-generation";
 import { RoutineRunCard } from "./routine-run-card";
@@ -68,19 +68,6 @@ import { WorktreeCleanupCards } from "./worktree-cleanup-card";
 import { withRoutineRuns } from "@/lib/chat/routine-runs";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
-/** A subtle header over a persona reply shown outside a chat turn, such as in the work area. */
-function PersonaByline({ id }: { id: string }) {
-  const persona = usePersonas().find((item) => item.id === id);
-  const shown = persona ?? { id, name: id, icon: null, updatedAt: "" };
-  return (
-    <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-      <PersonaIcon persona={shown} className="size-4 rounded text-[0.65rem]" />
-      <span className="font-medium text-foreground/80">{shown.name}</span>
-      <span className="sr-only">Persona reply</span>
-    </div>
-  );
-}
-
 /**
  * A message whose text is only a task reference or reply link, with nothing attached, shows no
  * content. Wake notices that Tot answers with nothing produce these, and each would otherwise
@@ -244,7 +231,6 @@ const MessageItem = memo(function MessageItem({
         streaming,
         visibleText,
         pending,
-        session,
         inTurn,
       }}
     />
@@ -723,10 +709,10 @@ function MessageItemDetails({
     visibleText: ReturnType<typeof messageContent>["visibleText"];
     item: Parameters<typeof MessageItem>[0]["item"];
     pending: boolean;
-    session: NonNullable<ReturnType<typeof useDirectChat>>;
+    onReply: () => void;
   };
 }) {
-  const { streaming, visibleText, item, pending, session } = sectionState;
+  const { streaming, visibleText, item, pending, onReply } = sectionState;
   return (
     <div
       className={cn(
@@ -748,19 +734,7 @@ function MessageItemDetails({
           title="Reply"
           className="text-muted-foreground"
           disabled={Boolean(pending)}
-          onClick={() =>
-            window.dispatchEvent(
-              new CustomEvent(REPLY_EVENT, {
-                detail: replyRecord({
-                  environmentId: session.environmentId,
-                  threadId: session.thread.threadId,
-                  messageId: item.messageId,
-                  runId: item.runId,
-                  text: visibleText,
-                }),
-              }),
-            )
-          }
+          onClick={onReply}
         >
           <ReplyIcon />
         </Button>
@@ -936,7 +910,6 @@ function MessageItemDetails2({
     streaming: boolean;
     visibleText: ReturnType<typeof messageContent>["visibleText"];
     pending: boolean;
-    session: NonNullable<ReturnType<typeof useDirectChat>>;
     inTurn: boolean;
   };
 }) {
@@ -954,14 +927,13 @@ function MessageItemDetails2({
     streaming,
     visibleText,
     pending,
-    session,
   } = sectionState;
   return (
     <div
       className={cn("group/message pt-3", personaId && !inTurn && "border-l border-border pl-4")}
       data-chat-message={item.id}
     >
-      {personaId && !inTurn && <PersonaByline id={personaId} />}
+      {personaId && !inTurn && <div className="mb-2"><PersonaSpeaker id={personaId} /></div>}
       {
         <MessageItemPersonaSetupReply
           sectionState={{ foldedReport, setup, personaId, setupPersona, body }}
@@ -976,7 +948,7 @@ function MessageItemDetails2({
       {/* Copy and Reply sit once under a reply; an earlier message in the same run (its
           acknowledgement) would otherwise reserve an empty row between the two. */}
       {visibleText && (item.type !== "assistant_message" || showResults) && (
-        <MessageItemDetails sectionState={{ streaming, visibleText, item, pending, session }} />
+        <MessageItemDetails sectionState={{ streaming, visibleText, item, pending, onReply: replyToItem }} />
       )}
     </div>
   );

@@ -3,6 +3,9 @@ import { Companion } from "@/components/companion";
 import { PersonaIcon } from "@/components/act-as";
 import { usePreferences } from "@/components/preferences";
 import { usePersonas } from "@/lib/act-as";
+import { PlusIcon } from "@/components/icons";
+import { MESSAGE_RECIPIENT_EVENT } from "@/lib/chat/reply-context";
+import { useDirectChat } from "./chat-context";
 import { turnWorkSummary, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 
 function duration(ms: number) {
@@ -44,31 +47,57 @@ export function TotTurn({
   children: ReactNode;
 }) {
   const { prefs } = usePreferences();
-  const persona = usePersonas().find((item) => item.id === mark.persona);
-  const name = mark.persona ? (persona?.name ?? mark.persona) : prefs.nickname || "Tot";
+  const name = prefs.nickname || "Tot";
   return (
     <div className="sm:pl-7" data-tot-turn={mark.head ? "head" : "continued"}>
       {mark.head && (
         <>
           <div className="flex min-h-7 items-center gap-2 pt-3 pb-1 sm:-ml-7">
             {mark.persona ? (
-              <PersonaIcon
-                persona={persona ?? { id: mark.persona, icon: null, updatedAt: "" }}
-                className="size-5 rounded-md text-xs"
-              />
+              <PersonaSpeaker id={mark.persona} />
             ) : (
-              <Companion
-                className="size-5 shrink-0"
-                mood={work?.running ? "working" : "idle"}
-                label={name}
-              />
+              <>
+                <Companion
+                  className="size-5 shrink-0"
+                  mood={work?.running ? "working" : "idle"}
+                  label={name}
+                />
+                <span className="text-ui font-medium">{name}</span>
+              </>
             )}
-            <span className="text-ui font-medium">{name}</span>
           </div>
           {work && <TurnWorkLine work={work} />}
         </>
       )}
       {children}
     </div>
+  );
+}
+
+export function PersonaSpeaker({ id }: { id: string }) {
+  const session = useDirectChat();
+  const persona = usePersonas().find((item) => item.id === id);
+  const name = persona?.name ?? id;
+  const label = (
+    <>
+      <PersonaIcon persona={persona ?? { id, icon: null, updatedAt: "" }} className="size-5 rounded-md text-xs" />
+      <span className="truncate">{name}</span>
+    </>
+  );
+  if (!session || !persona)
+    return <span className="flex min-w-0 items-center gap-2 text-ui font-medium">{label}</span>;
+  return (
+    <button
+      type="button"
+      aria-label={`Message ${name}`}
+      title={`Message ${name}`}
+      className="focus-ring -ms-1.5 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui font-medium hover:bg-accent"
+      onClick={() => window.dispatchEvent(new CustomEvent(MESSAGE_RECIPIENT_EVENT, {
+        detail: { environmentId: session.environmentId, personaId: id },
+      }))}
+    >
+      {label}
+      <PlusIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+    </button>
   );
 }
