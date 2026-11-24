@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Candidate: 0.56.3
+
+- Composer activity cards show elapsed time only in their popovers, including Tot’s own working card.
 - Start Live Voice from the iPhone orb or desktop chat. Keep typing and reviewing work or approvals during the call. Completed spoken turns appear in the same conversation, and voice reads back Tot’s replies.
 - The composer’s slash picker has a clearer outline and a more visible highlighted row.
 
