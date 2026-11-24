@@ -2096,7 +2096,10 @@ function ComposerEditor({
             aria-hidden
             className="pointer-events-none relative col-start-1 row-start-1 max-h-[min(12rem,32dvh)] overflow-hidden px-4 pt-3.5 pb-2 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground select-none [overflow-wrap:anywhere]"
           >
-            {suggestion}<Kbd className="ms-1.5 border border-border bg-transparent px-1.5 align-middle">Tab</Kbd>
+            {suggestion}
+            <Kbd className="ms-1.5 border border-foreground/30 bg-foreground/10 px-1.5 align-middle text-foreground">
+              Tab
+            </Kbd>
           </div>
         )}
       </div>

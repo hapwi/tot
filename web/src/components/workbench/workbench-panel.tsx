@@ -793,11 +793,11 @@ function WorkbenchTab({
         <span className="min-w-0 truncate">{label}</span>
         {agent && (
           <Badge
-            variant={agent === "controlling" ? "default" : "outline"}
-            className="h-4 rounded px-1.5 py-0 text-ui-2xs"
+            variant={agent.controlling ? "default" : "outline"}
+            className={cn("h-4 max-w-24 rounded px-1.5 py-0 text-ui-2xs", agent.controlling && "bg-blue-600 text-white")}
           >
-            Tot
-            {agent === "controlling" && <span className="sr-only"> is controlling this tab</span>}
+            <span className="truncate">{agent.name}</span>
+            {agent.controlling && <span className="sr-only"> is controlling this tab</span>}
           </Badge>
         )}
         {badge && (

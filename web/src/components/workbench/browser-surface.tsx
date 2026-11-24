@@ -1,4 +1,5 @@
 import { Spinner } from "@/components/ui/spinner";
+import { useBrowserAgent } from "./browser-agent";
 import { Companion } from "@/components/companion";
 import {
   useContext,
@@ -1214,15 +1215,18 @@ const blankUrl = (url: string) => url === "" || url === "about:blank";
  */
 export function BrowserControlBar({
   controlledBy,
+  agentThreadId,
   onTakeOver,
   onHandBack,
   onOpenOwnTab,
 }: {
   controlledBy: PreviewTab["controlledBy"];
+  agentThreadId?: string;
   onTakeOver: () => void;
   onHandBack: () => void;
   onOpenOwnTab?: () => void;
 }) {
+  const owner = useBrowserAgent(agentThreadId);
   if (!controlledBy) return null;
   const tot = controlledBy === "tot";
   return (
@@ -1232,8 +1236,8 @@ export function BrowserControlBar({
     >
       <span>
         {tot
-          ? "Tot is using this tab. Take over to click or type here."
-          : "You took over this tab. Tot is paused here until you hand it back."}
+          ? `${owner.name} is using this tab. Take over to click or type here.`
+          : `You are using this tab. Hand it back to ${owner.name} when you’re done.`}
       </span>
       <span className="flex items-center gap-1">
         {tot && onOpenOwnTab && (
@@ -1345,6 +1349,7 @@ function OpenBrowser({
       {hasCapability(snapshot, "totControl") && !floating && (
         <BrowserControlBar
           controlledBy={tab.controlledBy}
+          agentThreadId={tab.agentThreadId}
           onTakeOver={() => command({ type: "takeOver", tabId: tab.id })}
           onHandBack={() => command({ type: "handBack", tabId: tab.id })}
           onOpenOwnTab={onOpenOwnTab}

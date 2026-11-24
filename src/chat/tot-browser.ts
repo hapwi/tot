@@ -109,7 +109,7 @@ const routing =
 
 const descriptions: Record<string, string> = {
   preview_status:
-    "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first for the current tab or a signed-in page that may already be open. attached=false means the debugger is still disconnected.",
+    "Report this request's browser tabs with URL, title, loading, dialog, attachment and control state. Pass tabId for a specific owned tab. controlledBy=you means the user took over. Keep the tab ID and wait for handback. observationRequired means the user handed it back and you should snapshot that same tab. Without an owned tab, existingTabs lists local tabs you can identify and claim. attached=false means the debugger is disconnected.",
   preview_open:
     "Open a known entry URL in the background and keep the returned tabId for the whole task. Opening the same page again reuses your matching tab. After a timeout, check that tab with tot_browser_status. Pass reuseExistingTab=false only when you need to keep another page open for parallel work. For navigation within a site, inspect and click the rendered controls with tot_browser_act. Claim an existing tab only when you need that particular tab’s live state. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
   preview_navigate:

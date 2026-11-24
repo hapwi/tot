@@ -15,7 +15,7 @@ import type { Project } from "@/lib/api";
 import { isScratch } from "@/lib/scratch-project";
 import { useAgentList, useDiscoveryProjects, useWork } from "@/state/selectors";
 import { useDesktopTab } from "@/state/desktop-store";
-import { usePreferences } from "@/components/preferences";
+import { useBrowserAgent } from "./browser-agent";
 import { ProjectFavicon } from "@/components/agent-task";
 import { useSharedBrowsers, useSharedBrowserState } from "./shared-browser-context";
 import { browserTitle, browserAddress } from "@/lib/browser/types";
@@ -26,7 +26,7 @@ export type SurfaceLabel = {
   live?: boolean;
   /** A small muted mark after the label, such as the project a browser tab belongs to. */
   badge?: string;
-  agent?: "controlling" | "opened";
+  agent?: { name: string; controlling: boolean };
   /** Hover text with the detail the tab has no room for. */
   title?: string;
 };
@@ -59,15 +59,13 @@ function browserLabel(
   surface: Extract<Surface, { kind: "browser" }>,
   tab: ReturnType<typeof useDesktopTab>,
   projects: Project[],
-  name: string,
+  owner: ReturnType<typeof useBrowserAgent>,
 ): SurfaceLabel {
   const project = projects.find((item) => item.id === (tab?.projectId ?? surface.projectId));
   const held = tab?.controlledBy === "tot";
   const agent =
-    !tab?.privateLogin && (held || tab?.origin === "tot")
-      ? held
-        ? "controlling"
-        : "opened"
+    !tab?.privateLogin && (tab?.controlledBy || tab?.origin === "tot")
+      ? { name: tab?.controlledBy === "you" ? "You" : owner.badge, controlling: held }
       : undefined;
   const projectBadge = project && (isScratch(project) ? "Workspace" : project.title);
   return {
@@ -78,7 +76,9 @@ function browserLabel(
     badge: tab?.privateLogin ? "Private" : agent ? undefined : projectBadge,
     title:
       [
-        held ? `Controlled by ${name}` : tab?.origin === "tot" ? `Opened by ${name}` : null,
+        tab?.controlledBy === "you" ? `You have control · Hand back to ${owner.name}`
+          : held ? `Controlled by ${owner.name}${owner.role === owner.name || owner.role === "Tot" ? "" : ` (${owner.role})`}`
+          : tab?.origin === "tot" ? `Opened by ${owner.name}` : null,
         tab?.url,
       ]
         .filter(Boolean)
@@ -138,7 +138,7 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
   const agents = useAgentList();
   const projects = useDiscoveryProjects();
   const tab = useDesktopTab(surface.kind === "browser" ? surface.tabId : "");
-  const { prefs } = usePreferences();
+  const owner = useBrowserAgent(tab?.agentThreadId);
   switch (surface.kind) {
     case "browser": {
       const shared = browserState.tabs.find((tab) => browsers?.key(tab) === surface.tabId);
@@ -150,7 +150,7 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
           title: browserAddress(shared),
           badge: shared.threadId === browsers?.threadId ? undefined : "Specialist",
         };
-      return browserLabel(surface, tab, projects, prefs.nickname.trim() || "Tot");
+      return browserLabel(surface, tab, projects, owner);
     }
     case "project":
     case "file":

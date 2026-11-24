@@ -432,6 +432,7 @@ const snapshot = (): DesktopSnapshot => ({
     ...tab.state,
     adBlocking: /^https?:\/\//i.test(tab.state.url) ? adBlocker.enabled(tab.state.url) : undefined,
     controlledBy: browserAutomation?.controlOf(tab.state.id) ?? null,
+    agentThreadId: tab.state.privateLogin ? undefined : browserAutomation?.threadOf(tab.state.id) ?? tab.browserKey?.threadId,
   })),
   activeTabId,
   workAreaSessionId,
