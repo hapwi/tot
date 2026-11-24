@@ -10,6 +10,7 @@
   "test/settings-update.test.ts",
   "test/coordinator-policy.test.ts",
   "test/project-routing.test.ts",
+  "test/project-pull-requests.test.ts",
   "test/native-worker-continuation.test.ts",
   "test/native-project-dispatch.test.ts",
   "test/tot-projects.test.ts",
