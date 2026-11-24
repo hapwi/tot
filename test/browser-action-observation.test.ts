@@ -9,6 +9,7 @@ import {
   runBrowserAction,
 } from "../src/chat/browser-actions.ts";
 import { browserTiming } from "../src/chat/browser-performance.ts";
+import { BrowserHeldByUser } from "../src/desktop-browser.ts";
 import { totBrowserTools } from "../src/chat/tot-browser.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { McpTool, McpResult } from "../src/shared/worker-mcp.ts";
@@ -18,7 +19,7 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 
 const fields: Record<string, Record<string, unknown>> = {
-  click: { locator: { type: "string" }, button: { enum: ["left", "right", "middle"] } },
+  click: { locator: { type: "string" }, button: { enum: ["left", "right", "middle"] }, x: { type: "number" }, y: { type: "number" } },
   type: { locator: { type: "string" }, text: { type: "string" }, clear: { type: "boolean" } },
   press: { key: { type: "string" } },
   hover: { locator: { type: "string" } },
@@ -53,11 +54,16 @@ const success = (): McpResult => ({
   structuredContent: { ok: true },
 });
 
-test("worker UI actions request a screenshot by default and allow a text-only observation", () => {
-  assert.equal(prepareBrowserAction(catalog, input, true).observation.includeImage, true);
-  assert.equal(prepareBrowserAction(catalog, { ...input, observation: { includeImage: false } }, true).observation.includeImage, false);
+test("routine actions use text and workers request images for visual interactions", () => {
+  assert.equal(prepareBrowserAction(catalog, input, true).observation.includeImage, false);
+  assert.equal(prepareBrowserAction(catalog, { ...input, observation: { includeImage: true } }, true).observation.includeImage, true);
   const navigate = { action: { kind: "navigate", input: { url: "https://example.test" } } };
   assert.equal(prepareBrowserAction(catalog, navigate, true).observation.includeImage, false);
+  const resize = { action: { kind: "resize", input: { mode: "fill" } } };
+  assert.equal(prepareBrowserAction(catalog, resize, true).observation.includeImage, true);
+  assert.equal(prepareBrowserAction(catalog, { ...resize, observation: { includeImage: false } }, true).observation.includeImage, false);
+  const coordinate = { action: { kind: "click", input: { x: 30, y: 40 } } };
+  assert.equal(prepareBrowserAction(catalog, coordinate, true).observation.includeImage, true);
 });
 
 function runner() {
@@ -84,9 +90,9 @@ function runner() {
       },
     };
   };
-  const run = (args: Record<string, unknown> = input) =>
+  const run = (args: Record<string, unknown> = input, worker = false) =>
     runBrowserAction(
-      prepareBrowserAction(catalog, args),
+      prepareBrowserAction(catalog, args, worker),
       pin,
       assertCurrent,
       async (name, args) => {
@@ -111,6 +117,28 @@ function runner() {
     },
   };
 }
+
+test("a worker can click, type and submit without requesting intermediate screenshots", async () => {
+  const r = runner();
+  for (const action of [
+    input.action,
+    { kind: "type", input: { locator: "aria-ref=e2", text: "Example" } },
+    { kind: "press", input: { key: "Enter" } },
+  ]) await r.run({ action }, true);
+  assert.deepEqual(r.calls.map((call) => call.name), [
+    "preview_click", "preview_snapshot", "preview_type", "preview_snapshot", "preview_press", "preview_snapshot",
+  ]);
+  assert.ok(r.calls.filter((call) => call.name === "preview_snapshot").every((call) =>
+    call.args.includeImage === false && call.args.tabId === "exact-tab"));
+});
+
+test("a user-held tab returns control status without an extra recovery capture", async () => {
+  const r = runner();
+  r.respond(async () => { throw new BrowserHeldByUser("The user is using this tab."); });
+  const result = await r.run();
+  assert.deepEqual(r.calls.map((call) => call.name), ["preview_click"]);
+  assert.equal(result.structuredContent?.guidance, "The user is using this tab.");
+});
 
 test("compound textual observations do not repeat the accessibility tree", async () => {
   const r = runner();

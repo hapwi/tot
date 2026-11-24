@@ -183,7 +183,7 @@ export function projectBrowserTools(tools: McpTool[]) {
   return totBrowserTools(tools).map((tool) => {
     if (!tool.name.startsWith(TOT_BROWSER_PREFIX)) return tool;
     const guidance = tool.name === BROWSER_ACT
-      ? " This is the default tool for interacting with the visible interface. After each action, inspect the fresh screenshot and accessibility tree before choosing the next control. Success is the changed page state. Use observation.includeImage=false when text alone can confirm the result."
+      ? " Use the returned page text and accessibility tree to choose the next control. Resize, hover, drag, and coordinate interactions normally include an image. Set observation.includeImage=true for visual comparisons, unfamiliar states, or a control the tree cannot identify. Reuse the observation instead of calling status or snapshot again when it answers the question."
       : tool.name === "tot_browser_snapshot"
         ? " Start with a snapshot when the page state is unknown. Worker snapshots include a screenshot by default, including the rendered state of menus, dialogs and custom controls. Set includeImage=false for text-only reading."
         : tool.name === "tot_browser_open"
