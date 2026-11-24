@@ -346,7 +346,7 @@ function useDirectComposerController({
         )
         .map((project) => ({ id: `project:${project.id}`, name: project.title, persona: null, project }))
     : [];
-  const slashOptions =
+  const personaCommands =
     slashQuery === null
       ? []
       : [
@@ -362,12 +362,12 @@ function useDirectComposerController({
           ...personas
             .filter((persona) => !persona.projectBot)
             .map((persona) => ({ id: persona.id, name: persona.name, persona, project: null })),
-        ]
-          .filter(
-            (option) =>
-              option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
-          )
-          .concat(projectCommands);
+        ].filter(
+          (option) =>
+            option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
+        );
+  const slashOptions = [...projectCommands, ...personaCommands];
+  const slashListRef = useRef<HTMLUListElement>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const slashPick = slashOptions[Math.min(slashIndex, slashOptions.length - 1)];
   const appPickerId = useId();
@@ -1242,6 +1242,7 @@ function useDirectComposerController({
     setSlashIndex,
     setViewing,
     shell,
+    slashListRef,
     slashOptions,
     slashPick,
     slashToken,
@@ -1287,6 +1288,7 @@ function DirectComposerContent(
     setDismissedSlash,
     setSlashIndex,
     setViewing,
+    slashListRef,
     slashOptions,
     slashPick,
     slashToken,
@@ -1410,7 +1412,12 @@ function DirectComposerContent(
               else if (slashToken) setDismissedSlash(`${slashToken.index}:${slashToken[2]}`);
             }}
           >
-            <ul role="listbox" aria-label="Commands" className="flex flex-col gap-0.5">
+            <ul
+              ref={slashListRef}
+              role="listbox"
+              aria-label="Commands"
+              className="flex flex-col gap-0.5"
+            >
               {slashOptions.map((option) => (
                 <li key={option.id} role="presentation">
                   <button
@@ -1418,7 +1425,7 @@ function DirectComposerContent(
                     aria-selected={option === slashPick}
                     type="button"
                     onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setSlashIndex(slashOptions.indexOf(option))}
+                    onMouseMove={() => setSlashIndex(slashOptions.indexOf(option))}
                     onClick={() => chooseSlash(option.id)}
                     className={cn(
                       "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
@@ -1960,6 +1967,7 @@ function ComposerEditor({
     setCaret,
     setDismissedSlash,
     setSlashIndex,
+    slashListRef,
     slashOptions,
     slashPick,
     slashToken,
@@ -2020,7 +2028,10 @@ function ComposerEditor({
     if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
       event.preventDefault();
       const at = slashOptions.indexOf(slashPick) + (event.key === "ArrowDown" ? 1 : -1);
-      setSlashIndex((at + slashOptions.length) % slashOptions.length);
+      const index = (at + slashOptions.length) % slashOptions.length;
+      setSlashIndex(index);
+      const rows = slashListRef.current?.querySelectorAll('[role="option"]');
+      rows?.[index]?.scrollIntoView({ block: "nearest" });
       return;
     }
     if (slashPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
