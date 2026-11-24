@@ -1061,6 +1061,9 @@ export class PersonaThreads {
           const projection = await read(pending.threadId);
           if (this.closed) return;
           if (!projection) continue;
+          const previewProject = pending.threadId.startsWith("tot-project-bot:")
+            ? projection.thread.projectId
+            : undefined;
           if (pending.threadId.startsWith("tot-project-bot:")) {
             const active = projection.runs.filter((item) => ACTIVE.includes(item.status) && item.status !== "queued");
             const workingRun = active.findLast((item) => !waitingForDelegation(item));
@@ -1245,10 +1248,14 @@ export class PersonaThreads {
                 : "";
               const messageId = `act-as-progress:${run.id}:${item.id}${attachmentSuffix}`;
               this.rememberRelay(id, pending.threadId, messageId);
+              const text = alreadyRelayed ? "" : item.text.trim();
+              const shared = await this.main.terminals?.sharePreviewLinks(
+                text, pending.threadId, previewProject,
+              ) ?? text;
               const relayed = await this.main
                 .recordFact({
                   messageId,
-                  text: `[[act-as:${id}]]\n\n${alreadyRelayed ? "" : item.text.trim()}`,
+                  text: `[[act-as:${id}]]\n\n${shared}`,
                   attempt: 1,
                   ...(attachments.length ? { attachments } : {}),
                 })
@@ -1302,12 +1309,15 @@ export class PersonaThreads {
             (attachment) => !pending.attachmentIds?.includes(attachment.id),
           );
           const workerUpdateDelivered = this.workerUpdateDelivered(run.id);
-          const text =
+          const raw =
             run.status === "completed"
               ? reply || (publicImages.size ? "" : `${name} finished without a reply.`)
               : run.status === "rolled_back"
                 ? `${name}’s run was rolled back.`
                 : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
+          const text = await this.main.terminals?.sharePreviewLinks(
+            raw, pending.threadId, previewProject,
+          ) ?? raw;
           const result = {
             text,
             runId: run.id,
@@ -1430,9 +1440,12 @@ export class PersonaThreads {
       const messageId = `act-as-reply:${run.id}`;
       if (!delivered) {
         this.rememberRelay(id, projection.thread.id, messageId);
+        const shared = await this.main.terminals?.sharePreviewLinks(
+          text, projection.thread.id, projection.thread.projectId,
+        ) ?? text;
         const relayed = await this.main.recordFact({
           messageId,
-          text: `[[act-as:${id}]]\n\n${text}`,
+          text: `[[act-as:${id}]]\n\n${shared}`,
           attempt: 1,
           ...(attachments.length ? { attachments } : {}),
         }).catch(() => null);

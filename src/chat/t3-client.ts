@@ -6,13 +6,18 @@ import type {
   ManagedWorktreeCleanup,
   ManagedWorktreeCleanupReport,
 } from "../shared/managed-worktree-cleanup.ts";
+export type DiscoveredServers = {
+  servers: {
+    url: string;
+    pid: number | null;
+    terminal: { threadId: string; terminalId: string } | null;
+  }[];
+};
 type NativeMethods = ChatMethods & {
   subscribeDiscoveredLocalServers: {
-    input: Record<string, never>;
+    input: { configuredUrls?: string[] };
     output: void;
-    event: {
-      servers: { url: string; terminal: { threadId: string; terminalId: string } | null }[];
-    };
+    event: DiscoveredServers;
   };
   "provider.refreshPlugins": {
     input: { threadId: string; instanceId: string };

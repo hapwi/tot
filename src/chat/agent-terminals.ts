@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { stripVTControlCharacters } from "node:util";
-import type { T3ChatClient } from "./t3-client.ts";
+import { execFile } from "node:child_process";
+import { readlink } from "node:fs/promises";
+import { isAbsolute, relative, sep } from "node:path";
+import { promisify, stripVTControlCharacters } from "node:util";
+import type { DiscoveredServers, T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
 import type { LivePage } from "../shared/live-page.ts";
@@ -14,6 +17,64 @@ type Metadata = Extract<
   { type: "snapshot" }
 >["terminals"];
 const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
+const exec = promisify(execFile);
+
+type PageOwner = { title: string; threadId: string | null; projectId: string };
+
+async function listeningDirectory(pid: number) {
+  try {
+    if (process.platform === "linux") return await readlink(`/proc/${pid}/cwd`);
+    if (process.platform === "darwin") {
+      const { stdout } = await exec(
+        "/usr/sbin/lsof",
+        ["-a", "-p", String(pid), "-d", "cwd", "-Fn"],
+        {
+          timeout: 1500,
+          maxBuffer: 16 * 1024,
+        },
+      );
+      return (
+        stdout
+          .split("\n")
+          .find((line) => line.startsWith("n/"))
+          ?.slice(1) ?? null
+      );
+    }
+  } catch {}
+  return null;
+}
+
+function projectPageOwner(shell: ShellSnapshot, cwd: string | null): PageOwner | null {
+  if (!cwd) return null;
+  const projects = new Map(shell.projects.filter((p) => !p.deletedAt).map((p) => [p.id, p]));
+  const roots = [
+    ...shell.threads.flatMap((thread) => {
+      const project = projects.get(thread.projectId);
+      return thread.worktreePath && !thread.deletedAt && project
+        ? [{ path: thread.worktreePath, threadId: thread.id, project }]
+        : [];
+    }),
+    ...[...projects.values()].map((project) => ({
+      path: project.workspaceRoot,
+      threadId: null,
+      project,
+    })),
+  ];
+  const owner = roots
+    .filter(({ path }) => {
+      if (!path || !isAbsolute(path)) return false;
+      const inside = relative(path, cwd);
+      return !isAbsolute(inside) && inside !== ".." && !inside.startsWith(`..${sep}`);
+    })
+    .sort((a, b) => b.path!.length - a.path!.length)[0];
+  return owner
+    ? {
+        title: owner.project.title,
+        threadId: owner.threadId,
+        projectId: owner.project.id,
+      }
+    : null;
+}
 
 export const terminalTool = {
   name: "tot_terminal",
@@ -59,20 +120,75 @@ async function snapshot<T>(
   }
 }
 
-async function respondsWithPage(url: URL) {
+const titleEntities: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+const localPreviewLink =
+  /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:[/?#][^\s<>"'\])`]*[^\s<>"'\])`.,;!])?(?!\.[a-z0-9])(?=$|[\s<>"'\])`.,;!])/gi;
+
+function previewLabel(terminalId: string | undefined, title: string | null, fallback: string) {
+  const terminalName = terminalId && managed.exec(terminalId)?.[1];
+  const named =
+    terminalName && /^([a-z0-9]+(?:[ _-][a-z0-9]+)*)[ _-]preview$/i.exec(terminalName)?.[1];
+  if (named && !/^(?:dev|local|next|project|web)$/i.test(named)) {
+    const label = named.replace(/[_-]+/g, " ");
+    return label.charAt(0).toUpperCase() + label.slice(1) + " preview";
+  }
+  return title?.split(/\s+[|–—]\s+/)[0] || fallback;
+}
+
+async function readPageTitle(body: ReadableStream<Uint8Array> | null) {
+  if (!body) return null;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let head = "";
+  let remaining = 65_536;
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      head += decoder.decode(value.subarray(0, remaining), { stream: true });
+      remaining -= value.length;
+      if (/<\/(?:title|head)\s*>/i.test(head)) break;
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  const title = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1];
+  return (
+    title
+      ?.replace(/&(#[xX][0-9a-f]+|#\d+|[a-z]+);/gi, (match, code: string) => {
+        if (!code.startsWith("#")) return titleEntities[code] ?? match;
+        const hex = code[1]?.toLowerCase() === "x";
+        const point = Number.parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
+        return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+      })
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120) || null
+  );
+}
+
+async function readWebPage(url: URL) {
   try {
     const response = await fetch(url, {
       redirect: "manual",
       signal: AbortSignal.timeout(2000),
     });
-    void response.body?.cancel().catch(() => {});
     const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
-    return (
-      (response.ok && (type === "text/html" || type === "application/xhtml+xml")) ||
-      ([301, 302, 303, 307, 308].includes(response.status) && response.headers.has("location"))
-    );
+    if (response.ok && (type === "text/html" || type === "application/xhtml+xml"))
+      return { title: await readPageTitle(response.body).catch(() => null) };
+    void response.body?.cancel().catch(() => {});
+    return [301, 302, 303, 307, 308].includes(response.status) && response.headers.has("location")
+      ? { title: null }
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -100,20 +216,24 @@ export class AgentTerminals {
         .filter((row) => managed.test(row.terminalId) && row.status === "running")
         .map((row) => [JSON.stringify([row.threadId, row.terminalId]), row]),
     );
-    if (!live.size) return [];
     const network = await this.network?.previewRoutes();
-    if (!network) return [];
-    const { servers } = await snapshot<{
-      servers: { url: string; terminal: { threadId: string; terminalId: string } | null }[];
-    }>((onItem, signal) =>
-      this.rpc.request("subscribeDiscoveredLocalServers", {}, { onItem, signal }),
+    if (!network || (!live.size && !network.routes.length)) return [];
+    // Configured private proxies identify HTTP targets even when the worker used its own shell.
+    const configuredUrls = [...new Set(network.routes.map(({ target }) => target.href))].slice(
+      0,
+      32,
     );
+    const { servers } = await snapshot<DiscoveredServers>((onItem, signal) =>
+      this.rpc.request("subscribeDiscoveredLocalServers", { configuredUrls }, { onItem, signal }),
+    );
+    let workspace: Promise<ShellSnapshot | null> | undefined;
+    const getWorkspace = () => (workspace ??= this.rpc.shellSnapshot().catch(() => null));
     const pages = await Promise.all(
       servers.map(async (server) => {
-        const owner = server.terminal;
-        if (!owner) return [];
-        const key = JSON.stringify([owner.threadId, owner.terminalId]);
-        if (!live.has(key)) return [];
+        const owner =
+          server.terminal && managed.test(server.terminal.terminalId) ? server.terminal : null;
+        const key = owner && JSON.stringify([owner.threadId, owner.terminalId]);
+        if (key && !live.has(key)) return [];
         const local = URL.parse(server.url);
         if (!local) return [];
         const port = local.port || (local.protocol === "https:" ? "443" : "80");
@@ -123,41 +243,122 @@ export class AgentTerminals {
               target.protocol === local.protocol &&
               target.port === local.port &&
               (target.hostname === local.hostname ||
-                (target.hostname === "localhost" && local.hostname === "127.0.0.1")),
+                (target.hostname === "localhost" && local.hostname === "127.0.0.1") ||
+                (target.hostname === "127.0.0.1" && local.hostname === "localhost")),
           )
           .map((route) => route.url);
+        let project: PageOwner | null = null;
+        if (!owner) {
+          if (!urls.length || !server.pid) return [];
+          const [shell, cwd] = await Promise.all([getWorkspace(), listeningDirectory(server.pid)]);
+          project = shell ? projectPageOwner(shell, cwd) : null;
+          if (!project) return [];
+        }
         if (!urls.length && !network.ports.has(port)) {
           const address = new URL(local.href);
           address.hostname = network.dnsName;
-          if (await respondsWithPage(address)) urls.push(address.href);
+          urls.push(address.href);
         }
-        if (this.ready && this.live.get(key)?.status !== "running") return [];
-        const name = managed.exec(owner.terminalId)![1]!;
-        return urls.map((url) => ({ name, url, port: Number(port), ...owner }));
+        if (owner && urls.length) {
+          const shell = await getWorkspace();
+          const thread = shell?.threads.find((row) => row.id === owner.threadId && !row.deletedAt);
+          const entry = shell?.projects.find(
+            (row) => row.id === thread?.projectId && !row.deletedAt,
+          );
+          if (entry)
+            project = { title: entry.title, projectId: entry.id, threadId: owner.threadId };
+        }
+        const matched = await Promise.all(
+          urls.map(async (url) => {
+            const address = new URL(url);
+            const page = await readWebPage(address);
+            if (!page) return null;
+            return {
+              name: previewLabel(owner?.terminalId, page.title, project?.title ?? address.host),
+              url,
+              port: Number(port),
+              protocol: local.protocol,
+              threadId: owner?.threadId ?? project?.threadId ?? null,
+              projectId: project?.projectId ?? null,
+            };
+          }),
+        );
+        if (key && this.ready && this.live.get(key)?.status !== "running") return [];
+        return matched.filter((page) => page !== null);
       }),
     );
     return pages.flat();
+  }
+
+  private getPageScan() {
+    return (this.pageScan ??= this.scanPages().finally(() => {
+      this.pageScan = undefined;
+    }));
+  }
+
+  async sharePreviewLinks(text: string, threadId: string, projectId?: string) {
+    const prose = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g);
+    if (!prose.some((part, index) => index % 2 === 0 && part.search(localPreviewLink) >= 0))
+      return text;
+    const scan = (async () => {
+      const pages = await this.getPageScan();
+      return prose
+        .map((part, index) =>
+          index % 2
+            ? part
+            : part.replace(localPreviewLink, (match) => {
+                const local = URL.parse(match);
+                if (!local) return match;
+                const port = Number(local.port || (local.protocol === "https:" ? 443 : 80));
+                const matching = pages.filter(
+                  (page) =>
+                    page.port === port &&
+                    page.protocol === local.protocol &&
+                    (page.threadId === threadId || (projectId && page.projectId === projectId)),
+                );
+                const root = matching
+                  .map((page) => new URL(page.url))
+                  .find((url) => url.pathname === "/");
+                if (!root) return match;
+                root.pathname = local.pathname;
+                root.search = local.search;
+                root.hash = local.hash;
+                return root.href;
+              }),
+        )
+        .join("");
+    })().catch(() => text);
+    const timeout = AbortSignal.timeout(3000);
+    return Promise.race([
+      scan,
+      new Promise<string>((resolve) => {
+        timeout.addEventListener("abort", () => resolve(text), { once: true });
+      }),
+    ]);
   }
 
   async pages(
     threadId?: string,
     projectThreads?: ReadonlySet<string>,
     port?: unknown,
+    projectId?: string,
   ): Promise<LivePage[]> {
-    const scan = (this.pageScan ??= this.scanPages().finally(() => {
-      this.pageScan = undefined;
-    }));
-    const pages = await scan;
+    const pages = await this.getPageScan();
     return [
       ...new Map(
         pages
           .filter(
             (page) =>
               (!threadId || page.threadId === threadId) &&
-              (!projectThreads || projectThreads.has(page.threadId)) &&
+              (!projectThreads ||
+                (page.threadId !== null && projectThreads.has(page.threadId)) ||
+                (projectId !== undefined && page.projectId === projectId)) &&
               (port === undefined || port === page.port),
           )
-          .map(({ name, url }) => [url, { name, url }] as const),
+          .map(
+            ({ name, url, projectId }) =>
+              [url, { name, url, ...(projectId ? { projectId } : {}) }] as const,
+          ),
       ).values(),
     ];
   }
@@ -335,7 +536,7 @@ export class AgentTerminals {
     const wide = coordinator || projectThreads;
     const terminalThread = wide && args.threadId == null ? undefined : target;
     if (args.action === "pages") {
-      const pages = await this.pages(terminalThread, projectThreads, args.port);
+      const pages = await this.pages(terminalThread, projectThreads, args.port, projectId);
       guard();
       return pages;
     }

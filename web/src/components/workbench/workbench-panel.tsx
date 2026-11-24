@@ -30,6 +30,7 @@ import {
 import {
   activeSurface,
   mountedSurfaces,
+  surfaces,
   WIDTH,
   workbenchMaxWidth,
   type Surface,
@@ -248,7 +249,7 @@ export function WorkbenchPanel({
     return () => observer.disconnect();
   }, [overlay, state.open]);
   const width = Math.min(state.width, maxWidth);
-  if (!state.open || !current) return null;
+  if (!state.open) return null;
 
   function focusTab(id: string) {
     requestAnimationFrame(() =>
@@ -508,14 +509,15 @@ export function WorkbenchPanel({
       <div
         className={cn(
           "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
-          (current.kind === "browser" || current.kind === "agent") && "p-0",
+          (current?.kind === "browser" || current?.kind === "agent") && "p-0",
           toolbarOverlaysPage && "rounded-t-(--tot-browser-radius)",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
       >
+        {!current && renderSurface(surfaces.launcher())}
         {/* The shown surface and the two most recent stay mounted, hidden; the rest unmount. */}
         {mountedSurfaces(state).map((surface) => {
-          const shown = surface.id === current.id;
+          const shown = surface.id === current?.id;
           return (
             <div
               key={surface.id}

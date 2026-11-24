@@ -1,1 +1,1 @@
-export type LivePage = { name: string; url: string };
+export type LivePage = { name: string; url: string; projectId?: string };

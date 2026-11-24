@@ -286,8 +286,6 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
         surfaces: list,
         recent: neighbour ? touch(recent, neighbour.id, list) : [],
         activeId: neighbour?.id ?? null,
-        open: Boolean(neighbour) && state.open,
-        maximized: neighbour ? state.maximized : false,
       };
     }
     case "rebind": {
@@ -308,7 +306,7 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
     case "hide":
       return { ...state, open: false };
     case "show":
-      return state.activeId ? { ...state, open: true } : state;
+      return state.open ? state : { ...state, open: true };
     case "maximize":
       return { ...state, maximized: action.value };
     case "width":
@@ -374,7 +372,6 @@ export function visibleWorkbench(state: WorkbenchState, mobile: boolean): Workbe
     ...state,
     surfaces: list,
     activeId,
-    open: state.open && activeId !== null,
     recent: state.recent.filter((id) => list.some((surface) => surface.id === id)),
   };
 }

@@ -1,4 +1,5 @@
 import { Spinner } from "@/components/ui/spinner";
+import { ProjectFavicon } from "@/components/agent-task";
 import { useBrowserAgent } from "./browser-agent";
 import { Companion } from "@/components/companion";
 import {
@@ -28,7 +29,7 @@ import {
 } from "@/components/icons";
 import { apiFetch, machineEpoch, machineStorageKey, subscribeMachines } from "@/lib/machines";
 import type { LivePage } from "../../../../src/shared/live-page";
-import { useStoreSelector } from "@/state/selectors";
+import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";
 import {
   canCapture,
@@ -384,24 +385,34 @@ function pageLabel(url: string) {
 }
 /** The new-tab page shows only the latest few pages; the stored history stays intact. */
 const RECENT_SHOWN = 3;
+let livePageCache: { host: number; pages: LivePage[]; expires: number } | undefined;
+
 function LivePages({ onOpen }: { onOpen: (url: string) => void }) {
   const active = useSurfaceActive();
   const host = useSyncExternalStore(subscribeMachines, machineEpoch);
-  const [result, setResult] = useState<{ host: number; pages: LivePage[] }>();
+  const terminals = useStoreSelector((state) => state.terminals);
+  const projects = useDiscoveryProjects();
+  const cached = livePageCache?.host === host && livePageCache.expires > Date.now() ? livePageCache : undefined;
+  const [result, setResult] = useState(cached);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
     let refresh: ReturnType<typeof setTimeout>;
+    const publish = (pages: LivePage[]) => {
+      if (controller.signal.aborted) return;
+      livePageCache = { host, pages, expires: Date.now() + 15_000 };
+      setResult(livePageCache);
+    };
     const load = async () => {
       try {
         if (document.visibilityState !== "visible") return;
         const response = await apiFetch("/api/workbench/live-pages", { signal: controller.signal });
         const pages: LivePage[] = response.ok ? await response.json() : [];
-        if (!controller.signal.aborted) setResult({ host, pages });
+        publish(pages);
       } catch {
-        if (!controller.signal.aborted) setResult({ host, pages: [] });
+        publish([]);
       } finally {
-        if (!controller.signal.aborted) refresh = setTimeout(() => void load(), 15_000);
+        if (!controller.signal.aborted) refresh = setTimeout(() => void load(), 6_000);
       }
     };
     void load();
@@ -409,29 +420,41 @@ function LivePages({ onOpen }: { onOpen: (url: string) => void }) {
       controller.abort();
       clearTimeout(refresh);
     };
-  }, [active, host]);
-  if (result?.host !== host || !result.pages.length) return null;
+  }, [active, host, terminals]);
+  const pages = cached?.pages ?? (result?.host === host && result.expires > Date.now() ? result.pages : []);
+  if (!pages.length) return null;
   return (
     <section aria-label="Live pages" className="flex min-w-0 flex-col gap-2">
-      <h3 className="text-ui-xs font-medium text-muted-foreground">Live pages</h3>
-      <ul className="grid min-w-0 grid-cols-1 gap-0.5 rounded-xl border bg-muted/35 p-2">
-        {result.pages.map(({ name, url }) => (
-          <li key={url} className="min-w-0">
-            <button
-              type="button"
-              title={url}
-              className="focus-ring flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent/70"
-              onClick={() => onOpen(url)}
-            >
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-green-500" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-ui font-medium">{name}</span>
-                <span className="block truncate text-ui-xs text-muted-foreground">{url}</span>
-              </span>
-              <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            </button>
-          </li>
-        ))}
+      <h3 className="text-ui-xs font-medium text-foreground/85">Live pages</h3>
+      <ul className="grid min-w-0 grid-cols-1 gap-0.5 rounded-xl bg-muted/65 p-2">
+        {pages.map(({ name, url, projectId }) => {
+          const project = projects.find((entry) => entry.id === projectId);
+          return (
+            <li key={url} className="min-w-0">
+              <button
+                type="button"
+                title={url}
+                aria-description={project?.title}
+                className="focus-ring flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent/70"
+                onClick={() => onOpen(url)}
+              >
+                <span aria-hidden="true" className="relative grid size-4 shrink-0 place-items-center">
+                  {project ? (
+                    <ProjectFavicon project={project} className="size-4" />
+                  ) : (
+                    <GlobeIcon className="size-3.5 text-muted-foreground" />
+                  )}
+                  <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-green-500 ring-1 ring-background" />
+                </span>
+                <span className="min-w-0 max-w-[62%] truncate text-ui font-medium">{name}</span>
+                <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+                  {url.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+                </span>
+                <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
@@ -1285,6 +1308,7 @@ export function BrowserControlBar({
   const owner = useBrowserAgent(agentThreadId);
   if (!controlledBy) return null;
   const tot = controlledBy === "tot";
+  const worker = owner.role === "Worker";
   return (
     <div
       role="status"
@@ -1292,8 +1316,8 @@ export function BrowserControlBar({
     >
       <span>
         {tot
-          ? `${owner.name} is using this tab. Take over to click or type here.`
-          : `You are using this tab. Hand it back to ${owner.name} when you’re done.`}
+          ? `${worker ? "A worker" : owner.name} is using this tab. Take over to click or type here.`
+          : `You are using this tab. Hand it back to ${worker ? "the worker" : owner.name} when you’re done.`}
       </span>
       <span className="flex items-center gap-1">
         {tot && onOpenOwnTab && (
