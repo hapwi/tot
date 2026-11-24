@@ -213,11 +213,16 @@ struct ConversationView: View {
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))),
+            ComposerView(maxEditorLines: max(1, min(8, min(208, geometry.size.height * 0.32) / editorLineHeight)),
                          keyboardExpansion: min(1, lift / travel))
         }
-        .onPreferenceChange(ComposerGlassInset.self) { dockMetrics.inset = $0 }
-        .overlay(alignment: .top) { dockCards(height: geometry.size.height) }
+        .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
+            GeometryReader { dock in
+                let glassInset = glass.map { max(0, dock[$0].minX) } ?? 0
+                Color.clear.allowsHitTesting(false)
+                    .overlay(alignment: .top) { dockCards(height: geometry.size.height, glassInset: glassInset) }
+            }
+        }
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
         .fixedSize(horizontal: false, vertical: true)
@@ -227,14 +232,14 @@ struct ConversationView: View {
     /// Error, activity, request and connection cards above the composer. Their bottom sits a card gap above the
     /// composer and they grow upward over the reserved slot and, when taller, over the transcript.
     /// Empty space around them passes touches to the transcript behind.
-    private func dockCards(height: CGFloat) -> some View {
+    private func dockCards(height: CGFloat, glassInset: CGFloat) -> some View {
         let docked = store.dockedRequests(for: nil)
         return VStack(spacing: 8) {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
                 // Pills keep the same small inset from the composer glass whether it is compact or expanded.
                 AgentsBar()
-                    .padding(.horizontal, dockMetrics.inset)
+                    .padding(.horizontal, glassInset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {
                     RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),
@@ -380,7 +385,6 @@ private struct TranscriptJumpButton: View {
 }
 
 @MainActor @Observable private final class ComposerDockMetrics {
-    var inset = ComposerView.compactInset
     var restingBottom: CGFloat?
 }
 

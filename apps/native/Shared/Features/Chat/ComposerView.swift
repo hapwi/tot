@@ -29,7 +29,7 @@ struct ComposerView: View {
     @State private var dismissedSlash: String?
     /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
     @State private var previewVoice = false
-    var maxEditorLines = 7
+    var maxEditorLines: CGFloat = 7
     var keyboardExpansion: CGFloat = 0
 
     #if DEBUG
@@ -46,7 +46,7 @@ struct ComposerView: View {
     }
 
     /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
-    static let compactInset: CGFloat = 12
+    private static let compactInset: CGFloat = 12
 
     private var expansion: CGFloat {
         if !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
@@ -54,6 +54,8 @@ struct ComposerView: View {
             dynamicTypeSize.isAccessibilitySize || (focused && GCKeyboard.coalesced != nil) { return 1 }
         return keyboardExpansion
     }
+
+    private var morphProgress: CGFloat { ComposerInputLayout.morphProgress(at: expansion) }
 
     private var voicePhase: ComposerDictation.Phase { previewVoice ? .recording : dictation.phase }
     private var voiceActive: Bool { voicePhase != .idle }
@@ -104,9 +106,8 @@ struct ComposerView: View {
             projects = api.projectFolders.rows ?? []
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .padding(.horizontal, (1 - expansion) * Self.compactInset)
-        // Status cards docked above follow the glass's leading edge in both sizes.
-        .preference(key: ComposerGlassInset.self, value: (1 - expansion) * Self.compactInset)
+        .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
+        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
         // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
         // leaves the composer drawn in place instead of morphing the whole glass into the menu.
         .overlayPreferenceValue(AttachmentSlot.self) { slot in
@@ -185,11 +186,12 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        let controls = ComposerInputLayout.controlProgress(at: expansion)
-        let compactLines = CGFloat(min(3, maxEditorLines))
+        let progress = morphProgress
+        let compactLines = min(3, maxEditorLines)
         // Focus can end before the software keyboard reaches its resting position.
-        let lineLimit = compactLines + (CGFloat(maxEditorLines) - compactLines) * (focused ? 1 : keyboardExpansion)
-        return ComposerInputLayout(expansion: expansion, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44, compactInset: Self.compactInset) {
+        let lineLimit = compactLines + (maxEditorLines - compactLines)
+            * (focused ? 1 : ComposerInputLayout.morphProgress(at: keyboardExpansion))
+        return ComposerInputLayout(progress: progress, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -216,10 +218,10 @@ struct ComposerView: View {
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
-            modelControls.opacity(max(0, (controls - 0.5) * 2))
+            modelControls.opacity(max(0, (progress - 0.5) * 2))
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
-                .allowsHitTesting(controls > 0.9 && !voiceActive)
-                .accessibilityHidden(controls <= 0.9 || voiceActive)
+                .allowsHitTesting(progress > 0.9 && !voiceActive)
+                .accessibilityHidden(progress <= 0.9 || voiceActive)
             submissionControl
             DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
                 previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
@@ -835,8 +837,8 @@ private struct DictationBars: View {
 }
 
 
-/// How far the composer glass currently sits inside the dock's horizontal edges.
-struct ComposerGlassInset: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+/// Lets activity pills follow the actual glass edge in the same layout pass.
+struct ComposerGlassBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }

@@ -2,24 +2,20 @@ import SwiftUI
 
 /// Keeps the same editor instance when its controls move from the idle pill to the lower row.
 struct ComposerInputLayout: Layout {
-    var expansion: CGFloat
+    var progress: CGFloat
     var animatableData: CGFloat {
-        get { expansion }
-        set { expansion = newValue }
+        get { progress }
+        set { progress = newValue }
     }
 
     let actionsWidth: CGFloat
-    let compactInset: CGFloat
 
-    // The glass follows the keyboard through its whole travel. Bring the contents to rest
-    // before the final part so a settling keyboard cannot nudge the caret and buttons sideways.
-    static func controlProgress(at expansion: CGFloat) -> CGFloat {
-        let t = min(1, max(0, (expansion - 0.15) / 0.7))
+    // One curve for the glass, intrinsic height and controls. A flat interval near either end
+    // would make the controls wait while the keyboard and the rest of the composer are moving.
+    static func morphProgress(at expansion: CGFloat) -> CGFloat {
+        let t = min(1, max(0, expansion))
         return t * t * (3 - 2 * t)
     }
-
-    private var progress: CGFloat { Self.controlProgress(at: expansion) }
-    private var insetAdjustment: CGFloat { compactInset * (expansion - progress) }
 
     // In the idle pill, the editor starts immediately after the 44-point attachment target.
     private let compactAttachmentX: CGFloat = 2
@@ -27,7 +23,7 @@ struct ComposerInputLayout: Layout {
 
     private func editorWidth(in width: CGFloat) -> CGFloat {
         let compact = compactEditorX + 12 + actionsWidth
-        return max(1, width - 2 * insetAdjustment - (compact + (32 - compact) * progress))
+        return max(1, width - (compact + (32 - compact) * progress))
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -35,14 +31,14 @@ struct ComposerInputLayout: Layout {
         let editorWidth = editorWidth(in: width)
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
         let compactHeight = max(44, editor.height) + 4
-        return CGSize(width: width, height: compactHeight + (editor.height + 54 - compactHeight) * expansion)
+        return CGSize(width: width, height: compactHeight + (editor.height + 54 - compactHeight) * progress)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let editorWidth = editorWidth(in: bounds.width)
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
-        let left = bounds.minX + insetAdjustment
-        let right = bounds.maxX - insetAdjustment
+        let left = bounds.minX
+        let right = bounds.maxX
         let rowY = bounds.maxY - (24 + 2 * progress)
         let toolbarWidth = max(1, right - left - 72 - actionsWidth)
         let compactTopFromBottom = max(44, editor.height) + 4 - max(2, (48 - editor.height) / 2)
