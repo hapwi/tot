@@ -1456,6 +1456,18 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
     ).structuredContent as any;
     assert.notEqual(otherSite.tabId, parallel.tabId);
     assert.notEqual(otherSite.tabId, first.tabId);
+    const beforeReopen = calls.length;
+    const exact = await browsers.call(
+      device.clientId,
+      thread,
+      "preview_open",
+      { url: "https://example.com:443/b", reuseExistingTab: true },
+      invoke,
+    );
+    assert.equal(exact.structuredContent?.tabId, parallel.tabId);
+    assert.deepEqual(calls.slice(beforeReopen), [
+      { name: "preview_status", args: { tabId: parallel.tabId } },
+    ]);
     const reused = (
       await browsers.call(
         device.clientId,
