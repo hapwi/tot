@@ -985,7 +985,9 @@ export class DesktopBrowsers {
       return result({ status: "released", tabId: tab.tabId, device: client.label });
     }
     if (operation === "preview_claim") {
-      if (!identity(args.tabRef) || Object.keys(args).some((key) => key !== "tabRef"))
+      if (!identity(args.tabRef) ||
+          (args.userAuthorized !== undefined && args.userAuthorized !== true) ||
+          Object.keys(args).some((key) => key !== "tabRef" && key !== "userAuthorized"))
         throw new Error("Claim requires a fresh tabRef from tot_browser_list.");
       const ref = this.tabReferences.get(args.tabRef);
       if (
@@ -1007,6 +1009,8 @@ export class DesktopBrowsers {
         throw new Error(
           "The local tab is not attached yet. List again once its browser connection is ready.",
         );
+      if (!old.agentCreated && !old.creatorThreadId && args.userAuthorized !== true)
+        throw new Error("This is the user's tab. Open your own tab unless the user asked to share this exact tab.");
       if (ownerId && old.ownerId && old.ownerId !== ownerId && old.claimed) {
         const previous = this.store.get(`chat-retained-request:${old.ownerId}`);
         if (previous && ["pending", "blocked"].includes(previous.status))
@@ -1208,6 +1212,14 @@ export class DesktopBrowsers {
       : run();
   }
 
+  private ownedDeviceTabs(clientId: string, threadId: string, ownerId?: string) {
+    return [...this.tabs.values()].filter((tab) =>
+      tab.clientId === clientId && tab.threadId === threadId &&
+      (!ownerId || tab.ownerId === ownerId) && tab.claimed &&
+      !tab.closed && !tab.pendingRelease && !tab.claimPending,
+    );
+  }
+
   private async callDevice(
     clientId: string,
     threadId: string,
@@ -1221,55 +1233,33 @@ export class DesktopBrowsers {
     const initialClient = this.connected(clientId);
     const channel = initialClient.response;
     const runtime = this.runtime;
-    let owned = [...this.tabs.values()].filter(
-      (tab) =>
-        tab.clientId === clientId &&
-        tab.threadId === threadId &&
-        (!ownerId || tab.ownerId === ownerId) &&
-        !tab.closed,
-    );
+    let owned = this.ownedDeviceTabs(clientId, threadId, ownerId);
     let tab: Tab | undefined;
     let reused = false;
     let keepPage = false;
     if (name === "preview_open") {
       if (args.profileId && args.profileId !== "default")
         throw new Error("Device-local tabs use this computer's Tot browser logins.");
-      tab =
-        args.tabId !== undefined
-          ? owned.find((item) => item.tabId === args.tabId)
-          : args.reuseExistingTab === true
-            ? (owned.filter((item) => item.attached).at(-1) ?? owned.at(-1))
-            : undefined;
+      tab = owned.find((item) => item.tabId === args.tabId);
       if (args.tabId !== undefined && !tab)
         throw new Error(
           "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
         );
-      if (
-        args.tabId === undefined &&
-        args.reuseExistingTab !== false &&
-        owned.length
-      ) {
+      const candidates = owned.filter((item) => item.agentCreated);
+      if (args.tabId === undefined && args.reuseExistingTab !== false && candidates.length) {
         const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
         if (this.connected(clientId).response !== channel || this.runtime !== runtime)
           throw this.connectionChanged();
         discovery?.assertCurrent();
-        const candidates = owned.filter(
-          (item) =>
-            item.agentCreated &&
-            item.claimed &&
-            !item.closed &&
-            !item.pendingRelease &&
-            !item.claimPending &&
-            (!ownerId || item.ownerId === ownerId),
-        );
         const pages = sessions.filter((session) => candidates.some((item) => item.tabId === session.tabId));
         const page = args.reuseExistingTab === true
           ? pages.findLast((candidate) => alreadyOnPage(candidate, args.url))
           : matchingPage(pages, args.url);
-        const match = page
+        tab = page
           ? candidates.find((item) => item.tabId === page.tabId)
-          : candidates.length === 1 ? candidates[0] : undefined;
-        tab = page || args.reuseExistingTab !== true ? match : tab;
+          : args.reuseExistingTab === true
+            ? (candidates.findLast((item) => item.attached) ?? candidates.at(-1))
+            : candidates.length === 1 ? candidates[0] : undefined;
         keepPage = Boolean(alreadyOnPage(page, args.url));
       }
       if (!tab && args.reuseExistingTab !== false && args.open !== true && discovery?.workerProject) {
@@ -1323,7 +1313,7 @@ export class DesktopBrowsers {
         ...(isRecord(inventory?.structuredContent) && {
           existingTabs: inventory.structuredContent.tabs,
         }),
-        note: "This request has no attached tab. If the user handed back the requested page, find it in existingTabs and claim the same tab with its fresh tabRef. Use tot_browser_open only for a new page.",
+        note: "This request has no owned tab. Use tot_browser_open to open your own tab. If the user asked to share a specific tab, find it in existingTabs and claim it with its fresh tabRef and userAuthorized=true.",
       });
     };
     if (!tab) {
@@ -1363,10 +1353,6 @@ export class DesktopBrowsers {
         }
       }
     }
-    if (!tab.claimed && name !== "preview_status" && name !== "preview_snapshot") {
-      tab.claimed = true;
-      this.save();
-    }
     if (reused && !keepPage && typeof args.url === "string") {
       const navigated = await this.runDeviceOperation(tab, "preview_navigate", {
         tabId: tab.tabId,
@@ -1387,7 +1373,7 @@ export class DesktopBrowsers {
       const deadline = Date.now() + 15000;
       const assertCurrent = () => {
         const current = this.connected(clientId);
-        if (current.response !== channel || this.runtime !== runtime || tab.closed || !tab.attached)
+        if (current.response !== channel || this.runtime !== runtime || tab.closed || !tab.claimed || !tab.attached)
           throw this.connectionChanged();
       };
       while (unavailable(value)) {
@@ -1427,6 +1413,8 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
   ) {
+    if (!tab.claimed || tab.pendingRelease || tab.claimPending || tab.closed)
+      throw new Error("This request no longer owns that browser tab. Open your own tab to continue.");
     if (!["preview_status", "preview_snapshot", "preview_wait_for"].includes(name)) {
       const state = controlStatus(tab);
       if (tab.controlledBy === "you") throw new BrowserHeldByUser(state.controlNote);
@@ -1713,13 +1701,7 @@ export class DesktopBrowsers {
     const channel = client?.response;
     const runtime = this.runtime;
     const owned = clientId
-      ? [...this.tabs.values()].filter(
-          (tab) =>
-            tab.clientId === clientId &&
-            tab.threadId === threadId &&
-            (!ownerId || tab.ownerId === ownerId) &&
-            !tab.closed,
-        )
+      ? this.ownedDeviceTabs(clientId, threadId, ownerId)
       : (await this.chat.rpc.request("preview.list", { threadId })).sessions.filter(
           (tab) =>
             !tab.desktopRequired &&
@@ -1737,10 +1719,6 @@ export class DesktopBrowsers {
     if (clientId) {
       const deviceTab = tab as Tab;
       await this.ensureAttached(deviceTab, true);
-      if (!deviceTab.claimed) {
-        deviceTab.claimed = true;
-        this.save();
-      }
     }
     const assertCurrent = () => {
       verifyInvocation?.();
@@ -1751,6 +1729,7 @@ export class DesktopBrowsers {
         this.runtime !== runtime ||
         this.tabs.get(desktopBrowserKey({ threadId, tabId: tab.tabId })) !== tab ||
         !("attached" in tab && tab.attached) ||
+        !("claimed" in tab && tab.claimed) ||
         ("closed" in tab && tab.closed) ||
         (ownerId && "ownerId" in tab && tab.ownerId !== ownerId)
       )

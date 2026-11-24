@@ -157,7 +157,7 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
   const tab = await browsers.open(mac.clientId, "parent", {
     localTabId: "local-1",
     url: "https://example.com",
-  });
+  }, true);
   assert.equal(requests[0]?.input.desktopRequired, true);
   assert.equal(
     (await browsers.open(mac.clientId, "parent", { localTabId: "local-1" })).tabId,
@@ -493,7 +493,7 @@ test("tab management references require the same device, connection, request and
 test("a compound browser target preserves a completed action but rejects observation after disconnect", async (t) => {
   const { browsers, requests, connect } = fixture(t);
   const mac = connect("mac");
-  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-1" });
+  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-1" }, true);
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
   const before = requests.length;
   const target = await browsers.pin(mac.clientId, "parent", tab.tabId);
@@ -518,7 +518,7 @@ test("compound resize confirms the exact desktop viewport before observation", a
   const { browsers, connect } = fixture(t);
   const mac = connect("mac");
   const other = connect("other");
-  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-1" });
+  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-1" }, true);
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
   const order: string[] = [];
   const viewport = { width: 390, height: 844 };
@@ -596,7 +596,9 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
   for (const operation of ["preview_status", "preview_open", "preview_snapshot"] as const) {
     const { browsers, connect, requests } = fixture(t);
     const mac = connect("mac");
-    const old = await browsers.open(mac.clientId, "parent", { localTabId: "previous-app-page" });
+    const old = await browsers.open(mac.clientId, "parent", { url: "https://example.com" }, true);
+    await browsers.event(mac.clientId, mac.auth, { type: "attached", ...old, localTabId: "previous-app-page" });
+    await browsers.event(mac.clientId, mac.auth, { type: "detached", ...old });
     const calls: string[] = [];
     const pending = browsers.call(
       mac.clientId,
@@ -663,7 +665,7 @@ test("closing a newly requested page before attachment never replays open", asyn
 test("disconnect during backend readiness never retries an open or changes computers", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");
-  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-page" });
+  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-page" }, true);
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
   let reads = 0;
   await assert.rejects(
@@ -684,7 +686,7 @@ test("pin reattaches one known detached tab without a blank page or a second ope
   const tab = await browsers.open(mac.clientId, "parent", {
     localTabId: "local-1",
     url: "https://example.com",
-  });
+  }, true);
   await browsers.event(mac.clientId, mac.auth, {
     type: "attached",
     ...tab,
@@ -721,7 +723,7 @@ test("pin reattaches one known detached tab without a blank page or a second ope
 test("pin fails before any action when the local page is unknown or the channel changes", async (t) => {
   const { browsers, requests, connect } = fixture(t);
   const mac = connect("mac");
-  const tab = await browsers.open(mac.clientId, "parent", { url: "https://example.com" });
+  const tab = await browsers.open(mac.clientId, "parent", { url: "https://example.com" }, true);
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
   await browsers.event(mac.clientId, mac.auth, { type: "detached", ...tab });
   const frames = mac.frames.length;
@@ -729,7 +731,7 @@ test("pin fails before any action when the local page is unknown or the channel 
   await assert.rejects(browsers.pin(mac.clientId, "parent", tab.tabId), /no known local page/);
   assert.equal(mac.frames.length, frames);
   assert.equal(requests.filter((request) => request.name === "preview.open").length, previewOpens);
-  const known = await browsers.open(mac.clientId, "parent", { localTabId: "local-2" });
+  const known = await browsers.open(mac.clientId, "parent", { localTabId: "local-2" }, true);
   await browsers.event(mac.clientId, mac.auth, {
     type: "attached",
     ...known,
@@ -1009,6 +1011,11 @@ test("workers claim and release individual local tabs without navigating, creati
   const [ref] = existingTabs.filter((tab) => tab.selected);
   assert.ok(ref, "the selected tab is distinguishable from another tab on the same site");
   assert.equal(ref.owner, "unclaimed");
+  await assert.rejects(
+    browsers.manage(mac.clientId, "worker-one", "preview_claim", { tabRef: ref.tabRef }, () => {}, "run"),
+    /the user's tab/,
+  );
+  const authorized = await list("worker-one");
   // A parallel task's inventory cannot invalidate this request's reference.
   await browsers.manage(mac.clientId, "worker-one", "preview_list", {}, () => {}, "another run");
   const before = mac.frames.length;
@@ -1016,7 +1023,7 @@ test("workers claim and release individual local tabs without navigating, creati
     mac.clientId,
     "worker-one",
     "preview_claim",
-    { tabRef: ref.tabRef },
+    { tabRef: authorized.tabRef, userAuthorized: true },
     () => {},
     "run",
   );
@@ -1097,7 +1104,7 @@ test("workers claim and release individual local tabs without navigating, creati
       mac.clientId,
       "worker-two",
       "preview_claim",
-      { tabRef: active.tabRef },
+      { tabRef: active.tabRef, userAuthorized: true },
       () => {},
       "run",
     ),
@@ -1105,12 +1112,13 @@ test("workers claim and release individual local tabs without navigating, creati
   );
   assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
   await browsers.manage(mac.clientId, "worker-one", "preview_release", { tabId }, () => {}, "run");
+  await assert.rejects(browsers.pin(mac.clientId, "worker-one", tabId), /No matching/);
   const next = await list("worker-two");
   await browsers.manage(
     mac.clientId,
     "worker-two",
     "preview_claim",
-    { tabRef: next.tabRef },
+    { tabRef: next.tabRef, userAuthorized: true },
     () => {},
     "run",
   );
@@ -1141,7 +1149,7 @@ test("workers claim and release individual local tabs without navigating, creati
       mac.clientId,
       "worker-three",
       "preview_claim",
-      { tabRef: busy.tabRef },
+      { tabRef: busy.tabRef, userAuthorized: true },
       () => {},
       "run",
     ),
@@ -1172,7 +1180,7 @@ test("workers claim and release individual local tabs without navigating, creati
     mac.clientId,
     "worker-three",
     "preview_claim",
-    { tabRef: uncertain.tabRef },
+    { tabRef: uncertain.tabRef, userAuthorized: true },
     () => {},
     "run",
   );
@@ -1426,6 +1434,39 @@ test("independent jobs in Tot's same conversation never borrow or implicitly nav
   const lease = await browsers.pin(device.clientId, "tot", a.tabId, "job-a");
   [...browsers.tabs.values()].find((tab) => tab.tabId === a.tabId)!.ownerId = "job-b";
   await assert.rejects(lease.run("preview_click", {}, invoke), /changed/);
+});
+
+test("device browser opens its own tab even when the same thread has the user's page", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const device = connect("desktop");
+  const url = "https://example.com/";
+  const personal = await browsers.open(device.clientId, "tot", { localTabId: "user-tab", url });
+  await browsers.event(device.clientId, device.auth, { type: "attached", ...personal });
+  const open = browsers.open.bind(browsers);
+  t.mock.method(browsers, "open", async (...args: Parameters<typeof browsers.open>) => {
+    const tab = await open(...args);
+    tab.attached = true;
+    tab.localTabId = `local-${tab.tabId}`;
+    return tab;
+  });
+  const invoke = t.mock.fn(async (_name: string, input: Record<string, unknown>) => ({
+    structuredContent: { tabId: input.tabId },
+  }));
+  const call = (operation: string, args: Record<string, unknown> = {}) =>
+    browsers.call(device.clientId, "tot", operation, args, invoke);
+
+  assert.equal((await call("preview_status")).structuredContent?.tabId, null);
+  await assert.rejects(call("preview_navigate", { url }), /no Tot browser tab/);
+  await assert.rejects(call("preview_snapshot", { tabId: personal.tabId }), /unavailable/);
+  await assert.rejects(browsers.pin(device.clientId, "tot", personal.tabId), /No matching/);
+  assert.equal(invoke.mock.callCount(), 0);
+
+  const agent = (await call("preview_open", { url, reuseExistingTab: true })).structuredContent;
+  assert.ok(agent?.tabId);
+  assert.notEqual(agent.tabId, personal.tabId);
+  assert.equal((await call("preview_open", { url })).structuredContent?.tabId, agent.tabId);
+  assert.equal(personal.claimed, false);
+  assert.equal(requests.filter(({ name }) => name === "preview.open").length, 2);
 });
 
 test("persona and worker steps reuse their own site tab and can open parallel tabs", async (t) => {

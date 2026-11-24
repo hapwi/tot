@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser agents use their own tabs, even when you have the same page open. Sharing a tab you opened requires your explicit request.
+
 Candidate: 0.56.1
 
 - On Mac, the browser page stays below the floating toolbar when you reveal it by hovering.
