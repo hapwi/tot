@@ -213,13 +213,12 @@ try {
           .filter((request) => request.visible).at(-1)?.toolbar?.inset;
         return typeof inset === "number" && inset >= min && inset <= max;
       }, { min, max });
-      const hiddenInset = mac ? 6 : 0;
-      await waitForInset(hiddenInset, hiddenInset);
+      await waitForInset(0, 0);
       if (mac) {
         await page.waitForFunction((expanded) => (window as any).paneFixture.expansions.at(-1) === expanded, expanded);
       }
       const rect = await edge.boundingBox();
-      assert.equal(rect?.height, 6);
+      assert.equal(rect?.height, mac ? 14 : 6);
       assert.ok(await page.evaluate(() => {
         const chrome = document.getElementById("workbench-browser-chrome")!.parentElement!.getBoundingClientRect();
         const edge = (window as any).paneFixture.calls.filter((request: any) => request.visible)
@@ -235,7 +234,13 @@ try {
       const pageSurface = page.getByLabel("Native page preview", { exact: true });
       assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "0px");
       const hiddenPageBounds = await pageSurface.boundingBox();
-      assert.deepEqual(hiddenPageBounds, await pane.boundingBox(), "the page fills the borderless pane");
+      const paneBounds = (await pane.boundingBox())!;
+      const revealSpace = mac ? rect!.height : 0;
+      assert.deepEqual(hiddenPageBounds, {
+        ...paneBounds,
+        y: paneBounds.y + revealSpace,
+        height: paneBounds.height - revealSpace,
+      }, "Mac reserves the hit area outside the native view");
       assert.equal(
         await pane.locator(".tot-workbench-content").evaluate((el) => getComputedStyle(el).borderTopLeftRadius),
         "12px",
@@ -266,7 +271,7 @@ try {
       assert.match(hoverStyle.shadow, /0px -1px 0px 0px inset/, "the separator stays inside the toolbar");
       await pageSurface.hover();
       await chrome.waitFor({ state: "hidden" });
-      await waitForInset(hiddenInset, hiddenInset);
+      await waitForInset(0, 0);
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
@@ -289,6 +294,12 @@ try {
         await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === true);
       }
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      if (mac) {
+        await edge.click();
+        await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
+        assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+        await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      }
       await page.keyboard.press("Control+Shift+L");
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();

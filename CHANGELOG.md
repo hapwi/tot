@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, the hidden browser toolbar has a dedicated top-edge handle to reveal or pin it without opening a new tab.
+
 - Thread result cards omit lookup timestamps, and live scores show without a status badge.
 
 ## 0.55.2 - 2026-11-23
