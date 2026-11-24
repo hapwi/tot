@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.56.2
+## 0.56.2 - 2026-11-24
+
+Published as [`v0.56.2`](https://github.com/hapwi/tot/releases/tag/v0.56.2) from `4d3abb7b4fa26caeade1431318dd4408f6487de4`. GitHub release `456427149` was marked Latest stable with twelve verified assets.
 
 - The project bot activity popover has even padding above and below its rows.
 
