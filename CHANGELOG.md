@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.58.0
+## 0.58.0 - 2026-11-24
+
+Published as [`v0.58.0`](https://github.com/hapwi/tot/releases/tag/v0.58.0) from `7713f379925fc630971c8c0f74e5271fb390a917`. GitHub release `456600094` was marked Latest stable with twelve verified assets.
 
 - Click or tap a project bot’s or persona’s name in chat to make it the composer’s only recipient.
 
