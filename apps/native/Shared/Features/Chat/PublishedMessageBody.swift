@@ -51,7 +51,7 @@ struct PublishedMessageBody: View, Equatable {
         let content = parts
         ForEach(content.indices, id: \.self) { index in
             switch content[index] {
-            case .text(let text): MarkdownView(text: text, lead: lead)
+            case .text(let text): MarkdownView(text: text, lead: lead, streaming: message.streaming == true)
             case .media(let photo): MessageAttachments(photos: [photo], published: true)
             case .card(let card): ResultCardView(card: card)
             }

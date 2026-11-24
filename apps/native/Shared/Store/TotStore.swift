@@ -225,13 +225,11 @@ final class TotStore {
                         personaImages: phase == "Connected" ? personaImages : [], known: knownOrder)
     }
 
-    private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow], order: [String])) {
+    private func applyTranscript(_ next: ConversationInput.Projection) {
         knownOrder = next.order
         if next.messages != messages { messages = next.messages }
-        if next.rows != conversationRows {
-            precedingSpeakers = ConversationRow.precedingSpeakers(next.rows)
-            conversationRows = next.rows
-        }
+        if next.speakers != precedingSpeakers { precedingSpeakers = next.speakers }
+        if next.rows != conversationRows { conversationRows = next.rows }
     }
 
     private func rebuildConversation() {

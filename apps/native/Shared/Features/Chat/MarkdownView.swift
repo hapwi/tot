@@ -8,13 +8,16 @@ struct MarkdownView: View {
     let text: String
     var resultDetails = false
     var lead = false
+    var streaming = false
+    @State private var streamingLayout = ReplyLayoutCache.Entry()
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var leadLineHeight: CGFloat = 21
     private var paragraphLineHeight: CGFloat { lead ? leadLineHeight : bodyLineHeight }
     @ScaledMetric(relativeTo: .footnote) private var tableLineHeight: CGFloat = 22
 
     var body: some View {
-        let entry = store.replyLayout.entry(for: text)
+        // Keep a single renderer and measurement through partial Markdown updates.
+        let entry = streaming ? streamingLayout : store.replyLayout.entry(for: text)
         if let paragraphs = entry.paragraphs {
             VStack(alignment: .leading, spacing: resultDetails ? 8 : 12) {
                 ForEach(paragraphs.indices, id: \.self) { index in

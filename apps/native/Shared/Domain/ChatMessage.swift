@@ -116,10 +116,10 @@ final class ReplyLayoutCache {
         var compact = false
         var height: CGFloat = 0
 
-        init(_ text: String) {
+        init(_ text: String? = nil) {
             // A conservative fast path for ordinary prose. Keep every Markdown construct in the SDK.
             let markup = CharacterSet(charactersIn: "#*_-+=>[]()<`~|\\&\t")
-            guard text.rangeOfCharacter(from: markup) == nil else { paragraphs = nil; return }
+            guard let text, text.rangeOfCharacter(from: markup) == nil else { paragraphs = nil; return }
             let parts = text.split(separator: "\n\n", omittingEmptySubsequences: false)
             guard parts.allSatisfy({ !$0.isEmpty && !$0.contains("\n") && !$0.hasPrefix(" ") &&
                 $0.range(of: #"^\d{1,9}\.\s"#, options: .regularExpression) == nil
