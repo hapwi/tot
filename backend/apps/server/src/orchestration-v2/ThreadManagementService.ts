@@ -20,6 +20,7 @@ import {
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
@@ -119,13 +120,16 @@ export type ThreadManagementTerminalRunStatus = Extract<
 >;
 
 export interface ThreadManagementSendInput {
+  readonly targetRunId?: RunId | undefined;
   readonly resumeRunId?: RunId | undefined;
+  readonly resumeQueuedRunIds?: ReadonlyArray<RunId>;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly messageId: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly notification?: OrchestrationV2Notification;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
@@ -761,8 +765,8 @@ const make = Effect.gen(function* () {
       if (input.resumeRunId !== undefined) {
         dispatchMode = { type: "start_immediately" };
       } else if (input.mode === "steer" || input.mode === "restart") {
-        const steerableRun = latestSteerableRun(target);
-        if (steerableRun === undefined) {
+        const targetRunId = input.targetRunId ?? latestSteerableRun(target)?.id;
+        if (targetRunId === undefined) {
           return yield* new ThreadManagementNoSteerableRunError({
             threadId: input.threadId,
             mode: input.mode,
@@ -770,7 +774,7 @@ const make = Effect.gen(function* () {
         }
         dispatchMode = {
           type: input.mode === "steer" ? "steer_active" : "restart_active",
-          targetRunId: steerableRun.id,
+          targetRunId,
         };
       } else {
         dispatchMode = {
@@ -784,13 +788,17 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         messageId: input.messageId,
         ...(input.resumeRunId === undefined ? {} : { manualContinuationOfRunId: input.resumeRunId }),
+        ...(input.resumeQueuedRunIds === undefined ? {} : { resumeQueuedRunIds: input.resumeQueuedRunIds }),
         ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
         ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
+        ...(input.notification === undefined ? {} : { notification: input.notification }),
         text: input.text,
         attachments: input.attachments,
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.mode === "auto" && input.resumeRunId === undefined
           ? { deliveryIntent: "auto" as const, preserveActiveModel: true }
+          : input.mode === "steer"
+            ? { preserveActiveModel: true }
           : {}),
         dispatchMode,
         createdBy: input.createdBy,

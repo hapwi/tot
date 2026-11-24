@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestedModelSelection, savedProjectModel } from "../src/chat/requested-provider.ts";
+import {
+  defaultWorkerSelection,
+  requestedModelSelection,
+  savedProjectModel,
+} from "../src/chat/requested-provider.ts";
 
 const catalog = {
   providers: [
@@ -110,4 +114,26 @@ test("project launches resolve the saved default against the worker catalog", ()
   assert.throws(() => savedProjectModel(saved, []), /saved project-work model/);
   fact = undefined;
   assert.equal(savedProjectModel(saved, providers), null);
+});
+
+test("new project workers prefer available Sol while keeping explicit choices and the unavailable fallback", () => {
+  const saved = {
+    get: (key: string) =>
+      key === "chat-catalog" ? catalog : { providerId: "codex", modelId: "gpt-6.1-terra" },
+    statement: () => ({ get: () => undefined }),
+  } as unknown as Parameters<typeof defaultWorkerSelection>[0];
+  const codex = {
+    providerInstanceId: "codex",
+    driverKind: "codex",
+    canRunChildTask: true,
+    models: [{ id: "gpt-6.2-sol" }, { id: "gpt-6.1-terra" }],
+  };
+  const providers = [codex] as Parameters<typeof defaultWorkerSelection>[2];
+  assert.equal(defaultWorkerSelection(saved, "Fix the dialog.", providers)?.model, "gpt-6.2-sol");
+  assert.equal(
+    defaultWorkerSelection(saved, "Use GPT-6.1 Terra for this.", providers)?.model,
+    "gpt-6.1-terra",
+  );
+  providers[0] = { ...providers[0], canRunChildTask: false };
+  assert.equal(defaultWorkerSelection(saved, "Fix the dialog.", providers)?.model, "gpt-6.1-terra");
 });

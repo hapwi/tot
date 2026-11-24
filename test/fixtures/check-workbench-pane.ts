@@ -43,9 +43,13 @@ await mkdir(output, { recursive: true });
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
 const composerStyleOnly = process.argv.includes("--composer-style");
-const miniChatOnly = composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
+const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const browserToolbarOnly = process.argv.includes("--browser-toolbar");
+const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
+const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
 try {
-  for (const mode of miniChatOnly ? [] : [
+  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -70,8 +74,10 @@ try {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(
-      ({ mac, png }) => {
+      ({ mac, png, browserToolbarOnly, recentPages }) => {
         Object.defineProperty(navigator, "platform", { value: mac ? "MacIntel" : "Linux x86_64" });
+        if (recentPages)
+          localStorage.setItem("tot:preview-recent:v1", JSON.stringify({ __all__: recentPages }));
         const snapshot = {
           version: 2,
           revision: 1,
@@ -82,8 +88,11 @@ try {
             {
               id: "fixture-browser",
               projectId: null,
-              url: "https://example.test",
+              url: recentPages ? "about:blank" : "https://example.test",
               title: "Fixture page",
+              origin: "user" as "user" | "tot",
+              controlledBy: null as "tot" | "you" | null,
+              viewport: null as { width: number; height: number } | null,
               loading: false,
               canGoBack: false,
               canGoForward: false,
@@ -93,20 +102,58 @@ try {
           activeTabId: "fixture-browser",
         };
         const calls: unknown[] = [];
+        const expansions: boolean[] = [];
+        const listeners = new Set<(snapshot: unknown) => void>();
+        const shortcuts = new Set<(shortcut: string) => void>();
+        let captures = 0;
         Object.assign(window, {
-          paneFixture: { calls },
+          paneFixture: {
+            calls,
+            expansions,
+            shortcut: (shortcut: string) => shortcuts.forEach((fn) => fn(shortcut)),
+            captures: () => captures,
+            setTab: (change: Partial<(typeof snapshot.tabs)[number]>) => {
+              Object.assign(snapshot.tabs[0]!, change);
+              snapshot.revision++;
+              listeners.forEach((listener) => listener(structuredClone(snapshot)));
+            },
+          },
           totDesktop: {
-            getState: async () => snapshot,
-            subscribe: () => () => {},
-            command: async () => snapshot,
+            getState: async () => structuredClone(snapshot),
+            subscribe: (listener: (snapshot: unknown) => void) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+            command: async (input: { type: string }) => {
+              if (recentPages && input.type === "navigate") calls.push(input);
+              return snapshot;
+            },
+            ...(browserToolbarOnly
+              ? {
+                  subscribeBrowserToolbarEdge: () => () => {},
+                  setWorkbenchExpanded: async (expanded: boolean) => { expansions.push(expanded); },
+                  subscribeWorkbenchShortcut: (listener: (shortcut: string) => void) => {
+                    shortcuts.add(listener);
+                    return () => shortcuts.delete(listener);
+                  },
+                }
+              : {}),
             setPreviewBounds: async (input: unknown) => {
               calls.push(input);
             },
-            capturePreview: async () => ({ dataUrl: `data:image/png;base64,${png}` }),
+            capturePreview: async () => {
+              captures++;
+              return { dataUrl: `data:image/png;base64,${png}` };
+            },
           },
         });
       },
-      { mac, png },
+      {
+        mac, png, browserToolbarOnly,
+        recentPages: browserRecentPagesOnly
+          ? ["https://preview.example.test/admin", `https://search.example.test/search?q=${"a".repeat(512)}`]
+          : null,
+      },
     );
     await page.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
@@ -123,6 +170,227 @@ try {
             : { personas: [] };
       return route.fulfill({ json });
     });
+    if (browserRecentPagesOnly) {
+      await page.goto("http://127.0.0.1:5201/__pane");
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      const recent = page.getByRole("region", { name: "Recent pages" });
+      const shortRow = recent.getByRole("button").first();
+      const longRow = recent.getByRole("button").last();
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForFunction((narrow) =>
+          document.querySelector("#workbench")?.hasAttribute("data-overlay") === narrow, width < 640);
+        await shortRow.hover();
+        assert.equal(await recent.evaluate((section) => section.scrollWidth), await recent.evaluate((section) => section.clientWidth));
+        const list = (await recent.getByRole("list").boundingBox())!;
+        for (const row of [shortRow, longRow]) {
+          const bounds = (await row.boundingBox())!;
+          assert.ok(bounds.x > list.x && bounds.x + bounds.width < list.x + list.width,
+            "the row and its hover background stay within the list padding");
+        }
+        assert.ok(await longRow.locator("span").last().evaluate((span) =>
+          span.scrollWidth > span.clientWidth && getComputedStyle(span).textOverflow === "ellipsis"),
+        "the long query is visually truncated");
+      }
+      const url = await longRow.getAttribute("title");
+      await longRow.click();
+      const navigation = await page.evaluate(() => (window as any).paneFixture.calls.at(-1));
+      assert.deepEqual(navigation, { type: "navigate", tabId: "fixture-browser", url });
+      assert.deepEqual(errors, []);
+      console.log("PASS: recent page rows stay within the list and open the full URL");
+      await page.close();
+      continue;
+    }
+    if (browserToolbarOnly) {
+      await page.route("**/api/act-as", (route) => route.fulfill({
+        json: {
+          personas: [{ id: "fixture-persona", name: "Researcher", threadId: "persona:fixture" }],
+          projectBots: [{
+            id: "fixture-project", name: "Demo project", projectBot: true,
+            threadId: "tot-project-bot:fixture", workers: [{ threadId: "fixture-worker", title: "Verify layout" }],
+          }],
+        },
+      }));
+      await page.goto(`http://127.0.0.1:5201/__pane?${expanded ? "expanded" : mode === "linux-light" ? "light" : mode === "mac" ? "agent-terminals" : ""}`);
+      if (mac) await page.addStyleTag({ content: macWindowChromeCss });
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      const chrome = page.locator("#workbench-browser-chrome");
+      const pane = page.locator(".tot-workbench");
+      const pageSurface = page.getByLabel("Native page preview", { exact: true });
+      const chromeStyle = () => chrome.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          background: style.backgroundColor,
+          corners: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+          shadow: style.boxShadow,
+        };
+      });
+      const pinnedChrome = await chrome.boundingBox();
+      const pinnedPage = await pageSurface.boundingBox();
+      const pinnedStyle = await chromeStyle();
+      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      const edge = page.getByRole("button", { name: "Reveal browser toolbar" });
+      const waitForInset = (min: number, max: number) => page.waitForFunction(({ min, max }) => {
+        const inset = ((window as any).paneFixture.calls as any[])
+          .filter((request) => request.visible).at(-1)?.toolbar?.inset;
+        return typeof inset === "number" && inset >= min && inset <= max;
+      }, { min, max });
+      await waitForInset(0, 0);
+      if (mac) {
+        await page.waitForFunction((expanded) => (window as any).paneFixture.expansions.at(-1) === expanded, expanded);
+      }
+      const rect = await edge.boundingBox();
+      assert.equal(rect?.height, mac ? 14 : 6);
+      assert.ok(await page.evaluate(() => {
+        const chrome = document.getElementById("workbench-browser-chrome")!.parentElement!.getBoundingClientRect();
+        const edge = (window as any).paneFixture.calls.filter((request: any) => request.visible)
+          .at(-1)?.toolbar?.edge;
+        return edge?.x === chrome.x && edge.y === chrome.y && edge.width === chrome.width &&
+          edge.height === chrome.height;
+      }), "native hover uses the renderer's toolbar position");
+      assert.deepEqual(await edge.evaluate((element) => ({
+        background: getComputedStyle(element).backgroundColor,
+        grip: getComputedStyle(element, "::after").content,
+      })), { background: "rgba(0, 0, 0, 0)", grip: "none" }, "the hover target is invisible");
+      assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), mac ? "1px" : "0px");
+      const hiddenPageBounds = await pageSurface.boundingBox();
+      const paneBounds = (await pane.boundingBox())!;
+      const revealSpace = mac ? rect!.height : 0;
+      const border = mac ? 1 : 0;
+      assert.deepEqual(hiddenPageBounds, {
+        x: paneBounds.x + border,
+        y: paneBounds.y + border + revealSpace,
+        width: paneBounds.width - 2 * border,
+        height: paneBounds.height - 2 * border - revealSpace,
+      }, "Mac reserves the hit area outside the native view");
+      assert.equal(
+        await pane.locator(".tot-workbench-content").evaluate((el) => getComputedStyle(el).borderTopLeftRadius),
+        mac ? "0px" : "12px",
+        "the outer page container follows the toolbar layout",
+      );
+      assert.equal(
+        await page.evaluate(() => (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1)?.cornerRadius),
+        mac ? 11 : 12,
+        "the native surface keeps the same rounded corners when the toolbar is hidden",
+      );
+      await edge.hover();
+      await chrome.waitFor({ state: "visible" });
+      const hoverStyle = await chromeStyle();
+      if (mac) {
+        assert.deepEqual(hoverStyle, pinnedStyle, "the Mac hover toolbar shares the pinned toolbar's paint");
+        assert.deepEqual(await chrome.boundingBox(), pinnedChrome);
+        assert.deepEqual(await pageSurface.boundingBox(), pinnedPage);
+        const { y, height } = (await chrome.boundingBox())!;
+        assert.equal(pinnedPage!.y, y + height, "the browser meets the toolbar without a gap or overlap");
+        await page.waitForFunction((expected) => {
+          const native = (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1);
+          return native?.toolbar?.inset === 0 && native?.bounds?.y === Math.round(expected!.y) &&
+            native?.bounds?.height === Math.round(expected!.height);
+        }, pinnedPage);
+      } else {
+        assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
+        assert.notEqual(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));
+        assert.deepEqual(hoverStyle.corners, ["12px", "12px", "0px", "0px"]);
+        assert.match(hoverStyle.shadow, /0px -1px 0px 0px inset/);
+      }
+      await pageSurface.hover();
+      await chrome.waitFor({ state: "hidden" });
+      await waitForInset(0, 0);
+      await edge.hover();
+      await chrome.waitFor({ state: "visible" });
+      await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
+      await waitForInset(mac ? 0 : 51, mac ? 0 : 200);
+      assert.deepEqual(await pageSurface.boundingBox(), mac ? pinnedPage : hiddenPageBounds);
+      if (mac) {
+        assert.equal(await page.evaluate(() => (window as any).paneFixture.expansions.at(-1)), expanded);
+      }
+      await chrome.getByRole("button", { name: "Show browser toolbar" }).click();
+      assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
+      assert.equal(await chrome.evaluate((el) => getComputedStyle(el).boxShadow), "none");
+      if (expanded) {
+        await page.getByRole("tab", { name: "New tab", exact: true }).click();
+        assert.equal(await page.evaluate(() => (window as any).paneFixture.expansions.at(-1)), true);
+        await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+        await page.getByRole("button", { name: "Restore beside the conversation" }).click();
+        await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === false);
+        await page.getByRole("button", { name: "Expand over the conversation" }).click();
+        await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === true);
+      }
+      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      if (mac) {
+        await edge.click();
+        await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
+        assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+        await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      }
+      await page.keyboard.press("Control+Shift+L");
+      await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
+      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+      await page.evaluate(() => (window as any).paneFixture.shortcut("show-browser-toolbar"));
+      await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
+      assert.equal(await page.evaluate(() => localStorage.getItem("tot:browser-toolbar-hidden")), "false");
+      if (mode === "mac") {
+        const terminalButton = page.getByRole("button", { name: /Agent terminals,/ });
+        const before = await page.evaluate(() => (window as any).paneFixture.captures());
+        await terminalButton.click();
+        const terminals = page.getByRole("dialog", { name: "Agent terminals" });
+        await terminals.waitFor();
+        const menu = (await terminals.boundingBox())!;
+        assert.ok(menu.x + menu.width < hiddenPageBounds!.x);
+        assert.equal(await page.evaluate(() => (window as any).paneFixture.captures()), before);
+        await terminalButton.click();
+        await terminals.waitFor({ state: "hidden" });
+        await page.getByRole("button", { name: "Hide browser toolbar" }).click();
+        await chrome.waitFor({ state: "hidden" });
+        await page.evaluate(() => (window as any).paneFixture.setTab({ origin: "tot", controlledBy: "you" }));
+        await chrome.waitFor({ state: "visible" });
+        assert.equal(await edge.count(), 0);
+        assert.equal(await page.getByRole("button", { name: "Show browser toolbar" }).count(), 0);
+        await page.evaluate(() => (window as any).paneFixture.setTab({ origin: "user", controlledBy: "tot" }));
+        assert.equal(await edge.count(), 0);
+        await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "you" }));
+        await chrome.waitFor({ state: "hidden" });
+        assert.equal(await edge.count(), 1);
+        await page.evaluate(() => (window as any).paneFixture.setTab({ viewport: { width: 390, height: 844 } }));
+        await edge.hover();
+        await chrome.waitFor({ state: "visible" });
+        const toolbar = (await chrome.boundingBox())!;
+        const preview = (await pageSurface.boundingBox())!;
+        assert.ok(preview.y >= toolbar.y + toolbar.height, "responsive preview begins below revealed Mac chrome");
+        await waitForInset(0, 0);
+      }
+      if (mode === "linux") {
+        const tab = page.getByRole("tab", { name: /^Fixture page/ });
+        const badge = tab.locator('[data-slot="badge"]');
+        for (const [agentThreadId, name] of [
+          ["tot-chat:fixture", /Tot$/],
+          ["tot-project-bot:fixture", "Demo project"],
+          ["persona:fixture", "Researcher"],
+          ["fixture-worker", "Worker"],
+        ]) {
+          await page.evaluate((id) => (window as any).paneFixture.setTab({
+            agentThreadId: id, origin: "tot", controlledBy: "tot",
+          }), agentThreadId);
+          await badge.getByText(name, { exact: true }).waitFor();
+        }
+        assert.match((await tab.getAttribute("title")) ?? "", /Controlled by Verify layout/);
+        const activeColor = await badge.evaluate((el) => getComputedStyle(el).backgroundColor);
+        assert.notEqual(activeColor, "rgba(0, 0, 0, 0)");
+        await page.getByRole("tab", { name: "New tab", exact: true }).click();
+        assert.equal(await badge.evaluate((el) => getComputedStyle(el).backgroundColor), activeColor);
+        await tab.click();
+        await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "you" }));
+        await badge.getByText("You", { exact: true }).waitFor();
+        await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "tot" }));
+        await badge.getByText("Worker", { exact: true }).waitFor();
+        assert.equal(await badge.evaluate((el) => getComputedStyle(el).backgroundColor), activeColor);
+      }
+      assert.deepEqual(errors, []);
+      console.log(`PASS: ${mode} rounded browser edge, floating address, and toolbar recovery`);
+      await page.close();
+      continue;
+    }
     for (const light of [false, true]) {
       await page.goto(
         `http://127.0.0.1:5201/__pane?${expanded ? "expanded&" : ""}${light ? "light" : ""}`,
@@ -365,7 +633,7 @@ try {
     assert.deepEqual(errors, [], "no page errors");
     await page.close();
   }
-  miniChatChecks: if (process.env.TOT_PANE_BASELINE !== "1") {
+  miniChatChecks: if (!focusedWorkbench && process.env.TOT_PANE_BASELINE !== "1") {
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -481,7 +749,8 @@ try {
       await page.keyboard.press("Control+m");
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
-    await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
+    if (!browserOverlayOnly)
+      await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
     const composerStyle = (node: Element) => {
       const style = getComputedStyle(node);
       const editor = node.querySelector('textarea[data-slot="input-group-control"]')!;
@@ -496,7 +765,6 @@ try {
     const mainTray = page.locator(".tot-composer-tray");
     await mainTray.locator('textarea[data-slot="input-group-control"]').waitFor();
     const mainComposerStyle = await mainTray.evaluate(composerStyle);
-    await openFullscreen();
     const chat = page.getByRole("region", { name: "Mini chat" });
     const assertComposerStyle = async (mini: typeof chat) => {
       const tray = mini.locator(".tot-composer-tray");
@@ -507,19 +775,6 @@ try {
         "the mini chat and main composer share the same styling",
       );
     };
-    await assertComposerStyle(chat);
-    if (composerStyleOnly) {
-      await chat.getByRole("button", { name: "Minimize mini chat" }).click();
-      await assertComposerStyle(chat);
-      console.log("PASS: main, expanded PiP and compact PiP composer styles match");
-      await context.close();
-      break miniChatChecks;
-    }
-    const message = chat.getByText("Changes ready to review.");
-    const request = chat.locator("[data-question-card]");
-    await request.waitFor();
-    const editor = chat.locator("[data-mini-chat-input] textarea");
-    await message.waitFor();
     const readHistory = async (target: typeof page, mini: typeof chat) => {
       await mini.locator("[data-mini-chat-stage]").hover();
       await target.mouse.wheel(0, -650);
@@ -537,8 +792,6 @@ try {
         return list && list.scrollHeight - list.clientHeight - list.scrollTop < 4;
       });
     };
-    await atLatest(page);
-    await readHistory(page, chat);
     const checkPinnedComposer = async (target: typeof page, mini: typeof chat) => {
       const input = mini.locator("[data-mini-chat-input] textarea");
       await assertComposerStyle(mini);
@@ -572,34 +825,6 @@ try {
       await mini.getByRole("button", { name: "Remove expanded.png" }).click();
       await input.fill("");
     };
-    await checkPinnedComposer(page, chat);
-    await page.setViewportSize({ width: 1200, height: 390 });
-    await page.waitForFunction(() =>
-      (document.querySelector(".tot-mini-chat")?.clientHeight ?? 460) < 330,
-    );
-    await checkPinnedComposer(page, chat);
-    await page.setViewportSize({ width: 1200, height: 800 });
-    await page.waitForFunction(() =>
-      (document.querySelector(".tot-mini-chat")?.clientHeight ?? 0) > 400,
-    );
-    await editor.fill("Draft to keep");
-    const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
-    await moveHandle.press("ArrowUp");
-    const expanded = (await chat.boundingBox())!;
-    const minimize = chat.getByRole("button", { name: "Minimize mini chat" });
-    assert.equal(
-      await minimize.evaluate((button) => getComputedStyle(button).backgroundColor),
-      await chat.getByRole("button", { name: "Hide mini chat" }).evaluate((button) =>
-        getComputedStyle(button).backgroundColor,
-      ),
-    );
-    await minimize.click();
-    assert.ok(!(await message.isVisible()));
-    assert.ok(!(await chat.locator('[data-slot="work-summary"]').isVisible()));
-    assert.ok(!(await request.isVisible()), "pending card is hidden while compact");
-    const compact = (await chat.boundingBox())!;
-    assert.ok(compact.height < expanded.height / 2);
-    assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
     const checkCompactAttachment = async (target: typeof page, mini: typeof chat) => {
       const frame = (await mini.boundingBox())!;
       const upload = mini.getByLabel("Upload photos or files");
@@ -648,36 +873,91 @@ try {
       await waitForAnchor();
       assert.deepEqual(await mini.boundingBox(), frame, "removing the last file restores the footprint");
     };
-    await checkCompactAttachment(page, chat);
-    await moveHandle.press("ArrowUp");
-    assert.equal(await editor.inputValue(), "Draft to keep");
-    await chat.getByRole("button", { name: "Expand mini chat" }).click();
-    await message.waitFor();
-    await atLatest(page);
-    assert.ok(await request.isVisible(), "expanding restores the pending card");
-    await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
-    const moved = (await chat.boundingBox())!;
-    assert.equal(moved.x, expanded.x - 16);
-    assert.equal(moved.y, expanded.y - 16);
-    await editor.press("Control+Shift+m");
-    assert.ok(await chat.isVisible(), "retired shortcut leaves PiP alone");
-    await editor.press("Control+m");
-    await chat.waitFor({ state: "hidden" });
-    await page.keyboard.press("Control+m");
-    await atLatest(page);
-    await readHistory(page, chat);
-    await editor.press("Control+m");
-    await chat.waitFor({ state: "hidden" });
-    await page.keyboard.press("Control+m");
-    await atLatest(page);
-    await page.reload();
-    await openFullscreen();
-    await chat.waitFor();
-    assert.deepEqual(await chat.boundingBox(), moved);
-    assert.equal(await editor.inputValue(), "Draft to keep");
-    console.log(
-      "PASS: fullscreen mini chat, minimize/expand, keyboard toggle, retained draft and position",
-    );
+
+    if (!browserOverlayOnly) {
+      await openFullscreen();
+      await assertComposerStyle(chat);
+      if (composerStyleOnly) {
+        await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+        await assertComposerStyle(chat);
+        console.log("PASS: main, expanded PiP and compact PiP composer styles match");
+        await context.close();
+        break miniChatChecks;
+      }
+      const message = chat.getByText("Changes ready to review.");
+      const request = chat.locator("[data-question-card]");
+      await request.waitFor();
+      const editor = chat.locator("[data-mini-chat-input] textarea");
+      await message.waitFor();
+      await atLatest(page);
+      await readHistory(page, chat);
+      await checkPinnedComposer(page, chat);
+      await page.setViewportSize({ width: 1200, height: 390 });
+      await page.waitForFunction(() =>
+        (document.querySelector(".tot-mini-chat")?.clientHeight ?? 460) < 330,
+      );
+      await checkPinnedComposer(page, chat);
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.waitForFunction(() =>
+        (document.querySelector(".tot-mini-chat")?.clientHeight ?? 0) > 400,
+      );
+      await editor.fill("Draft to keep");
+      const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
+      await moveHandle.press("ArrowUp");
+      const expanded = (await chat.boundingBox())!;
+      const minimize = chat.getByRole("button", { name: "Minimize mini chat" });
+      assert.equal(
+        await minimize.evaluate((button) => getComputedStyle(button).backgroundColor),
+        await chat.getByRole("button", { name: "Hide mini chat" }).evaluate((button) =>
+          getComputedStyle(button).backgroundColor,
+        ),
+      );
+      await minimize.click();
+      assert.ok(!(await message.isVisible()));
+      assert.ok(!(await chat.locator('[data-slot="work-summary"]').isVisible()));
+      assert.ok(!(await request.isVisible()), "pending card is hidden while compact");
+      const compact = (await chat.boundingBox())!;
+      assert.ok(compact.height < expanded.height / 2);
+      assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
+      await checkCompactAttachment(page, chat);
+      await moveHandle.press("ArrowUp");
+      assert.equal(await editor.inputValue(), "Draft to keep");
+      await chat.getByRole("button", { name: "Expand mini chat" }).click();
+      await message.waitFor();
+      await atLatest(page);
+      assert.ok(await request.isVisible(), "expanding restores the pending card");
+      await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
+      const moved = (await chat.boundingBox())!;
+      assert.equal(moved.x, expanded.x - 16);
+      assert.equal(moved.y, expanded.y - 16);
+      await editor.press("Control+Shift+m");
+      assert.ok(await chat.isVisible(), "retired shortcut leaves PiP alone");
+      await editor.press("Control+m");
+      await chat.waitFor({ state: "hidden" });
+      await page.keyboard.press("Control+m");
+      await atLatest(page);
+      await readHistory(page, chat);
+      await editor.press("Control+m");
+      await chat.waitFor({ state: "hidden" });
+      await page.keyboard.press("Control+m");
+      await atLatest(page);
+      await page.reload();
+      await openFullscreen();
+      await chat.waitFor();
+      assert.deepEqual(await chat.boundingBox(), moved);
+      assert.equal(await editor.inputValue(), "Draft to keep");
+      console.log(
+        "PASS: fullscreen mini chat, minimize/expand, keyboard toggle, retained draft and position",
+      );
+    }
+
+    if (browserOverlayOnly) {
+      const mainEditor = mainTray.locator("[data-tot-composer-editor]");
+      await mainEditor.fill("Main composer draft");
+      const mainSendIcon = mainTray.locator('[data-action="send"] svg path').first();
+      assert.match((await mainSendIcon.getAttribute("d")) ?? "", /^M8\.87038/);
+      await mainEditor.fill("");
+    }
 
     const native = await context.newPage();
     await native.addInitScript((image) => {
@@ -686,7 +966,7 @@ try {
         revision: 1,
         platform: "linux",
         nativePreview: true,
-        capabilities: ["composerOverlay", "totControl"],
+        capabilities: ["composerOverlay", "totControl", "capture", "annotate", "browserMenu"],
         activeTabId: "native",
         tabs: [
           {
@@ -703,8 +983,10 @@ try {
         ],
       };
       const composerPlacements: boolean[] = [];
+      const previewActions: string[] = [];
       Object.assign(window, {
         composerPlacements,
+        previewActions,
         totDesktop: {
           getState: async () => snapshot,
           subscribe: () => () => {},
@@ -758,8 +1040,17 @@ try {
             }
             return snapshot;
           },
-          setPreviewBounds: async () => {},
-          capturePreview: async () => ({ dataUrl: "data:image/png;base64," + image }),
+          setPreviewBounds: async ({ visible }: { visible: boolean }) => {
+            previewActions.push(visible ? "show" : "hide");
+          },
+          openBrowserMenu: async ({ tabId }: { tabId: string }) => {
+            throw new Error(`Unexpected native menu for ${tabId}`);
+          },
+          capturePreview: async () => {
+            previewActions.push("capture");
+            return { dataUrl: "data:image/png;base64," + image, url: "https://example.test" };
+          },
+          pickPreview: async () => null,
           setComposerOverlay: async ({ visible }: { visible: boolean }) => {
             composerPlacements.push(visible);
           },
@@ -798,6 +1089,93 @@ try {
 
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor();
+    const guestChat = guest.getByRole("region", { name: "Mini chat" });
+    if (browserOverlayOnly) {
+      await guestEditor.fill("Draft while using browser controls");
+      const draftEditor = await guestEditor.elementHandle();
+      await native.waitForFunction(() =>
+        (window as unknown as { composerPlacements: boolean[] }).composerPlacements.at(-1),
+      );
+      const beforeToolbar = await native.evaluate(placements);
+      const pageActions = () => (window as unknown as { previewActions: string[] }).previewActions;
+      const beforeTooltip = await native.evaluate(pageActions);
+      await native.getByRole("button", { name: "Add to work area", exact: true }).hover();
+      const tooltip = native.locator('[data-slot="tooltip-content"]').filter({ hasText: "Add to work area" });
+      await tooltip.waitFor();
+      await native.evaluate(() =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+      );
+      assert.deepEqual(await native.evaluate(pageActions), beforeTooltip, "hover never hides the browser");
+      const sendIcon = guestChat
+        .getByRole("button", { name: "Send message", exact: true })
+        .locator("svg path")
+        .first();
+      assert.match((await sendIcon.getAttribute("d")) ?? "", /^M8\.87038/);
+      await native.getByRole("button", { name: "More browser controls", exact: true }).click();
+      const browserMenu = native.getByRole("menu").filter({ hasText: "Developer tools" });
+      await browserMenu.waitFor();
+      assert.equal(await browserMenu.getAttribute("data-slot"), "dropdown-menu-content");
+      await native.keyboard.press("Escape");
+      await browserMenu.waitFor({ state: "hidden" });
+      for (const [trigger, item] of [
+        ["Add to work area", "Browser"],
+        ["Screenshot options", "Attach to composer"],
+      ]) {
+        await native.getByRole("button", { name: trigger, exact: true }).click();
+        await native.getByRole("menuitem", { name: item, exact: true }).waitFor();
+        assert.equal(await native.locator(".tot-mini-chat").count(), 0);
+        assert.ok(await draftEditor!.evaluate((node) => node.isConnected), trigger);
+        if (trigger === "Screenshot options") {
+          const indicator = await native.getByRole("menuitem", { name: item, exact: true }).evaluate((element) => {
+            element.focus();
+            return getComputedStyle(element).boxShadow;
+          });
+          assert.equal(indicator, "none", "the camera menu uses its row highlight instead of an outline");
+          await native.getByRole("menuitem", { name: item, exact: true }).click();
+          await guestChat.getByRole("img", { name: /^preview-example\.test-/ }).waitFor();
+        } else await native.keyboard.press("Escape");
+        await native.getByRole("menuitem", { name: item, exact: true }).waitFor({ state: "hidden" });
+      }
+      const cameraButton = native.getByRole("button", { name: "Screenshot options", exact: true });
+      const cameraIcon = await cameraButton.locator("svg").innerHTML();
+      await native.evaluate(() => {
+        navigator.clipboard.write = async ([item]) => {
+          await item.getType("image/png");
+        };
+      });
+      await cameraButton.click();
+      await native.getByRole("menuitem", { name: "Copy image", exact: true }).click();
+      await native.getByText("Screenshot copied", { exact: true }).waitFor({ state: "attached" });
+      assert.notEqual(await cameraButton.locator("svg").innerHTML(), cameraIcon);
+      await native.locator('button[aria-label="Screenshot options"][title="Screenshot options"]').waitFor();
+      assert.equal(await cameraButton.locator("svg").innerHTML(), cameraIcon);
+      console.log("PASS: the screenshot checkmark returns to the camera after copying");
+      await native
+        .getByRole("button", { name: "Annotate elements, regions, and drawings", exact: true })
+        .click();
+      assert.ok(await draftEditor!.evaluate((node) => node.isConnected));
+      assert.deepEqual(await native.evaluate(placements), beforeToolbar);
+      assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
+      await guestChat.getByRole("button", { name: /^Remove preview-example\.test-/ }).click();
+      console.log("PASS: browser, add, screenshot and annotation controls retain floating chat ownership");
+      await native.evaluate(() => {
+        const dialog = document.createElement("div");
+        dialog.id = "fixture-overlapping-dialog";
+        dialog.setAttribute("role", "dialog");
+        dialog.setAttribute("aria-modal", "true");
+        document.body.append(dialog);
+      });
+      await guestEditor.waitFor({ state: "detached" });
+      await native.locator(".tot-mini-chat [data-tot-composer-editor]").waitFor();
+      await native.locator("#fixture-overlapping-dialog").evaluate((dialog) => dialog.remove());
+      await guestEditor.waitFor();
+      assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
+      console.log("PASS: a modal can cover the floating chat without losing the draft");
+      await context.close();
+      break miniChatChecks;
+    }
     await atLatest(guest);
     await readHistory(guest, guest.getByRole("region", { name: "Mini chat" }));
     await guestEditor.fill("Draft from the native overlay");
@@ -819,7 +1197,6 @@ try {
     assert.equal(await guestEditor.inputValue(), "Draft from the native overlay");
     assert.equal(await stage.getAttribute("data-original-stage"), "");
     assert.ok((await native.evaluate(placements)).includes(true), "the native overlay was revealed");
-    const guestChat = guest.getByRole("region", { name: "Mini chat" });
     const card = guestChat.getByRole("button", { name: /Working in Fixture project/i });
     const placementsBeforeCard = await native.evaluate(placements);
     const latestBeforeCard = await stagedMessage.elementHandle();
@@ -879,19 +1256,6 @@ try {
     assert.ok(await latestBeforeCard!.evaluate((node) => node.isConnected));
     console.log("PASS: model picker and toolbar hovers preserve mini chat and the native preview");
     await checkPinnedComposer(guest, guestChat);
-    await guestEditor.fill("Draft while using browser controls");
-    await native.getByRole("button", { name: "More browser controls" }).click();
-    await native.getByRole("menuitem", { name: "Hard reload" }).waitFor();
-    const menuChat = native.locator(".tot-mini-chat");
-    await menuChat.waitFor();
-    assert.equal(
-      await menuChat.locator("[data-mini-chat-input] textarea").inputValue(),
-      "Draft while using browser controls",
-    );
-    await native.keyboard.press("Escape");
-    await guestEditor.waitFor();
-    assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
-    console.log("PASS: pinned mini-chat controls and retained chat beside the browser menu");
     const guestExpanded = (await guestChat.boundingBox())!;
     await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
     await guestChat.getByRole("button", { name: "Expand mini chat" }).waitFor();
@@ -932,7 +1296,7 @@ try {
       "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
     );
   }
-  if (!miniChatOnly)
+  if (!miniChatOnly && !focusedWorkbench)
     console.log(
       process.env.TOT_PANE_BASELINE === "1"
         ? "BASELINE recorded without acceptance assertions"

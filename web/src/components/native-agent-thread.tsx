@@ -1,12 +1,11 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { Agent } from "@/lib/api";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { post, type Agent } from "@/lib/api";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { watchForeground } from "@/lib/chat/foreground";
 import { DirectTimeline } from "@/components/chat/timeline";
 import { ThreadConversationProvider } from "@/components/chat/chat-context";
 import { AgentElapsed } from "@/components/agent-task";
-import { LockIcon } from "@/components/icons";
-import { cn } from "@/lib/utils";
+import { LockIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -16,7 +15,30 @@ import { usePreferences } from "@/components/preferences";
 import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent";
 import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
-import { WorkerActivity } from "@/components/chat/worker-activity";
+import { ThreadHandoffs } from "@/components/thread-handoffs";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import {
+  effortOption,
+  recordedEffort,
+  withEffortChoice,
+} from "../../../src/shared/reasoning-effort.ts";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+
+type WorkerSelection = {
+  instanceId: string;
+  model: string;
+  options?: { id: string; value: string | boolean }[];
+};
+
+const modelKey = (instanceId: string, model: string) => JSON.stringify([instanceId, model]);
 
 export function NativeAgentThread({
   agent,
@@ -30,12 +52,19 @@ export function NativeAgentThread({
   embedded?: boolean;
 }) {
   const active = useSurfaceActive();
+  const navigation = useContext(LocalNavigationContext);
   const session = useMemo(
     () => nativeThreadSessions.get(environmentId, agent.threadId),
     [environmentId, agent.threadId],
   );
   const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
   const [error, setError] = useState<string | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [pauseRunId, setPauseRunId] = useState<string | null>(null);
+  const [controlPending, setControlPending] = useState(false);
+  const [handoff, setHandoff] = useState<{ runId: string; selection: WorkerSelection } | null>(
+    null,
+  );
   const jump = useRef<((animated?: boolean) => void) | null>(null);
   const projectionRun = activeChatRun(state.projection);
   // The surface's agent is a navigation snapshot; the shell list carries the host's live status.
@@ -54,22 +83,86 @@ export function NativeAgentThread({
     agent: shellAgent,
   });
   const nativeThread = state.projection?.thread;
-  const status =
-    !running && (nativeThread?.settledAt || nativeThread?.settledOverride === "settled")
-      ? "Settled"
-      : label;
+  const parentThreadId = nativeThread?.lineage.parentThreadId ?? shellAgent.parentThreadId;
+  const parentTitle = useStoreSelector((shell) => shell.agents?.agents.find((item) =>
+    item.threadId === parentThreadId && item.environmentId === environmentId)?.title);
+  const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
+  const catalog = useStoreSelector((shell) => {
+    const catalog = shell.meta?.coordinator?.composerCatalog;
+    return catalog?.environmentId === environmentId ? catalog : null;
+  });
+  const workerProviders = catalog?.providers.filter((provider) => provider.canRunChildTask) ?? [];
+  const draft = handoff && handoff.runId === projectionRun?.id ? handoff.selection : null;
+  const nextSelection = draft ?? nativeThread?.modelSelection;
+  const nextModel = nextSelection?.model;
+  const nextProvider = workerProviders.find(
+    (provider) => provider.providerInstanceId === nextSelection?.instanceId,
+  );
+  const canControl = Boolean(
+    catalog &&
+    state.status === "live" &&
+    nativeThread &&
+    !nativeThread.archivedAt &&
+    !nativeThread.deletedAt &&
+    !nativeThread.settledAt &&
+    nativeThread.settledOverride !== "settled" &&
+    !nativeThread.id.startsWith("tot-project-bot:") &&
+    (shellAgent.ownedByTot || nativeThread.lineage.parentThreadId?.startsWith("tot-project-bot:")),
+  );
+  const interruptedRunId =
+    canControl && latestRun && ["interrupted", "cancelled"].includes(latestRun.status)
+      ? latestRun.id
+      : null;
+  const paused =
+    interruptedRunId !== null &&
+    (pauseRunId === interruptedRunId ||
+      (shellAgent.stopMode === "pause" && shellAgent.runId === interruptedRunId));
+  const pausing = Boolean(projectionRun && pauseRunId === projectionRun.id);
+  const status = paused
+    ? "Paused"
+    : pausing
+      ? "Pausing…"
+      : !running && (nativeThread?.settledAt || nativeThread?.settledOverride === "settled")
+        ? "Settled"
+        : label;
   // Saved history can hold a run that has since ended; only a live stream supplies the run itself.
   const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
+  const displayedRun = projectionRun ?? latestRun ?? null;
+  const modelIdentity = nativeThreadModel(state.projection, displayedRun, shellAgent);
+  const displayedSelection = displayedRun?.modelSelection ?? nativeThread?.modelSelection;
   const model = useThreadModel(
     {
-      ...nativeThreadModel(state.projection, projectionRun, agent),
-      reasoning: agent.reasoning,
-      options: (projectionRun?.modelSelection ?? state.projection?.thread.modelSelection)?.options,
+      ...modelIdentity,
+      reasoning: shellAgent.reasoning,
+      options: displayedSelection ? (displayedSelection.options ?? []) : undefined,
     },
     environmentId,
   );
+  const showControls = canControl && Boolean(paused || run);
+  const showModelPicker =
+    showControls && workerProviders.some((provider) => provider.models.length);
+  const sameModel =
+    modelIdentity.model === nextModel &&
+    modelIdentity.providerInstanceId === nextProvider?.providerInstanceId;
+  const nextAdvertisedModel = nextProvider?.models.find((choice) => choice.id === nextModel);
+  const nextEffortOption = effortOption(nextAdvertisedModel);
+  const nextEffort = recordedEffort(nextSelection?.options, nextAdvertisedModel);
+  const shownEffort = nextEffortOption?.options.some((choice) => choice.id === nextEffort)
+    ? nextEffort
+    : null;
+  const showEffortPicker = showControls && Boolean(nextEffortOption?.options.length);
+  const effortShownInPicker =
+    showEffortPicker &&
+    sameModel &&
+    recordedEffort(displayedSelection?.options, nextAdvertisedModel) === shownEffort;
+  const modelDetail = [
+    !(showModelPicker && sameModel) && model.modelName,
+    !effortShownInPicker && model.reasoningLabel,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const title = state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
@@ -82,6 +175,70 @@ export function NativeAgentThread({
     session.thread.start();
     return watchForeground({ window, document }, session.thread.resume, session.thread.offline);
   }, [session, active]);
+  useEffect(() => {
+    if (!active || !interruptedRunId) return;
+    let current = true;
+    void post<{ runId: string; status: string }>("/api/agent/native-control", {
+      action: "read",
+      environmentId,
+      threadId: agent.threadId,
+    }).then(
+      (worker) => {
+        if (current && worker.status === "paused" && worker.runId === interruptedRunId)
+          setPauseRunId(worker.runId);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [active, agent.threadId, environmentId, interruptedRunId]);
+  const hasPendingDecision = state.projection?.runtimeRequests.some(
+    (request) => request.status === "pending" && request.responseCapability.type !== "message",
+  );
+  const tasks = state.projection?.subagents ?? [];
+  const handoffRunId = state.projection?.runs.findLast((candidate) =>
+    tasks.some((task) => task.origin === "app_owned" && task.runId === candidate.id))?.id;
+  async function control(
+    action: "pause" | "resume" | "set-model" | "follow-up",
+    selection?: WorkerSelection,
+  ) {
+    if (!canControl || !latestRun || controlPending) return;
+    setControlPending(true);
+    setControlError(null);
+    try {
+      const result = await post<{ status: string }>("/api/agent/native-control", {
+        action,
+        environmentId,
+        threadId: agent.threadId,
+        runId: latestRun.id,
+        ...(selection ? { modelSelection: selection } : {}),
+        ...(action === "follow-up"
+          ? {
+              mode: "restart",
+              message:
+                "Continue the current task in this checkout. Carry over progress and constraints, and finish the remaining work.",
+              clientRequestId: `worker-handoff:${latestRun.id}:${JSON.stringify(selection)}`,
+            }
+          : {}),
+      });
+      if (action === "pause" && ["paused", "pausing"].includes(result.status))
+        setPauseRunId(latestRun.id);
+      if (action === "resume") setPauseRunId(null);
+      if (action === "follow-up") setHandoff(null);
+    } catch (failure) {
+      setControlError(failure instanceof Error ? failure.message : "Could not update the worker.");
+    } finally {
+      setControlPending(false);
+    }
+  }
+  function chooseSelection(selection: WorkerSelection) {
+    if (run) {
+      setHandoff({ runId: run.id, selection });
+    } else {
+      void control("set-model", selection);
+    }
+  }
   return (
     <ThreadConversationProvider session={session}>
       <section
@@ -89,74 +246,214 @@ export function NativeAgentThread({
         data-work-area-ready={Boolean(state.projection)}
         className="relative flex min-h-0 flex-1 flex-col"
       >
-        <header className="flex shrink-0 items-start gap-3 border-b border-border/60 bg-card/35 px-4 py-3 sm:px-5">
+        <header
+          data-slot="agent-thread-header"
+          className="grid min-h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 border-b border-border/60 px-3 py-1 sm:px-4"
+        >
           <span
             aria-hidden
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-border/60"
+            title={
+              [model.providerName, model.modelName, model.reasoningLabel]
+                .filter(Boolean)
+                .join(", ") || undefined
+            }
+            className="row-span-2 flex size-6 items-center justify-center text-muted-foreground"
           >
             <ProviderIcon driverKind={model.driverKind} className="size-4" />
           </span>
-          <div className="min-w-0 flex-1">
-            <h2
-              className="line-clamp-2 text-ui leading-5 font-semibold text-foreground"
-              title={title}
-            >
-              {title}
-            </h2>
-            {model.label && (
-              <p className="text-ui-xs leading-4 wrap-anywhere text-muted-foreground">
-                {model.label}
-              </p>
-            )}
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-ui-xs leading-4 text-muted-foreground">
-              <span role="status" className="flex shrink-0 items-center gap-1.5">
-                <span
-                  aria-hidden
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    running
-                      ? "bg-(--tot-settled) motion-safe:animate-pulse"
-                      : "bg-muted-foreground/50",
-                  )}
-                />
-                <span className={running ? "text-foreground/80" : undefined}>{status}</span>
+          <h2
+            className="col-start-2 row-start-1 truncate text-ui leading-5 font-medium"
+            title={title}
+          >
+            {title}
+          </h2>
+          <div className="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-2.5 text-ui-xs leading-4 text-muted-foreground">
+            <span className="flex shrink-0 items-baseline gap-1.5">
+              <span role="status" className={running ? "text-foreground/80" : undefined}>
+                {hasPendingDecision ? "Waiting for you" : status}
               </span>
               {running && (run || shellAgent.startedAt) && (
-                <span className="shrink-0 tabular-nums">
-                  <AgentElapsed
-                    status={run?.status ?? shellAgent.status}
-                    startedAt={
-                      run
-                        ? (run.startedAt ?? shellAgent.startedAt ?? run.requestedAt)
-                        : shellAgent.startedAt
-                    }
-                  />
-                </span>
+                <AgentElapsed
+                  status={run?.status ?? shellAgent.status}
+                  startedAt={
+                    run
+                      ? (run.startedAt ?? shellAgent.startedAt ?? run.requestedAt)
+                      : shellAgent.startedAt
+                  }
+                />
               )}
-              {agent.projectTitle && (
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span aria-hidden className="text-muted-foreground/50">
-                    ·
-                  </span>
-                  <span className="truncate">{agent.projectTitle}</span>
-                </span>
-              )}
-              <WorkerActivity />
-            </div>
+            </span>
+            {parentThreadId && navigation && (
+              <button
+                type="button"
+                className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-1"
+                title={parentTitle ?? "Open parent task"}
+                onClick={() => navigation.thread(parentThreadId, environmentId)}
+              >
+                From {parentTitle ?? "parent task"}
+              </button>
+            )}
+            {agent.projectTitle && (
+              <span className="truncate" title={agent.projectTitle}>
+                {agent.projectTitle}
+              </span>
+            )}
+            {modelDetail && (
+              <span className="truncate" title={modelDetail}>
+                {modelDetail}
+              </span>
+            )}
           </div>
-          <span
-            title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
-            className="flex h-6 shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
-          >
-            <LockIcon aria-hidden />
-            <span className="max-sm:sr-only">Read-only</span>
-          </span>
-          {!embedded && onBack && (
-            <Button variant="ghost" size="xs" onClick={onBack}>
-              Back to {totName}
-            </Button>
-          )}
+          <div className="col-start-3 row-start-1 flex items-center gap-1">
+            {showControls ? (
+              <>
+                {showModelPicker && (
+                  <Select
+                    value={
+                      nextProvider && typeof nextModel === "string"
+                        ? modelKey(nextProvider.providerInstanceId, nextModel)
+                        : ""
+                    }
+                    onValueChange={(value) => {
+                      for (const provider of workerProviders) {
+                        const choice = provider.models.find(
+                          (item) => modelKey(provider.providerInstanceId, item.id) === value,
+                        );
+                        if (!choice) continue;
+                        if (
+                          draft &&
+                          nativeThread?.modelSelection.instanceId === provider.providerInstanceId &&
+                          nativeThread.modelSelection.model === choice.id
+                        ) {
+                          setHandoff(null);
+                        } else {
+                          chooseSelection({
+                            instanceId: provider.providerInstanceId,
+                            model: choice.id,
+                          });
+                        }
+                        break;
+                      }
+                    }}
+                    disabled={controlPending || hasPendingDecision}
+                  >
+                    <SelectTrigger
+                      aria-label="Worker provider and model"
+                      title="Worker provider and model"
+                      size="sm"
+                      className="max-w-36 text-xs data-[size=sm]:h-6 max-sm:max-w-28"
+                    >
+                      <SelectValue placeholder="Model" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {workerProviders
+                        .filter((provider) => provider.models.length)
+                        .map((provider) => (
+                          <SelectGroup key={provider.providerInstanceId}>
+                            <SelectLabel>
+                              {provider.displayName ?? provider.providerInstanceId}
+                            </SelectLabel>
+                            {provider.models.map((choice) => {
+                              const value = modelKey(provider.providerInstanceId, choice.id);
+                              return (
+                                <SelectItem key={value} value={value}>
+                                  {choice.label ?? choice.id}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectGroup>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {showEffortPicker &&
+                  nextProvider &&
+                  nextEffortOption &&
+                  typeof nextModel === "string" && (
+                    <Select
+                      value={shownEffort ?? ""}
+                      onValueChange={(value) =>
+                        chooseSelection({
+                          instanceId: nextProvider.providerInstanceId,
+                          model: nextModel,
+                          options: withEffortChoice(
+                            nextSelection?.options,
+                            nextEffortOption.id,
+                            value,
+                          ),
+                        })
+                      }
+                      disabled={controlPending || hasPendingDecision}
+                    >
+                      <SelectTrigger
+                        aria-label="Worker reasoning effort"
+                        title="Worker reasoning effort"
+                        size="sm"
+                        className="max-w-28 text-xs data-[size=sm]:h-6"
+                      >
+                        <SelectValue placeholder="Default effort" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {nextEffortOption.options.map((choice) => (
+                            <SelectItem key={choice.id} value={choice.id}>
+                              {choice.label ?? choice.id}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  )}
+                {draft && run && (
+                  <Button
+                    size="xs"
+                    title="Apply the selected model and effort to the current task"
+                    disabled={controlPending || hasPendingDecision || run.status !== "running"}
+                    onClick={() => void control("follow-up", draft)}
+                  >
+                    Apply
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title={paused ? "Resume worker" : "Pause worker"}
+                  aria-label={paused ? "Resume worker" : "Pause worker"}
+                  disabled={controlPending || pausing || hasPendingDecision}
+                  onClick={() => void control(paused ? "resume" : "pause")}
+                >
+                  {paused ? <PlayIcon /> : <PauseIcon />}
+                </Button>
+              </>
+            ) : (
+              <span
+                title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this thread.`}
+                className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground [&_svg]:size-3"
+              >
+                <LockIcon aria-hidden />
+                <span className="max-sm:sr-only">Read-only</span>
+              </span>
+            )}
+            <ThreadHandoffs
+              environmentId={environmentId}
+              threadId={agent.threadId}
+              liveRunId={run?.id}
+              runId={handoffRunId}
+              tasks={tasks}
+              canStop={state.status === "live" && Boolean(nativeThread && !nativeThread.archivedAt && !nativeThread.deletedAt)}
+            />
+            {!embedded && onBack && (
+              <Button variant="ghost" size="xs" onClick={onBack}>
+                Back to {totName}
+              </Button>
+            )}
+          </div>
         </header>
+        {controlError && (
+          <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
+            <AlertDescription>{controlError}</AlertDescription>
+          </Alert>
+        )}
         {(error || state.error) && (
           <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
             <AlertDescription>{error ?? state.error}</AlertDescription>

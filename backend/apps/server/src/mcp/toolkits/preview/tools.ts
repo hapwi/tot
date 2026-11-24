@@ -157,7 +157,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
       confirm: Schema.optional(
         Schema.Array(Schema.String).annotate({
           description:
-            "Up to 8 literal strings, each 1-120 characters. Each is found or not-found-in-scanned-text in the full scanned visible text and accessibility tree. Unread frames are unknown. A miss is not page-wide absence. No JavaScript and no clicks.",
+            "Up to 8 literal strings, each 1-120 characters. Results cover the scanned visible text and accessibility tree. A timing out tree is not-scanned and unread frames are unknown. A miss is not page-wide absence. No JavaScript and no clicks.",
         }),
       ),
     }),
@@ -250,7 +250,7 @@ const PreviewPressTool = browserTool(
 const PreviewScrollTool = safeBrowserTool(
   Tool.make("preview_scroll", {
     description:
-      "Scroll the tab selected by tabId, or this agent session's current tab when omitted. Positive deltaY scrolls down and positive deltaX scrolls right; a locator/selector targets a container.",
+      "Send mouse wheel input in the current tab. Positive deltaY scrolls down and positive deltaX scrolls right. Use a locator or current screenshot coordinates for scrollable panes. With no target, scroll over the center of the viewport. Scroll a screen at a time and inspect the result.",
     parameters: PreviewAutomationScrollInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,

@@ -3,6 +3,267 @@
 ## Unreleased
 
 - Tap the Tot orb on iPhone for Live Voice with GPT-Live-1.1. Full replies and casual exchanges are saved in chat, including speech resolved when the call ends. Spoken replies are usually brief and can go into more detail when needed. Quiet calls enter standby and disconnect after sustained inactivity. Tap to resume with recent context while submitted work continues in the thread.
+- The composer’s slash picker has a clearer outline and a more visible highlighted row.
+
+## 0.56.2 - 2026-11-24
+
+Published as [`v0.56.2`](https://github.com/hapwi/tot/releases/tag/v0.56.2) from `4d3abb7b4fa26caeade1431318dd4408f6487de4`. GitHub release `456427149` was marked Latest stable with twelve verified assets.
+
+- The project bot activity popover has even padding above and below its rows.
+
+- On Mac, the hover toolbar matches the pinned toolbar's color and sits flush against the browser page.
+
+- Browser agents use their own tabs, even when you have the same page open. Sharing a tab you opened requires your explicit request.
+
+## 0.56.1 - 2026-11-24
+
+Published as [`v0.56.1`](https://github.com/hapwi/tot/releases/tag/v0.56.1) from `53b5b4391c3dc65a4f2d2c59aec35c32404da716`. GitHub release `456405076` was marked Latest stable with twelve verified assets.
+
+- On Mac, the browser page stays below the floating toolbar when you reveal it by hovering.
+
+## 0.56.0 - 2026-11-23
+
+Published as [`v0.56.0`](https://github.com/hapwi/tot/releases/tag/v0.56.0) from `8c62b21c82922b63d821702ddb965bebb704ff5d`. GitHub release `456381602` was marked Latest stable with twelve verified assets.
+
+Tot can watch pull requests across agent roles, and browser workers use fewer screenshots and reuse tabs within a task.
+
+- Routine browser actions use lighter text and control observations. Visual interactions and explicitly requested screenshots still return images.
+
+- Browser tabs name their controlling agent and keep its badge blue while selected. Tot recognizes takeover and observes the same page after handback.
+- The composer's Tab shortcut hint has a clearer border and text.
+
+- Tot, project bots, and personas can watch pull requests and report changes in chat. Project workers can start watches for their project bot. Watch updates distinguish CI failures, approvals needed, and merged or closed pull requests.
+
+- Tot reuses a matching browser tab for the current task and ignores duplicate requests to create the same desktop tab.
+
+- On Mac, the hidden browser toolbar has a dedicated top-edge handle to reveal or pin it without opening a new tab.
+
+- Thread result cards omit lookup timestamps, and live scores show without a status badge.
+
+## 0.55.2 - 2026-11-23
+
+Published as [`v0.55.2`](https://github.com/hapwi/tot/releases/tag/v0.55.2) from `98cbe8b161e5b3211037fa4aa391c1c3b9926bcb`. GitHub release `456016965` was marked Latest stable with twelve verified assets.
+
+The Mac browser toolbar is easier to reveal, and the window buttons stay out of the way in expanded view.
+
+- On Mac, hovering at the top of the browser reliably reveals the hidden toolbar. Expanded work area views hide the window buttons until you return to chat or the split view.
+
+## 0.55.1 - 2026-11-23
+
+Published as [`v0.55.1`](https://github.com/hapwi/tot/releases/tag/v0.55.1) from `fc9a802b5ccaa81230291f5234f13ffc1476adc1`. GitHub release `455987828` was marked Latest stable with twelve verified assets.
+
+The browser’s screenshot button resets after a copy, and iPhone project activity is easier to open and read.
+
+- The browser screenshot button returns to the camera icon after confirming a copy.
+- On iPhone, the activity card stays compact without a timer. Project activity includes the project bot, and threads open without resizing or darkening the activity sheet.
+
+## 0.55.0 - 2026-11-23
+
+Published as [`v0.55.0`](https://github.com/hapwi/tot/releases/tag/v0.55.0) from `74977af758f93953dd2fa0f15f33dddfb30cc807`. GitHub release `455301749` was marked Latest stable with twelve verified assets.
+
+Tot can route requests to specialists and track delegated work. Browser checks can inspect the layout in the same call that resizes the tab.
+
+- Tot can resize and inspect a browser tab in one call. Browser observations report the CSS viewport and horizontal overflow.
+- Tot can match requests to a specialist using configured expertise and approved project topics. Thread handoffs show the owner, status, result, and scoped stop controls.
+- Project bots can start dependent work from a completed worker’s verified commit in a fresh worktree.
+
+- Tot posts a completed worker’s update in chat even when the project bot starts follow-up work.
+- Project bots reuse worker status, skip old handoff lookups during routine calls, and fetch the project snapshot once when listing terminals.
+
+- Recent pages keeps long addresses and row highlights within the list.
+- The browser toolbar stays visible on Tot’s tabs. On Mac, the toolbar appears above the responsive preview when revealed on hover.
+- Opening the terminal popover keeps the browser page at its current size, including on Retina displays.
+
+## 0.54.4 - 2026-11-22
+
+Published as [`v0.54.4`](https://github.com/hapwi/tot/releases/tag/v0.54.4) from `bee73f90d1eac1916531c739c688c875f1af334a`. GitHub release `454998421` was marked Latest stable with twelve verified assets.
+
+The composer keeps showing active project workers, and the browser toolbar is easier to see on hover.
+
+- The browser toolbar is easier to distinguish from the page when revealed on hover. A thin divider marks its lower edge.
+- The activity card above the composer stays visible while a project worker runs, including when Tot refreshes repository details.
+
+## 0.54.3 - 2026-11-22
+
+Published as [`v0.54.3`](https://github.com/hapwi/tot/releases/tag/v0.54.3) from `2bd41623538c1c58e7884a916c6b608a24e52315`. GitHub release `454964889` was marked Latest stable with twelve verified assets.
+
+Worker results arrive automatically, and the browser toolbar meets the page flush when it appears on hover.
+
+- Old project-bot replies stay in their project threads when Tot catches up. Workers exchange native messages with their project bot, and the final report arrives automatically.
+- Tot checks the project and modes from the thread list before sending a project-bot message, so preparing a send no longer loads conversation histories.
+- Thread activity shows a spinner and “Working…” during a live turn, and a checkmark when the activity finishes.
+- Hidden browser tabs slow down when idle. Active browser automation keeps its tab responsive.
+- Brave Search uses the browser’s appearance for its initial canvas while the site’s styles load.
+- The browser toolbar matches the browser frame and meets the page flush when revealed on hover.
+
+## 0.54.2 - 2026-11-22
+
+Published as [`v0.54.2`](https://github.com/hapwi/tot/releases/tag/v0.54.2) from `c3be3fc34d012d08c39962788f8a69a8fbb1a4da`. GitHub release `454930947` was marked Latest stable with twelve verified assets.
+
+Project bots report completed work back to chat and keep their activity card visible while work is running.
+
+- Project bot threads show your request without reposting the bot’s operating instructions after an update.
+- The project card says “is working” while the bot or a worker is active. Elapsed times are in the popover.
+- Project bots can report finished work back to chat even after newer messages push the original request out of view.
+- Workers use Tot’s browser and look for an already-open tab when a request depends on a signed-in page. A slow accessibility scan can still return readable page text.
+
+## 0.54.1 - 2026-11-22
+
+Published as [`v0.54.1`](https://github.com/hapwi/tot/releases/tag/v0.54.1) from `1cbed44c89a0c00fdf806ae7af8ef20dd969199e`. GitHub release `454913681` was marked Latest stable with twelve verified assets.
+
+Project bots can restart development servers during worker handoffs, worker cards stay visible through reconnects, and Recent pages are easier to click.
+
+- Project bots can start and restart dev servers while a worker handoff is queued.
+- The worker activity card stays visible when Tot reconnects while workers are still running.
+- Recent pages on the browser’s new tab have more padding and larger click targets.
+
+## 0.54.0 - 2026-11-22
+
+Published as [`v0.54.0`](https://github.com/hapwi/tot/releases/tag/v0.54.0) from `2527c9649920729eee2e9abc6a5cf2dae1411128`. GitHub release `454891619` was marked Latest stable with twelve verified assets.
+
+Switch a worker’s provider mid-task, see completed work in main chat, and annotate open browser dialogs.
+
+- New project workers default to High reasoning on models that support it. Desktop worker threads show the recorded effort and can hand off the same task to another provider, model or effort.
+- When you change the reasoning effort of a running worker, Tot pauses it and resumes the same work using your new setting.
+- Project bots relay late worker results to the main conversation even if their initial reply has already appeared.
+- The annotation field can take focus inside an open webpage dialog without dismissing it.
+- iPhone chat and worker threads keep the reader in control when scrolling away from the latest message.
+
+## 0.53.2 - 2026-11-22
+
+Published as [`v0.53.2`](https://github.com/hapwi/tot/releases/tag/v0.53.2) from `02cac166a64a88727be7e1dfbe82a9088fdfbba5`. GitHub release `454861995` was marked Latest stable with twelve verified assets.
+
+- Desktop browser tabs can open again as soon as Tot reconnects after an update.
+- Tot confirms messages that reached a project bot even when the send request times out.
+- The empty Terminals popover shows only the status label.
+- Project bots show their own status above the worker list. The badge counts only workers, and Tot's background follow-through checks stay out of the foreground timer.
+- Worker handoffs keep the original project request attached and wait for the project bot's current reply to finish. Independent project changes can start in their own threads.
+- The project bot keeps its worker assignment data out of the conversation display.
+- Workers can hand off the same desktop development preview when its owner is idle. Temporary worker tabs close after use.
+- The desktop browser uses themed menus and clearer Tot tab badges. The camera menu keeps the preview in place, and the toolbar stands out when revealed.
+- Worker headers show the model and recorded reasoning effort, with live tool names in the activity log.
+
+## 0.53.1 - 2026-11-22
+
+Published as [`v0.53.1`](https://github.com/hapwi/tot/releases/tag/v0.53.1) from `da616e22d768c0eb0655eeed6ed5c6b1d0c91d87`. GitHub release `454836046` was marked Latest stable with twelve verified assets.
+
+The desktop browser opens with the right appearance, and project activity is easier to follow.
+
+- Brave Search starts with the browser's appearance, and hovering over browser controls keeps the page interactive.
+- Browser toolbar menus keep the floating chat in place when they open away from it.
+- The main and floating chat composers use a clearer send icon.
+- Project bots get their worker assignments and thread IDs with each follow-up, and can read their existing results while the original request is held.
+- Project bots show when they are waiting for workers. The activity popover distinguishes the project bot from its workers and shows each thread’s own timer.
+- The desktop browser fills the rounded pane edge to edge when the toolbar is hidden. Hover at the top to reveal the controls.
+- Interacting with embedded content farther down the page keeps the hidden browser toolbar out of the way.
+- Thread headers span the work area, with a compact status line and model and pause controls grouped on the right.
+- Closed tabs from earlier sessions no longer block opening a browser tab on a connected desktop.
+- Tot forgets a tab as soon as the desktop confirms it closed, including tabs closed during a disconnect.
+
+## 0.53.0 - 2026-11-22
+
+Published as [`v0.53.0`](https://github.com/hapwi/tot/releases/tag/v0.53.0) from `8e83b4707a7af60841ee3d3cb781ffd25d088333`. GitHub release `454778679` was marked Latest stable with twelve verified assets.
+
+- New project workers default to GPT-6.2 Sol when it is available. Explicit model choices still apply.
+- Long shell commands in worker activity shorten to fit and keep the activity label on one line.
+- Pause a worker, change its next model, and resume it in the same Tot thread.
+- Tot and project bots can send a follow-up with a chosen model in the existing worker thread.
+- Resuming a worker releases the messages held by its pause. Held follow-ups report that they are waiting.
+- Corrections to the current project worker steer its active run when it can accept them.
+- Direct messages to a busy project bot can steer its current turn and keep their own request receipts.
+- Restore the hidden browser toolbar from the top edge, the keyboard, or the page's context menu. In expanded view on Mac, the window buttons move out of the way of the page.
+- Project icons stay visible while their replacements load.
+
+## 0.52.2 - 2026-11-22
+
+Published as [`v0.52.2`](https://github.com/hapwi/tot/releases/tag/v0.52.2) from `8ca0b70045b1b405e7a93aa7c34d57ad92341d7c`. GitHub release `454745317` was marked Latest stable with twelve verified assets.
+
+- Project workers stay listed above the composer while they run, even after the project bot finishes replying.
+- The browser toolbar can be restored from its top edge or from View → Show Browser Toolbar. Refreshing Tot clears the webpage from the conversation and keeps the tab available in the work area.
+
+## 0.52.1 - 2026-11-22
+
+Published as [`v0.52.1`](https://github.com/hapwi/tot/releases/tag/v0.52.1) from `f000268168a38fe5e8c50c7e8a32db5a83aca09d`. GitHub release `454711554` was marked Latest stable with twelve verified assets.
+
+- Hover at the top edge of the desktop browser to reveal its toolbar. New tabs accept clicks, and closing the work area clears the webpage from the conversation.
+
+## 0.52.0 - 2026-11-22
+
+Published as [`v0.52.0`](https://github.com/hapwi/tot/releases/tag/v0.52.0) from `66d65f0d767f199f0c5d551bbd6450c7447785f6`. GitHub release `454691247` was marked Latest stable with twelve verified assets.
+
+Tot adds built-in shadcn tools and makes it easier to follow work from project bots and the desktop browser.
+
+- Tot and its project workers can browse and inspect the public shadcn/ui registry through built-in tools.
+- Tot-managed workers use a private temp directory on the host data filesystem so package runners can keep working when the system temp mount hits its quota.
+- Tot includes the official shadcn/ui skill. Ask for it directly, or use Tot for UI work in a project already configured with shadcn.
+- Follow-ups to a project bot keep their own reply in the same project conversation. When a reply leaves work unfinished, Tot checks what remains against the original request.
+- Project bots send implementation to worker threads and stay available for conversation. They check which workers are running and route related follow-ups to the worker already doing the work.
+- Tot and project bots attach requested browser screenshots directly in chat as each view is ready.
+- A hidden desktop browser toolbar leaves the full pane to the page. Hover at the top edge to use the tabs, address bar, and browser controls over the live page.
+- Agent-controlled browser tabs show a readable Tot badge and stay in the tab strip when the work area is full.
+- Fixed a repeating “Reconnecting to host” notice on iPhone when the host sends desktop terminal updates.
+
+## 0.51.0 - 2026-11-22
+
+Published as [`v0.51.0`](https://github.com/hapwi/tot/releases/tag/v0.51.0) from `17cd06215e47fb3f9b6aececdea2e46c6fb2a45f`. GitHub release `454338371` was marked Latest stable with twelve verified assets.
+
+The desktop browser gains ad blocking and floating pages, and Tot keeps related project work with its existing worker.
+
+- A linked PR can settle its finished worker automatically after merge. Project bots and the main Tot chat stay available.
+- Tot sends related fixes back to the worker that already has the work. Worker briefs put the change first and carry your design references and the checks that matter.
+- Workers in Tot chat and project bots follow the same UI and Hapmode guidance. They report which workflow they used and what they checked.
+- Hide the entire desktop browser toolbar and tab strip. Hover at the top edge to reveal them, or pin the toolbar back into place.
+- Desktop Browser blocks ads and trackers by default. Use the three-dot menu to allow them on a site.
+- Sign in privately on the current page without reloading it. Saved Tot accounts can fill email-first sign-in forms and the password step that follows.
+- The three-dot browser menu stays over the live page. The agent controls above the page no longer show a divider.
+- Float a page inside the Tot window and switch tabs through its floating controls.
+
+## 0.50.0 - 2026-11-22
+
+Published as [`v0.50.0`](https://github.com/hapwi/tot/releases/tag/v0.50.0) from `ddaca061cfaeb1161b8b534ebda80624f8435acc`. GitHub release `454281357` was marked Latest stable with twelve verified assets.
+
+- Reorder desktop browser tabs, hide the address toolbar, and go back or forward with trackpad gestures and mouse side buttons. Agent-controlled tabs are labeled Tot.
+- Desktop updates preserve eligible browser sign-ins. Save and fill website passwords from a private sign-in tab.
+- Agent terminals appear and update as Tot starts and stops them, with a clearer empty state.
+- Portrait videos open in a bottom-right floating browser window for scrolling through short-form feeds.
+- Float an entire browser page, follow links, and switch between open tabs from the floating window. Picture-in-picture opens the page when there is no playing video.
+- Install and sign in to Tot’s Antigravity runtime from Providers settings.
+- Browser workers reuse their open tab for related steps. They scroll with real wheel input, click visible controls, and see a fresh screenshot after interacting. The agent cursor follows the input and fades when idle.
+- Background agent tabs have their own limit, so they leave room for you to open browser tabs.
+
+## 0.49.2 - 2026-11-22
+
+Published as [`v0.49.2`](https://github.com/hapwi/tot/releases/tag/v0.49.2) from `4f732902f84fd61ba4c5be2c442b37cd7e79ff9c`. GitHub release `454222288` was marked Latest stable with twelve verified assets.
+
+- Asking for an interactive chart again tells Tot to publish it in the current reply.
+- Tot checks that inline charts use the conversation background before showing them.
+
+## 0.49.1 - 2026-11-22
+
+Published as [`v0.49.1`](https://github.com/hapwi/tot/releases/tag/v0.49.1) from `8cda9ebed2836085cb48335a251dfd54da30a443`. GitHub release `454205218` was marked Latest stable with twelve verified assets.
+
+- Interactive charts published by Tot appear in chat, including charts already saved in the conversation.
+- New interactive charts follow the chat theme on desktop and iPhone, with the same chart palette in both.
+
+## 0.49.0 - 2026-11-22
+
+Published as [`v0.49.0`](https://github.com/hapwi/tot/releases/tag/v0.49.0) from `d3084c20579d28d06f70e6a7cc79c6acc303af2a`. GitHub release `454190801` was marked Latest stable with twelve verified assets.
+
+Ask Tot for an interactive chart and explore it directly in the conversation.
+
+- Charts and interactive reports appear inline in desktop and iPhone threads, even when a worker gathered the data. Open a visual full-screen for a closer look.
+- The composer shows “Tot is working” during background research.
+- Browser screenshots and other images Tot attaches appear directly in iPhone chat and open in the image viewer.
+
+## 0.48.3 - 2026-11-21
+
+Published as [`v0.48.3`](https://github.com/hapwi/tot/releases/tag/v0.48.3) from `ec566ae7d845a8120a5e35ed34a8a480aa72a647`. GitHub release `453791884` was marked Latest stable with twelve verified assets.
+
+This update makes finished work easier to read on iPhone and helps Tot wait for the right usage reset.
+
+- On iPhone, completed project work has a short request title and a summary visible in the thread. The card keeps Thread and Reply together and hides internal proof-log text.
+- Tot reports a provider’s known reset time when a delegated run reaches its usage limit. Claude reset routines wait for an exhausted weekly allowance before running.
+- Tot reuses relevant answers and sources from the thread, so follow-up questions skip checks that were already done.
 - On iPhone, the Terminals count is shown from the moment the three-dot menu opens, so the menu stays the same size.
 
 ## 0.48.2 - 2026-11-21

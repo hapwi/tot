@@ -4,9 +4,73 @@ import type { Store } from "../store.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
+import type { McpTool } from "../shared/worker-mcp.ts";
+import type { ChatMethods } from "../shared/chat-contracts.ts";
 
-const worktreeGuidance =
-  "Use separate managed worktrees by default for independent writers, including when a live preview is open. Read-only work may inspect the live checkout. Reuse the exact unfinished worker thread for related follow-ups, and queue only real dependencies. Identify the checkout the preview actually serves. Integrate verified changes there one at a time within repository rules and confirm the combined preview. Keep unrelated local edits, uncommitted prerequisites and running servers intact. Settle finished workers. After verifying an integrated worker, call tot_worktree_cleanup to offer the user a Yes/No card beside the result. Use auto only for a quick one-off with one worker whose commit is already in the integration checkout. If the integration checkout belongs to a separate thread, pass that thread's ID. Report the tool's outcome. Keep the worktree when cleanup is refused, and never use shell commands to remove it or its branches.";
+export const projectWorkersTool: McpTool = {
+  name: "tot_project_workers",
+  description:
+    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Worker completions arrive automatically.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
+type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];
+
+export function projectWorkerThreads(
+  projectBot: Pick<ChatProjection["thread"], "id" | "projectId">,
+  threads: readonly ShellThread[],
+) {
+  return threads.filter((thread) =>
+    thread.projectId === projectBot.projectId &&
+    thread.lineage.parentThreadId === projectBot.id &&
+    thread.lineage.relationshipToParent === "subagent" &&
+    !thread.archivedAt && !thread.deletedAt && !thread.settledAt && thread.settledOverride !== "settled",
+  ).toSorted((a, b) =>
+    Number(Boolean(b.activeRunId)) - Number(Boolean(a.activeRunId)) ||
+    String(b.updatedAt).localeCompare(String(a.updatedAt)),
+  );
+}
+
+export function projectWorkerAssignments(projection: ChatProjection, threads: readonly ShellThread[]) {
+  const tasks = projection.subagents
+    .filter((task) => task.origin === "app_owned" && task.childThreadId)
+    .toSorted((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return projectWorkerThreads(projection.thread, threads).map((thread) => {
+    const assigned = tasks.filter((task) => task.childThreadId === thread.id);
+    const pending = assigned.filter((task) => ["pending", "running", "waiting"].includes(task.status));
+    return {
+      threadId: thread.id,
+      title: thread.title,
+      status: thread.activityRunStatus ?? thread.status,
+      activeRunId: thread.activeRunId,
+      latestRunId: thread.latestRunId,
+      branch: thread.branch,
+      assignments: (pending.length ? pending : assigned.slice(0, 1)).map((task) => ({
+        taskId: task.id,
+        status: task.status,
+        title: task.title,
+        request: task.prompt.slice(0, 400),
+      })),
+    };
+  });
+}
+
+/** Inspect a result already delivered to this project bot without acknowledging it or waking work. */
+export function projectWorkerReport(projection: ChatProjection, taskId: unknown) {
+  const task = projection.subagents.find((item) =>
+    item.id === taskId && item.origin === "app_owned" &&
+    item.threadId === projection.thread.id && item.childThreadId,
+  );
+  if (!task) throw new Error("Choose a worker assignment from this project bot's thread.");
+  return {
+    taskId: task.id,
+    childThreadId: task.childThreadId,
+    status: task.status,
+    workState: terminalRunStatuses.has(task.status) ? "result_available" : "working",
+    summary: task.result,
+    readOnly: true,
+  };
+}
 
 export const projectBotId = (environmentId: string, projectId: string) =>
   `project-bot-${createHash("sha256")
@@ -31,7 +95,7 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
     color: "slate",
     routineIds: [],
     updatedAt: "",
-    instructions: `You are the persistent project bot for ${JSON.stringify(project.title)}, an authorized project in Tot. Tot leads across projects; you own work inside this project. Reply directly to the user under this project’s name. Read its applicable repository instructions and verify the requested outcome. Own project shell requests. Use tot_terminal for named managed terminals and aliases, and read the output before reporting readiness. Run shared preview servers and watchers in the checkout the preview serves. Use your repo and browser tools within this project. Retain responsibility until the request is done or needs a real user decision. Use native delegate_task in async mode for every new implementation assignment, including small fixes, even when the user talks directly to you. Use role implementation and choose isolation worktree for independent edits based on committed source. If work needs unpublished preview changes, steer the existing owner or sequence a shared assignment after the writer finishes. Keep shell and terminal actions for inspection, dev services and integration. Continue usable child threads for related unfinished work; start fresh children for new work after settlement. Child results wake you. Report the accepted worker and its checkout, then integrate and verify its result yourself. Use tot_message_tot for cross-project decisions and real blockers. Keep existing stops, approval gates, and the user’s deployment scope.\n\n${worktreeGuidance}`,
+    instructions: "",
   }));
 }
 
@@ -54,7 +118,7 @@ export function projectBotBinding(
   environmentId: string,
   projection: ChatProjection,
   runId: string,
-) {
+): ReturnType<typeof actingFor> {
   const origin = projectBotOriginRun(projection, runId);
   if (!origin?.userMessageId) return null;
   const target = { environmentId, threadId: projection.thread.id };
@@ -69,7 +133,40 @@ export function projectBotBinding(
     ...target,
     messageId: latest?.id ?? origin.userMessageId,
   });
-  return binding?.projectId === projection.thread.projectId ? binding : null;
+  if (binding) return binding.projectId === projection.thread.projectId ? binding : null;
+
+  // Native worker reports have a server-stamped sender. Derive their scope from
+  // the exact accepted delegation, never from the report text or another live request.
+  const input = projection.messages.find((message) => message.id === origin.userMessageId);
+  if (input?.createdBy !== "agent" || input.creationSource !== "mcp" || !input.senderThreadId)
+    return null;
+  const source = input.notification?.source;
+  if (source?.kind === "delegated_task" && "taskIds" in source) {
+    const task = projection.subagents.find((candidate) =>
+      candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
+      candidate.threadId === target.threadId && candidate.childThreadId === input.senderThreadId,
+    );
+    const parent = projection.runs.find((run) => run.id === task?.runId);
+    if (!parent || parent.ordinal >= origin.ordinal || store.get(`stopped-run:${parent.id}`))
+      return null;
+    return projectBotBinding(store, environmentId, projection, parent.id);
+  }
+  const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
+  if (
+    owner?.route !== "child" ||
+    owner.projectId !== projection.thread.projectId ||
+    !projection.subagents.some(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.threadId === target.threadId &&
+        task.childThreadId === input.senderThreadId &&
+        task.runId &&
+        !store.get(`stopped-run:${task.runId}`) &&
+        owner.dispatch === `project-bot-delegate:${task.id}`,
+    )
+  )
+    return null;
+  return owner;
 }
 
 export function projectBotRuns(projection: ChatProjection, anchorRunId: string) {
@@ -86,6 +183,12 @@ export function projectBotRuns(projection: ChatProjection, anchorRunId: string) 
 export function projectBotOutcomeRun(projection: ChatProjection, anchorRunId: string) {
   const runs = projectBotRuns(projection, anchorRunId);
   if (runs.some((run) => !terminalRunStatuses.has(run.status))) return undefined;
+  if (runs.some((run) => {
+    const completion = run.delegatedCompletion;
+    return completion?.disposition === "open" && completion.delivery &&
+      !runs.some((member) => member.userMessageId === completion.delivery?.messageId);
+  }))
+    return undefined;
   if (
     projection.subagents.some((child) => {
       const parent = runs.find((run) => run.id === child.runId);

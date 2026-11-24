@@ -39,10 +39,19 @@ test("desktop pointer feedback reaches only its live local tab and yields to hum
     changed() {},
   });
   const received: unknown[] = [];
+  let attached = true;
   const wc = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     ipc: new EventEmitter(),
-    debugger: Object.assign(new EventEmitter(), { isAttached: () => true }),
+    debugger: Object.assign(new EventEmitter(), {
+      isAttached: () => attached,
+      attach: () => {
+        attached = true;
+      },
+      detach: () => {
+        attached = false;
+      },
+    }),
     send: (channel: string, point: unknown) => received.push({ channel, point }),
   });
   bridge.attach({ id: "local", wc: wc as never }, { threadId: "owner", tabId: "tab" });
@@ -69,5 +78,11 @@ test("desktop pointer feedback reaches only its live local tab and yields to hum
   assert.equal(received.length, 2, "automation feedback stays hidden while the person interacts");
   await bridge.command({ ...point, type: "release" });
   assert.deepEqual(received.at(-1), { channel: "tot:browser-agent-pointer", point: null });
+  bridge.makePrivate({ id: "local", wc: wc as never });
+  assert.equal(attached, false);
+  bridge.attach({ id: "local", wc: wc as never }, { threadId: "owner", tabId: "tab" });
+  await bridge.share({ id: "local", wc: wc as never });
+  assert.equal(attached, false, "a private page cannot be shared again");
+  assert.equal(wc.isDestroyed(), false, "detaching automation keeps the live page");
   bridge.stop();
 });

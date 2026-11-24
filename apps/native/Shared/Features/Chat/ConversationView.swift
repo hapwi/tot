@@ -9,8 +9,6 @@ struct ConversationView: View {
     /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
     @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
     private static let cardGap: CGFloat = 6
-    // Following pauses only when the reader scrolls away, not when a message grows.
-    @State private var following = true
     @State private var userScrolling = false
     @State private var tail = TranscriptTail()
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
@@ -19,8 +17,8 @@ struct ConversationView: View {
     private static let historyBatch = 20
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
+    @State private var visibleHistoryAnchor: String?
     @State private var dockMetrics = ComposerDockMetrics()
-    @State private var initialBottomApplied = false
     @Binding var questionTarget: String?
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
     @State private var openWorker: WorkerReference?
@@ -35,12 +33,12 @@ struct ConversationView: View {
                 .overlayPreferenceValue(DockBounds.self) { anchors in
                     if !anchors.isEmpty {
                         GeometryReader { surface in
-                            TranscriptJumpButton(tail: tail, eligible: initialBottomApplied && !following) {
+                            TranscriptJumpButton(tail: tail) {
                                 // Coasting history keeps its own inertia, which fights the jump. End it first
                                 // so the jump's native animation alone carries the reader down.
                                 returning = true
                                 userScrolling = false
-                                following = true
+                                tail.following = true
                                 if let view = scroller.view {
                                     view.stopScrollingAndZooming()
                                     scroller.moveToBottom(animated: !reduceMotion)
@@ -107,15 +105,15 @@ struct ConversationView: View {
                                         tail.atEnd = true
                                         // Hide the arrow now. Let a manual glide finish before reattaching
                                         // the size-change anchor to the newest row.
-                                        if !userScrolling { following = true }
+                                        if !userScrolling { tail.following = true }
                                         returning = false
-                                        if !rows.isEmpty { initialBottomApplied = true }
+                                        if !rows.isEmpty { tail.landed = true }
                                     }
                                 }
                                 .onScrollVisibilityChange(threshold: 0.01) { visible in
                                     if !visible {
                                         tail.atEnd = false
-                                        if userScrolling { following = false }
+                                        if userScrolling { tail.following = false }
                                     }
                                 }
                         }
@@ -131,35 +129,41 @@ struct ConversationView: View {
             #if DEBUG
             // Fixture-only probe: separates a missing store row from one the lazy stack never rendered.
             .accessibilityValue(ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1"
-                ? "rows=\(rows.count) last=\(rows.last?.id ?? "-") following=\(following) atEnd=\(tail.atEnd) scrolling=\(userScrolling)" : "")
+                ? "rows=\(rows.count) last=\(rows.last?.id ?? "-") following=\(tail.following) atEnd=\(tail.atEnd) scrolling=\(userScrolling)" : "")
             #endif
             .scrollPosition($position, anchor: .bottom)
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
-            // While following, keyboard, composer and streaming size changes keep the end in view;
-            // while reading history, nothing moves the reader's place.
-            .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
+            // A drag must not reconfigure the scroll view. Follow only actual changes in
+            // content or viewport size, and only when the reader is not controlling it.
+            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { _, _ in
+                guard tail.following, !userScrolling, !returning, !scroller.readerControlsScroll else { return }
+                if scroller.view != nil { scroller.moveToBottom(animated: false) }
+                else { position.scrollTo(edge: .bottom) }
+            }
             .onScrollPhaseChange { _, phase in
                 let wasScrolling = userScrolling
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
-                if phase == .interacting { returning = false; initialBottomApplied = true }
+                if phase == .interacting { returning = false; tail.landed = true }
                 // Tracking starts before the keyboard and composer begin to change the inset.
                 userScrolling = !returning && (phase == .tracking || phase == .interacting || phase == .decelerating)
                 if userScrolling && !tail.atEnd {
-                    following = false
+                    tail.following = false
                 }
                 if phase == .idle {
                     if returning && !tail.atEnd {
                         // Rendered text can change the content extent during the glide.
                         position.scrollTo(edge: .bottom)
                     } else if wasScrolling {
-                        following = tail.atEnd
+                        tail.following = tail.atEnd
+                        if !tail.following { revealEarlier(above: visibleHistoryAnchor) }
                     }
                 }
             }
             .task(id: rows.isEmpty || scenePhase != .active) {
-                guard !rows.isEmpty, scenePhase == .active, following, questionTarget == nil else { return }
+                guard !rows.isEmpty, scenePhase == .active, tail.following, !userScrolling,
+                      !scroller.readerControlsScroll, questionTarget == nil else { return }
                 if firstDisplayedID == nil { firstDisplayedID = rows.first?.id }
                 position.scrollTo(edge: .bottom)
             }
@@ -167,17 +171,13 @@ struct ConversationView: View {
             .onChange(of: questionTarget, initial: true) { _, key in
                 if let key { dockFocus = key; questionTarget = nil }
             }
-            .onChange(of: rows.last?.id) { _, last in
-                if let outgoing = store.lastOutgoingMessageId, last == "message:\(outgoing)" { return }
-                if returning || (following && !userScrolling) { position.scrollTo(edge: .bottom) }
-            }
             .onChange(of: store.jumpTarget) { _, target in
                 // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
                 guard let target else { return }
                 store.jumpTarget = nil
                 guard let index = allRows.firstIndex(where: { $0.id == target || $0.contains(message: target) }) else { return }
                 let row = allRows[index]
-                following = false
+                tail.following = false
                 if index < start {
                     pageAnchor = row.id
                     firstDisplayedID = row.id
@@ -188,15 +188,15 @@ struct ConversationView: View {
             .onChange(of: firstDisplayedID) { _, _ in
                 guard let pageAnchor else { return }
                 self.pageAnchor = nil
-                if !following { proxy.scrollTo(pageAnchor, anchor: .top) }
+                if !tail.following { proxy.scrollTo(pageAnchor, anchor: .top) }
             }
             .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                // At the tail the bottom anchor already follows the insertion and composer resize.
-                guard pending != nil, !following || userScrolling || returning else { return }
+                // At the tail, layout changes keep the insertion and composer resize in view.
+                guard pending != nil, !tail.following || userScrolling || returning else { return }
                 scroller.view?.stopScrollingAndZooming()
                 userScrolling = false
                 returning = true
-                following = true
+                tail.following = true
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { position.scrollTo(edge: .bottom) }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -232,7 +232,7 @@ struct ConversationView: View {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
                 // Pills keep the same small inset from the composer glass whether it is compact or expanded.
-                AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
+                AgentsBar()
                     .padding(.horizontal, dockMetrics.inset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {
@@ -260,7 +260,8 @@ struct ConversationView: View {
             .background {
                 GeometryReader { row in
                     Color.clear.onChange(of: row.size.height) { old, new in
-                        guard !following, !tail.atEnd, !returning else { return }
+                        guard !tail.following, !tail.atEnd, !returning, !userScrolling,
+                              !scroller.readerControlsScroll else { return }
                         // Only a resize needs a viewport coordinate. Scrolling alone leaves the
                         // geometry of every message on the page out of the scroll update.
                         scroller.keepReaderPlace(rowTop: row.frame(in: .scrollView(axis: .vertical)).minY,
@@ -292,7 +293,7 @@ struct ConversationView: View {
     private func history(firstRow: String?, start: Int) -> some View {
         if start > 0 || store.hasOlder {
             Button {
-                following = false
+                tail.following = false
                 Task {
                     if start == 0 { await store.loadOlder() }
                     revealEarlier(above: firstRow)
@@ -307,7 +308,7 @@ struct ConversationView: View {
             .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
             .disabled(store.busy).padding(.bottom, 8)
             .onScrollVisibilityChange { visible in
-                if visible, start > 0, !following, userScrolling { revealEarlier(above: firstRow) }
+                visibleHistoryAnchor = visible && start > 0 ? firstRow : nil
             }
         }
     }
@@ -335,18 +336,32 @@ struct ConversationView: View {
 
 
 
+/// Layout changes which can move the end of a transcript. Offset changes alone do not count.
+struct TranscriptScrollExtent: Equatable {
+    let contentHeight: CGFloat
+    let viewportHeight: CGFloat
+    let bottomInset: CGFloat
+
+    init(_ geometry: ScrollGeometry) {
+        contentHeight = geometry.contentSize.height
+        viewportHeight = geometry.containerSize.height
+        bottomInset = geometry.contentInsets.bottom
+    }
+}
+
 // The end marker updates the button independently while a drag is still moving the transcript.
 @MainActor @Observable private final class TranscriptTail {
     var atEnd = true
+    var following = true
+    var landed = false
 }
 
 private struct TranscriptJumpButton: View {
     let tail: TranscriptTail
-    let eligible: Bool
     let scroll: () -> Void
 
     var body: some View {
-        JumpToLatestButton(visible: eligible && !tail.atEnd, scroll: scroll)
+        JumpToLatestButton(visible: tail.landed && !tail.following && !tail.atEnd, scroll: scroll)
     }
 }
 
@@ -358,6 +373,11 @@ private struct TranscriptJumpButton: View {
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
 @MainActor private final class TranscriptScroller {
     weak var view: UIScrollView?
+
+    var readerControlsScroll: Bool {
+        guard let view else { return false }
+        return view.isTracking || view.isDragging || view.isDecelerating
+    }
 
     func moveToBottom(animated: Bool) {
         guard let view else { return }
@@ -414,7 +434,7 @@ private struct DockLayout: Equatable {
     let personas: [String]
     let requests: [String]
     @MainActor init(store: TotStore, requests: [DockedRequest]) {
-        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil || !store.delegatedChildren.isEmpty
+        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil
         reconnecting = store.reconnectingConversation
         personas = store.personaActivity.map(\.id)
         self.requests = requests.map(\.id)

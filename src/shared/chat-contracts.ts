@@ -1374,6 +1374,7 @@ type ChatRecord91 = {
   providerThreadId: string | null;
   childThreadId: string | null;
   nativeTaskRef: ChatRecord85 | null;
+  predecessorTaskId?: string;
   prompt: string;
   title: string | null;
   model: string | null;
@@ -3546,6 +3547,7 @@ type ChatRecord209 = {
   restartContinuationOfRunId?: string | null;
   usageLimitContinuationOfRunId?: string | null;
   manualContinuationOfRunId?: string | null;
+  resumeQueuedRunIds?: Array<string> | null;
   usageLimitRecoveryRequestId?: string | null;
   deliveryIntent?: "auto" | "steer" | "restart" | null;
   delegatedCompletion?: {
@@ -5718,7 +5720,11 @@ type ChatRecord335 = {
   messageId: string;
   text: string;
   mode: "auto" | "queue" | "steer" | "restart";
+  targetRunId?: string | null;
   resumeRunId?: string | null;
+  resumeQueuedRunIds?: Array<string> | null;
+  senderThreadId?: string | null;
+  modelSelection?: ChatRecord31 | null;
 };
 type ChatRecord336 = {
   [key: string]: unknown;
@@ -5738,6 +5744,7 @@ type ChatRecord336 = {
     | "rolled_back";
   delivery: "started" | "queued" | "steered" | "restarted";
   taskId?: string | null;
+  queueHeld?: boolean | null;
 };
 type ChatRecord337 = {
   [key: string]: unknown;
@@ -5939,6 +5946,47 @@ type ChatRecord357 = {
   env?: { [key: string]: unknown } | null;
   providerInstanceId?: string | null;
 };
+type ChatRecord358 = {
+  [key: string]: unknown;
+  driver: string;
+  operationId: string | null;
+  phase: "idle" | "downloading" | "extracting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  version: string | null;
+  installedVersion: string | null;
+  executablePath?: string | null;
+  source?: "managed" | "local" | null;
+  canRemove: boolean;
+  message: string | null;
+};
+type ChatRecord359 = {
+  [key: string]: unknown;
+  instanceId: string;
+  methodId?: string;
+  returnUrl?: string;
+  callbackMode?: "server" | "client";
+};
+type ChatRecord360 = {
+  [key: string]: unknown;
+  id: string;
+  accountEmail?: string | null;
+  name: string;
+  description: string | null;
+  type: "agent" | "terminal" | "credentials";
+};
+type ChatRecord361 = {
+  [key: string]: unknown;
+  instanceId: string;
+  phase: "idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  flowId: string | null;
+  authorizationUrl: string | null;
+  expiresAt: string | null;
+  message: string | null;
+  methods?: Array<ChatRecord360 | null>;
+  interaction?: unknown;
+  credentialOwner?: unknown;
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -5959,7 +6007,12 @@ export type ChatInput3 = ChatRecord57;
 export type ChatOutput3 = ChatRecord42;
 export type ChatInput4 = ChatRecord58 | ChatRecord61 | ChatRecord62;
 export type ChatOutput4 = ChatRecord65;
-export type ChatInput5 = { [key: string]: unknown; threadId: string };
+export type ChatInput5 = {
+  [key: string]: unknown;
+  threadId: string;
+  projectBotMessageIds?: Array<string>;
+  recoverProjectBotCompletions?: boolean;
+};
 type ChatOutput5_Objects_ = ChatRecord67;
 export type ChatOutput5 = ChatRecord176;
 type ChatInput6_Objects_ = ChatRecord177;
@@ -6147,6 +6200,23 @@ export type ChatEvent33 =
   | { [key: string]: unknown; type: "remove"; threadId: string; terminalId: string };
 export type ChatInput34 = ChatRecord357;
 export type ChatOutput34 = ChatRecord347;
+export type ChatInput35 = { [key: string]: unknown; instanceId: string };
+export type ChatOutput35 = ChatRecord358;
+export type ChatInput36 = { [key: string]: unknown; instanceId: string };
+export type ChatEvent36 = ChatRecord358;
+export type ChatInput37 = ChatRecord359;
+export type ChatOutput37 = ChatRecord361;
+export type ChatInput38 = {
+  [key: string]: unknown;
+  instanceId: string;
+  flowId: string;
+  callbackUrl: string;
+};
+export type ChatOutput38 = ChatRecord361;
+export type ChatInput39 = { [key: string]: unknown; instanceId: string; flowId: string };
+export type ChatOutput39 = ChatRecord361;
+export type ChatInput40 = { [key: string]: unknown; instanceId: string };
+export type ChatEvent40 = ChatRecord361;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -6183,4 +6253,10 @@ export type ChatMethods = {
   "terminal.observe": { input: ChatInput32; output: void; event: ChatEvent32 };
   subscribeTerminalMetadata: { input: ChatInput33; output: void; event: ChatEvent33 };
   "terminal.restart": { input: ChatInput34; output: ChatOutput34; event: never };
+  "provider.install.start": { input: ChatInput35; output: ChatOutput35; event: never };
+  "provider.install.subscribe": { input: ChatInput36; output: void; event: ChatEvent36 };
+  "provider.auth.start": { input: ChatInput37; output: ChatOutput37; event: never };
+  "provider.auth.complete": { input: ChatInput38; output: ChatOutput38; event: never };
+  "provider.auth.cancel": { input: ChatInput39; output: ChatOutput39; event: never };
+  "provider.auth.subscribe": { input: ChatInput40; output: void; event: ChatEvent40 };
 };

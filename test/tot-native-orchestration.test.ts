@@ -1,26 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { ActAs } from "../src/act-as.ts";
+import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
+import { controlProjectWorker } from "../src/chat/project-worker-control.ts";
 import {
   isTotConversationThread,
   totChatApplicationInstructions,
 } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
+import { StateProjector } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
-import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
+import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import {
@@ -132,8 +136,10 @@ function fixture(t: test.TestContext) {
     "t3_project_update",
     "preview_open",
     "preview_evaluate",
+    "preview_snapshot",
     "request_secret",
     "t3_thread_send",
+    "t3_thread_wait",
     "t3_thread_send_attachments",
     "t3_thread_organize",
     "t3_worktree_handoff",
@@ -473,6 +479,115 @@ test("private setup children register projects without a browser session, retain
   assert.equal(f.nativeCalls.length, 2);
 });
 
+test("a project bot attaches a browser screenshot to the requesting chat in the same call", async (t) => {
+  const f = fixture(t);
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", {
+    projects: [{ id: "project", title: "Calendar", workspaceRoot: f.directory }],
+  });
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const bot = actAs.recipient("project:project");
+  const threadId = "tot-project-bot:calendar";
+  actAs.bindThread(bot.id, threadId);
+  f.store.set(`act-as-thread-project:${threadId}`, "project");
+  bindActingFor(f.store, {
+    environmentId: "native",
+    originId: "input",
+    dispatch: "bot-message",
+    threadId,
+    messageId: "bot-message",
+    route: "persona",
+    projectId: "project",
+  });
+  f.projections.set(
+    threadId,
+    nativeProjection({
+      thread: nativeThread(threadId, { projectId: "project", creationSource: "server" }),
+      runs: [
+        nativeRun("bot-run", threadId, "running", {
+          userMessageId: "bot-message",
+          providerThreadId: "bot-provider",
+        }),
+      ],
+      providerThreads: [
+        {
+          id: "bot-provider",
+          providerSessionId: "bot-session",
+          providerInstanceId: "fixture-provider",
+        },
+      ] as ChatProjection["providerThreads"],
+    }),
+  );
+  const claims = { threadId, runtimeProviderSessionId: "bot-session" };
+  const captures = browserScreenshotDirectory(f.directory);
+  const screenshotPath = join(captures, "browser-screenshot-preview-a1-abcdef12.png");
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  mkdirSync(captures, { recursive: true });
+  writeFileSync(screenshotPath, png);
+  let stopDuringCapture = false;
+  f.chat.nativeMcp.browsers = {
+    ownsCreatedTab: (device: string | null, owner: string, tabId: string) =>
+      device === null && owner === threadId && tabId === "preview",
+    callHost: async (owner: string, tool: string, input: unknown) => {
+      assert.equal(owner, threadId);
+      assert.equal(tool, "preview_snapshot");
+      if (stopDuringCapture) f.store.set("stopped-run:bot-run", true);
+      if (isRecord(input) && input.save === true)
+        assert.deepEqual(input, { tabId: "preview", save: true, includeImage: false });
+      return { structuredContent: { screenshotPath }, content: [] };
+    },
+  } as never;
+  const attachment = {
+    id: "stored-image",
+    name: "Payments.png",
+    mimeType: "image/png",
+    type: "image",
+    sizeBytes: png.length,
+  };
+  const upload = t.mock.method(
+    f.chat.rpc,
+    "upload",
+    async (...[photo, sessionId]: Parameters<T3ChatClient["upload"]>) => {
+      assert.equal(sessionId, f.session.id);
+      assert.deepEqual(readFileSync(photo.path), png);
+      return attachment;
+    },
+  );
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  const facts: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: any, input: any) => {
+    if (input.type !== "tot.fact.record") return request(method, input);
+    facts.push(input);
+    return {};
+  });
+  const listed = await f.invoke(undefined, {}, claims);
+  assert.ok(
+    listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_screenshot"),
+  );
+  const inspection = await f.invoke("tot_browser_snapshot", { tabId: "preview" }, claims);
+  assert.notEqual(inspection.result.isError, true, JSON.stringify(inspection.result.content));
+  assert.equal(upload.mock.callCount(), 0);
+  const screenshot = { tabId: "preview", caption: "Payments" };
+  const published = await f.invoke("tot_browser_screenshot", screenshot, claims);
+  assert.equal(
+    published.result.structuredContent?.attached,
+    true,
+    JSON.stringify(published.result.content),
+  );
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].threadId, f.session.threadId);
+  assert.equal(facts[0].text, `[[act-as:${bot.id}]]\n\nPayments`);
+  assert.deepEqual(facts[0].attachments, [attachment]);
+  assert.equal(published.result.structuredContent.messageId, facts[0].messageId);
+
+  stopDuringCapture = true;
+  const stopped = await f.invoke("tot_browser_screenshot", screenshot, claims);
+  assert.equal(stopped.result.isError, true);
+  assert.equal(upload.mock.callCount(), 1);
+  assert.equal(facts.length, 1);
+});
+
 test("a project bot delegates in its project and keeps authority when the native result wakes it", async (t) => {
   const f = fixture(t);
   const root = join(f.directory, "project");
@@ -501,6 +616,17 @@ test("a project bot delegates in its project and keeps authority when the native
   const threadId = "tot-project-bot:calendar";
   const actAs = new ActAs(f.directory, f.store);
   f.chat.actAs = actAs;
+  const originalBot = actAs.recipient("project:project");
+  f.store.set("discovery", {
+    projects: [
+      { id: "project", title: "Calendar", workspaceRoot: root },
+      { id: "new-project", title: "New project", workspaceRoot: join(root, "new-project") },
+    ],
+  });
+  const newBot = actAs.recipient("project:new-project");
+  assert.equal(newBot.projectBot, true);
+  assert.equal(actAs.threadOf(newBot.id), null);
+  assert.equal(actAs.recipient("project:project").id, originalBot.id);
   actAs.bindThread(actAs.recipient("project:project").id, threadId);
   f.store.set(`act-as-thread-project:${threadId}`, "project");
   bindActingFor(f.store, {
@@ -539,33 +665,121 @@ test("a project bot delegates in its project and keeps authority when the native
       {
         id: "prior-task",
         origin: "app_owned",
+        threadId,
         childThreadId: "prior-thread",
         runId: "start",
+        title: "Calendar layout",
+        prompt: "Adjust the calendar layout.",
+        updatedAt: "2026-10-20T00:00:00Z",
         status: "completed",
+        result: "Verified the calendar integration.",
       },
     ] as ChatSubagent[],
   });
   f.projections.set(threadId, project);
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
   assert.equal(isTotConversationThread(threadId, root), true);
-  assert.match(totChatApplicationInstructions(root, threadId), /persistent lead for this project/);
-  assert.match(totChatApplicationInstructions(root, threadId), /Delegate implementation, including small fixes/);
+  const instructions = totChatApplicationInstructions(root, threadId);
+  assert.match(instructions, /persistent lead for this project/);
+  assert.match(instructions, /Steer the current worker for related changes/);
+  assert.match(instructions, /restart development servers directly with tot_terminal/);
+  assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
+  assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_registry"));
+  const shadcn = await f.invoke("tot_shadcn_skill", { document: "rules/composition.md" }, claims);
+  assert.match(shadcn.result.content[0].text, /Component Composition/);
+  const leadSkill = await f.invoke("tot_shadcn_skill");
+  assert.match(leadSkill.result.content[0].text, /name: shadcn/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
+  const directText = "use high reasoning for the coupon thing please";
+  f.parent.messages.push(nativeMessage("direct-main", {
+    role: "user", createdBy: "user", creationSource: "server", text: directText,
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, messageId: "direct-project", originId: "direct-main",
+    route: "persona", projectId: "project", dispatch: "direct-address",
+  });
+  f.store.set(`persona-request-kind:${threadId}:direct-project`, "user");
+  const botRun = project.runs[1]!;
+  botRun.userMessageId = "direct-project";
+  const directControl = (evidence: string) =>
+    f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
+  assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);
+  assert.match((await directControl("user approved some other change")).result.content[0].text, /current user's exact instruction/);
+  const queuedReport = nativeRun("queued-report", threadId, "queued", {
+    userMessageId: "queued-worker-message",
+    providerThreadId: "bot-provider",
+    ordinal: 3,
+  });
+  project.runs.push(queuedReport);
+  let starts = 0;
+  t.mock.method(f.chat.terminals, "call", async (
+    _projection: ChatProjection, _args: unknown, _coordinator: boolean, guard: () => void,
+  ) => {
+    guard();
+    starts++;
+    return { status: "started" };
+  });
+  const startTerminal = () => f.invoke("tot_terminal", {
+    action: "start", command: "npm run dev", name: "Preview",
+  }, claims);
+  const started = await startTerminal();
+  assert.ok(!started.result.isError, JSON.stringify(started.result));
+  f.store.set("stop:direct-main", true);
+  assert.equal((await startTerminal()).result.isError, true);
+  f.store.delete("stop:direct-main");
+  botRun.status = "completed";
+  assert.equal((await startTerminal()).result.isError, true);
+  assert.equal(starts, 1);
+  botRun.status = "running";
+  project.runs.pop();
+  botRun.userMessageId = "wake-message";
+  f.parent.messages.pop();
   const workerPath = join(f.directory, "worker");
   git("worktree", "add", "-qb", "calendar-worker", workerPath);
+  const workerProjection = nativeProjection({
+    thread: nativeThread("prior-thread", { projectId: "project", worktreePath: workerPath }),
+    runs: [nativeRun("worker-result", "prior-thread", "completed")],
+  });
+  workerProjection.thread.lineage.parentThreadId = threadId;
+  workerProjection.thread.lineage.relationshipToParent = "subagent";
+  f.projections.set("prior-thread", workerProjection);
   t.mock.method(f.chat.rpc, "descriptor", async () => ({
     capabilities: { totProjectBotWorktreeCleanup: true },
   }));
+  let workerRunning = true;
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [{ id: "project", workspaceRoot: root }],
     threads: [{
       id: "prior-thread", projectId: "project", worktreePath: workerPath, branch: "calendar-worker",
       title: "Calendar layout", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
+      status: workerRunning ? "running" : "completed",
+      activeRunId: workerRunning ? "layout-running" : null, latestRunId: "layout-running",
+    }, {
+      id: "unrelated-worker", projectId: "project", status: "running",
+      lineage: { parentThreadId: "another-project-bot", relationshipToParent: "subagent" },
+    }, {
+      id: "settled-worker", projectId: "project", settledOverride: "settled",
+      lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
     }],
     archivedThreads: [],
   }));
+  const inventory = await f.invoke("tot_project_workers", {}, claims);
+  assert.deepEqual(inventory.result.structuredContent.workers, [{
+    threadId: "prior-thread", title: "Calendar layout", status: "running",
+    activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker",
+    assignments: [{
+      taskId: "prior-task", status: "completed", title: "Calendar layout",
+      request: "Adjust the calendar layout.",
+    }],
+  }]);
+  assert.equal((await f.invoke("t3_thread_wait", { threadId: "prior-thread" }, claims)).result.isError, true);
+  workerRunning = false;
   const routed = f.chat.rpc.request.bind(f.chat.rpc);
   let cleaned: unknown;
   t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
@@ -610,26 +824,41 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
-  const delegated = await f.invoke(
+  const independentDefault = await f.invoke(
     "delegate_task",
-    { task: "Fix the remaining layout issue." },
+    { task: "Add an independent export for the calendar." },
     claims,
   );
-  assert.ok(!delegated.result.isError, JSON.stringify(delegated.result));
-  assert.equal(delegated.result.structuredContent.isolation, "worktree");
-  assert.match(delegated.result.structuredContent.task, /project bot owns integration/);
+  assert.ok(!independentDefault.result.isError, JSON.stringify(independentDefault.result));
+  assert.equal(independentDefault.result.structuredContent.isolation, "worktree");
+  const correction = await f.invoke(
+    "t3_thread_send",
+    { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },
+    claims,
+  );
+  assert.ok(!correction.result.isError, JSON.stringify(correction.result));
+  assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
+  assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
-    actingFor(f.store, { environmentId: "native", threadId: "child" })?.originId,
+    actingFor(f.store, {
+      environmentId: "native",
+      threadId: "prior-thread",
+      runId: "child-send-run",
+    })?.originId,
     "calendar-request",
   );
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
   const independent = await f.invoke(
     "delegate_task",
-    { task: "Make an independent change on committed source." },
+    { task: "Make an independent change on committed source.", isolation: "worktree" },
     claims,
   );
   assert.equal(independent.result.structuredContent.isolation, "worktree");
-  assert.match(independent.result.structuredContent.task, /needs unpublished changes/);
+  assert.match(independent.result.structuredContent.task, /If you need unpublished changes/);
+  assert.match(independent.result.structuredContent.task, /Hapstack is ON.*hap-mode\/SKILL\.md/);
+  assert.match(independent.result.structuredContent.task, /Cut eyebrows, redundant subtitles/);
+  assert.match(independent.result.structuredContent.task, /name the Hapmode playbook or skill you actually used/);
   const shared = await f.invoke(
     "delegate_task",
     { task: "Work with the uncommitted preview.", isolation: "shared" },
@@ -638,14 +867,33 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(shared.result.structuredContent.isolation, "shared");
   const review = await f.invoke(
     "delegate_task",
-    { task: "Review the preview.", role: "review" },
+    { task: "Review the preview.", role: "review", mode: "wait", timeoutMs: 360000 },
     claims,
   );
   assert.equal(review.result.structuredContent.isolation, undefined);
-  assert.ok(
-    !(await f.invoke("t3_thread_organize", { action: "settle", threadId: "prior-thread" }, claims))
-      .result.isError,
-  );
+  assert.equal(review.result.structuredContent.mode, "async");
+  assert.equal(review.result.structuredContent.timeoutMs, undefined);
+  const settleArgs = { action: "settle", threadId: "prior-thread" };
+  const settlements: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    settlements.push(command);
+    assert.equal(command.type, "thread.auto-settle");
+    assert.equal(command.snapshotAt, workerProjection.thread.updatedAt);
+    workerProjection.thread.settledAt = "2026-10-21T00:00:00Z";
+    return { sequence: 1 };
+  });
+  workerProjection.runs.push(nativeRun("child-send-run", "prior-thread", "running"));
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.isError, true);
+  workerProjection.runs.at(-1)!.status = "completed";
+  workerProjection.thread.pinnedAt = "2026-10-21T00:00:00Z";
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.isError, true);
+  assert.equal(settlements.length, 0);
+  workerProjection.thread.pinnedAt = null;
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.structuredContent.status, "settled");
+  assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.structuredContent.status, "settled");
+  assert.equal(settlements.length, 1);
+  const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
+  assert.equal(fresh.result.structuredContent.isolation, "worktree");
   assert.equal(
     (await f.invoke("t3_thread_organize", { action: "settle", threadId: "thread" }, claims)).result
       .isError,
@@ -660,10 +908,181 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(queued.threadId, threadId);
   assert.equal(queued.sourceWorkId, "calendar-request");
   f.store.set("stop:calendar-request", true);
+  const beforeRead = f.nativeCalls.length;
+  const heldResult = await f.invoke("task_status", { taskId: "prior-task" }, claims);
+  assert.ok(heldResult.result.structuredContent, JSON.stringify(heldResult.result));
+  assert.equal(heldResult.result.structuredContent.summary, "Verified the calendar integration.");
+  assert.equal(heldResult.result.structuredContent.readOnly, true);
+  assert.equal(f.nativeCalls.length, beforeRead, "a held request never acknowledges or wakes a worker");
+  assert.equal((await f.invoke("task_status", { taskId: "another-bot-task" }, claims)).result.isError, true);
+  assert.equal((await f.invoke("t3_thread_send", { threadId: "prior-thread", message: "Start again." }, claims)).result.isError, true);
   assert.equal(
     (await f.invoke("delegate_task", { task: "Try another fix." }, claims)).result.isError,
     true,
   );
+});
+
+test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
+  const f = fixture(t);
+  const threadId = "worker";
+  const terra = { instanceId: "codex", model: "gpt-6.1-terra", options: [] };
+  const first = nativeRun("worker-run", threadId, "running", { modelSelection: terra });
+  const alternate = { instanceId: "claude", model: "opus", options: [] };
+  const sol = { instanceId: "codex", model: "gpt-6.2-sol", options: [{ id: "effort", value: "xhigh" }] };
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project", modelSelection: terra }),
+    runs: [first,
+      nativeRun("queued-by-pause", threadId, "queued"),
+      nativeRun("held-before-pause", threadId, "queued", { queueHeld: true }),
+    ],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId: first.id, projectId: "project",
+    originId: "input", route: "worker", dispatch: "accepted",
+  });
+  t.mock.method(f.chat, "composerCatalog", () => ({
+    providers: [{
+      providerInstanceId: "codex", canRunChildTask: true,
+      models: [{ id: terra.model, options: [{
+        id: "effort", label: "Reasoning effort", type: "select", options: [{ id: "high", label: "High" }],
+      }] }, { id: sol.model, options: [{
+        id: "effort", label: "Reasoning effort", type: "select", options: [{ id: "xhigh", label: "Extra high" }],
+      }] }],
+    }, { providerInstanceId: alternate.instanceId, canRunChildTask: true, models: [{ id: alternate.model }] }],
+  }));
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (command.type === "run.interrupt") {
+      assert.equal(command.runId, first.id);
+      assert.equal(command.holdQueue, true);
+      first.status = "interrupted";
+    }
+    if (command.type === "thread.model-selection.set")
+      worker.thread.modelSelection = command.modelSelection;
+    return { sequence: commands.length };
+  });
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  let sentFollowups = 0;
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
+    if (method !== "orchestration.sendToThread") return request(method as never, input as never);
+    assert.equal(input.threadId, threadId);
+    if (input.mode === "restart") {
+      assert.equal(input.targetRunId, first.id);
+      assert.deepEqual(input.modelSelection, alternate);
+      return { threadId, messageId: input.messageId, runId: "handed-off", delivery: "restarted", status: "running" };
+    }
+    if (!input.resumeRunId) {
+      sentFollowups++;
+      assert.deepEqual(input.modelSelection, sol);
+      assert.equal(input.mode, "queue");
+      assert.equal(input.text, "Apply the current reference.");
+      return { threadId, messageId: input.messageId, runId: "queued-sol", delivery: "queued", status: "queued" };
+    }
+    assert.equal(input.resumeRunId, first.id);
+    assert.deepEqual(input.resumeQueuedRunIds, ["queued-by-pause"]);
+    assert.match(input.text, /Apply the reference/);
+    assert.deepEqual(worker.thread.modelSelection, sol);
+    return { threadId, messageId: input.messageId, runId: "resumed", delivery: "started", status: "running" };
+  });
+  const run = { threadId, runId: first.id };
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    threads: [
+      { ...worker.thread, activeRunId: first.id, status: "running" },
+      { ...worker.thread, id: "unrelated", activeRunId: "other", status: "running" },
+    ],
+  }));
+  const list = await f.invoke("tot_worker_control", { action: "list" });
+  assert.deepEqual(JSON.parse(list.result.content[0].text).workers, [{
+    threadId, runId: first.id, title: worker.thread.title, projectId: "project",
+    status: "running", modelSelection: terra,
+  }]);
+  await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "pause", runId: "stale" }), /moved to another run/);
+  await assert.rejects(controlProjectWorker(f.chat, { ...run, action: "follow-up", message: "Continue", clientRequestId: "held" }), /held messages/);
+  worker.runs[2]!.queueHeld = false;
+  const followUp = {
+    ...run, action: "follow-up", message: "Apply the current reference.",
+    modelSelection: sol, clientRequestId: "sol-follow-up", evidence: "Ask Grok to research this",
+  };
+  const accepted = await f.invoke("tot_worker_control", followUp);
+  assert.equal(JSON.parse(accepted.result.content[0].text).delivery, "queued");
+  await f.invoke("tot_worker_control", followUp);
+  assert.equal(sentFollowups, 1);
+  const handoff = await controlProjectWorker(f.chat, {
+    ...run, action: "follow-up", mode: "restart", modelSelection: alternate,
+    message: "Continue the review.", clientRequestId: "provider-handoff",
+  });
+  assert.equal("delivery" in handoff && handoff.delivery, "restarted");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "handed-off" })?.originId, "input");
+  worker.runs[2]!.queueHeld = true;
+  assert.equal((await controlProjectWorker(f.chat, { ...run, action: "pause" })).status, "paused");
+  await controlProjectWorker(f.chat, { ...run, action: "set-model", modelSelection: sol });
+  const resumed = await controlProjectWorker(f.chat, { ...run, action: "resume", message: "Apply the reference." });
+  assert.ok("runId" in resumed);
+  assert.equal(resumed.runId, "resumed");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "resumed" })?.originId, "input");
+  assert.deepEqual(commands.map((command) => [command.type, command.threadId]), [
+    ["run.interrupt", threadId], ["thread.model-selection.set", threadId],
+  ]);
+});
+
+test("an effort change confirms the pause before saving and resuming the same worker", async (t) => {
+  const f = fixture(t);
+  const threadId = "effort-worker";
+  const low = { instanceId: "codex", model: "sol", options: [{ id: "reasoningEffort", value: "low" }] };
+  const high = { ...low, options: [{ id: "reasoningEffort", value: "high" }] };
+  const first = nativeRun("low-run", threadId, "running", { modelSelection: low });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project", modelSelection: low }),
+    runs: [first, nativeRun("queued", threadId, "queued"), nativeRun("held", threadId, "queued", { queueHeld: true })],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, { environmentId: "native", threadId, runId: first.id, projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
+  t.mock.method(f.chat, "composerCatalog", () => ({
+    providers: [{ providerInstanceId: "codex", canRunChildTask: true, models: [
+      { id: "sol", options: [{ id: "reasoningEffort", label: "Reasoning", type: "select", options: [{ id: "high", label: "High" }] }] },
+    ] }],
+  }));
+  const steps: string[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    steps.push(command.type);
+    if (command.type === "run.interrupt") assert.equal(command.holdQueue, true);
+    if (command.type === "thread.model-selection.set") {
+      assert.equal(first.status, "interrupted");
+      assert.deepEqual(command.modelSelection, high);
+      worker.thread.modelSelection = command.modelSelection;
+    }
+    return { sequence: steps.length };
+  });
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: any, options: any) => {
+    if (method === "orchestration.subscribeThread") {
+      steps.push("pause-confirmed");
+      assert.equal(input.threadId, threadId);
+      first.status = "interrupted";
+      options.onItem({ kind: "event", event: { type: "run.updated", payload: first } });
+      return;
+    }
+    if (method !== "orchestration.sendToThread") return request(method as never, input as never);
+    steps.push("resume");
+    assert.equal(input.threadId, threadId);
+    assert.equal(input.resumeRunId, first.id);
+    assert.deepEqual(input.resumeQueuedRunIds, ["queued"]);
+    assert.deepEqual(worker.thread.modelSelection, high);
+    assert.deepEqual(input.modelSelection, high);
+    assert.match(input.text, /Check the coupon scope/);
+    return { threadId, messageId: input.messageId, runId: "high-run", delivery: "started", status: "running" };
+  });
+  const input = {
+    threadId, runId: first.id, action: "follow-up", mode: "restart", modelSelection: high,
+    message: "Check the coupon scope.", clientRequestId: "high-effort",
+  };
+  const result = await controlProjectWorker(f.chat, input);
+  assert.equal("runId" in result && result.runId, "high-run");
+  assert.deepEqual(await controlProjectWorker(f.chat, input), result);
+  assert.deepEqual(steps, ["run.interrupt", "pause-confirmed", "thread.model-selection.set", "resume"]);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "high-run" })?.originId, "input");
 });
 
 test("shared connections use the exact main conversation gateway and preserve native tools", async (t) => {
@@ -946,14 +1365,17 @@ test("child gateways expose native tools and scoped browser and terminal access"
     runtimeProviderSessionId: "grok-session",
   };
   const list = await f.invoke(undefined, {}, claims);
-  assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
+  const tools = list.result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(tools.includes("delegate_task"));
+  assert.ok(tools.includes("tot_shadcn_skill"));
+  assert.ok(tools.includes("tot_shadcn_registry"));
   assert.ok(
-    list.result.tools.every(
-      (tool: { name: string }) =>
-        (!tool.name.startsWith("tot_") ||
-          tool.name.startsWith("tot_browser_") ||
-          tool.name === "tot_terminal") &&
-        !tool.name.startsWith("worker_"),
+    tools.every(
+      (name: string) =>
+        (!name.startsWith("tot_") ||
+          name.startsWith("tot_browser_") ||
+          ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry"].includes(name)) &&
+        !name.startsWith("worker_"),
     ),
   );
   assert.match(
@@ -1062,7 +1484,7 @@ test("shared connections reach only registered personas with exact grants and a 
   assert.equal(calls, 1);
 });
 
-test("signed persona consultation stays on its exact native source and cannot chain peer helpers", async (t) => {
+test("signed specialist handoffs cross projects through the bounded advisory route", async (t) => {
   const f = fixture(t);
   const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
   actAs.save({
@@ -1079,6 +1501,13 @@ test("signed persona consultation stays on its exact native source and cannot ch
   });
   const threadId = "tot-persona:lead";
   actAs.bindThread("lead", threadId);
+  f.store.set("connection", { owner: "tot", environmentId: "native" } as never);
+  f.store.set("chat-t3-runtime", { environmentId: "native" } as never);
+  f.store.set("discovery", { projects: [{ id: "billing", title: "Billing", workspaceRoot: "/billing" }] } as never);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, messageId: "persona-message",
+    originId: "input", route: "persona", dispatch: "fixture",
+  });
   const projection = nativeProjection({
     thread: nativeThread(threadId, {
       projectId: "scratch",
@@ -1143,7 +1572,9 @@ test("signed persona consultation stays on its exact native source and cannot ch
           rootThreadId: threadId,
         },
       }),
-      runs: [nativeRun("helper-run", "child", "running", { providerThreadId: "helper-provider" })],
+      runs: [nativeRun("helper-run", "child", "running", {
+        providerThreadId: "helper-provider", userMessageId: "helper-input", delegatedTaskId: "task",
+      })],
       providerThreads: [
         {
           id: "helper-provider",
@@ -1158,7 +1589,6 @@ test("signed persona consultation stays on its exact native source and cannot ch
   assert.equal(
     helperList.some((tool: { name: string }) =>
       [
-        "tot_personas",
         "tot_act_as",
         "delegate_task",
         "request_secret",
@@ -1168,10 +1598,19 @@ test("signed persona consultation stays on its exact native source and cannot ch
     ),
     false,
   );
-  assert.equal(
-    (await f.invoke("tot_personas", { action: "list" }, helperClaims)).result.isError,
-    true,
-  );
+  assert.ok(helperList.some((tool: { name: string }) => tool.name === "tot_personas"));
+  const list = await f.invoke("tot_personas", { action: "list" }, helperClaims);
+  const billing = list.result.structuredContent.personas.find((peer: { name: string }) => peer.name === "Billing");
+  assert.equal(billing.projectId, "billing");
+  const cycle = await f.invoke("tot_personas", { action: "consult", id: "lead", task: "Ask again." }, helperClaims);
+  assert.match(cycle.result.content[0].text, /cycle/);
+  const bounded = { action: "consult", id: billing.id, task: "Explain the supplied billing dependency." };
+  const delegated = await f.invoke("tot_personas", bounded, helperClaims);
+  assert.notEqual(delegated.result.isError, true, delegated.result.content?.[0]?.text);
+  const nested = f.nativeCalls.filter((call) => call.name === "delegate_task").at(-1)!.arguments as Record<string, unknown>;
+  assert.equal(nested.interactionMode, "plan");
+  assert.match(String(nested.task), /Explain the supplied billing dependency/);
+  assert.doesNotMatch(String(nested.task), /Compare Monday and Tuesday|\/billing/);
   assert.equal(
     (await f.invoke("delegate_task", { task: "Chain more helpers" }, helperClaims)).result.isError,
     true,
@@ -1225,6 +1664,26 @@ test("persona handoff can recover with a quote from the current user message", a
   });
   assert.notEqual(accepted.result.isError, true, accepted.result.content[0].text);
   assert.equal(delivered.mock.callCount(), 1);
+});
+
+test("the native Tot gateway routes an authorized specialist request and honors explicit choice", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.save({ id: "analyst", name: "Analyst", capabilities: ["risk analysis"], instructions: "Analyze." });
+  actAs.save({ id: "designer", name: "Designer", capabilities: ["accessibility"], instructions: "Review UI." });
+  const request = "Review the accessibility of this dialog.";
+  f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request });
+  const send = t.mock.fn(async (_id: string, _message: string) => ({ delivered: true }));
+  actAs.delivery = { send, read: async () => ({ messages: [] }), working: () => false };
+  const automatic = await f.invoke("tot_act_as", { action: "send", message: request, evidence: request });
+  assert.notEqual(automatic.result.isError, true, automatic.result.content?.[0]?.text);
+  assert.deepEqual(send.mock.calls[0]?.arguments.slice(0, 2), ["designer", request]);
+  const explicit = await f.invoke("tot_act_as", { action: "send", id: "analyst", message: request, evidence: request });
+  assert.notEqual(explicit.result.isError, true, explicit.result.content?.[0]?.text);
+  assert.equal(send.mock.calls[1]?.arguments[0], "analyst");
+  actAs.delete("designer");
+  await f.invoke("tot_act_as", { action: "send", message: request, evidence: request });
+  assert.equal(send.mock.callCount(), 2, "an inconclusive route does not dispatch");
 });
 
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
@@ -2566,6 +3025,68 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     persona.text,
   );
   assert.equal(f.store.all("work").length, 1);
+});
+
+test("assistant images survive the iPhone feed and are fetched only for their published message", async (t) => {
+  const f = fixture(t);
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const attachment = {
+    type: "image" as const,
+    id: "image-id",
+    name: "Dashboard.png",
+    mimeType: "image/png" as const,
+    sizeBytes: png.length,
+  };
+  const fact = nativeMessage("published-image", {
+    threadId: "thread", runId: null, role: "assistant", text: "",
+    attachments: [attachment],
+  });
+  const live = nativeMessage("live-image", {
+    threadId: "thread", runId: "run", role: "assistant", text: "A screenshot",
+    attachments: [attachment],
+  });
+  const relativeUrl = "/api/assets/signed/dashboard.png";
+  const server = createServer((req, res) => {
+    assert.equal(req.url, relativeUrl);
+    res.writeHead(200, { "Content-Type": "image/png" }).end(png);
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const endpoint = `http://127.0.0.1:${address.port}`;
+  t.mock.method(f.chat.rpc, "runtime", () => ({ endpoint, environmentId: "native" }));
+  let grants = 0;
+  t.mock.method(f.chat.rpc, "request", async (method, input) => {
+    if (method === "orchestration.getThreadProjection") return nativeProjection({ messages: [fact] });
+    assert.equal(method, "assets.createUrl");
+    assert.deepEqual(input.resource, {
+      _tag: "attachment", attachmentId: attachment.id, fileName: attachment.name,
+      mimeType: attachment.mimeType, disposition: "inline",
+    });
+    grants++;
+    return { relativeUrl };
+  });
+  await f.chat.syncPublicFacts();
+  f.chat.receiveMessage(live);
+  const projector = new StateProjector({ store: f.store } as never);
+  const id = "tot-chat-message:native:published-image";
+  for (const messageId of [id, "tot-chat-message:native:live-image"]) {
+    const row = f.store.all("messages", "id=?", messageId)[0]!;
+    const image = projector.message(row).photos[0]!;
+    assert.deepEqual({ ...image, url: undefined }, { ...attachment, url: undefined });
+    const loc = new URL(image.url, endpoint);
+    assert.equal(loc.pathname, "/api/media");
+    assert.equal(loc.searchParams.get("messageId"), messageId);
+    assert.equal(loc.searchParams.get("attachmentId"), attachment.id);
+  }
+  await assert.rejects(f.chat.readThreadImage("other-message", attachment.id), /not published/);
+  await assert.rejects(f.chat.readThreadImage(id, "other-image"), /not published/);
+  assert.equal(grants, 0);
+  assert.deepEqual(await f.chat.readThreadImage(id, attachment.id), {
+    bytes: png, mimeType: "image/png",
+  });
+  assert.equal(grants, 1);
 });
 
 test("an accepted browser request never follows a window that reconnects as another device instance", async (t) => {

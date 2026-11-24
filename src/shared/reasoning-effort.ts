@@ -55,10 +55,28 @@ export function workerReasoning(options: OptionList, model?: AdvertisedModel) {
 }
 export type WorkerReasoning = NonNullable<ReturnType<typeof workerReasoning>>;
 
+/** An omitted option leaves effort to the provider. The catalog alone cannot confirm what it ran. */
+export function selectedEffortLabel(options: OptionList, model: AdvertisedModel) {
+  const reasoning = workerReasoning(options, model);
+  if (reasoning?.effort) return reasoning.label;
+  if (effortOption(model)?.options.length) return "Default effort";
+}
+
+export function withEffortChoice(options: OptionList, id: string, value: string) {
+  return [
+    ...entries(options).flatMap(([key, current]) =>
+      key !== id && (typeof current === "boolean" || typeof current === "string")
+        ? [{ id: key, value: current }]
+        : [],
+    ),
+    { id, value },
+  ];
+}
+
 /**
  * A launch's options with an effort that is known before it runs: an explicit effort stays as
- * chosen; otherwise the saved selection's effort when advertised for this model, then the model's
- * advertised default. Models without an advertised effort setting are unchanged.
+ * chosen; otherwise use the saved choice, High, or the provider default, in that order when
+ * supported. Models without an advertised effort setting are unchanged.
  */
 export function withResolvedEffort(
   options: OptionList,
@@ -74,8 +92,11 @@ export function withResolvedEffort(
   const savedEffort = entries(saved).find(([id]) => id === advertised.id)?.[1];
   const value = supported(savedEffort)
     ? savedEffort
-    : supported(advertised.currentValue)
-      ? advertised.currentValue
-      : advertised.options.find((choice) => choice.isDefault)?.id;
+    : (advertised.options.find(
+        (choice) => choice.id === "high" || /^high$/i.test(choice.label ?? ""),
+      )?.id ??
+      (supported(advertised.currentValue)
+        ? advertised.currentValue
+        : advertised.options.find((choice) => choice.isDefault)?.id));
   return value ? [...result, { id: advertised.id, value }] : result;
 }

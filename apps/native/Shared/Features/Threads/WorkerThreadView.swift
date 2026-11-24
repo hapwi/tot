@@ -29,7 +29,6 @@ struct WorkerThreadView: View {
     @State private var initialBottomApplied = false
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
-    @State private var showReading = false
     private let latestAnchor = "tot-worker-latest"
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
@@ -53,13 +52,16 @@ struct WorkerThreadView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId)
+            let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
+                                             artifacts: page?.artifacts ?? [])
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         historyHeader
                         ForEach(rows) { row in rowView(row).id(row.id) }
-                        ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
+                        ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
+                            InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
+                        }
                     }
                     .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
                     Color.clear.frame(height: 16).id(latestAnchor)
@@ -68,7 +70,9 @@ struct WorkerThreadView: View {
             .scrollIndicators(.hidden)
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { _, _ in
+                if following && !userScrolling { position.scrollTo(edge: .bottom) }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height + geometry.contentInsets.bottom
                     - (geometry.contentOffset.y + geometry.containerSize.height) <= 40
@@ -76,35 +80,35 @@ struct WorkerThreadView: View {
                 atEnd = end
                 if end {
                     showJump = false
-                    following = true
+                    if !userScrolling { following = true }
                 } else if userScrolling {
                     following = false
                     showJump = true
                 }
             }
             .onScrollPhaseChange { _, phase in
+                let wasScrolling = userScrolling
                 userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                if phase == .idle {
-                    if atEnd { following = true; showJump = false }
-                    else if !following { showJump = true }
+                if userScrolling && !atEnd {
+                    following = false
+                    showJump = true
+                } else if phase == .idle && wasScrolling {
+                    following = atEnd
+                    showJump = !atEnd
                 }
             }
             .task(id: rows.isEmpty) {
                 guard !rows.isEmpty, !initialBottomApplied else { return }
                 await Task.yield()
-                position.scrollTo(edge: .bottom)
-                try? await Task.sleep(for: .milliseconds(120))
-                guard following else { return }
-                position.scrollTo(edge: .bottom)
+                guard !Task.isCancelled else { return }
                 initialBottomApplied = true
+                if following && !userScrolling { position.scrollTo(edge: .bottom) }
             }
             // The opened question shows expanded in the dock; the transcript keeps its own place.
             .onAppear { if let requestKey { dockFocus = requestKey } }
-            .onChange(of: rows.last?.id) { _, _ in
-                if following && !userScrolling { position.scrollTo(edge: .bottom) }
-            }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(visible: initialBottomApplied && showJump && !atEnd) {
+                    following = true
                     position.scrollTo(edge: .bottom)
                 }
             }
@@ -114,7 +118,17 @@ struct WorkerThreadView: View {
             // Measured outside the inset, so the dock's own height never feeds back into its limit.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         }
-        .background(theme.background)
+        .overlay {
+            if !loaded {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Reading recent activity…").font(.tot(.subheadline))
+                }
+                .foregroundStyle(theme.mutedForeground)
+                .accessibilityIdentifier("tot.worker-thread.loading")
+            }
+        }
+        .background { theme.background.ignoresSafeArea() }
         .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle(title).inlineNavigationTitle()
         .toolbar {
@@ -165,13 +179,7 @@ struct WorkerThreadView: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(theme.mutedForeground).disabled(readingOlder)
             }
-            if !loaded {
-                // Held back briefly, as T3 delays its loading status, so a quick first read never flashes.
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading recent activity…") }
-                    .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground).padding(.vertical, 24)
-                    .opacity(showReading ? 1 : 0)
-                    .task { try? await Task.sleep(for: .milliseconds(400)); showReading = true }
-            } else if items.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
+            if loaded && items.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
                 Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .padding(.vertical, 24)
             }
@@ -222,6 +230,7 @@ struct WorkerThreadView: View {
     private func rowView(_ row: WorkerTranscript.Row) -> some View {
         switch row {
         case .message(let item): itemView(item)
+        case .visual(let publication): InlineHTMLVisual(reference: publication.visual, storedArtifact: true)
         case .turn(let key, let turnItems, let label, let active, let failed):
             VStack(alignment: .leading, spacing: 8) {
                 Button { toggle(key) } label: {
@@ -254,7 +263,6 @@ struct WorkerThreadView: View {
 
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
-        ForEach((page?.artifacts ?? []).filter { $0.itemId != nil && $0.itemId == item.itemId }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if item.isUser {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)

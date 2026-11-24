@@ -1,4 +1,4 @@
-import type { BrowserWindow, WebContentsView } from "electron";
+import type { BrowserWindow, Rectangle, View, WebContentsView } from "electron";
 import type {
   DesktopBridge,
   DesktopSnapshot,
@@ -12,6 +12,8 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
+  | { action: "browser-menu"; input: { tabId: string; x: number; y: number } }
+  | { action: "browser-float-covered"; covered: boolean }
   | { action: "project-folder" }
   | { action: "browser-login"; input: import("./browser-login-types.ts").BrowserLoginRequest }
   | {
@@ -22,7 +24,7 @@ export type DesktopRequest =
       };
     }
   | { action: "cancel-pick"; input: { tabId: string } }
-  | { action: "video-picture-in-picture"; input: { tabId: string } }
+  | { action: "video-picture-in-picture"; input: { tabId: string; feed?: boolean; page?: boolean } }
   | { action: "annotations" }
   | { action: "close-window" }
   | { action: "browser-client-id" }
@@ -45,15 +47,27 @@ export type DesktopRequest =
   | { action: "create"; input?: CreatePreview }
   | { action: "command"; input: DesktopCommand }
   | { action: "bounds"; input: PreviewBounds }
-  | { action: "capture"; input: { tabId: string } }
+  | { action: "workbench-expanded"; expanded: boolean }
+  | { action: "capture"; input: { tabId: string; display?: boolean } }
   | { action: "external"; input: { url: string } };
 export type NativePreview = {
   cornerRadius?: number;
   viewportReady?: boolean;
   view: WebContentsView;
+  clip: View;
+  pageBounds: Rectangle;
+  toolbarInset: number;
+  toolbarBounds?: Rectangle;
+  watchToolbarEdge: boolean;
+  hideBrowserWindowControls?: boolean;
+  toolbarEdgeHovered?: boolean;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
+  backgroundAgent?: boolean;
   attached: boolean;
-  toggleVideoPictureInPicture?: (canOpen: () => boolean) => Promise<void>;
+  toggleVideoPictureInPicture?: ReturnType<
+    typeof import("./video-picture-in-picture.ts").videoPictureInPicture
+  >;
+  floatingWindow?: ReturnType<typeof import("./floating-video.ts").createFloatingBrowser>;
   environmentId: string | null;
   state: PreviewTab;
 };

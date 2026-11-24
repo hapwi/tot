@@ -2790,7 +2790,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           assert.isFalse(yield* watching(threadId));
           assert.deepEqual(yield* summaries(threadId), [
             "#9: checks passed",
-            "#9: closed, stopped watching",
+            "#9: closed, watch ended",
           ]);
         }
       }),
@@ -3038,7 +3038,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       fingerprint = { status: "OPEN settled", remarks: "1" };
       yield* reactor.sweep;
       assert.deepEqual(reads(), { detail: 4, activity: 2 });
-      assert.deepEqual(yield* summaries, ["#11: checks failed", "#11: new comments"]);
+      assert.deepEqual(yield* summaries, [
+        "#11: checks failed",
+        "#11: CI finished with failures",
+        "#11: new comments",
+      ]);
 
       fingerprint = "rate-limited";
       yield* reactor.sweep;
@@ -3049,7 +3053,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* TestClock.adjust("30 minutes");
       yield* reactor.sweep;
       assert.deepEqual(reads(), { detail: 5, activity: 3 });
-      assert.deepEqual(yield* summaries, ["#11: checks failed", "#11: new comments"]);
+      assert.deepEqual(yield* summaries, [
+        "#11: checks failed",
+        "#11: CI finished with failures",
+        "#11: new comments",
+      ]);
     }),
   );
 

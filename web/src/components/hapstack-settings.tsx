@@ -181,15 +181,7 @@ function HapstackContents({
     );
   const items = contents[kind].filter(matches);
   return (
-    <SettingsSection
-      title="In this bundle"
-      description={
-        enabled
-          ? "Read from the installed, pinned bundle. Workers use exactly these files."
-          : "Hapstack is off, so workers don’t receive these."
-      }
-      bare
-    >
+    <SettingsSection title="In this bundle" bare>
       <div className="overflow-hidden rounded-xl border bg-card">
         <div className="flex flex-wrap items-center gap-2 border-b border-border/60 p-2">
           <div

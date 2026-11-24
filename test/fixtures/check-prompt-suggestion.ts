@@ -51,6 +51,9 @@ try {
       "Go ahead and implement it.",
   );
   assert.equal(await editor.inputValue(), "");
+  const keyHint = page.locator('kbd[data-slot="kbd"]').filter({ hasText: /^Tab$/ });
+  await keyHint.waitFor();
+  assert.notEqual(await keyHint.evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
   // Tab fills it in for editing; it is not sent.
   await editor.focus();
   await page.keyboard.press("Tab");

@@ -81,6 +81,11 @@ const HtmlRenderTool = Tool.make(HTML_RENDER_TOOL_NAME, {
     height: Schema.Int.annotate({
       description: `The frame height in CSS pixels, ${HTML_RENDER_MIN_HEIGHT}-${HTML_RENDER_MAX_HEIGHT}. Use html_preview's contentHeight, or less to make long content scroll inside the frame.`,
     }),
+    themeMode: Schema.optional(
+      Schema.Literals(["chat", "custom"]).annotate({
+        description: 'Tot chat checks the outer canvas against the conversation background. Leave this unset for inline charts. Use "custom" for explicitly requested custom palettes or mockups.',
+      }),
+    ),
   }),
   success: Schema.Struct({
     htmlRender: Schema.Struct({

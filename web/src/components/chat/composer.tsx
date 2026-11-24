@@ -24,6 +24,7 @@ import {
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import {
   activeChatRun,
+  foregroundChatRun,
   chatMessageCommand,
   chatWorking,
   type MessageCommand,
@@ -34,6 +35,7 @@ import { PersonaIcon } from "@/components/act-as";
 import { ProjectFavicon } from "@/components/agent-task";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
+import { isPersonaDeliveryTimeout } from "@/lib/chat/persona-outbox";
 import { localAttachment } from "@/lib/chat/attachment-draft";
 import { clipboardImages } from "@/lib/clipboard-images";
 import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
@@ -459,7 +461,7 @@ function useDirectComposerController({
   const sendStarted = useRef(false);
   const stagingOwner = useRef(0);
   const active = activeChatRun(state.projection);
-  const working = Boolean(active) || chatWorking(state);
+  const working = Boolean(foregroundChatRun(state.projection)) || chatWorking(state);
   const attachments = useAttachmentDraft(
     typeof state.projection?.thread.modelSelection.model === "string"
       ? state.projection.thread.modelSelection.model
@@ -897,7 +899,7 @@ function useDirectComposerController({
         void shell.refresh();
       } catch (error) {
         // A staged failure keeps the exact persona receipt for an explicit retry, never a Tot turn.
-        report(error);
+        if (!staged || !isPersonaDeliveryTimeout(error)) report(error);
       } finally {
         if (!staged && stagingOwner.current === owner) {
           sendStarted.current = false;
@@ -1316,7 +1318,9 @@ function DirectComposerContent(
               variant="ghost"
               size="xs"
               onClick={() =>
-                void session.personas.deliver(item.command.messageId, deliverPersona).catch(report)
+                void session.personas.deliver(item.command.messageId, deliverPersona).catch((error) => {
+                  if (!isPersonaDeliveryTimeout(error)) report(error);
+                })
               }
             >
               Retry send
@@ -1395,7 +1399,7 @@ function DirectComposerContent(
             side="top"
             align="start"
             sideOffset={8}
-            className="max-h-[min(22rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1"
+            className="max-h-[min(22rem,var(--radix-popover-content-available-height))] w-72 overflow-y-auto p-1 ring-foreground/20"
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onEscapeKeyDown={() =>
@@ -1418,7 +1422,8 @@ function DirectComposerContent(
                     onClick={() => chooseSlash(option.id)}
                     className={cn(
                       "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
-                      option === slashPick && "bg-accent",
+                      option === slashPick &&
+                        "bg-[color-mix(in_oklab,var(--accent),var(--accent-foreground)_10%)] ring-1 ring-foreground/20 ring-inset",
                     )}
                   >
                     {option.persona ? (
@@ -2092,7 +2097,10 @@ function ComposerEditor({
             aria-hidden
             className="pointer-events-none relative col-start-1 row-start-1 max-h-[min(12rem,32dvh)] overflow-hidden px-4 pt-3.5 pb-2 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground select-none [overflow-wrap:anywhere]"
           >
-            {suggestion}<Kbd className="ms-1.5 border border-border bg-transparent px-1.5 align-middle">Tab</Kbd>
+            {suggestion}
+            <Kbd className="ms-1.5 border border-foreground/30 bg-foreground/10 px-1.5 align-middle text-foreground">
+              Tab
+            </Kbd>
           </div>
         )}
       </div>

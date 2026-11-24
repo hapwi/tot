@@ -4,7 +4,7 @@ import type { WorkRow, KnowledgeRow } from "./shared/records.ts";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { KnowledgeDetails } from "./knowledge.ts";
 import { isRecord } from "./shared/json.ts";
-type MemorySource = { kind: string; reference: string; quote?: string };
+type MemorySource = { kind: string; reference: string; quote?: string; routing?: true };
 interface MemoryFactRow extends Record<string, SQLOutputValue> {
   scope: string;
   key: string;
@@ -45,6 +45,11 @@ export function safeMemoryText(text: unknown): text is string {
       text,
     )
   );
+}
+export function routingFactText(value: unknown): value is string {
+  return safeMemoryText(value) && value.trim().length > 0 && value.length <= 120 &&
+    /^[\p{L}\p{N}][\p{L}\p{N} ./+&()'-]*$/u.test(value.trim()) &&
+    !/(?:\d{4,}|\b(?:password|credential|secret|token|api key|private key|social security)\b)/i.test(value);
 }
 export function memoryScopes(store: Store, projectId = workspace) {
   const projects = store.get("discovery")?.projects?.map((project) => project.id) ?? [];
@@ -196,7 +201,8 @@ export function rememberFact(store: Store, input: unknown) {
     previous?.value === value &&
     previous.category === input.category &&
     previous.status === status &&
-    previous.corrected >= corrected
+    previous.corrected >= corrected &&
+    (source.routing !== true || objectRouting(previous.source))
   )
     return { saved: false, reason: "Already remembered." };
   const now = new Date().toISOString();
@@ -231,6 +237,14 @@ export function rememberFact(store: Store, input: unknown) {
       now,
     );
   return { saved: true, key: input.key };
+}
+
+function objectRouting(source: string): boolean {
+  try {
+    return JSON.parse(source)?.routing === true;
+  } catch {
+    return false;
+  }
 }
 /**
  * Removes a fact the user asked Tot to forget, with the journal lines and saved correction that
@@ -559,7 +573,7 @@ export function applyMemoryCandidates(
         if (
           !isRecord(candidate) ||
           typeof candidate.key !== "string" ||
-          (candidate.forget !== true &&
+          (candidate.forget !== true && candidate.routing !== false &&
             (typeof candidate.category !== "string" || typeof candidate.value !== "string"))
         )
           throw Error("Invalid memory candidate.");
@@ -606,7 +620,31 @@ export function applyMemoryCandidates(
           result.forgotten++;
           continue;
         }
-        const source = { kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote };
+        if (candidate.routing !== undefined && typeof candidate.routing !== "boolean")
+          throw Error("Choose whether Tot may use this fact for routing.");
+        const explicitRouting = userSource && /\b(?:route|routing|match requests)\b/i.test(quote);
+        if (candidate.routing === false) {
+          if (!explicitRouting || !/^routing\./.test(candidate.key) ||
+              !/\b(?:remove|revoke|stop|never|don't|do not|forget)\b/i.test(quote))
+            throw Error("Removing routing access needs the user's explicit instruction.");
+          const update = store.statement(
+            "UPDATE memory_facts SET source=json_remove(source,'$.routing'),updated_at=? WHERE scope=? AND key=? AND json_extract(source,'$.routing')=1",
+          ).run(new Date().toISOString(), projectId, candidate.key);
+          if (!update.changes) throw Error("No matching routing permission.");
+          result.saved++;
+          continue;
+        }
+        if (candidate.routing === true && (
+          !explicitRouting || projectId === workspace || category !== "project" ||
+          !/^routing\./.test(candidate.key) || !routingFactText(value) || !quote.includes(value) ||
+          !/\b(?:use|share|include|remember|index)\b/i.test(quote) ||
+          /\b(?:never|don't|do not|must not)\b/i.test(userSource)
+        ))
+          throw Error("Routing memory needs an explicitly authorized, non-sensitive project topic.");
+        const source: MemorySource = {
+          kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote,
+          ...(candidate.routing === true ? { routing: true } : {}),
+        };
         const saved = rememberFact(store, {
           ...candidate,
           projectId,

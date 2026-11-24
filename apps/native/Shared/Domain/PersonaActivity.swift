@@ -5,25 +5,44 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
         let threadId: String
         let title: String?
         let working: Bool?
-        let startedAt: String?
         let attention: String?
+        var waitingForWorkers: Bool? = nil
         var id: String { threadId }
         var needsInput: Bool { attention == "approval" || attention == "question" }
         var isWorking: Bool { working == true && !needsInput }
+        var statusLabel: String {
+            if attention == "approval" { return "Approval needed" }
+            if attention == "question" { return "Needs your response" }
+            if isWorking { return "Working" }
+            return waitingForWorkers == true ? "Waiting for workers" : "Idle"
+        }
+
+        func reference(title: String, environment: String) -> WorkerReference {
+            let status = isWorking ? "running" : needsInput || waitingForWorkers == true ? "waiting" : "idle"
+            return WorkerReference(threadId: id, environmentId: environment, title: title, status: status)
+        }
     }
 
     struct Worker: Decodable, Equatable, Identifiable, Sendable {
         let threadId, title, status: String
         var id: String { threadId }
+        var isWorking: Bool { ProjectActivity.activeStates.contains(status) }
     }
 
     let id: String
     let name: String
+    let mainProjectThreadId: String?
     let threads: [Thread]
     var workers: [Worker] = []
+    var mainProjectThread: Thread? { threads.first { $0.id == mainProjectThreadId } }
+    var visibleThreads: [Thread] {
+        let active = threads.filter { $0.id != mainProjectThreadId && ($0.isWorking || $0.needsInput || $0.waitingForWorkers == true) }
+        guard let mainProjectThread else { return active }
+        return [mainProjectThread] + active
+    }
     var needsInput: Bool { threads.contains(where: \.needsInput) }
-    var startedAt: Date? {
-        threads.filter(\.isWorking).compactMap { $0.startedAt.flatMap(NativeTimestampParser.parse) }.min()
+    var isWorking: Bool {
+        threads.contains { $0.isWorking || $0.waitingForWorkers == true } || workers.contains(where: \.isWorking)
     }
 
     /// Follow the same parent links as the desktop card, within the persona's own environment.

@@ -112,6 +112,7 @@ import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
+import { stopDelegatedRuns } from "./chat/delegated-stop.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
@@ -124,9 +125,11 @@ import { TaskCheckVerifier } from "./task-checks.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
+import { controlProjectWorker } from "./chat/project-worker-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
+import { antigravitySetupStatus } from "./antigravity-setup.ts";
 import { ProviderPlugins } from "./provider-plugins.ts";
 import type { ExtensionRequest } from "./shared/provider-plugins.ts";
 import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.ts";
@@ -140,6 +143,7 @@ import {
   readMedia,
   rememberMedia,
   artifactDocument,
+  prepareArtifactDocument,
   readPublishedArtifacts,
   persistArtifactMessages,
 } from "./artifacts.ts";
@@ -243,6 +247,7 @@ const coordinatorSourceForAction = (record: CoordinatorBinding) =>
 const clients = new Set<ServerResponse>();
 const userMessageClients = new Set<ServerResponse>();
 const nativeClients = new Set<ServerResponse>();
+const terminalClients = new Map<ServerResponse, boolean>();
 let stateFeed: StateFeed;
 const notify = (topics?: string[]) => {
   if (topics) stateFeed?.invalidate(topics);
@@ -911,6 +916,72 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (url.pathname === "/api/providers/antigravity") {
+      if (!hostControls || (req.method === "POST" && req.headers["x-tot-request"] !== "1"))
+        return json(res, 403, { error: "Open Tot on the host to set up Antigravity." });
+      res.setHeader("Cache-Control", "private, no-store");
+      if (req.method !== "GET" && req.method !== "POST")
+        return json(res, 405, { error: "Choose a supported Antigravity setup action." });
+      const input =
+        req.method === "GET"
+          ? {
+              instanceId: url.searchParams.get("instanceId"),
+              action: url.searchParams.get("action"),
+            }
+          : await body(req);
+      const { instanceId, action } = strings(input, ["instanceId", "action"]);
+      const rpc = chatProvider.rpc;
+      const provider = (await rpc.config()).providers.find(
+        (item) => item.instanceId === instanceId,
+      );
+      if (provider?.driver !== "antigravity" || !provider.enabled)
+        return json(res, 404, { error: "Choose an enabled Antigravity instance on this host." });
+      if (req.method === "GET" && action === "install")
+        return json(
+          res,
+          200,
+          await antigravitySetupStatus(rpc, "provider.install.subscribe", instanceId),
+        );
+      if (req.method === "GET" && action === "sign-in")
+        return json(
+          res,
+          200,
+          await antigravitySetupStatus(rpc, "provider.auth.subscribe", instanceId),
+        );
+      if (req.method === "POST" && action === "install")
+        return json(
+          res,
+          202,
+          await rpc.request("provider.install.start", { instanceId }, { mutation: true }),
+        );
+      if (req.method === "POST" && action === "sign-in")
+        return json(
+          res,
+          202,
+          await rpc.request("provider.auth.start", { instanceId }, { mutation: true }),
+        );
+      if (req.method === "POST" && action === "complete") {
+        const { flowId, callbackUrl } = strings(input, ["flowId", "callbackUrl"]);
+        return json(
+          res,
+          202,
+          await rpc.request(
+            "provider.auth.complete",
+            { instanceId, flowId, callbackUrl },
+            { mutation: true },
+          ),
+        );
+      }
+      if (req.method === "POST" && action === "cancel") {
+        const { flowId } = strings(input, ["flowId"]);
+        return json(
+          res,
+          200,
+          await rpc.request("provider.auth.cancel", { instanceId, flowId }, { mutation: true }),
+        );
+      }
+      return json(res, 400, { error: "Choose a supported Antigravity setup action." });
+    }
     if (url.pathname === "/api/host-links" && req.method === "GET")
       return json(res, 200, hostLinks.view());
     if (url.pathname === "/api/fleet/events" && req.method === "GET") {
@@ -2405,6 +2476,21 @@ const server = createServer(async (req, res) => {
         notify();
         return json(res, 200, result);
       }
+      if (url.pathname === "/api/agent/stop-handoffs") {
+        const target = strings(input, ["threadId", "runId", "environmentId"]);
+        if (!Array.isArray(input.taskIds) || !input.taskIds.every((id) => typeof id === "string"))
+          throw new Error("Select exact handoffs from the parent task.");
+        const result = await stopDelegatedRuns(chatProvider, { ...target, taskIds: input.taskIds as string[] });
+        agentsCache = null;
+        engine.recover();
+        notify();
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/agent/native-control") {
+        const result = await controlProjectWorker(chatProvider, input);
+        agentsCache = null;
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/agent/resume") {
         const accepted = await resumeAgent(
           store,
@@ -2710,17 +2796,28 @@ const server = createServer(async (req, res) => {
       return json(res, 200, taskReviewEvidence(store, ids, workers));
     }
     if (url.pathname === "/api/media") {
-      const media = readMedia(
-        store,
-        url.searchParams.get("messageId"),
-        url.searchParams.get("src"),
-      );
+      const messageId = url.searchParams.get("messageId");
+      const attachmentId = url.searchParams.get("attachmentId");
+      const media = attachmentId === null
+        ? readMedia(store, messageId, url.searchParams.get("src"))
+        : await chatProvider.readThreadImage(messageId, attachmentId);
       res.setHeader("content-type", media.mimeType);
+      res.setHeader("x-content-type-options", "nosniff");
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
       return res.end(media.bytes);
     }
     if (url.pathname === "/api/artifact") {
-      const html = artifactDocument(store, url.searchParams.get("id"));
+      const id = url.searchParams.get("id");
+      const artifact = store.get(`artifact:${id}`);
+      const html =
+        artifact && "attachmentId" in artifact
+          ? prepareArtifactDocument(
+              await chatProvider.readVisualAttachment(
+                artifact.attachmentId,
+                artifact.environmentId,
+              ),
+            )
+          : artifactDocument(store, id);
       res.setHeader("content-type", "text/html; charset=utf-8");
       res.setHeader(
         "content-security-policy",
@@ -2775,6 +2872,17 @@ const server = createServer(async (req, res) => {
       return res.end(
         runtimeSource(readFileSync(new URL("../public/push-worker.ts", import.meta.url), "utf8")),
       );
+    }
+    if (req.method === "GET" && url.pathname === "/api/act-as/delivery") {
+      const { id, messageId, threadId, environmentId } = strings(
+        Object.fromEntries(url.searchParams),
+        ["id", "messageId", "threadId", "environmentId"],
+      );
+      if (!/^[a-zA-Z0-9-]{16,80}$/.test(messageId) || id.length > 512)
+        return json(res, 400, { error: "Choose an exact persona message." });
+      return json(res, 200, {
+        accepted: await personaThreads.deliveryAccepted(id, messageId, threadId, environmentId),
+      });
     }
     if (url.pathname === "/api/act-as")
       return json(res, 200, {
@@ -2887,11 +2995,13 @@ const server = createServer(async (req, res) => {
       const revision = stateFeed.snapshot().rev;
       res.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
       clients.add(res);
+      terminalClients.set(res, deviceControls);
       if (url.searchParams.get("userMessages") === "1") userMessageClients.add(res);
       if (nativeView) nativeClients.add(res);
       pairing.stream(access.device, res);
       res.once("close", () => {
         clients.delete(res);
+        terminalClients.delete(res);
         userMessageClients.delete(res);
         nativeClients.delete(res);
       });
@@ -2904,6 +3014,7 @@ const server = createServer(async (req, res) => {
         return;
       if (chatProvider.active() && !nativeView)
         writeEvent(res, threadFrame(chatProvider.live.snapshot()));
+      writeEvent(res, agentTerminalsFrame(deviceControls));
       return;
     }
     if (url.pathname === "/auth/projects/callback") {
@@ -3134,6 +3245,13 @@ function projectError(error: unknown) {
 }
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
+const agentTerminalsFrame = (canStop: boolean) =>
+  `event: agent-terminals\ndata: ${JSON.stringify({ terminals: chatProvider.terminals.current(), canStop })}\n\n`;
+const stopTerminals = chatProvider.terminals.watch(() => {
+  for (const [response, canStop] of terminalClients)
+    if (response.writableLength > 1_000_000) response.end();
+    else writeEvent(response, agentTerminalsFrame(canStop));
+});
 const stopUserMessages = streamUserMessages(projector, userMessageClients);
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
@@ -3262,6 +3380,7 @@ function close() {
   nativeWeb.close();
   stopThread();
   stopUserMessages();
+  stopTerminals();
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();

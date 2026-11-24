@@ -24,8 +24,8 @@ export const sendProjectMessage = Effect.fn("ThreadMessageIntake.sendProjectMess
   const { run, delivery } = yield* threads.sendToThread({
     ...input,
     attachments: [],
-    createdBy: "user",
-    creationSource: "server",
+    createdBy: input.senderThreadId === undefined ? "user" : "agent",
+    creationSource: input.senderThreadId === undefined ? "server" : "mcp",
   });
   return {
     threadId: input.threadId,
@@ -33,6 +33,7 @@ export const sendProjectMessage = Effect.fn("ThreadMessageIntake.sendProjectMess
     runId: run.id,
     status: run.status,
     delivery,
+    ...(run.queueHeld === true ? { queueHeld: true } : {}),
     ...(run.delegatedTaskId === undefined ? {} : { taskId: run.delegatedTaskId }),
   } satisfies OrchestrationV2ThreadSendResult;
 });

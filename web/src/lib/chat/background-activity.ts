@@ -2,6 +2,8 @@ import type { ChatThreadState } from "./thread.ts";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { Agent, Project } from "../api.ts";
 import type { PersonaSummary } from "../act-as.ts";
+import { personaActivityWorkers } from "../persona-presentation.ts";
+export { waitingForDelegation } from "../../../../src/shared/live-thread.ts";
 
 export type BackgroundActivityItem = {
   id: string;
@@ -23,29 +25,17 @@ export type BackgroundActivityItem = {
 export function activityWorking(input: {
   foregroundWorking: boolean;
   rows: readonly BackgroundActivityItem[];
-  personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads">[];
+  personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads" | "workers">[];
 }) {
   return {
     tot: input.foregroundWorking,
     personas: input.personas.some((persona) =>
-      persona.threads?.length
+      personaActivityWorkers(persona.workers).length > 0 ||
+      (persona.threads?.length
         ? persona.threads.some((thread) => thread.working && !thread.attention)
-        : persona.working && !persona.attention,
+        : persona.working && !persona.attention),
     ),
   };
-}
-
-/** A parked parent waits for the engine's completion event; it is not generating a reply. */
-export function waitingForDelegation(
-  run:
-    | {
-        status: string;
-        delegatedCompletion?: { disposition: string } | null;
-      }
-    | null
-    | undefined,
-) {
-  return run?.status === "waiting" && run.delegatedCompletion?.disposition === "open";
 }
 
 /** Follow native parent links within one environment; never group by persona names. */

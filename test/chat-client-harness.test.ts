@@ -45,7 +45,7 @@ test("brief compiler combines accepted feedback, selects independent subsets and
     feedbackIds: ["first", "second"],
   });
   assert.deepEqual(brief.feedbackIds, ["first", "second"]);
-  assert.match(brief.message, /Acceptance criteria\n- A greeting/);
+  assert.match(brief.message, /Done when\n- A greeting/);
   assert.equal(
     prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ["first"] })
       .assignmentWorkId,
@@ -255,8 +255,7 @@ test("all provider compatibility artifacts are generated from one backend policy
   for (const [request, expected] of representatives) assert.match(guidance, expected, request);
   assert.doesNotMatch(policy.text, /tot_show_results|tot_show_preview/);
   assert.match(policy.text, /Hapstack is OFF/);
-  assert.match(guidance, /html_preview checks/);
-  assert.match(guidance, /html_render publishes/);
+  assert.match(policy.text, /html_preview then html_render themed HTML in this turn, even on repeats/);
   assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   settings.set("preferences", { hapstack: true });
@@ -300,13 +299,11 @@ test("a brief tracks the user's questions apart from the change and returns them
   ];
   const brief = prepareDeveloperBrief(store, source, { ...input, questions });
   // The worker answers current behavior first and reports answers while it implements.
-  assert.match(brief.message, /User questions to answer\n- Can an admin change the fee amount\?/);
+  assert.match(brief.message, /^Classes use a two-hour cancellation window\./);
+  assert.match(brief.message, /Check these before changing anything\n- Can an admin change the fee amount\?/);
   assert.match(
     brief.message,
-    /Answer in this native thread as soon as you have the findings, then continue the implementation/,
-  );
-  assert.ok(
-    brief.message.indexOf("User questions to answer") < brief.message.indexOf("Intended behavior"),
+    /Send the answers with the file or check that supports them in this thread as soon as you have them\. Then continue the work/,
   );
   assert.deepEqual(store.get("task-questions:policy")?.questions, questions);
   assert.throws(

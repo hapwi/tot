@@ -137,6 +137,29 @@ final class ViewportTests: XCTestCase {
         assertLatest(latest, above: composer)
     }
 
+    func testFirstDragAwayFromLatestKeepsItsMovement() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let transcript = app.scrollViews["tot.transcript"]
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        assertLatest(latest, above: composer)
+        let history = visibleRow(app, above: composer, clearance: 155)
+        let restingY = history.frame.minY
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: app.frame.width * 0.28, dy: 200))
+        let end = start.withOffset(CGVector(dx: 0, dy: 134))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertGreaterThan(history.frame.minY - restingY, 95,
+                             "One short drag from the latest message should move the history without snapping back")
+        let jump = app.buttons["tot.jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3), transcript.value as? String ?? "")
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 3))
+        assertLatest(latest, above: composer)
+    }
+
     func testThreadCardsAndWorkingPills() {
         let app = launch()
         app.buttons["Short"].tap()
@@ -166,7 +189,7 @@ final class ViewportTests: XCTestCase {
         let result = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertTrue(result.staticTexts["Finished"].exists)
-        result.buttons["Details"].tap()
+        XCTAssertFalse(result.buttons["Details"].exists)
         XCTAssertTrue(app.staticTexts["Native thread cards are ready."].exists)
         XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
         capture("native-worker-result-card")
@@ -192,12 +215,8 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, draft)
         app.buttons["Cancel reply"].tap(); app.buttons["Remove task reference"].tap()
         dismissKeyboard(app)
-        card.buttons["Details"].tap()
+        XCTAssertFalse(card.buttons["Details"].exists)
         XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
-        card.buttons["Work details"].tap()
-        XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
-        card.buttons["Less"].tap()
         capture("live-completion-after-recent-chat")
 
         let reading = readingRow(app, composer, clearance: 100)
@@ -216,7 +235,7 @@ final class ViewportTests: XCTestCase {
         capture("restored-completion-at-canonical-position")
     }
 
-    func testExpandedResultThemes() {
+    func testResultSummaryThemes() {
         continueAfterFailure = false
         let app = XCUIApplication()
         let verifyHostDraft = ProcessInfo.processInfo.environment["TOT_TEST_PHYSICAL_RESULT_THEMES"] == "1"
@@ -232,20 +251,18 @@ final class ViewportTests: XCTestCase {
             app.launch()
             let card = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
             XCTAssertTrue(card.waitForExistence(timeout: 10))
-            let collapsedHeight = card.frame.height
             XCTAssertTrue(card.staticTexts["The update is installed."].exists)
-            card.buttons["Details"].tap()
+            XCTAssertFalse(card.buttons["Details"].exists)
             let link = card.links["Proof link"]
             XCTAssertTrue(link.waitForExistence(timeout: 10))
-            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label == 'The update is installed.'")).count, 1, "Expanded result must replace its preview, not repeat it")
-            XCTAssertLessThan(card.frame.height, collapsedHeight + 350, "Keep spacing compact without hiding the result")
+            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label == 'The update is installed.'")).count, 1)
             for (label, path) in [("Proof link", "/proof"), ("Full details", "/details")] {
                 card.links[label].tap()
                 let address = app.textFields["tot.browser-address"]
                 XCTAssertTrue(address.waitForExistence(timeout: 10))
                 XCTAssertTrue((address.value as? String ?? "").contains("https://example.com" + path))
                 app.buttons["tot.browser-close"].tap()
-                XCTAssertTrue(card.buttons["Less"].waitForExistence(timeout: 5))
+                XCTAssertTrue(card.waitForExistence(timeout: 5))
             }
             let quote = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Quoted result stays readable'")).firstMatch
             XCTAssertTrue(quote.exists)
@@ -253,8 +270,7 @@ final class ViewportTests: XCTestCase {
             let metrics: [String: Any] = ["appearance": appearance, "quote": [quoteFrame.minX, quoteFrame.minY, quoteFrame.width, quoteFrame.height], "link": [link.frame.minX, link.frame.minY, link.frame.width, link.frame.height], "appWidth": app.frame.width]
             let attachment = XCTAttachment(data: try! JSONSerialization.data(withJSONObject: metrics), uniformTypeIdentifier: "public.json")
             attachment.name = "result-theme-" + appearance + "-metrics"; attachment.lifetime = .keepAlways; add(attachment)
-            capture("expanded-result-" + appearance)
-            card.buttons["Less"].tap()
+            capture("result-summary-" + appearance)
             XCTAssertTrue(card.staticTexts["The update is installed."].exists)
             app.terminate()
         }
@@ -621,9 +637,9 @@ final class ViewportTests: XCTestCase {
     }
 
     /// The lowest history row fully visible above `element`, pinned by its own identifier.
-    private func visibleRow(_ app: XCUIApplication, above element: XCUIElement,
+    private func visibleRow(_ app: XCUIApplication, above element: XCUIElement, clearance: CGFloat = 8,
                             file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let limit = element.frame.minY - 8
+        let limit = element.frame.minY - clearance
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
         guard let id = rows.allElementsBoundByIndex.last(where: { $0.frame.minY > 100 && $0.frame.maxY < limit })?.identifier else {
             XCTFail("No history row is fully visible above the composer", file: file, line: line)

@@ -149,7 +149,7 @@ const tools = [
   {
     name: "tot_attach_image",
     description:
-      "Show self-created PNG/JPEG/WebP/GIF images as native assistant attachments: 1–4 absolute paths in Tot's neutral workspace, ≤10 MiB each. No task or worker proof; use tot_attach_proof for worker results. Never HTML-wrap or upload as a user message. Identical bytes/caption dedupe.",
+      "Show images directly in chat, including on iPhone. Use the screenshotPath from tot_browser_snapshot save=true, or a PNG/JPEG/WebP/GIF you made in Tot's workspace. Send 1–4 paths per call, ≤10 MiB each; use additional batches for more. Confirm only attachments successfully posted. For worker proof use tot_attach_proof. Identical bytes/caption dedupe.",
     inputSchema: schema(
       { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
       ["paths"],
@@ -548,7 +548,7 @@ const tools = [
   {
     name: "tot_remember",
     description:
-      'Save durable facts the user stated in this turn. envelope: <tot-facts>[{"key":"stable.lowercase-key","category":"preference|decision|commitment|profile|project","value":"the fact","evidence":"exact quote from the user message","projectId":"optional authorized project id"}]</tot-facts>. When the user asks you to forget a saved fact, send {"key":"its saved key","forget":true,"evidence":"exact quote from the user message"} instead; read kind=memory first if you do not know the key. Never save secrets, greetings or moods.',
+      'Save durable facts the user stated in this turn. envelope: <tot-facts>[{"key":"stable.lowercase-key","category":"preference|decision|commitment|profile|project","value":"the fact","evidence":"exact quote from the user message","projectId":"optional authorized project id"}]</tot-facts>. For an explicitly authorized non-sensitive project routing topic, use category project, key routing.<topic>, routing:true, exact projectId, and the short topic verbatim in the evidence authorizing its routing use. Send routing:false with the exact key and projectId to revoke that use on explicit request. When asked to forget a fact, send {"key":"its saved key","forget":true,"evidence":"exact quote from the user message"} instead. Never save secrets, greetings or moods.',
     inputSchema: schema({ envelope: string }, ["envelope"]),
   },
 ];

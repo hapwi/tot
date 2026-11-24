@@ -38,6 +38,8 @@ Native support works without a Tot plugin runtime or new dependency when the ins
 
 ## Shared MCP capability bridge
 
+Tot's Orchestrator V2 provides its own MCP tools to provider sessions, including project bots and their workers. Delegation, thread and PR coordination, browser tools, and the shadcn skill and public registry are available from Tot's built-in catalog. The shadcn skill is bundled offline. Public registry reads use the packaged shadcn registry library and need network access. Use the project's shadcn configuration when working with custom registries or a specific component style.
+
 In Settings, **Provider apps** lists the selected provider's own apps, plugins, MCP servers and skills. All configured providers are selectable; unavailable providers show setup guidance, and extension actions remain limited to supported native interfaces. Codex app artwork uses `app/read` metadata for exact IDs already observed in `app/installed`. Installed packages use bounded cached manifests for readable names. Artwork never changes enablement or callable state, and authentication-at-install policy alone is not a current sign-in failure. “Enabled in Codex” describes provider-reported tool availability; a service checks account access when used.
 
 **Tot connections** are services connected directly to Tot, with explicit grants to conversations. They do not move provider accounts between models. See the [Codex app-server reference](https://learn.chatgpt.com/docs/app-server) for the separate runtime-state and metadata contracts.

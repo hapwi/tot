@@ -10,6 +10,8 @@ export type BridgeCapability =
   | "deviceToolbar"
   | "annotate"
   | "videoPictureInPicture"
+  | "floatingVideo"
+  | "floatingPage"
   | "composerOverlay"
   | "stop"
   | "hardReload"
@@ -21,9 +23,28 @@ export type BridgeCapability =
   | "openExternal"
   | "setProject"
   | "totControl"
+  | "browserPasswords"
+  | "browserMenu"
   | "idempotentCreate";
 export type ColorScheme = "system" | "light" | "dark";
 export type PreviewOrigin = "user" | "tot" | "popup";
+export type BrowserMenuAction =
+  | "passwords"
+  | "pip"
+  | "feed"
+  | "page"
+  | "device"
+  | "adBlocking"
+  | "hardReload"
+  | "devtools"
+  | "zoomIn"
+  | "zoomOut"
+  | "zoomReset"
+  | "system"
+  | "light"
+  | "dark"
+  | "cookies"
+  | "cache";
 
 export type PreviewTab = {
   id: string;
@@ -39,16 +60,23 @@ export type PreviewTab = {
   zoomFactor?: number;
   colorScheme?: ColorScheme;
   origin?: PreviewOrigin;
+  retainedOnReload?: boolean;
   requestId?: string | null;
   creationKey?: string | null;
   viewport?: BrowserViewport | null;
   videoPictureInPicture?: boolean;
+  floatingVideo?: boolean;
+  floatingPage?: boolean;
+  privateLogin?: boolean;
+  passwordField?: boolean;
+  adBlocking?: boolean;
   /**
    * Who controls this tab while Tot automation is attached (`totControl` shells only).
    * "tot": Tot is acting, so page input is paused until the user takes over.
    * "you": the user took over; Tot cannot act here until the user hands it back.
    */
   controlledBy?: "tot" | "you" | null;
+  agentThreadId?: string;
 };
 
 export type DesktopSnapshot = {
@@ -87,6 +115,8 @@ export type PreviewCommand =
         | "stop"
         | "hardReload"
         | "devtools"
+        | "passwords"
+        | "adBlocking"
         | "takeOver"
         | "handBack";
       tabId: string;
@@ -111,8 +141,16 @@ export type PreviewBounds = {
   cornerRadius?: number;
   visible: boolean;
   bounds: { x: number; y: number; width: number; height: number };
+  toolbar?: { inset: number; edge?: PreviewBounds["bounds"]; hideWindowControls?: boolean };
 };
 export type DesktopBridge = {
+  subscribeBrowserToolbarEdge?(listener: (tabId: string, hovered: boolean) => void): () => void;
+  openBrowserMenu?(input: {
+    tabId: string;
+    x: number;
+    y: number;
+  }): Promise<BrowserMenuAction | null>;
+  setFloatingPageCovered?(covered: boolean): Promise<void>;
   chooseProjectFolder?(): Promise<string | null>;
   browserLogin?: {
     (input: {
@@ -133,12 +171,23 @@ export type DesktopBridge = {
     theme?: DesktopPreviewAnnotationTheme;
   }): Promise<PreviewAnnotationPayload | null>;
   cancelPreviewAnnotation?(input: { tabId: string }): Promise<void>;
-  toggleVideoPictureInPicture?(input: { tabId: string }): Promise<void>;
+  toggleVideoPictureInPicture?(input: {
+    tabId: string;
+    feed?: boolean;
+    page?: boolean;
+  }): Promise<
+    import("../../../desktop/video-picture-in-picture.ts").VideoPictureInPictureResult | void
+  >;
   closeWindow?(): Promise<void>;
   getBrowserClientId?(): Promise<string | undefined>;
   setMiniChatShortcut?(enabled: boolean): Promise<void>;
   subscribeWorkbenchShortcut?(
-    listener: (shortcut: "close-tab" | "new-browser-tab" | "toggle-mini-chat" | "open") => void,
+    listener: (shortcut:
+      | "close-tab"
+      | "new-browser-tab"
+      | "show-browser-toolbar"
+      | "toggle-mini-chat"
+      | "open") => void,
   ): () => void;
   subscribeBrowserAnnotation?(listener: (annotation: PreviewAnnotationPayload) => void): () => void;
   setComposerOverlay?(input: {
@@ -165,12 +214,15 @@ export type DesktopBridge = {
     origin?: PreviewOrigin;
     requestId?: string;
     creationKey?: string;
+    expectedHost?: string;
   }): Promise<DesktopSnapshot>;
   command(input: PreviewCommand): Promise<DesktopSnapshot>;
   setPreviewBounds(input: PreviewBounds): Promise<void>;
+  setWorkbenchExpanded?(expanded: boolean): Promise<void>;
   subscribe(listener: (state: DesktopSnapshot) => void): () => void;
   capturePreview(input: {
     tabId: string;
+    display?: boolean;
   }): Promise<{ dataUrl: string; url: string; title: string }>;
   openExternal(input: { url: string }): Promise<void>;
 };
@@ -184,6 +236,7 @@ export const desktopBridge = () => window.totDesktop ?? null;
 /** Whether the shell advertises a control. A version-1 shell advertises none, so only its original controls work. */
 export const hasCapability = (snapshot: DesktopSnapshot | null, capability: BridgeCapability) =>
   snapshot?.version === 2 && Boolean(snapshot.capabilities?.includes(capability));
+
 /** Capture and open-externally shipped with version 1, so they stay available there. */
 export const canCapture = (snapshot: DesktopSnapshot | null) =>
   snapshot !== null && (snapshot.version !== 2 || hasCapability(snapshot, "capture"));

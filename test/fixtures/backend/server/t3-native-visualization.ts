@@ -16,7 +16,7 @@ import * as McpHttpServer from "../McpHttpServer.ts";
 import { liveThreadShell } from "../McpToolAccess.testkit.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 
-const threadId = ThreadId.make("mcp-core-thread");
+const threadId = ThreadId.make("tot-chat:visual-check");
 const scope: McpInvocationContext.McpInvocationScope = {
   environmentId: EnvironmentId.make("mcp-core-environment"),
   requestNamespace: "mcp-core-session",
@@ -46,15 +46,46 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const page =
-      '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:20px;font:16px system-ui;color:var(--foreground,#172133);background:var(--background,#f7f9fc)}section{max-width:620px;margin:auto}button{padding:12px 20px;border-radius:10px}output{display:block;font-size:30px;margin:16px 0}</style></head><body><section><h2>Isolated Tot visualization check</h2><p>This interactive example uses T3\'s native HTML publishing path.</p><button id="increment">Add one</button><output id="count">0</output></section><script>let count=0;document.querySelector(\'#increment\').onclick=()=>document.querySelector(\'#count\').textContent=String(++count);console.log(\'interactive example ready\');</script></body></html>';
-    const preview = yield* server
-      .callTool({ name: "html_preview", arguments: { html: page, width: 390 } })
+      '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:20px;color:var(--foreground)}section{max-width:620px;margin:auto}button{padding:12px 20px;border-radius:var(--radius)}output{display:block;font-size:30px;margin:16px 0;color:var(--chart-1)}</style></head><body><section><h2>Isolated Tot visualization check</h2><p>This interactive example uses Tot’s native HTML publishing path.</p><button id="increment">Add one</button><output id="count">0</output></section><script>let count=0;document.querySelector(\'#increment\').onclick=()=>document.querySelector(\'#count\').textContent=String(++count);console.log(getComputedStyle(document.documentElement).colorScheme);</script></body></html>';
+    for (const appearance of ["dark", "light"] as const) {
+      const preview = yield* server
+        .callTool({ name: "html_preview", arguments: { html: page, width: 390, appearance } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(preview.isError, preview.isError ? JSON.stringify(preview.content) : "").not.toBe(true);
+      expect(preview.structuredContent).toMatchObject({
+        width: 390,
+        consoleMessages: expect.arrayContaining([{ level: "log", text: appearance }]),
+      });
+    }
+    const creamPage = page.replace(
+      "body{margin:0",
+      ":root{--paper:#fbf8f5}body{background:var(--paper);margin:0",
+    );
+    const cream = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: { html: creamPage, title: "Fixed cream canvas", height: 300 },
+      })
       .pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, client),
       );
-    expect(preview.isError).not.toBe(true);
-    expect(preview.structuredContent).toMatchObject({ width: 390 });
+    expect(cream.isError).toBe(true);
+    expect(JSON.stringify(cream.content)).toContain("paints a custom page background on <body>");
+    expect(htmlRenderFromToolItem({ toolName: "tot.html_render", output: cream })).toBeUndefined();
+    const custom = yield* server
+      .callTool({
+        name: "html_render",
+        arguments: { html: creamPage, title: "Custom mockup", height: 300, themeMode: "custom" },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+      );
+    expect(custom.isError).not.toBe(true);
     const result = yield* server
       .callTool({
         name: "html_render",
@@ -65,7 +96,7 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
         Effect.provideService(McpSchema.McpServerClient, client),
       );
     const reference = htmlRenderFromToolItem({
-      toolName: "t3-code.html_render",
+      toolName: "tot.html_render",
       output: result.structuredContent,
     });
     const config = yield* ServerConfig.ServerConfig;
@@ -84,7 +115,7 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
     yield* fs.writeFileString(path.join(output, "reference.json"), JSON.stringify(reference));
     expect(reference).toMatchObject({ title: "Isolated interactive example", height: 300 });
     expect(
-      htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
+      htmlRenderFromToolItem({ toolName: "mcp__tot__html_render", output: result.content }),
     ).toEqual(reference);
   }).pipe(
     Effect.provide(

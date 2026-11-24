@@ -673,10 +673,19 @@ export class WorkerMcp {
       !freshResume &&
       (await verifyFreshTaskChange(store, worker, requestWorkId, referencedTask!)),
     );
-    if (launch && unfinishedReference && !freshResume && !freshChange)
-      throw new Error(
-        "This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.",
+    if (launch && unfinishedReference && !freshResume && !freshChange) {
+      const owners = store.get(`workers:${referencedTask}`, []).filter(
+        (worker) =>
+          worker.environmentId === environmentId &&
+          worker.projectId === projectId &&
+          !worker.delegatedFrom,
       );
+      throw new Error(
+        owners.length === 1
+          ? `This follow-up selected an unfinished task. Continue its accepted worker with worker_t3_thread_send (mode auto), threadId ${owners[0]!.threadId}. A new launch would duplicate the task.`
+          : "This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.",
+      );
+    }
     if (launch && selectedBrief?.projectId && selectedBrief.projectId !== args.projectId)
       throw new Error("The launch project differs from the selected request.");
     if (selectedBrief?.environmentId && selectedBrief.environmentId !== environmentId)
@@ -984,9 +993,7 @@ export class WorkerMcp {
         throw new Error("The version and task title must fit 160 characters.");
       const catalog = await worker.call("orchestrator_capabilities");
       const session = chat.requireSession();
-      // A project worker's model, in order: Tot's explicit choice (modelSelection, or the target it
-      // names), the provider the user asked for ("ask Claude to…"), then the user's project-work
-      // default. Never Tot's own conversation model just because nothing else was given.
+      // With no explicit target, resolve the project-work default from the worker catalog.
       if (!args.modelSelection && isRecord(args.target)) {
         const instanceId = args.target.providerInstanceId ?? args.target.instanceId;
         if (typeof instanceId === "string" && instanceId)
@@ -1014,16 +1021,11 @@ export class WorkerMcp {
         const model = catalog.providers
           ?.find((provider) => provider.providerInstanceId === instanceId)
           ?.models.find((item) => item.id === modelId);
-        const saved = store.get("selection");
         if (model)
           args.modelSelection = {
             instanceId,
             model: model.id,
-            options: withResolvedEffort(
-              selection.options ?? [],
-              model,
-              saved?.providerId === instanceId && saved?.modelId === modelId ? saved?.options : [],
-            ),
+            options: withResolvedEffort(selection.options, model),
           };
       }
       args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;

@@ -48,6 +48,7 @@ test("private children sharing Tot's workspace receive an execution role rather 
     "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
     "packages/shared/src/totResultCard.ts",
+    "packages/shared/src/totProjectGuidance.ts",
   ];
   for (const path of relative) {
     await mkdir(join(dir, path, ".."), { recursive: true });
@@ -91,6 +92,18 @@ test("private children sharing Tot's workspace receive an execution role rather 
       assert.ok(Buffer.byteLength(value) < 1000);
     }
   assert.match(text("mcp:project", "/projects/example"), /Tot project worker/);
+  const oldGateway = process.env.TOT_CHAT_GATEWAY_URL;
+  process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4321/chat/mcp";
+  try {
+    const worker = text("thread:delegated-task:child", "/projects/example");
+    assert.match(worker, /load tot_browser_status and tot_browser_open from this thread’s native tot MCP server/);
+    assert.match(worker, /computer-use browser, iab, and external T3 preview tools cannot see your Tot tab/);
+    assert.match(worker, /signed-in page, feed, or site that may already be open, use tot_browser_list first/);
+    assert.match(worker, /Read its rendered content before reporting findings/);
+  } finally {
+    if (oldGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+    else process.env.TOT_CHAT_GATEWAY_URL = oldGateway;
+  }
   assert.doesNotMatch(
     buildRuntimeInstructions({
       harness: "Claude Code",

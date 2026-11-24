@@ -563,7 +563,29 @@ function legacyPullRequestLink(
   );
 }
 
-function delegatedCompletionWakeDetail(taskIds: ReadonlyArray<string>): string {
+function delegatedCompletionWakeDetail(
+  taskIds: ReadonlyArray<NodeId>,
+  parentRunId: RunId,
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents">,
+): string {
+  if (projection.thread.id.startsWith("tot-project-bot:")) {
+    const reports = taskIds.slice(0, 6).flatMap((id) => {
+      const task = projection.subagents.find((candidate) =>
+        candidate.id === id && candidate.threadId === projection.thread.id &&
+        candidate.runId === parentRunId && candidate.origin === "app_owned" &&
+        candidate.childThreadId !== null && isTerminalDelegatedTaskStatus(candidate.status),
+      );
+      if (!task) return [];
+      const title = task.title?.trim().replace(/\s+/g, " ").slice(0, 100) || "Project worker";
+      const result = task.result?.trim() || "No written result.";
+      const excerpt = result.length > 2_000 ? `${result.slice(0, 2_000)}…` : result;
+      return [`${title} (${task.status})\n${excerpt.split("\n").map((line) => `> ${line}`).join("\n")}`];
+    });
+    if (reports.length) {
+      const more = reports.length < taskIds.length ? "\n\nUse task_status for additional results if needed." : "";
+      return `Worker handoff\n\n${reports.join("\n\n")}${more}`;
+    }
+  }
   const taskList = taskIds.join(", ");
   return taskIds.length === 1
     ? `Delegated task ${taskList} reached a terminal state. Use task_status with taskId ${taskList} to read the result.`
@@ -2084,7 +2106,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: {
               ...message,
-              text: delegatedCompletionWakeDetail(remainingTaskIds),
+              text: delegatedCompletionWakeDetail(remainingTaskIds, parentRun.id, projection),
               delegatedCompletion: {
                 parentRunId: parentRun.id,
                 generation: delivery.generation,
@@ -4572,6 +4594,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "This thread can no longer be resumed from that run.",
           });
         }
+        const resumeQueue = new Set(command.resumeQueuedRunIds);
+        for (const queued of projection.runs) {
+          if (queued.status !== "queued" || queued.queueHeld !== true || !resumeQueue.has(queued.id))
+            continue;
+          yield* emit(events, command)({
+            type: "run.updated",
+            threadId: command.threadId,
+            runId: queued.id,
+            providerInstanceId: queued.providerInstanceId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...queued, queueHeld: false },
+          });
+        }
+        if (resumeQueue.size > 0)
+          projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
       }
       if (command.usageLimitContinuationOfRunId !== undefined) {
         const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
@@ -4847,9 +4884,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
       }
       // Route durable mailbox deliveries under the thread lock, using the live
-      // session's capabilities. Never interrupt/restart a turn for a notification.
+      // session's capabilities. Project bots finish their current reply before
+      // receiving a worker result, including when the provider supports steering.
       if (
         delegatedCompletion !== undefined &&
+        !command.threadId.startsWith("tot-project-bot:") &&
         delegatedCompletion.taskIds.every(
           (id) => projection.subagents.find((task) => task.id === id)?.completionWake === "always",
         )
@@ -4889,7 +4928,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const dispatchText =
         delegatedCompletion === undefined
           ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds);
+          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, delegatedCompletion.parentRunId, projection);
       const sourcePlanProjection =
         command.sourcePlanRef === undefined
           ? null
@@ -6655,6 +6694,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Parent run ${command.parentRunId} is stopping.`,
         });
       }
+      if (command.predecessorTaskId !== undefined && !parentProjection.subagents.some(
+        (task) => task.id === command.predecessorTaskId && task.origin === "app_owned" &&
+          task.status === "completed" && task.threadId === command.parentThreadId,
+      )) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The predecessor must be a completed delegated task in this thread.",
+        });
+      }
       const parentNode = parentProjection.nodes.find(
         (candidate) => candidate.id === command.parentNodeId,
       );
@@ -6728,6 +6777,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: command.modelSelection.instanceId,
         providerThreadId: null,
         childThreadId,
+        ...(command.predecessorTaskId === undefined ? {} : { predecessorTaskId: command.predecessorTaskId }),
         nativeTaskRef: null,
         prompt: command.task,
         title: command.title ?? null,
@@ -6938,7 +6988,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.childThreadId === child.id &&
         task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
     );
-    if (original === undefined || original.result === null) return;
+    // A project lead can queue another deliverable on the same worker while the
+    // original assignment is running. The new child run needs its own result
+    // delivery to the lead turn which accepted this follow-up.
+    const projectBotFollowup =
+      parentThreadId.startsWith("tot-project-bot:") &&
+      command.creationSource === "mcp" &&
+      command.senderThreadId === parentThreadId;
+    if (original === undefined || (original.result === null && !projectBotFollowup)) return;
     const owner =
       parent.runs.filter(isBlockingRun).toSorted((a, b) => b.ordinal - a.ordinal)[0] ??
       latestExecutedRun(parent.runs);
@@ -9950,7 +10007,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? undefined
               : {
                   ...message,
-                  text: delegatedCompletionWakeDetail(taskIds),
+                  text: delegatedCompletionWakeDetail(taskIds, input.parentRun.id, {
+                    thread: input.parentProjection.thread,
+                    subagents: [input.updatedTask, ...input.parentProjection.subagents],
+                  }),
                   delegatedCompletion: {
                     parentRunId: input.parentRun.id,
                     generation: delivery.generation,
@@ -11385,10 +11445,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // child lock here would invert that order, and the keyed executor's
       // semaphores are neither reentrant nor deadlock-aware.
       if (stored.event.type === "run.updated") {
-        yield* threadDispatch.withLock(
-          threadId,
-          finalizeDelegatedCompletionDelivery(threadId, stored.event.payload.id),
-        );
+        yield* threadDispatch
+          .withLock(threadId, finalizeDelegatedCompletionDelivery(threadId, stored.event.payload.id))
+          .pipe(Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to finalize the previous delegated result", { threadId, cause }),
+          ));
       }
       yield* threadDispatch
         .withLock(

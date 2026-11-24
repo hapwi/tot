@@ -1,10 +1,10 @@
 import { isRecord } from "../shared/json.ts";
 import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
-import type { DesktopBrowsers } from "../desktop-browser.ts";
+import { BrowserHeldByUser, type DesktopBrowsers } from "../desktop-browser.ts";
 import { browserTiming } from "./browser-performance.ts";
 
 export const BROWSER_ACT = "tot_browser_act";
-const actions = ["click", "type", "press", "hover", "select", "scroll", "navigate"];
+const actions = ["click", "type", "press", "hover", "select", "scroll", "drag", "navigate", "resize"];
 const toolFor = (tools: McpTool[], name: string) =>
   tools.find((tool) => tool.name === `preview_${name}` && isRecord(tool.inputSchema));
 
@@ -29,7 +29,7 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   return {
     name: BROWSER_ACT,
     description:
-      "Perform one action, optionally wait for a visible result, then inspect the same owned tab. For UI reviews, click rendered links, tabs, menus and thumbnails, and scroll the actual page or feed. Use URLs for entry points or supplied permalinks. Open images in the site's full-size viewer, then set observation.includeImage=true to see them. Use the viewer's next and previous controls for galleries. A text snapshot or thumbnail does not establish what the full image shows. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree, or coordinates grounded in the current screenshot when no accessible target exists. Inspect the new state before acting again. Navigation defaults to domContentLoaded; explicit readiness is preserved. Semantic waits default to 5s and allow up to 30s. A failed action or wait returns an image when possible (observation.includeImage=false opts out). Use observation.confirm to check requested literal facts before truncation. Bounded or unread-frame text cannot prove absence. A failed read never replays a successful action. Unknown outcomes need inspection before retry. Children use their own authorized tabs.",
+      "Perform one action, optionally wait for a visible result, then inspect the same owned tab. Use resize with observation.includeImage=true for a responsive visual check in one call. The observation includes the top-level layout viewport and horizontal overflow in CSS pixels. For UI reviews, click rendered links, tabs, menus and thumbnails, and scroll the actual page or feed. Use URLs for entry points or supplied permalinks. Open images in the site's full-size viewer, then set observation.includeImage=true to see them. Use the viewer's next and previous controls for galleries. A text snapshot or thumbnail does not establish what the full image shows. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree, or coordinates grounded in the current screenshot when no accessible target exists. Inspect the returned state before acting again. Navigation defaults to domContentLoaded; explicit readiness is preserved. Semantic waits default to 5s and allow up to 30s. A failed action or wait returns an image when possible (observation.includeImage=false opts out). Use observation.confirm to check requested literal facts before truncation. Bounded or unread-frame text cannot prove absence. A failed read never replays a successful action. Unknown outcomes need inspection before retry. Children use their own authorized tabs.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -44,7 +44,11 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   } as McpTool;
 }
 
-export function prepareBrowserAction(tools: McpTool[], args: Record<string, unknown>) {
+export function prepareBrowserAction(
+  tools: McpTool[],
+  args: Record<string, unknown>,
+  visualByDefault = false,
+) {
   if (Object.keys(args).some((key) => !["tabId", "action", "wait", "observation"].includes(key)))
     throw new Error("Unsupported compound browser argument.");
   const action = args.action;
@@ -101,12 +105,19 @@ export function prepareBrowserAction(tools: McpTool[], args: Record<string, unkn
   for (const key of ["includeImage", "save"])
     if (observation[key] !== undefined && typeof observation[key] !== "boolean")
       throw new Error(`Observation ${key} must be boolean.`);
+  const visualAction =
+    action.kind === "resize" || action.kind === "hover" || action.kind === "drag" ||
+    (typeof input.x === "number" && typeof input.y === "number");
   return {
     tabId: targets[0],
     operation: `preview_${action.kind}`,
     input,
     wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,
-    observation: { ...observation, includeImage: observation.includeImage ?? false },
+    observation: {
+      ...observation,
+      includeImage: observation.includeImage ?? (visualByDefault && visualAction),
+    },
+    imageRequired: observation.includeImage === true,
     recoveryObservation: { ...observation, includeImage: observation.includeImage ?? true },
   };
 }
@@ -176,6 +187,7 @@ export async function runBrowserAction(
     const wait: Step = { status: "not_started" };
     const observation: Step = { status: "not_started" };
     let step = action;
+    let heldByUser = false;
     let tabId: string | undefined;
     let run:
       | ((
@@ -228,10 +240,14 @@ export async function runBrowserAction(
       }
     } catch (error) {
       step.error = stepError(error);
+      if (error instanceof BrowserHeldByUser) {
+        heldByUser = true;
+        step.status = "failed";
+      }
     }
     // Keep the action's failure/uncertainty, but give the model evidence of a blocking modal.
     // Reuse the pinned route and authority checks; never replay an action or move devices.
-    if (run && action.status !== "not_started" && observation.status === "not_started") {
+    if (run && !heldByUser && action.status !== "not_started" && observation.status === "not_started") {
       step = observation;
       try {
         await run("observation", "preview_snapshot", plan.recoveryObservation);
@@ -239,16 +255,23 @@ export async function runBrowserAction(
         observation.error = stepError(error);
       }
     }
-    if (plan.observation.includeImage === true && observation.status === "success" && !images.length) {
-      observation.status = "failed";
-      observation.error = "The tab returned text without an image. Inspect the same tab with tot_browser_snapshot includeImage=true before drawing visual conclusions.";
+    if (
+      plan.observation.includeImage === true &&
+      observation.status === "success" &&
+      !images.length
+    ) {
+      if (plan.imageRequired) observation.status = "failed";
+      observation.error =
+        "The tab returned text without an image. Inspect the same tab with tot_browser_snapshot includeImage=true before drawing visual conclusions.";
     }
     const structuredContent = {
       ...(tabId ? { tabId } : {}),
       action,
       ...(plan.wait ? { wait } : {}),
       observation,
-      ...(action.status === "success" &&
+      ...(heldByUser
+        ? { guidance: step.error }
+        : action.status === "success" &&
       (observation.status !== "success" || (plan.wait && wait.status !== "success"))
         ? {
             guidance:

@@ -7,7 +7,22 @@ import { browserSignInTool } from "./browser-sign-in.ts";
 // through its T3-derived preview_* handler; the provider sees Tot names so the
 // tools are never presented as the user's regular T3 preview browser.
 export const TOT_BROWSER_PREFIX = "tot_browser_";
+export const BROWSER_SCREENSHOT = "tot_browser_screenshot";
 const BACKEND_PREFIX = "preview_";
+
+const screenshotTool: McpTool = {
+  name: BROWSER_SCREENSHOT,
+  description:
+    "Capture the current Tot browser view and attach it as a picture in the requesting Tot conversation immediately. Use when the user asks to see a page, screenshot, or pictures. Reuse the current preview and attach each requested view as soon as it is ready. A successful result confirms delivery.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      tabId: { type: "string", description: "Exact tab ID. Defaults to your current tab." },
+      caption: { type: "string", maxLength: 300, description: "Optional short name of the view." },
+    },
+    additionalProperties: false,
+  },
+};
 
 export const isBrowserManagementOperation = (name: string) =>
   ["preview_list", "preview_close", "preview_claim", "preview_release"].includes(name);
@@ -18,10 +33,10 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_claim",
     description:
-      "Claim one existing local Tot tab using its fresh tabRef from tot_browser_list. Tabs belong to this computer, not a project. Use an unclaimed tab or one whose worker is finished; active owners and recent human input are protected. Claiming preserves the page, login and foreground tab. Use the returned tabId for background work, then release it. Never use a tab from another computer or guess an ambiguous match.",
+      "Claim an existing Tot tab using its fresh tabRef from tot_browser_list. Use your own tab for routine browsing, even when the user has the same page open. For a tab the user opened, pass userAuthorized=true only when the user explicitly asks to share that exact tab. Claiming preserves the page, login and foreground tab. Use the returned tabId for the requested work, then release it. Active owners and recent human input are protected. Ask if the target is ambiguous.",
     inputSchema: {
       type: "object",
-      properties: { tabRef: { type: "string" } },
+      properties: { tabRef: { type: "string" }, userAuthorized: { type: "boolean", const: true } },
       required: ["tabRef"],
       additionalProperties: false,
     },
@@ -42,7 +57,7 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_list",
     description:
-      "Start here when the user refers to an existing browser tab or says 'this page'. List tabs on the requesting desktop, including user, Tot, worker and persona tabs. selected=true marks the selected browser tab. For an explicit request about the current page, use its fresh tabRef with tot_browser_claim, then read or act on the returned tabId and release it when done. Ask if no unique match can be identified. Use openedBy to distinguish tabs even at the same URL. Your own agent-created tabs include their tabId across turns. Returns site origins, selection, ownership and refs. Listing grants no authority to close a tab.",
+      "List tabs on the requesting desktop when the user explicitly asks you to use an existing tab. selected=true marks the selected browser tab. If the user asks you to use their exact tab, claim its fresh tabRef with userAuthorized=true, then use the returned tabId and release it when done. Ask if the target is ambiguous. Use openedBy to distinguish tabs even at the same URL. Your own agent-created tabs include their tabId across turns. Listing grants no authority to claim or close a user tab.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
@@ -73,6 +88,7 @@ const managementTools: (McpTool & {
 /** The backend operation for a Tot browser tool, or a legacy preview_* call from a live session. */
 export function browserOperation(name: string) {
   if (name === BROWSER_ACT) return null;
+  if (name === BROWSER_SCREENSHOT) return name;
   if (name.startsWith(TOT_BROWSER_PREFIX))
     return `${BACKEND_PREFIX}${name.slice(TOT_BROWSER_PREFIX.length)}`;
   return name.startsWith(BACKEND_PREFIX) ? name : null;
@@ -93,17 +109,17 @@ const routing =
 
 const descriptions: Record<string, string> = {
   preview_status:
-    "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first when the user refers to the current tab or another existing tab. attached=false means the debugger is still disconnected.",
+    "Report this request's browser tabs with URL, title, loading, dialog, attachment and control state. Pass tabId for a specific owned tab. controlledBy=you means the user took over. Keep the tab ID and wait for handback. observationRequired means the user handed it back and you should snapshot that same tab. Without an owned tab, open your own tab for routine browsing. attached=false means the debugger is disconnected.",
   preview_open:
-    "Open a URL in the background. Continue in the same owned tab for successive steps. By default an open reuses this task’s page on the same site, or creates its own tab. For a parallel check needing another tab, pass reuseExistingTab=false. Claim an existing tab only when you need that particular tab’s live state. Pass tabId or explicitly request reuse to continue an owned tab. Inspect the returned tabId directly when asked to check a page. Workers doing a separate check open the URL in their own tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. For responsive checks use tot_browser_resize in that tab.",
+    "Open a known entry URL in the background and keep the returned tabId for the whole task. Opening the same page again reuses your matching agent tab. The user's tabs stay separate, even at the same URL. After a timeout, check your tab with tot_browser_status. Pass reuseExistingTab=false only when you need another page for parallel work. For navigation within a site, inspect and click the rendered controls with tot_browser_act. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
   preview_navigate:
     "Load a known URL, such as the initial page or a supplied permalink. Pass exactly one of url, or target {kind:'environment-port',port}. To verify a site's navigation, follow the page's visible controls with tot_browser_act. Localhost means the browser's own computer.",
   preview_click:
     "Click one visible link, tab, button, thumbnail or viewer control in the chosen tab on the requesting device or Tot host. Prefer locator='aria-ref=<ref>' from a fresh snapshot. If necessary use x and y from the current screenshot. For visual review prefer tot_browser_act with observation.includeImage=true to inspect the result of the click.",
   preview_resize:
-    "Set the actual CSS viewport of your tab using the same Dimensions control as the desktop. Pass its exact tabId and mode preset with a named device, or freeform with width and height. Fill restores the panel size (desktop defaults while hidden). Resize the real page before mobile, tablet or desktop checks. Inspect it again at the confirmed size. Do not use iframe wrappers, CSS zoom or the outer app size as a substitute.",
+    "Set the actual CSS viewport of your tab using the same Dimensions control as the desktop. Pass its exact tabId and mode preset with a named device, or freeform with width and height. Fill restores the panel size (desktop defaults while hidden). For responsive verification, use tot_browser_act with action.kind=resize to resize and inspect in one call. Do not use iframe wrappers, CSS zoom or the outer app size as a substitute.",
   preview_snapshot:
-    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. Refs expire after a new snapshot, navigation or handoff. Text can include controls behind a dialog: inspect the active dialog and use includeImage=true after a blocked click, unexpected page state or ambiguous layout. Do not click behind overlays or force a click to bypass them. omitted reports kept text against the original character and byte counts. Bounded, truncated or unread-frame text cannot prove absence. Optional confirm is up to 8 literal strings; each is found or not-found-in-scanned-text, and unread frames are unknown. A miss is not page-wide absence. save=true writes a PNG path you can embed.",
+    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. Refs expire after a new snapshot, navigation or handoff. Text can include controls behind a dialog: inspect the active dialog and use includeImage=true after a blocked click, unexpected page state or ambiguous layout. Do not click behind overlays or force a click to bypass them. If the tree times out, omitted explains the partial read and visibleText is still returned when available. Bounded, truncated or unread-frame text cannot prove absence. Optional confirm checks up to 8 literal strings. A timed-out tree is marked not-scanned and unread frames are unknown. A miss is not page-wide absence. Snapshots are private inspection. Use tot_browser_screenshot to attach a picture in chat.",
 };
 
 /** Tot-owned browser definitions over the backend's exact input schemas. */
@@ -112,6 +128,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
   return [
     ...(tools.some((tool) => tool.name === "preview_open") ? managementTools : []),
     ...(tools.some((tool) => tool.name === "preview_evaluate") ? [browserSignInTool] : []),
+    ...(tools.some((tool) => tool.name === "preview_snapshot") ? [screenshotTool] : []),
     ...(compound ? [compound] : []),
     ...tools
       .filter((tool) => !isBrowserManagementOperation(tool.name))
@@ -139,7 +156,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
         ) {
           delete inputSchema.properties.reuseExistingTab.default;
           inputSchema.properties.reuseExistingTab.description =
-            "Omit to reuse this task’s tab on the same site. Set false for a separate parallel tab, or pass tabId to continue in a particular tab.";
+            "Omit to continue in this task’s single tab or a matching tab. Set false only when a separate tab must stay open, or pass the exact tabId.";
         }
         return {
           ...definition,
@@ -165,8 +182,16 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
 export function projectBrowserTools(tools: McpTool[]) {
   return totBrowserTools(tools).map((tool) => {
     if (!tool.name.startsWith(TOT_BROWSER_PREFIX)) return tool;
+    const guidance = tool.name === BROWSER_ACT
+      ? " Use the returned page text and accessibility tree to choose the next control. Resize, hover, drag, and coordinate interactions normally include an image. Set observation.includeImage=true for visual comparisons, unfamiliar states, or a control the tree cannot identify. Reuse the observation instead of calling status or snapshot again when it answers the question."
+      : tool.name === "tot_browser_snapshot"
+        ? " Start with a snapshot when the page state is unknown. Worker snapshots include a screenshot by default, including the rendered state of menus, dialogs and custom controls. Set includeImage=false for text-only reading."
+        : tool.name === "tot_browser_open"
+          ? " Keep one tab for the development URL. If the user asks to leave the preview open, pass open=true, or release your existing tab to leave it open for them. Temporary desktop tabs are cleaned up when the worker is idle."
+          : "";
     return {
       ...tool,
+      description: (tool.description ?? "") + guidance,
       inputSchema: {
         ...tool.inputSchema,
         properties: {

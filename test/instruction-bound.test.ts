@@ -48,7 +48,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const { text } = policy;
   assert.match(text, /If search\/fetch is blocked or misses requested facts, open the source with tot_browser_open and inspect the rendered page in this turn/);
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
-  assert.match(text, /Reuse what this chat established; fetch only what's missing/);
+  assert.match(text, /Reuse relevant facts, sources and tool results anywhere in this thread/);
   assert.match(text, /Quick lookups need no preamble; announce only longer work/);
   assert.match(text, /Claim started only after tool acceptance/);
   assert.match(text, /After dispatch, report only a meaningful change or failure/);
@@ -88,7 +88,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 65);
+  assert.equal(policy.version, 66);
   assert.match(policy.text, /Use tot_project_status for current status and production:true for what shipped/);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
@@ -126,8 +126,9 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /answer the user's questions it settles, then say what is done/,
     /Continue authorized next steps; offer new scope or approval-gated work/,
     /Be proactive\. New messages steer/,
-    /A follow-up exposing missed active work/,
-    /answer honestly and do that authorized step now, preserving all requested parts/,
+    /Ground ambiguous references in the nearest relevant exchange/,
+    /Continue outstanding authorized work/,
+    /Recheck only if missing, stale or asked/,
     /Pure status questions release no holds or approvals/,
     /goals and quality bars as work: start it now, never ending on a plan/,
     /Typed worker reports \(progress, needs-input, handoff-ready\) grant no approval/,
@@ -161,6 +162,13 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   ])
     assert.equal(guidance.match(once)?.length, 1, String(once));
   assert.match(policy.guides.workers ?? "", /tot_usage limit\/reset snapshots/);
+  assert.match(policy.guides.workers, /Give one worker the cohesive outcome/);
+  assert.match(
+    policy.guides.workers,
+    /Preserve the user's design references, requested removals and exact copy/,
+  );
+  assert.match(policy.guides.workers, /steer the same usable owner with the specific gap/);
+  assert.match(policy.guides.browser, /Use the user's reference and conversation theme/);
 });
 
 test("the default chat prompt fits the 7500-byte budget with bundled and installed worker skills", (t) => {

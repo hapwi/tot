@@ -4,6 +4,8 @@ Open **Tot Desktop → Settings → Browser**. Choose a discovered browser profi
 
 All native Tot tabs on this computer use **Tot on this device**, the existing `persist:tot-project-preview` partition. A remote Tot host and another desktop keep separate cookies. Import does not create a host browser profile or copy anything to another computer.
 
+Before an in-app desktop update restarts Tot, it flushes the browser profile and temporarily encrypts eligible unpartitioned session cookies with the device keyring. The matching new version restores them once without changing their session lifetime. Sites can still revoke or expire a login server-side.
+
 Matching cookies in Tot are replaced. Later login changes remain separate. Passwords, passkeys, extensions, browsing history and password vaults are not imported. Some sites require another sign-in. There is no extension or Web Store integration.
 
 **Cancel import** stops further copying. Cookies already copied remain in Tot. The result reports copied, skipped and rejected counts. It also reports whether copies were saved to disk. Failed persistence is never reported as a successful import. Refresh profiles after resolving a running-browser or permission error.
@@ -42,6 +44,10 @@ Run the bounded synthetic behavior checks with `node --test test/browser-login-s
 Electron's [safeStorage documentation](https://www.electronjs.org/docs/latest/api/safe-storage) describes protected backend detection and the `basic_text` limitation.
 
 ## Passkeys and password managers
+
+Choose **Sign in privately** from the Browser menu or the lock button that appears on a sign-in field. The current page stays open in the same tab and Tot disconnects automation from it. Use **Saved passwords** to fill a saved email or username, then use the menu again on the password step. To save a new account, choose **Save password from this form** before submitting it. Tot matches the exact HTTPS origin and lets you remove saved passwords from the same menu. Passwords stay encrypted on this desktop. Tot's browser automation cannot attach to the private sign-in tab. The browser shares its resulting login session with your other Tot tabs.
+
+This fills passwords saved in Tot. Apple Passwords and third-party password vaults continue to own the credentials they manage.
 
 In a **signed Mac build provisioned for browser passkeys**, open the website in Tot's Browser and choose its explicit **Sign in with a passkey** or **Create a passkey** action. The native macOS sheet handles account selection, unlocking and approval. Enable your provider in **System Settings → AutoFill & Passwords**. Apple Passwords and compatible providers such as 1Password remain the credential owners; Tot does not read their vaults or export private keys. 1Password's [native macOS credential-provider support](https://1password.com/blog/1password-product-enhancements-smarter-autofill-phishing-prevention) supplies passkeys to compatible desktop apps.
 

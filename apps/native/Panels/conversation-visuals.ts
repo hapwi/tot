@@ -4,12 +4,14 @@ import { isRoutineVisualItem, routineVisualSnapshot } from "../../../web/src/lib
 import { scheduledTiming } from "../../../web/src/lib/routine-presentation";
 import { providerLabel } from "../../../web/src/lib/provider-label";
 import { imageGenerationState } from "../../../src/shared/image-generation";
+import { isPublishedHtmlItem, publishedHtmlReference } from "../../../web/src/lib/chat/visual";
 
 type Item = Projection["visibleTurnItems"][number]["item"];
-export type VisualKind = "usage" | "routines" | "image";
+export type VisualKind = "usage" | "routines" | "image" | "html";
 
 export function visualKind(item: Item): VisualKind | null {
   if (imageGenerationState(item)) return "image";
+  if (isPublishedHtmlItem(item)) return "html";
   if (isUsageVisualItem(item)) return "usage";
   if (isRoutineVisualItem(item)) return "routines";
   return null;
@@ -19,6 +21,10 @@ export function visualKind(item: Item): VisualKind | null {
 export function visualContent(kind: VisualKind, item: Item) {
   if (kind === "image") return { image: imageGenerationState(item) };
   if (item.type !== "dynamic_tool") return null;
+  if (kind === "html") {
+    const html = publishedHtmlReference(item.output);
+    return html ? { html } : null;
+  }
   if (kind === "usage") {
     const captured = usageVisualSnapshot(item.output);
     if (!captured) return null;

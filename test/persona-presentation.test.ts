@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { personaActivityThreads, personaStatus } from "../web/src/lib/persona-presentation.ts";
+import { personaActivityPill, personaActivityThreads, personaActivityWorkers, personaStatus } from "../web/src/lib/persona-presentation.ts";
 
 test("live persona menus hide idle history and retain active conversations and pending responses", () => {
   const persona = {
@@ -37,6 +37,41 @@ test("an idle saved conversation is ready rather than still running", () => {
     detail: null,
   });
 });
+
+test("running workers keep the activity card alive independently of the lead", () => {
+  const worker = { threadId: "worker", title: "Check the calendar", status: "running" };
+  const idleLead = { working: false, threads: [{ working: false }] };
+  assert.deepEqual(personaActivityWorkers([worker, { ...worker, status: "completed" }]), [worker]);
+  assert.equal(personaStatus({ ...idleLead, workers: [worker] }).state, "working");
+  assert.equal(personaStatus({
+    ...idleLead,
+    workers: [{ ...worker, status: "completed" }],
+  }).state, "ready");
+});
+test("a project lead waits while worker rows keep their own timers", () => {
+  const startedAt = "2026-11-22T22:00:00.000Z";
+  const lead = { threadId: "lead", waitingForWorkers: true };
+  const worker = { threadId: "build", title: "Build", status: "running", startedAt };
+  assert.deepEqual(personaActivityThreads({ threads: [lead] }), [lead]);
+  assert.deepEqual(personaActivityPill([lead], [worker]), {
+    active: true, needsInput: false, waiting: true, count: 1, singleStartedAt: startedAt,
+  });
+  assert.deepEqual(personaActivityPill([lead], [worker, { ...worker, threadId: "review" }]), {
+    active: true, needsInput: false, waiting: true, count: 2, singleStartedAt: null,
+  });
+  assert.deepEqual(personaActivityPill([{ ...lead, waitingForWorkers: false, working: true }], [worker]), {
+    active: true, needsInput: false, waiting: false, count: 2, singleStartedAt: null,
+  });
+  const active = { active: true, needsInput: false, waiting: false, count: 0, singleStartedAt: null };
+  const runningLead = { ...lead, waitingForWorkers: false, working: true, startedAt };
+  assert.deepEqual(personaActivityPill([runningLead], [], true), active);
+  assert.deepEqual(personaActivityPill([lead], [worker], true), active);
+  assert.deepEqual(personaActivityPill([runningLead], [worker], true), active);
+  assert.deepEqual(personaActivityPill([lead], [{ ...worker, status: "completed" }], true), {
+    ...active, active: false,
+  });
+});
+
 test("persona status retains concurrent working threads", () => {
   assert.equal(
     personaStatus({ threads: [{ working: true }, { working: true }] }).label,

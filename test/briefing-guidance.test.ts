@@ -6,9 +6,9 @@ import { coordinatorTools } from "../src/provider/coordinator.ts";
 import { actAsTools } from "../src/act-as.ts";
 
 test("every tool Tot uses to brief an agent asks for direct instructions, not narrated conversation", () => {
-  assert.match(briefingGuidance, /never as a report about the conversation/);
-  assert.match(briefingGuidance, /"The user says\/wants\/responded…"/);
-  assert.match(briefingGuidance, /what done looks like/);
+  assert.match(briefingGuidance, /Start with the action and where it applies/);
+  assert.match(briefingGuidance, /Turn vague feedback into something the worker can see or test/);
+  assert.match(briefingGuidance, /send just the new instruction, without narrating who said it/);
   for (const name of ["t3_thread_send", "t3_thread_launch"]) {
     const description = projectTool({ name, description: "", inputSchema: {} } as never).description;
     assert.ok(description?.includes(briefingGuidance), name);

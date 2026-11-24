@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -17,6 +18,8 @@ import { probe } from "@/lib/profile-probe";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   Maximize2Icon,
   Minimize2Icon,
   MessageSquareTextIcon,
@@ -35,10 +38,21 @@ import {
 } from "@/lib/workbench";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { useOverlayOpen } from "@/hooks/use-desktop-preview";
+import { useDesktopTab } from "@/state/desktop-store";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
-import { SurfaceActiveContext } from "./surface-active";
+import { BrowserToolbarContext, SurfaceActiveContext } from "./surface-active";
+import { desktopBridge } from "@/lib/workbench-bridge";
+
+const toolbarPreference = "tot:browser-toolbar-hidden";
+const inlineToolbar = {
+  target: null,
+  overlay: null,
+  show: () => {},
+};
 
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;
 
@@ -78,6 +92,131 @@ export function WorkbenchPanel({
   probe("WorkbenchPanel", "workbench");
   const panel = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [toolbarHidden, setToolbarHidden] = useState(() => {
+    try {
+      return localStorage.getItem(toolbarPreference) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
+  const showToolbar = useCallback(() => setRevealed(true), []);
+  const pinToolbar = useCallback(() => {
+    setRevealed(false);
+    setKeyboardFocused(false);
+    setToolbarHidden(false);
+  }, []);
+  const current = activeSurface(state);
+  const nativeBrowser =
+    add.desktop &&
+    current?.kind === "browser" &&
+    !current.pending &&
+    !current.tabId.startsWith("t3:");
+  const browserTabId = current?.kind === "browser" ? current.tabId : null;
+  const browserTab = useDesktopTab(browserTabId ?? "");
+  const canHideToolbar =
+    nativeBrowser && browserTab && browserTab.origin !== "tot" && browserTab.controlledBy !== "tot";
+  const autoHide = Boolean(state.open && canHideToolbar && toolbarHidden);
+  const bridge = desktopBridge();
+  const mac = /mac/i.test(navigator.platform);
+  const setWorkbenchExpanded = mac ? bridge?.setWorkbenchExpanded : undefined;
+  const macExpanded = state.open && overlay && Boolean(setWorkbenchExpanded);
+  useLayoutEffect(() => {
+    if (!setWorkbenchExpanded) return;
+    void setWorkbenchExpanded(macExpanded).catch(() => {});
+    if (macExpanded) return () => void setWorkbenchExpanded(false).catch(() => {});
+  }, [macExpanded, setWorkbenchExpanded]);
+  const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
+  const macToolbarEdge = mac && floatingToolbar;
+  // On macOS the revealed toolbar occupies the same space as the pinned toolbar,
+  // so the native page can sit directly below either one.
+  const toolbarOverlaysPage = floatingToolbar && !mac;
+  const browserToolbar = useMemo(
+    () => ({
+      target: toolbarSlot,
+      overlay: floatingToolbar ? toolbar : null,
+      show: showToolbar,
+    }),
+    [toolbarSlot, floatingToolbar, showToolbar],
+  );
+  useEffect(() => {
+    const unsubscribe = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
+      if (autoHide && shortcut === "show-browser-toolbar") pinToolbar();
+    });
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (!autoHide || !event.shiftKey || event.altKey || !(event.metaKey || event.ctrlKey) ||
+          event.key.toLowerCase() !== "l") return;
+      event.preventDefault();
+      pinToolbar();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [autoHide, bridge, pinToolbar]);
+  useEffect(() => {
+    if (!floatingToolbar) return;
+    return bridge?.subscribeBrowserToolbarEdge?.((tabId, inside) => {
+      if (tabId !== browserTabId) return;
+      setHovered(inside);
+      if (inside) showToolbar();
+    });
+  }, [bridge, floatingToolbar, browserTabId, showToolbar]);
+  useEffect(() => {
+    const element = toolbar.current;
+    if (!autoHide || !element) return;
+    // The address row is portalled into this element. Native DOM events follow
+    // its visible position, including moves from the tabs into that row.
+    const enter = () => {
+      setHovered(true);
+      showToolbar();
+    };
+    const leave = () => setHovered(false);
+    const focus = (event: FocusEvent) => {
+      const focused =
+        event.target instanceof Element && event.target.matches(":focus-visible, input");
+      setKeyboardFocused(focused);
+      if (focused) showToolbar();
+    };
+    const blur = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget))
+        setKeyboardFocused(false);
+    };
+    element.addEventListener("pointerenter", enter);
+    element.addEventListener("pointerleave", leave);
+    element.addEventListener("focusin", focus);
+    element.addEventListener("focusout", blur);
+    return () => {
+      element.removeEventListener("pointerenter", enter);
+      element.removeEventListener("pointerleave", leave);
+      element.removeEventListener("focusin", focus);
+      element.removeEventListener("focusout", blur);
+    };
+  }, [autoHide, showToolbar]);
+  useEffect(() => {
+    if (!floatingToolbar || !revealed) return;
+    const track = (event: globalThis.PointerEvent) => {
+      setHovered(event.target instanceof Node && Boolean(toolbar.current?.contains(event.target)));
+    };
+    window.addEventListener("pointermove", track);
+    return () => window.removeEventListener("pointermove", track);
+  }, [floatingToolbar, revealed]);
+  const overlayOpen = useOverlayOpen(autoHide && revealed);
+  useEffect(() => {
+    if (!autoHide || !revealed || hovered || keyboardFocused || overlayOpen) return;
+    const timer = setTimeout(() => setRevealed(false), 140);
+    return () => clearTimeout(timer);
+  }, [autoHide, revealed, hovered, keyboardFocused, overlayOpen]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(toolbarPreference, String(toolbarHidden));
+    } catch {}
+  }, [toolbarHidden]);
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const finishResize = useCallback(() => {
     if (!drag.current) return;
@@ -109,7 +248,6 @@ export function WorkbenchPanel({
     return () => observer.disconnect();
   }, [overlay, state.open]);
   const width = Math.min(state.width, maxWidth);
-  const current = activeSurface(state);
   if (!state.open || !current) return null;
 
   function focusTab(id: string) {
@@ -121,6 +259,20 @@ export function WorkbenchPanel({
   // WAI-ARIA tabs with automatic activation; Delete closes the focused tab.
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const list = state.surfaces;
+    if (
+      event.altKey &&
+      event.shiftKey &&
+      (event.key === "ArrowRight" || event.key === "ArrowLeft")
+    ) {
+      event.preventDefault();
+      const after = event.key === "ArrowRight";
+      const target = list[index + (after ? 1 : -1)];
+      if (target) {
+        dispatch({ type: "move", id: list[index].id, target: target.id, after });
+        focusTab(list[index].id);
+      }
+      return;
+    }
     const target =
       event.key === "ArrowRight"
         ? list[(index + 1) % list.length]
@@ -215,6 +367,8 @@ export function WorkbenchPanel({
       id="workbench"
       aria-label="Work area"
       data-overlay={overlay || undefined}
+      data-mac-workbench-expanded={macExpanded || undefined}
+      data-browser-borderless={toolbarOverlaysPage || undefined}
       data-composer-floating={(overlay && composerInset > 0 && !composerReserved) || undefined}
       onKeyDown={onPanelKey}
       style={
@@ -256,41 +410,106 @@ export function WorkbenchPanel({
         </div>
       )}
       <div
-        data-slot="workbench-header"
-        className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+        ref={toolbar}
+        data-hide-window-controls={
+          !setWorkbenchExpanded && floatingToolbar && overlay && !revealed ? "true" : undefined
+        }
+        className={cn(
+          toolbarOverlaysPage ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0",
+          macToolbarEdge && "min-h-3.5",
+        )}
       >
-        {/* Center the 32px tabs on the same line as the 28px header controls. */}
-        <div className="flex min-w-0 items-center gap-1.5">
-          <TabStrip
-            stripRef={strip}
-            surfaces={state.surfaces}
-            activeId={state.activeId}
-            onActivate={(id) => dispatch({ type: "activate", id })}
-            onCloseSurface={onCloseSurface}
-            onTabKey={onTabKey}
-          />
-          <AddSurfaceMenu context={add} />
+        {autoHide && (
+          <button
+            type="button"
+            aria-label="Reveal browser toolbar"
+            aria-expanded={revealed}
+            aria-controls="workbench-browser-chrome"
+            tabIndex={revealed ? -1 : 0}
+            className={cn(
+              "block h-1.5 w-full rounded-t-(--tot-browser-radius) [-webkit-app-region:no-drag] focus-visible:bg-ring",
+              macToolbarEdge && "flex h-3.5 items-center justify-center",
+              floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
+              revealed && "opacity-0 focus-visible:opacity-100",
+            )}
+            onPointerEnter={() => {
+              setHovered(true);
+              showToolbar();
+            }}
+            onClick={pinToolbar}
+          >
+            {macToolbarEdge && (
+              <span aria-hidden className="pointer-events-none h-0.5 w-6 rounded-full bg-muted-foreground/50" />
+            )}
+          </button>
+        )}
+        <div
+          id="workbench-browser-chrome"
+          hidden={autoHide && !revealed}
+          className={cn(
+            toolbarOverlaysPage &&
+              "rounded-t-(--tot-browser-radius) bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]",
+          )}
+        >
+          <div
+            data-slot="workbench-header"
+            className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+          >
+            {/* Center the 32px tabs on the same line as the 28px header controls. */}
+            <div className="flex min-w-0 items-center gap-1.5">
+              <TabStrip
+                stripRef={strip}
+                surfaces={state.surfaces}
+                activeId={state.activeId}
+                onActivate={(id) => dispatch({ type: "activate", id })}
+                onCloseSurface={onCloseSurface}
+                onTabKey={onTabKey}
+                onMove={(id, target, after) => dispatch({ type: "move", id, target, after })}
+              />
+              <AddSurfaceMenu context={add} />
+            </div>
+            <span className="min-w-0 flex-1" />
+            {canHideToolbar && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+                title={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+                onClick={() => {
+                  if (toolbarHidden) pinToolbar();
+                  else {
+                    setRevealed(false);
+                    setKeyboardFocused(false);
+                    setToolbarHidden(true);
+                  }
+                }}
+              >
+                {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
+              </Button>
+            )}
+            {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
+            <WorkbenchPanelDetails
+              sectionState={{
+                overlay,
+                onToggleComposer,
+                composerHidden,
+                narrow,
+                state,
+                dispatch,
+                onReturnToComposer,
+              }}
+            />
+          </div>
+          <div ref={setToolbarSlot} />
         </div>
-        <span className="min-w-0 flex-1" />
-        {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
-        <WorkbenchPanelDetails
-          sectionState={{
-            overlay,
-            onToggleComposer,
-            composerHidden,
-            narrow,
-            state,
-            dispatch,
-            onReturnToComposer,
-          }}
-        />
       </div>
       {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
           it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
       <div
         className={cn(
           "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
-          current.kind === "browser" && "p-0",
+          (current.kind === "browser" || current.kind === "agent") && "p-0",
+          toolbarOverlaysPage && "rounded-t-(--tot-browser-radius)",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
       >
@@ -308,7 +527,11 @@ export function WorkbenchPanel({
               className="h-full min-h-0 min-w-0 overflow-hidden"
             >
               <SurfaceActiveContext.Provider value={shown}>
-                {renderSurface(surface)}
+                <BrowserToolbarContext.Provider
+                  value={nativeBrowser && shown ? browserToolbar : inlineToolbar}
+                >
+                  {renderSurface(surface)}
+                </BrowserToolbarContext.Provider>
               </SurfaceActiveContext.Provider>
             </div>
           );
@@ -333,6 +556,7 @@ function TabStrip({
   onActivate,
   onCloseSurface,
   onTabKey,
+  onMove,
 }: {
   stripRef: RefObject<HTMLDivElement | null>;
   surfaces: Surface[];
@@ -340,10 +564,13 @@ function TabStrip({
   onActivate: (id: Surface["id"]) => void;
   onCloseSurface: (surface: Surface) => void;
   onTabKey: (event: KeyboardEvent<HTMLButtonElement>, index: number) => void;
+  onMove: (id: Surface["id"], target: Surface["id"], after: boolean) => void;
 }) {
   const [overflowing, setOverflowing] = useState(false);
   const [hidden, setHidden] = useState({ before: false, after: false });
   const lastWidth = useRef(0);
+  const dragging = useRef<Surface["id"] | null>(null);
+  const [dropEdge, setDropEdge] = useState<{ id: string; after: boolean } | null>(null);
 
   // Instant and manual: never animates against the wheel, never scrolls anything but the strip.
   const reveal = useCallback(() => {
@@ -448,14 +675,62 @@ function TabStrip({
         className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain"
       >
         {surfaces.map((surface, index) => (
-          <WorkbenchTab
+          <div
             key={surface.id}
-            surface={surface}
-            selected={surface.id === activeId}
-            onActivate={() => onActivate(surface.id)}
-            onClose={() => onCloseSurface(surface)}
-            onKeyDown={(event) => onTabKey(event, index)}
-          />
+            className="relative min-w-0 shrink-0 max-w-full"
+            onDragOver={(event) => {
+              if (!dragging.current || dragging.current === surface.id) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+              const track = stripRef.current;
+              const viewport = track?.getBoundingClientRect();
+              if (track && viewport) {
+                if (event.clientX < viewport.left + 24) track.scrollLeft -= 8;
+                else if (event.clientX > viewport.right - 24) track.scrollLeft += 8;
+              }
+              const bounds = event.currentTarget.getBoundingClientRect();
+              const after = event.clientX > bounds.left + bounds.width / 2;
+              setDropEdge((previous) =>
+                previous?.id === surface.id && previous.after === after
+                  ? previous
+                  : { id: surface.id, after },
+              );
+            }}
+            onDrop={(event) => {
+              if (!dragging.current) return;
+              event.preventDefault();
+              const bounds = event.currentTarget.getBoundingClientRect();
+              onMove(dragging.current, surface.id, event.clientX > bounds.left + bounds.width / 2);
+              dragging.current = null;
+              setDropEdge(null);
+            }}
+          >
+            {dropEdge?.id === surface.id && (
+              <span
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-primary",
+                  dropEdge.after ? "right-0" : "left-0",
+                )}
+              />
+            )}
+            <WorkbenchTab
+              surface={surface}
+              selected={surface.id === activeId}
+              onActivate={() => onActivate(surface.id)}
+              onClose={() => onCloseSurface(surface)}
+              onKeyDown={(event) => onTabKey(event, index)}
+              onDragStart={(event) => {
+                dragging.current = surface.id;
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("application/x-tot-workbench-tab", surface.id);
+              }}
+              onDragEnd={() => {
+                dragging.current = null;
+                setDropEdge(null);
+              }}
+            />
+          </div>
         ))}
       </div>
       {overflowing && slot(1, "Scroll tabs right", <ChevronRightIcon />, hidden.after)}
@@ -469,14 +744,18 @@ function WorkbenchTab({
   onActivate,
   onClose,
   onKeyDown,
+  onDragStart,
+  onDragEnd,
 }: {
   surface: Surface;
   selected: boolean;
   onActivate: () => void;
   onClose: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  onDragStart: import("react").DragEventHandler<HTMLButtonElement>;
+  onDragEnd: () => void;
 }) {
-  const { label, icon, live, badge, title } = useSurfaceLabel(surface);
+  const { label, icon, live, badge, title, agent } = useSurfaceLabel(surface);
   return (
     <div
       className={cn(
@@ -492,9 +771,13 @@ function WorkbenchTab({
         title={title}
         aria-selected={selected}
         aria-controls="workbench-surface"
+        aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
         tabIndex={selected ? 0 : -1}
         onClick={onActivate}
         onKeyDown={onKeyDown}
+        draggable
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
         className="flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2.5 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <span
@@ -506,7 +789,16 @@ function WorkbenchTab({
             <span className="tot-tab-live absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full" />
           )}
         </span>
-        <span className="truncate">{label}</span>
+        <span className="min-w-0 truncate">{label}</span>
+        {agent && (
+          <Badge
+            variant={agent.controlling ? "default" : "outline"}
+            className={cn("h-4 max-w-24 rounded px-1.5 py-0 text-ui-2xs", agent.controlling && "bg-blue-600 text-white")}
+          >
+            <span className="truncate">{agent.name}</span>
+            {agent.controlling && <span className="sr-only"> is controlling this tab</span>}
+          </Badge>
+        )}
         {badge && (
           <span className="max-w-16 shrink truncate text-ui-2xs text-muted-foreground">
             {badge}

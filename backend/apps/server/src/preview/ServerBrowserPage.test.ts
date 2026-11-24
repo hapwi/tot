@@ -2,12 +2,13 @@
 import * as NodeFS from "node:fs";
 import {
   chromium,
+  errors,
   type Browser,
   type BrowserContext,
   type CDPSession,
   type Page,
 } from "playwright-core";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { presentAsChrome } from "./ServerBrowserContexts.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
@@ -41,7 +42,7 @@ describe("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = (captureImage = false) =>
+  const takeSnapshot = (captureImage = false, confirm?: string[]) =>
     ServerBrowserPage.snapshot({
       page,
       cdp,
@@ -50,6 +51,7 @@ describe("server browser element refs", () => {
       networkEntries: [],
       actionTimeline: [],
       captureImage,
+      confirm,
     });
   const locators = (tree: unknown) => {
     expect(typeof tree).toBe("string");
@@ -67,6 +69,34 @@ describe("server browser element refs", () => {
     return locator!;
   };
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
+
+  it("measures responsive viewport and horizontal overflow from the same text-only observation", async () => {
+    await page.setContent('<!doctype html><style>body { margin: 0 }</style><main style="width: 415px">Bookings</main>');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const narrow = await takeSnapshot();
+    expect(narrow.layoutViewport).toEqual({ widthCssPx: 390, heightCssPx: 844, horizontalOverflowCssPx: 25 });
+    expect(narrow.screenshot.data).toBeUndefined();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const desktop = await takeSnapshot();
+    expect(desktop.layoutViewport).toEqual({ widthCssPx: 1280, heightCssPx: 800, horizontalOverflowCssPx: 0 });
+  });
+
+  it("returns masked page text when the accessibility tree times out", async () => {
+    await page.setContent(`<h1>AI UI Helpers</h1><button>Next</button>
+      <input type="password" value="protected-test-value"><p>protected-test-value</p>`);
+    const ref = buttonLocator((await takeSnapshot()).accessibilityTree, "Next");
+    const aria = vi.spyOn(page, "ariaSnapshot").mockRejectedValueOnce(new errors.TimeoutError());
+    const snapshot = await takeSnapshot(false, ["AI UI Helpers"]);
+    expect(aria).toHaveBeenCalledTimes(1);
+    expect(snapshot.accessibilityTree).toBeNull();
+    expect(snapshot.visibleText).toContain("AI UI Helpers");
+    expect(snapshot.visibleText).not.toContain("protected-test-value");
+    expect(snapshot.confirmations).toEqual([
+      { term: "AI UI Helpers", visibleText: "found", accessibilityTree: "not-scanned", unreadFrames: "none" },
+    ]);
+    await expect(ServerBrowserPage.click(page, { locator: ref })).rejects.toThrow(/snapshot/i);
+    expect((await takeSnapshot()).accessibilityTree).toContain('button "Next"');
+  });
 
   it("reports a blocking dialog and inspects it without clicking the page behind it", async () => {
     await page.setContent(`<button id="lineup" onclick="window.clicked=true">Edit lineup</button>
@@ -302,7 +332,7 @@ describe("server browser element refs", () => {
     ).rejects.toMatchObject({ tag: "PreviewAutomationTargetNotEditableError" });
   });
 
-  it("shows the agent's pointer at each target before the action reaches the page", async () => {
+  it("shows the agent's pointer at the target and confirms the click after it happens", async () => {
     await page.setContent(`
       <button id="go" style="position:absolute;left:100px;top:40px;width:80px;height:20px">go</button>
       <div id="tip" style="position:absolute;left:300px;top:40px;width:60px;height:20px">tip</div>
@@ -325,12 +355,27 @@ describe("server browser element refs", () => {
     await ServerBrowserPage.hover(page, { locator: "#tip" }, pointer);
     await ServerBrowserPage.drag(page, { source: "#card", target: "#lane" }, pointer);
     expect(shown).toEqual([
-      "click@140,50 after 0",
+      "move@140,50 after 0",
+      "click@140,50 after 1",
       "move@330,50 after 1",
       "move@40,140 after 2",
       "move@270,140 after 2",
     ]);
     expect(await page.evaluate("window.seen")).toEqual(["click", "hover", "drop"]);
+  });
+
+  it("scrolls nested panes with real wheel input at a locator or screenshot point", async () => {
+    await page.setContent(`<div id="pane" style="width:280px;height:170px;overflow:auto">
+      <div style="height:1800px">Nested scroll pane</div></div><div style="height:2000px"></div>
+      <script>window.wheels = []; pane.addEventListener('wheel', e => wheels.push(e.isTrusted));</script>`);
+    await ServerBrowserPage.scroll(page, { locator: "#pane", deltaY: 340 });
+    expect(await page.locator("#pane").evaluate((pane) => pane.scrollTop)).toBe(340);
+    await ServerBrowserPage.scroll(page, { x: 100, y: 90, deltaY: -170 });
+    expect(await page.locator("#pane").evaluate((pane) => pane.scrollTop)).toBe(170);
+    expect(await page.evaluate("window.wheels")).toEqual([true, true]);
+    expect(await page.evaluate("window.scrollY")).toBe(0);
+    await ServerBrowserPage.scroll(page, { deltaY: 225 });
+    expect(await page.evaluate("window.scrollY")).toBe(225);
   });
 
   it("presents a headless page as Chrome, with client hints that agree", async () => {

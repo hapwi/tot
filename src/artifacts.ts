@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import type { Store } from "./store.ts";
+import { isHtmlRenderTool } from "./shared/visual-tool.ts";
 
 const types: Record<string, string> = {
   ".png": "image/png",
@@ -51,6 +52,9 @@ export function rememberMedia(store: Store, messageId: string, text: string) {
     store.set(`media-message:${messageId}`, paths);
 }
 
+export const browserScreenshotDirectory = (dataDir: string) =>
+  join(realpathSync(dataDir), "chat", "backend-data", "userdata", "browser-artifacts");
+
 function mediaFile(store: Store, source: unknown) {
   const path = localMediaPath(source);
   if (!path) throw new Error("Unsupported media reference.");
@@ -65,13 +69,7 @@ function mediaFile(store: Store, source: unknown) {
     `${homedir()}/.t3/userdata/attachments`,
   ].filter((root): root is string => typeof root === "string" && Boolean(root));
   // The bundled backend writes preview captures here, independently of the project checkout.
-  const browserScreenshots = join(
-    realpathSync(store.directory),
-    "chat",
-    "backend-data",
-    "userdata",
-    "browser-artifacts",
-  );
+  const browserScreenshots = browserScreenshotDirectory(store.directory);
   const bundledScreenshot =
     dirname(real) === browserScreenshots && extname(real).toLowerCase() === ".png";
   if (!bundledScreenshot && !roots.some((root) => real.startsWith(root.replace(/\/$/, "") + sep)))
@@ -104,27 +102,36 @@ export function readMedia(store: Store, messageId: string | null, source: string
   return mediaFile(store, source);
 }
 
-function toolOutput(value: unknown): Record<string, unknown> | null {
+function toolOutput(value: unknown, depth = 0): Record<string, unknown> | null {
+  if (depth > 6) return null;
   if (typeof value === "string") {
     try {
-      return toolOutput(JSON.parse(value));
+      return toolOutput(JSON.parse(value), depth + 1);
     } catch {
       return null;
     }
   }
-  if (!isRecord(value)) return null;
+  if (Array.isArray(value))
+    return (
+      value
+        .slice(0, 100)
+        .map((entry) =>
+          isRecord(entry) && entry.type === "text" ? toolOutput(entry.text, depth + 1) : null,
+        )
+        .find((entry) => entry !== null) ?? null
+    );
+  if (!isRecord(value) || value.isError === true) return null;
   if (isRecord(value.htmlRender)) return value.htmlRender;
-  if (value.structuredContent) return toolOutput(value.structuredContent);
-  for (const entry of Array.isArray(value.content) ? value.content : []) {
-    if (!isRecord(entry)) continue;
-    const found = toolOutput(entry.text);
-    if (found) return found;
-  }
-  return null;
+  return toolOutput(value.structuredContent, depth + 1) ?? toolOutput(value.content, depth + 1);
 }
 
 // Read the supported html_render tool's published input/output, without T3 private storage access.
-export function captureArtifacts(store: Store, workId: string, items: ArtifactItem[]) {
+export function captureArtifacts(
+  store: Store,
+  workId: string,
+  items: ArtifactItem[],
+  environmentId?: string,
+) {
   const refs = new Map(store.get(`artifacts:${workId}`, []).map((a) => [a.id, a]));
   for (const item of items) {
     if (item.type !== "dynamic_tool" || !/completed|succeeded/.test(item.status ?? "")) continue;
@@ -134,29 +141,28 @@ export function captureArtifacts(store: Store, workId: string, items: ArtifactIt
     } catch {
       continue;
     }
-    if (
-      !isRecord(tool) ||
-      typeof tool.toolName !== "string" ||
-      !/(?:^|[_.:/-])html_render$/.test(tool.toolName)
-    )
+    if (!isRecord(tool) || typeof tool.toolName !== "string" || !isHtmlRenderTool(tool.toolName))
       continue;
     let input = tool.input;
     if (typeof input === "string") {
       try {
         input = JSON.parse(input);
       } catch {
-        continue;
+        input = null;
       }
     }
     const published = toolOutput(tool.output);
-    if (
-      typeof published?.attachmentId !== "string" ||
-      !published.attachmentId ||
-      !isRecord(input) ||
-      typeof input.html !== "string" ||
-      input.html.length > 512000
-    )
-      continue;
+    if (typeof published?.attachmentId !== "string" || !published.attachmentId) continue;
+    const { attachmentId } = published;
+    const native =
+      environmentId && /^[a-z0-9_-]{1,120}-html$/i.test(attachmentId)
+        ? { environmentId, attachmentId }
+        : null;
+    const inline =
+      isRecord(input) && typeof input.html === "string" && input.html.length <= 512000
+        ? input.html
+        : null;
+    if (!native && inline === null) continue;
     const old = [...refs.values()].find((ref) => ref.itemId === item.itemId);
     const id =
       old?.id ??
@@ -165,7 +171,7 @@ export function captureArtifacts(store: Store, workId: string, items: ArtifactIt
         .digest("hex");
     if (refs.has(id) && refs.get(id)?.attachmentId) continue;
     // Match T3's self-contained-document contract for local image references.
-    const html = input.html.replace(
+    const html = inline?.replace(
       /(?:file:\/\/)?\/(?:[^\s"'<>`()[\]{};]+\/)*[^\s"'<>`()[\]{};]+\.(?:png|jpe?g|webp|gif|svg)\b/gi,
       (source) => {
         if (!localWorkerConnection(store.get("connection"))) return source;
@@ -177,7 +183,8 @@ export function captureArtifacts(store: Store, workId: string, items: ArtifactIt
         }
       },
     );
-    store.set(`artifact:${id}`, { html });
+    if (native) store.set(`artifact:${id}`, native);
+    else if (html !== undefined) store.set(`artifact:${id}`, { html });
     store.set(`artifact-item:${workId}:${item.itemId}`, true);
     const heights = Array.isArray(published.heights)
       ? published.heights
@@ -199,7 +206,9 @@ export function captureArtifacts(store: Store, workId: string, items: ArtifactIt
       position: item.position,
       threadId: item.sourceThreadId,
       createdAt: typeof item.createdAt === "string" ? item.createdAt : item.updatedAt,
-      title: String(published.title ?? input.title ?? "Visualization").slice(0, 200),
+      title: String(
+        published.title ?? (isRecord(input) ? input.title : null) ?? "Visualization",
+      ).slice(0, 200),
       height: Math.min(2000, Math.max(80, Number(published.height) || 480)),
       ...(heights?.length ? { heights } : {}),
     });
@@ -278,14 +287,24 @@ export async function readPublishedArtifacts(
     }
     visuals.push(full);
   }
-  captureArtifacts(store, workId, visuals);
+  const connection = t3.connection();
+  const native =
+    connection?.owner === "tot" &&
+    connection.environmentId === store.get("chat-t3-runtime")?.environmentId
+      ? connection.environmentId
+      : undefined;
+  captureArtifacts(store, workId, visuals, native);
+}
+
+export function prepareArtifactDocument(html: string) {
+  const bootstrap = `<style>:root{color-scheme:light dark}html,body{margin:0;font-family:var(--font-sans,system-ui);color:var(--foreground);background:transparent}img,video,svg{max-width:100%}</style><script>addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='tot:theme')return;for(const [k,v] of Object.entries(e.data.values??{}))if(k.startsWith('--'))document.documentElement.style.setProperty(k,v)});new ResizeObserver(()=>parent.postMessage({type:'tot:height',height:Math.ceil(document.body.getBoundingClientRect().height)},'*')).observe(document.documentElement);parent.postMessage({type:'tot:ready'},'*');</script>`;
+  return html.includes("</head>")
+    ? html.replace("</head>", bootstrap + "</head>")
+    : bootstrap + html;
 }
 
 export function artifactDocument(store: Store, id: string | null) {
   const artifact = store.get(`artifact:${id}`);
-  if (!artifact) throw new Error("This visual is no longer available.");
-  const bootstrap = `<style>:root{color-scheme:light dark}html,body{margin:0;font-family:var(--font-sans,system-ui);color:var(--foreground);background:transparent}img,video,svg{max-width:100%}</style><script>addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='tot:theme')return;for(const [k,v] of Object.entries(e.data.values??{}))if(k.startsWith('--'))document.documentElement.style.setProperty(k,v)});new ResizeObserver(()=>parent.postMessage({type:'tot:height',height:Math.ceil(document.body.getBoundingClientRect().height)},'*')).observe(document.documentElement);parent.postMessage({type:'tot:ready'},'*');</script>`;
-  return artifact.html.includes("</head>")
-    ? artifact.html.replace("</head>", bootstrap + "</head>")
-    : bootstrap + artifact.html;
+  if (!artifact || !("html" in artifact)) throw new Error("This visual is no longer available.");
+  return prepareArtifactDocument(artifact.html);
 }

@@ -2,7 +2,7 @@ import type { Photo } from "../api.ts";
 import type { ChatCommand, ChatProjection } from "../../../../src/chat/contracts.ts";
 import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
 import { canSendChatMessage, ChatThreadStore, type ChatThreadState } from "./thread.ts";
-import { PersonaOutbox, type PersonaSend } from "./persona-outbox.ts";
+import { PersonaOutbox, type PersonaSend, type ReadPersonaAcceptance } from "./persona-outbox.ts";
 
 export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
@@ -48,6 +48,22 @@ export function activeChatRun(
       ["preparing", "starting", "running", "waiting"].includes(run.status),
     ) ?? null
   );
+}
+
+export function foregroundChatRun(projection: ChatThreadState["projection"], includeQueued = false) {
+  const run = activeChatRun(projection) ??
+    (includeQueued ? projection?.runs.findLast((item) => item.status === "queued") : undefined);
+  if (!run || !projection) return null;
+  const notification = projection.messages.find((item) => item.id === run.userMessageId)?.notification;
+  if (
+    notification?.source.kind === "background_task" &&
+    notification.summary.endsWith(" follow-through") &&
+    !projection.messages.some(
+      (item) => item.runId === run.id && item.role === "user" && item.createdBy === "user" && !item.notification,
+    )
+  )
+    return null;
+  return run;
 }
 
 export function chatMessageCommand(input: {
@@ -117,7 +133,13 @@ export class ChatSession {
   private acceptedOrder = -1;
   private prepareDispatch?: (command: MessageCommand) => Promise<void>;
 
-  constructor(environmentId: string, threadId: string, rpc: ChatRpc, storage: Storage) {
+  constructor(
+    environmentId: string,
+    threadId: string,
+    rpc: ChatRpc,
+    storage: Storage,
+    readPersonaAcceptance?: ReadPersonaAcceptance,
+  ) {
     this.environmentId = environmentId;
     this.thread = new ChatThreadStore(threadId, rpc);
     this.storage = storage;
@@ -126,6 +148,7 @@ export class ChatSession {
       storage,
       `tot:persona-pending:${environmentId}:${threadId}`,
       threadId,
+      readPersonaAcceptance,
     );
     const legacy = `tot:chat-pending:${environmentId}:${threadId}`;
     let pendingSends: PendingMessage[] = [];
@@ -224,10 +247,16 @@ export class ChatSession {
       this.listeners.delete(listener);
     };
   };
+  private hasUnconfirmed(state: ChatSessionState) {
+    return (
+      state.pendingSends.some((item) => item.phase === "unconfirmed") ||
+      this.personas.hasUnconfirmed()
+    );
+  }
   private set(state: ChatSessionState) {
     if (
       !state.connected ||
-      !state.pendingSends.some((item) => item.phase === "unconfirmed") ||
+      !this.hasUnconfirmed(state) ||
       this.closed
     ) {
       clearTimeout(this.observationTimer);
@@ -242,7 +271,7 @@ export class ChatSession {
     if (
       this.closed ||
       !this.state.connected ||
-      !this.state.pendingSends.some((item) => item.phase === "unconfirmed") ||
+      !this.hasUnconfirmed(this.state) ||
       this.observingDelivery ||
       this.observationTimer !== undefined
     )
@@ -251,8 +280,7 @@ export class ChatSession {
     this.observationTimer = setTimeout(() => {
       this.observationTimer = undefined;
       this.observingDelivery = true;
-      void this.reconcile()
-        .catch(() => false)
+      void Promise.allSettled([this.reconcile(), this.personas.reconcile()])
         .finally(() => {
           this.observingDelivery = false;
           this.observationDelay = Math.min(15000, Math.max(1000, this.observationDelay * 2));

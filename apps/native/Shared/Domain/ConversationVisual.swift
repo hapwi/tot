@@ -2,7 +2,7 @@ import Foundation
 
 /// Display-ready data from the shared desktop tool projections.
 struct ConversationVisual: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case usage, routines, image }
+    enum Kind: String, Codable, Sendable { case usage, routines, image, html }
     struct Lookup: Codable, Hashable, Sendable { let threadId, itemId: String }
 
     struct Usage: Codable, Equatable, Sendable {
@@ -56,6 +56,7 @@ struct ConversationVisual: Codable, Equatable, Sendable {
     var usage: Usage? = nil
     var routines: Routines? = nil
     var image: Image? = nil
+    var html: HTMLVisualReference? = nil
 
     /// Stale loading and live progress never survive an app restart.
     var canRestore: Bool {
@@ -63,7 +64,28 @@ struct ConversationVisual: Codable, Equatable, Sendable {
         case .usage: usage != nil
         case .routines: routines != nil
         case .image: image?.status.active == false
+        case .html: html != nil
         }
+    }
+}
+
+/// Width and height samples measured when the host publishes the document.
+struct HTMLVisualReference: Codable, Equatable, Sendable {
+    let attachmentId, title: String
+    let height: Double
+    let heights: [[Double]]?
+
+    func frameHeight(at width: Double, contentHeight: Double? = nil) -> Double {
+        let samples = (heights ?? []).filter { $0.count == 2 && $0.allSatisfy(\.isFinite) && $0[0] > 0 }
+            .sorted { $0[0] < $1[0] }
+        func measured(at width: Double) -> Double? {
+            guard let last = samples.last else { return nil }
+            guard let upper = samples.firstIndex(where: { $0[0] >= width }) else { return last[1] }
+            let lower = samples[upper][0] == width ? upper : max(0, upper - 1)
+            return max(samples[lower][1], samples[upper][1])
+        }
+        let cap = measured(at: 728).map { $0 > height ? height : 2_000 } ?? height
+        return max(80, min(2_000, cap, (contentHeight ?? measured(at: width) ?? height).rounded()))
     }
 }
 

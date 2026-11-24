@@ -39,13 +39,6 @@ struct ResultCardView: View {
                 }
                 .tint(theme.mutedForeground)
             }
-            if let checked = card.checkedAt.flatMap(TotResultCard.moment) {
-                Rectangle().fill(theme.border).frame(height: 1)
-                    .accessibilityHidden(true)
-                Text("Checked \(checked.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
         .font(.tot(.subheadline))
         .foregroundStyle(theme.foreground)
@@ -234,7 +227,7 @@ private struct ScoreBody: View {
               (10...22).contains(id.count), id.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
         return String(id)
     }
-    private static let status = ["scheduled": "Upcoming", "live": "Live when checked", "final": "Final",
+    private static let status = ["scheduled": "Upcoming", "final": "Final",
                                  "postponed": "Postponed", "cancelled": "Cancelled"]
 
     var body: some View {

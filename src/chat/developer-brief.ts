@@ -40,10 +40,11 @@ export function prepareDeveloperBrief(
   const clip = (value: unknown, max: number) =>
     typeof value === "string" && value.trim() ? value.trim().slice(0, max) : "";
   const behavior = clip(input.intendedBehavior, 2400);
-  const criteria = (Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria : [])
-    .map((item) => clip(item, 400))
-    .filter(Boolean)
-    .slice(0, 10);
+  const criteria = [...new Set(
+    (Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria : [])
+      .map((item) => clip(item, 400))
+      .filter(Boolean),
+  )].slice(0, 10);
   input = {
     ...input,
     intendedBehavior: behavior,
@@ -379,25 +380,25 @@ export function prepareDeveloperBrief(
       : nativeWorkerReporting;
   // The structured contract stays on the dispatch receipt. Workers need its
   // requirements once, not another JSON copy of the same outcome and criteria.
-  // Questions come first: the user is waiting on answers about current behavior, not on the change.
   const questionContent = questions.length
-    ? `User questions to answer\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nAnswer each from the project's current behavior before changing it, with the file or check that shows it. ${mcp || reportUrl ? 'Send the answers in a "progress" report as soon as you have them' : "Answer in this native thread as soon as you have the findings"}, then continue the implementation. In your final report, repeat each answer and say what your changes altered.\n\n`
-    : "";
-  const additionalCriteria = criteria.filter((item) => item !== behavior);
+    ? `Check these before changing anything\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nSend the answers with the file or check that supports them${mcp || reportUrl ? ' in a "progress" report' : " in this thread"} as soon as you have them. Then continue the work. In your handoff, say which answers changed.`
+    : null;
+  const additionalCriteria = criteria.filter((item) => item !== behavior && item !== input.context);
   const evidence = contract?.requiredEvidence;
   const checks =
-    evidence?.checks === "not-applicable" ? evidence.reason : evidence?.commands?.join("\n");
+    evidence?.checks === "not-applicable"
+      ? `No executable checks needed. ${evidence.reason}`
+      : evidence?.commands?.join("\n");
   const taskContent = [
-    `${questionContent}Intended behavior\n${behavior}`,
-    input.context !== behavior && `Relevant context\n${input.context}`,
+    behavior,
+    questionContent,
+    input.context !== behavior && `Context\n${input.context}`,
     target && `Release target\n${target.version}`,
     additionalCriteria.length &&
-      `Acceptance criteria\n${additionalCriteria.map((item) => `- ${item}`).join("\n")}`,
-    contract?.constraints.length &&
+      `Done when\n${additionalCriteria.map((item) => `- ${item}`).join("\n")}`,
+    (input.readOnly || input.constraints?.length) && contract?.constraints.length &&
       `Constraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}`,
     checks && `Checks\n${checks}`,
-    projectId &&
-      "Delegate independent pieces with native delegate_task in async mode when useful. Give each helper a focused scope and isolate simultaneous writes. You own integration and the final handoff.",
     reporting,
   ]
     .filter(Boolean)

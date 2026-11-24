@@ -17,6 +17,8 @@ import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 
+export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGuidance.ts";
+
 /** The exact tracked source inventory copied into every released host. */
 export function hostBundleFiles(root: string) {
   return execFileSync(
@@ -26,6 +28,7 @@ export function hostBundleFiles(root: string) {
       "-z",
       "src",
       "scripts",
+      bundledProjectGuidance,
       "desktop/guards.ts",
       "desktop/pairing-link.ts",
       "desktop/release-version.ts",
@@ -34,6 +37,7 @@ export function hostBundleFiles(root: string) {
       "desktop/browser-address.ts",
       "desktop/download-security.ts",
       "vendor/hapstack",
+      "vendor/shadcn",
       "network/tailnet",
       "package.json",
       "package-lock.json",
@@ -57,8 +61,10 @@ export async function stageHostBundle(root: string, output: string) {
       "--",
       "src",
       "scripts",
+      bundledProjectGuidance,
       "desktop",
       "vendor/hapstack",
+      "vendor/shadcn",
       "network/tailnet",
       "package.json",
       "package-lock.json",

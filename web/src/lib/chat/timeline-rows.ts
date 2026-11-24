@@ -11,6 +11,8 @@ import { imageGenerationState, type ImageGenerationState } from "./image-generat
 import { isActivityItem } from "./activity";
 import { isUsageVisualItem } from "./usage-visual";
 import { isRoutineVisualItem } from "./routine-visual";
+import { isPublishedHtmlItem } from "./visual";
+import { projectBotMessageText } from "@/lib/persona-routing";
 export type ProjectedItem = Projection["visibleTurnItems"][number];
 export type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
@@ -40,12 +42,16 @@ export type Row =
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
 
 export function messageContent(item: TurnItem, source?: Projection["messages"][number]) {
-  const text =
+  const raw =
     "text" in item && typeof item.text === "string"
       ? item.text
       : item.type === "proposed_plan"
         ? item.markdown
         : "";
+  const text = item.type === "user_message" && source?.creationSource === "server" &&
+    source.threadId.startsWith("tot-project-bot:")
+    ? projectBotMessageText(raw)
+    : raw;
   const attachments =
     source?.attachments ??
     ("attachments" in item && Array.isArray(item.attachments) ? item.attachments : []);
@@ -109,13 +115,7 @@ export function directTimelineRows(
         kind: "image-generation",
         state: image,
       });
-    } else if (
-      (item.type === "dynamic_tool" &&
-        /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
-        item.status === "completed") ||
-      isUsageVisualItem(item) ||
-      isRoutineVisualItem(item)
-    ) {
+    } else if (isPublishedHtmlItem(item) || isUsageVisualItem(item) || isRoutineVisualItem(item)) {
       rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
     } else if (
       item.type === "user_message" ||

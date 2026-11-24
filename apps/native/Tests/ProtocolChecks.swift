@@ -12,6 +12,7 @@ struct ProtocolChecks {
     static func main() async throws {
         if CommandLine.arguments.contains("--thread-text") { try threadText(); return }
         if CommandLine.arguments.contains("--active-tasks") { try activeTasks(); return }
+        if CommandLine.arguments.contains("--project-activity") { try projectActivity(); return }
         if CommandLine.arguments.contains("--settings-and-echo") { try await settingsAndEcho(); return }
         if CommandLine.arguments.contains("--direct-steering") { try directSteeringReceipts(); return }
         if CommandLine.arguments.contains("--request-answers") { try requestAnswers(); return }
@@ -20,16 +21,48 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
         if CommandLine.arguments.contains("--completion-state") { try completionState(); return }
         if CommandLine.arguments.contains("--completion-cards") { try threadCards(); try completionRows(); return }
+        if CommandLine.arguments.contains("--host-events") { try await hostEvents(); return }
         if CommandLine.arguments.contains("--live-host") { try await liveHost(); return }
         try fidelity()
         try directSteeringReceipts()
         try requestAnswers()
         try await composerRecovery()
         try await byteFraming()
+        try await hostEvents()
         try streaming()
         try state()
         companion()
         pairing()
+    }
+
+    @MainActor
+    static func hostEvents() async throws {
+        struct Revision: Decodable { let rev: Int }
+        let wire = [
+            #"data: {"rev":1,"topics":[]}"#, "",
+            "event: thread", #"data: {"type":"snapshot","runs":[],"replies":[],"activity":[]}"#, "",
+            "event: agent-terminals", #"data: {"terminals":[],"canStop":true}"#, "",
+            "event: user-message", #"data: {"id":"message"}"#, "",
+            "event: change", #"data: {"rev":2,"topics":["work"]}"#, "", ""
+        ].joined(separator: "\n")
+        let bytes = AsyncStream<UInt8> { continuation in
+            for byte in wire.utf8 { continuation.yield(byte) }
+            continuation.finish()
+        }
+        var received: [BackendClient.Event] = []
+        var revisions: [Int] = []
+        do {
+            try await BackendClient.consumeEvents(bytes) { event, data in
+                received.append(event)
+                if event == .initialRevision || event == .change {
+                    revisions.append(try JSONDecoder().decode(Revision.self, from: data).rev)
+                }
+            }
+            check(false, "A closed stream must still reconnect.")
+        } catch let TotError.message(message) where message == "Connection closed. Reconnecting…" {}
+        check(received == [.initialRevision, .thread, .userMessage, .change])
+        check(revisions == [1, 2], "Desktop terminal updates must not interrupt host revisions.")
+        print("Host events: desktop notifications are skipped and chat updates continue.")
     }
 
     /// The exact string `pairingLink()` in Tot's `desktop/pairing-link.ts` returns for the fixture

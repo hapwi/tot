@@ -480,7 +480,7 @@ export interface Settings {
   };
   "chat-result-previews": ResultPreview[];
   [key: `thread-visual:${string}`]: string;
-  [key: `artifact:${string}`]: { html: string };
+  [key: `artifact:${string}`]: { html: string } | { environmentId: string; attachmentId: string };
   "hapstack-active": InstalledHapstackBundle;
   "hapstack-previous": InstalledHapstackBundle;
   "hapstack-update": HapstackUpdate;
@@ -498,6 +498,10 @@ export interface Settings {
     runId: string;
     clientRequestId: string;
     accepted?: T3ToolOutput<"t3_thread_send">;
+  };
+  [key: `worker-follow-up:${string}`]: {
+    input: string;
+    accepted: T3ToolOutput<"t3_thread_send">;
   };
   [key: `push-run:${string}`]: {
     status: string;
@@ -849,6 +853,8 @@ export interface Settings {
         reason?: string;
         threadId?: string;
         stopMode?: "pause" | "stop";
+        pausedQueueRunIds?: string[];
+        effortChangeId?: string;
       }
     | boolean;
   [key: `release-required:${string}`]: boolean;
@@ -888,6 +894,11 @@ export interface Settings {
   [key: `chat-automation:${string}`]: { at: string; paused: boolean };
   [key: `chat-pending-selection:${string}`]: { selection: Selection; commandId: string };
   [key: `message-photos:${string}`]: string[];
+  [key: `message-thread-images:${string}`]: {
+    threadId: string;
+    environmentId: string;
+    images: Pick<Photo, "id" | "name" | "mimeType" | "sizeBytes">[];
+  };
   [key: `photo:${string}`]: StoredPhoto;
   [key: `task-target:${string}`]: {
     projectId: string;

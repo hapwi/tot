@@ -4,12 +4,15 @@ import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
+import { errorMessage } from "./shared/json.ts";
 
 export interface TaskPullRequestLink {
   prId: string;
   taskId: string;
   url: string;
   linkedAt: string;
+  /** Only a worker link created by this task association may be removed with it. */
+  workerLink?: { threadId: string; environmentId: string };
 }
 export interface UnassignedPullRequest {
   id: string;
@@ -25,6 +28,11 @@ export interface OwnPullRequests {
   environmentId: string;
   list(): Promise<T3ToolOutput<"list_thread_pull_requests">["pullRequests"]>;
   link(pr: { host: string; repository: string; number: number; url: string }): Promise<void>;
+  linkWorker?(
+    taskId: string,
+    pr: ReturnType<typeof parse>,
+  ): Promise<{ threadId: string; created: boolean } | undefined>;
+  unlinkWorker?(threadId: string, pr: ReturnType<typeof parse>): Promise<void>;
 }
 const canonical = (store: Pick<Store, "get">, id: string) => ownerRequestId(store, id);
 
@@ -76,6 +84,19 @@ export async function taskPullRequest(
   const reference = parse(input.url),
     prId = pullRequestIdentity(reference);
   if (input.action === "unlink") {
+    const existing = taskPullRequestLinks(store);
+    const binding = existing.find((link) => link.prId === prId && link.taskId === taskId)?.workerLink;
+    if (
+      binding?.environmentId === own.environmentId &&
+      !existing.some(
+        (link) =>
+          link.prId === prId &&
+          link.taskId !== taskId &&
+          link.workerLink?.environmentId === binding.environmentId &&
+          link.workerLink.threadId === binding.threadId,
+      )
+    )
+      await own.unlinkWorker?.(binding.threadId, reference);
     const links = taskPullRequestLinks(store).filter(
       (link) => !(link.prId === prId && link.taskId === taskId),
     );
@@ -106,16 +127,47 @@ export async function taskPullRequest(
   }
   if (input.action !== "link") throw new Error("Use link, unlink or read.");
   if (!(await own.list()).some((pr) => pullRequestIdentity(pr) === prId)) await own.link(reference);
-  if (!explicitTasks(store, prId).includes(taskId))
+  const saved = taskPullRequestLinks(store).find(
+    (link) => link.prId === prId && link.taskId === taskId,
+  );
+  if (!saved)
     store.set("task-pr-links", [
       ...taskPullRequestLinks(store),
       { prId, taskId, url: reference.url, linkedAt: new Date().toISOString() },
     ]);
+  let workerLinkError: string | undefined;
+  if (!saved?.workerLink && own.linkWorker) {
+    try {
+      const worker = await own.linkWorker(taskId, reference);
+      const links = taskPullRequestLinks(store);
+      if (
+        worker &&
+        (worker.created ||
+          links.some(
+            (link) =>
+              link.prId === prId &&
+              link.workerLink?.environmentId === own.environmentId &&
+              link.workerLink.threadId === worker.threadId,
+          ))
+      )
+        store.set(
+          "task-pr-links",
+          links.map((link) =>
+            link.prId === prId && link.taskId === taskId
+              ? { ...link, workerLink: { threadId: worker.threadId, environmentId: own.environmentId } }
+              : link,
+          ),
+        );
+    } catch (error) {
+      workerLinkError = errorMessage(error);
+    }
+  }
   forgetPullRequestCheck(store, work.id);
   await sync(work.id);
   return {
     linked: prId,
     tasks: explicitTasks(store, prId),
+    ...(workerLinkError ? { workerLinkError } : {}),
     guidance:
       "This only tells Tot which task to wake when the pull request's checks or review change. It is never authority to merge, ship or take any external action.",
   };

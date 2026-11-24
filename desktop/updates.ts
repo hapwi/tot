@@ -157,6 +157,7 @@ export class DesktopUpdates {
     fetch?: typeof fetch;
     now?: () => number;
     beforeInstall?: (version: string) => Promise<void>;
+    beforeRestart?: (version: string) => Promise<void>;
     /** Runs on a finished download, before the restart; the restart waits for it. */
     prepareInstall?: (file: string) => Promise<unknown>;
     /** Restore an owned backend if preparation or app replacement fails. */
@@ -438,11 +439,22 @@ export class DesktopUpdates {
       errorContext: undefined,
       installStage: this.options.beforeInstall ? "saving" : "preparing",
     });
-    if (this.options.beforeInstall || this.options.afterInstallFailure) {
+    if (
+      this.options.beforeInstall ||
+      this.options.beforeRestart ||
+      this.options.afterInstallFailure
+    ) {
       const version = this.state.version!;
       this.installing = (async () => {
         try {
           await this.options.beforeInstall?.(version);
+          if (this.options.beforeRestart) {
+            if (this.prepared) {
+              this.set({ installStage: "preparing" });
+              await this.prepared;
+            }
+            await this.options.beforeRestart(version);
+          }
           const state = await this.applyInstall();
           if (state.phase !== "error") {
             this.installCommitted = true;

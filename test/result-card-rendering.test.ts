@@ -30,6 +30,8 @@ test("chat renders fractional scores and keeps malformed result payloads out of 
         { name: "Opponent", score: 193.62 },
       ],
       source: { label: "Sleeper", url: "https://sleeper.com/" },
+      checkedAt: "2026-11-23T20:36:00Z",
+      date: "2026-11-23",
     };
     const fenced = (value: string) => `Before\n\n\`\`\`tot-result\n${value}\n\`\`\`\n\nAfter`;
     const render = (value: string, streaming = false) =>
@@ -44,6 +46,21 @@ test("chat renders fractional scores and keeps malformed result payloads out of 
     assert.match(html, /My team/);
     assert.match(html, />116\.60</);
     assert.match(html, /193\.62/);
+    assert.match(html, />Final</);
+    assert.match(html, /dateTime="2026-11-23"/i);
+    assert.doesNotMatch(html, /Checked/);
+    const live = render(JSON.stringify({ ...card, status: "live", date: undefined }));
+    assert.match(live, />116\.60</);
+    assert.doesNotMatch(live, /data-slot="badge"|Checked|<time\b/);
+    const facts = render(JSON.stringify({
+      type: "facts",
+      title: "League summary",
+      rows: [{ label: "Matchups", value: "2" }],
+      source: card.source,
+      checkedAt: card.checkedAt,
+    }));
+    assert.match(facts, /League summary/);
+    assert.doesNotMatch(facts, /Checked|<time\b/);
     const matchups = [
       card,
       {

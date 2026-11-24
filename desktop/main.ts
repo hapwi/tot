@@ -8,8 +8,9 @@ import {
 import { macPasskeyBackend } from "./browser-passkey-mac.ts";
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
 import { videoPictureInPicture } from "./video-picture-in-picture.ts";
+import { createFloatingBrowser, type FloatingBrowserAction } from "./floating-video.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
-import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
+import { applyBrowserAppearance, BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import {
   AUTOMATION_VIEWPORT,
   browserViewport,
@@ -24,25 +25,39 @@ import type {
   BridgeCapability,
   PreviewBounds,
 } from "../web/src/lib/workbench-bridge.ts";
+import { previewHostIdentity } from "./preview-host.ts";
 import type { CreatePreview, DesktopCommand, DesktopRequest, NativePreview } from "./types.ts";
 import {
   app,
   BrowserWindow,
+  View,
   WebContentsView,
   ipcMain,
   session,
   shell,
   dialog,
   Menu,
+  MenuItem,
   safeStorage,
   screen,
   Tray,
   nativeImage,
+  nativeTheme,
+  type MouseInputEvent,
+  type Rectangle,
 } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync, readFileSync } from "node:fs";
-import { capturePage } from "./capture.ts";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  checkpointBrowserUpdate,
+  flushBrowserProfile,
+  restoreBrowserUpdate,
+} from "./browser-profile.ts";
+import { BrowserPasswords, browserPasswordOrigin } from "./browser-passwords.ts";
+import { openBrowserMenu } from "./browser-menu.ts";
+import { BrowserAdBlocker } from "./browser-ad-blocker.ts";
+import { capturePage, cropEmulatedPreviewCapture } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
 import { createServiceScreen } from "./service-screen.ts";
@@ -93,7 +108,7 @@ import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission, mainWindowPermission } from "./browser-permissions.ts";
 import { downloadAllowed } from "./download-security.ts";
 import { closeViewContents, desktopLifecycle } from "./lifecycle.ts";
-import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
+import { macWindowButtonPosition, macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
 import {
   initializeBrowserStorage,
@@ -198,9 +213,37 @@ const userData = join(
 );
 mkdirSync(userData, { recursive: true, mode: 0o700 });
 app.setPath("userData", userData);
+const updateCookiesFile = join(userData, "browser-update-cookies");
+const passwords = new BrowserPasswords(join(userData, "browser-passwords"), safeStorage);
+const adBlocker = new BrowserAdBlocker(
+  join(userData, "browser-ad-blocking-exceptions"),
+  safeStorage,
+);
+const getBrowserSession = () => session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
+async function preserveBrowserUpdate(version: string) {
+  if (browserStorage.status !== "protected") return;
+  const profile = getBrowserSession();
+  const probe = new WebContentsView({ webPreferences: { session: profile, sandbox: true } });
+  try {
+    probe.webContents.debugger.attach("1.3");
+    await checkpointBrowserUpdate(profile, updateCookiesFile, safeStorage, version, async () => {
+      const result = await probe.webContents.debugger.sendCommand("Network.getAllCookies");
+      if (!Array.isArray(result.cookies)) throw new Error("Could not read the browser session.");
+      return result.cookies;
+    });
+  } catch {
+    console.warn("Tot could not save session cookies for this update.");
+  } finally {
+    closeViewContents(probe);
+  }
+}
 const locked = app.requestSingleInstanceLock();
 const lifecycle = desktopLifecycle(app, {
-  stop: stopLocalHost,
+  stop: async () => {
+    if (browserStorage.status === "protected")
+      await flushBrowserProfile(getBrowserSession()).catch(() => {});
+    await stopLocalHost();
+  },
   failed: (error) =>
     dialog.showErrorBox(
       "Tot could not finish shutting down",
@@ -216,12 +259,13 @@ let composerRect = { x: 0, y: 0, width: 0, height: 0 };
 const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
 function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.Input) {
   const key = input.key.toLowerCase();
-  if (input.type !== "keyDown" || input.alt || input.shift || !(input.meta || input.control))
+  if (input.type !== "keyDown" || input.alt || !(input.meta || input.control))
     return false;
-  const miniModifier =
+  const primaryModifier =
     process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
-  const shortcut =
-    key === "m" && miniModifier
+  const shortcut = input.shift
+    ? (primaryModifier && key === "l" ? "show-browser-toolbar" : null)
+    : key === "m" && primaryModifier
       ? "toggle-mini-chat"
       : key === "w"
         ? "close-tab"
@@ -231,6 +275,10 @@ function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.In
   if (!shortcut || (shortcut === "toggle-mini-chat" && !miniChatShortcutEnabled)) return false;
   event.preventDefault();
   if (window && !window.isDestroyed() && !(input.isAutoRepeat && shortcut !== "close-tab")) {
+    if (shortcut === "new-browser-tab" && activeTabId) {
+      const page = tabs.get(activeTabId);
+      if (page) hide(page);
+    }
     if (shortcut === "new-browser-tab" || shortcut === "toggle-mini-chat")
       window.webContents.focus();
     window.webContents.send("tot:workbench-shortcut", shortcut);
@@ -340,7 +388,10 @@ async function setComposerOverlay(input: {
 }
 
 const tabs = new Map<string, NativePreview>();
+const MAX_BROWSER_TABS = 24;
+const MAX_AGENT_TABS = 8;
 let activeTabId: string | null = null;
+let floatingPageCovered = false;
 let workAreaSessionId = randomUUID();
 let browserAutomation: DeviceBrowser | undefined;
 let revision = 1;
@@ -349,6 +400,8 @@ const capabilities: BridgeCapability[] = [
   "deviceToolbar",
   "annotate",
   "videoPictureInPicture",
+  "floatingVideo",
+  "floatingPage",
   "composerOverlay",
   "stop",
   "hardReload",
@@ -361,11 +414,13 @@ const capabilities: BridgeCapability[] = [
   "openExternal",
   "idempotentCreate",
   "totControl",
+  "browserPasswords",
+  "browserMenu",
 ];
 const snapshot = (): DesktopSnapshot => ({
   version: 2,
   revision,
-  maxTabs: 8,
+  maxTabs: MAX_BROWSER_TABS,
   capabilities,
   previewHost,
   platform: process.platform,
@@ -375,7 +430,9 @@ const snapshot = (): DesktopSnapshot => ({
   browserError: browserAutomation?.error,
   tabs: [...tabs.values()].map((tab) => ({
     ...tab.state,
+    adBlocking: /^https?:\/\//i.test(tab.state.url) ? adBlocker.enabled(tab.state.url) : undefined,
     controlledBy: browserAutomation?.controlOf(tab.state.id) ?? null,
+    agentThreadId: tab.state.privateLogin ? undefined : browserAutomation?.threadOf(tab.state.id) ?? tab.browserKey?.threadId,
   })),
   activeTabId,
   workAreaSessionId,
@@ -392,28 +449,68 @@ const hide = (tab: NativePreview) => {
   if (!tab.attached) return;
   cancelBrowserAnnotation(tab.view.webContents);
   tab.view.setVisible(false);
+  tab.clip.setVisible(false);
+  // Remove the entire native layer on macOS so an inactive tab can't cover or intercept the shell.
+  if (process.platform === "darwin" && window && !window.isDestroyed())
+    window.contentView.removeChildView(tab.clip);
   tab.attached = false;
+  if (tab.toolbarEdgeHovered) publishToolbarEdge(tab, false);
+  syncMacToolbarHover();
   syncBrowserShield();
   // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
   // as displayed so a second overlay cannot capture a resized or reflowed page.
   tab.view.webContents.setAudioMuted(!tab.state.videoPictureInPicture);
 };
 function closeWorkArea() {
-  for (const tab of tabs.values()) {
-    hide(tab);
-    window?.contentView.removeChildView(tab.view);
-    closeViewContents(tab.view);
-  }
-  tabs.clear();
+  for (const tab of tabs.values()) closeNativeTab(tab);
   activeTabId = null;
   workAreaSessionId = randomUUID();
   emit();
+}
+function retainBrowserTabsOnShellReload() {
+  macWorkbenchExpanded = undefined;
+  for (const tab of tabs.values()) {
+    tab.state.retainedOnReload = true;
+    hide(tab);
+  }
+  syncMacWindowControls();
 }
 function current(id: string) {
   const tab = tabs.get(id);
   if (!tab?.view.webContents || tab.view.webContents.isDestroyed())
     throw new Error("This preview tab has closed.");
   return tab;
+}
+function navigateHistory(tab: NativePreview, direction: "back" | "forward") {
+  const contents = tab.view.webContents;
+  if (contents.isDestroyed()) return;
+  const history = contents.navigationHistory;
+  if (direction === "back" ? history.canGoBack() : history.canGoForward()) {
+    tab.state.error = null;
+    if (direction === "back") history.goBack();
+    else history.goForward();
+  }
+}
+function canUseBrowserHistory(tab: NativePreview) {
+  return (
+    ((tab.attached && activeTabId === tab.state.id) || tab.floatingWindow?.isFocused() === true) &&
+    browserAutomation?.controlOf(tab.state.id) !== "tot"
+  );
+}
+const recentHistoryInput = new WeakMap<NativePreview, { source: string; at: number }>();
+function browserHistoryInput(tab: NativePreview, direction: "back" | "forward", source: string) {
+  if (!canUseBrowserHistory(tab)) return;
+  const now = Date.now();
+  const previous = recentHistoryInput.get(tab);
+  // Some platforms deliver one physical gesture both as native and guest input.
+  if (
+    previous &&
+    previous.source !== source &&
+    now - previous.at < (source === "swipe" || previous.source === "swipe" ? 420 : 140)
+  )
+    return;
+  recentHistoryInput.set(tab, { source, at: now });
+  navigateHistory(tab, direction);
 }
 function activate(id: string) {
   if (activeTabId === id) return;
@@ -432,9 +529,10 @@ function sync(tab: NativePreview) {
     canGoBack: wc.navigationHistory.canGoBack(),
     canGoForward: wc.navigationHistory.canGoForward(),
   });
+  if (tab.state.floatingPage) tab.floatingWindow?.setTitle(tab.state.title);
   emit();
 }
-async function navigate(tab: NativePreview, value: string) {
+async function navigate(tab: NativePreview, value: string, httpReferrer?: Electron.Referrer) {
   const url = browserUrl(value, origin);
   tab.state.error = null;
   tab.state.favicon = null;
@@ -443,7 +541,7 @@ async function navigate(tab: NativePreview, value: string) {
   emit();
   // did-fail-load owns failures. A rejected promise from an older load must not overwrite
   // a newer navigation's state (including a successful redirect or a pressed Back button).
-  void tab.view.webContents.loadURL(url).catch(() => {});
+  void tab.view.webContents.loadURL(url, httpReferrer ? { httpReferrer } : undefined).catch(() => {});
 }
 async function refreshBinding() {
   const response = await fetchHost(`${origin}/api/workbench/capabilities`, {
@@ -453,27 +551,34 @@ async function refreshBinding() {
   if (!response.ok)
     throw new Error("The selected Tot service could not verify this project binding.");
   const capability = await response.json();
-  previewHost =
-    capability.instanceId && capability.environmentId
-      ? {
-          instanceId: capability.instanceId,
-          environmentId: capability.environmentId,
-          locality: origin.startsWith("http:") ? "service-host" : "remote",
-        }
-      : null;
+  if (!capability.instanceId || !capability.environmentId)
+    throw new Error("Tot is reconnecting. Try opening this tab again.");
+  const previousHost = previewHostIdentity(previewHost);
+  previewHost = {
+    instanceId: capability.instanceId,
+    environmentId: capability.environmentId,
+    locality: origin.startsWith("http:") ? "service-host" : "remote",
+  };
+  const hostChanged = previousHost !== previewHostIdentity(previewHost);
   const authorizedProjects = new Set(capability.authorizedProjectIds ?? []);
+  let cleared = false;
   for (const tab of tabs.values())
     if (
-      tab.environmentId !== capability.environmentId ||
-      !authorizedProjects.has(tab.state.projectId)
-    )
+      tab.state.projectId &&
+      ((previousHost && hostChanged) ||
+        tab.environmentId !== capability.environmentId ||
+        !authorizedProjects.has(tab.state.projectId))
+    ) {
       tab.state.projectId = null;
+      cleared = true;
+    }
+  if (hostChanged || cleared) emit();
   return capability;
 }
 const previewReceipts = new Map<string, Pick<CreatePreview, "url" | "projectId">>();
 const userCreations = new Map<
   string,
-  Pick<CreatePreview, "url" | "projectId"> & { promise: Promise<DesktopSnapshot> }
+  Pick<CreatePreview, "url" | "projectId" | "expectedHost"> & { promise: Promise<DesktopSnapshot> }
 >();
 async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   if (input.creationKey != null) {
@@ -485,13 +590,14 @@ async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
       throw new Error("Invalid user preview creation identity.");
     const creationKey = input.creationKey;
     let saved = userCreations.get(creationKey);
-    if (saved && (saved.url !== input.url || saved.projectId !== input.projectId))
+    if (saved && (saved.url !== input.url || saved.projectId !== input.projectId ||
+      saved.expectedHost !== input.expectedHost))
       throw new Error("This browser opening already has a different project or address.");
     if (!saved) {
       if (userCreations.size >= 1024)
         throw new Error("Restart Tot normally before opening more browser tabs.");
       const promise = createTab(input);
-      saved = { url: input.url, projectId: input.projectId, promise };
+      saved = { url: input.url, projectId: input.projectId, expectedHost: input.expectedHost, promise };
       userCreations.set(creationKey, saved);
       void promise.catch(() => {
         if (userCreations.get(creationKey)?.promise === promise) userCreations.delete(creationKey);
@@ -507,33 +613,39 @@ async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
 async function createTab(
   input: CreatePreview = {},
   browserKey?: DesktopBrowserKey,
+  privateLogin = false,
 ): Promise<DesktopSnapshot> {
-  if (input.origin === "tot") {
-    if (typeof input.requestId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(input.requestId))
-      throw new Error("A stable Tot preview request identity is required.");
-    if (previewReceipts.has(input.requestId)) {
-      const saved = previewReceipts.get(input.requestId)!;
-      if (saved.url !== input.url || saved.projectId !== input.projectId)
-        throw new Error("This preview request identity has different content.");
-      const existing = [...tabs.values()].find((tab) => tab.state.requestId === input.requestId);
-      if (!existing)
-        throw new Error("This requested preview was already closed or its creation is uncertain.");
-      return snapshot();
-    }
-    if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value!);
-    previewReceipts.set(input.requestId, { url: input.url, projectId: input.projectId });
-  }
-  if (tabs.size >= 8) throw new Error("Close a preview tab before opening another (8 maximum).");
+  const requestId = input.origin === "tot" ? input.requestId : undefined;
+  if (input.origin === "tot" && (typeof requestId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId)))
+    throw new Error("A stable Tot preview request identity is required.");
+  const existingRequest = () => {
+    const saved = requestId && previewReceipts.get(requestId);
+    if (!saved) return false;
+    if (saved.url !== input.url || saved.projectId !== input.projectId)
+      throw new Error("This preview request identity has different content.");
+    if (![...tabs.values()].some((tab) => tab.state.requestId === requestId))
+      throw new Error("This requested preview was already closed or its creation is uncertain.");
+    return true;
+  };
+  if (existingRequest()) return snapshot();
   const url = browserUrl(input?.url ?? "about:blank", origin);
   if (
     input?.projectId != null &&
     (typeof input.projectId !== "string" || input.projectId.length > 1000)
   )
     throw new Error("Invalid project identity.");
-  const binding = input?.projectId ? await refreshBinding() : null;
+  const binding = input.projectId || input.expectedHost ? await refreshBinding() : null;
+  if (input.expectedHost && previewHostIdentity(previewHost) !== input.expectedHost)
+    throw new Error("The desktop connection changed. Open Browser again in the current project.");
   if (input?.projectId && !binding?.authorizedProjectIds?.includes(input.projectId))
     throw new Error("This project is not authorized by the current Tot connection.");
-  if (tabs.size >= 8) throw new Error("Close a preview tab before opening another (8 maximum).");
+  if (existingRequest()) return snapshot();
+  const backgroundAgent = Boolean(browserKey || (input.origin === "tot" && !input.activate));
+  const count = [...tabs.values()].filter((tab) => Boolean(tab.backgroundAgent) === backgroundAgent).length;
+  if (count >= (backgroundAgent ? MAX_AGENT_TABS : MAX_BROWSER_TABS))
+    throw new Error(backgroundAgent
+      ? "Tot has eight background tabs open. Reuse a tab or close an unused one."
+      : "Close a browser tab before opening another (24 maximum).");
   const id = `preview-${randomUUID()}`;
   if (browserStorage.status !== "protected") throw new Error(browserStorage.message);
   const view = new WebContentsView({
@@ -549,9 +661,21 @@ async function createTab(
       allowRunningInsecureContent: false,
     },
   });
+  const clip = new View();
+  // Clip the live browser at the overlay edge without resizing its viewport.
+  clip.setBorderRadius(1);
+  clip.setVisible(false);
+  const pageBounds = { x: 0, y: 0, ...AUTOMATION_VIEWPORT };
+  clip.setBounds(pageBounds);
+  clip.addChildView(view);
   const tab: NativePreview = {
+    clip,
+    pageBounds,
+    toolbarInset: 0,
+    watchToolbarEdge: false,
     view,
     browserKey,
+    backgroundAgent,
     attached: false,
     environmentId: binding?.environmentId ?? null,
     state: {
@@ -569,22 +693,24 @@ async function createTab(
       origin: input.origin && ["tot", "popup"].includes(input.origin) ? input.origin : "user",
       requestId: input.origin === "tot" ? (input.requestId ?? null) : null,
       creationKey: input.creationKey ?? null,
+      ...(privateLogin ? { privateLogin: true } : {}),
       ...(browserKey ? { viewport: { ...AUTOMATION_VIEWPORT } } : {}),
     },
   };
   tabs.set(id, tab);
-  view.setBackgroundColor("#1c1c1c");
-  // Retain the guest's native surface while hidden; reparenting it on each pane
-  // switch can leave a blank Wayland surface when the same guest returns.
   if (!window || window.isDestroyed()) {
     tabs.delete(id);
     view.webContents.close();
     throw new Error("The Tot window has closed.");
   }
   view.setVisible(false);
-  view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
-  // Keep the focused composer in place when inserting a background browser surface.
-  window.contentView.addChildView(view, 0);
+  view.setBounds(pageBounds);
+  // Wayland guests can return blank if their native surface is reparented.
+  if (process.platform !== "darwin") window.contentView.addChildView(clip, 0);
+  if (requestId) {
+    if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value!);
+    previewReceipts.set(requestId, { url: input.url, projectId: input.projectId });
+  }
   const wc = view.webContents;
   // window.close() and CDP can destroy a guest without going through the workbench.
   wc.once("destroyed", () => {
@@ -594,43 +720,118 @@ async function createTab(
   });
   tab.toggleVideoPictureInPicture = videoPictureInPicture(wc, (active) => {
     if (tabs.get(id) !== tab || wc.isDestroyed()) return;
-    tab.state.videoPictureInPicture = active;
-    wc.setAudioMuted(!tab.attached && !active);
+    tab.state.videoPictureInPicture = active || Boolean(tab.state.floatingVideo);
+    wc.setAudioMuted(!tab.attached && !active && !tab.floatingWindow);
     emit();
   });
   if (passkeyConfiguration.browserPasskeys) browserPasskeys.attach(wc, () => window);
   // Initialize an inert renderer, then configure metrics before the first site's scripts
   // choose a responsive layout. Applying renderer-local emulation after load is too late.
-  await wc.loadURL("about:blank");
-  if (wc.isDestroyed() || tabs.get(id) !== tab) throw new Error("This browser tab has closed.");
-  tab.viewportReady = true;
-  await applyViewport(tab);
+  try {
+    await wc.loadURL("about:blank");
+    if (wc.isDestroyed() || tabs.get(id) !== tab) throw new Error("This browser tab has closed.");
+    tab.viewportReady = true;
+    await applyViewport(tab);
+    await applyBrowserAppearance(view, "system", nativeTheme.shouldUseDarkColors);
+  } catch (error) {
+    if (tabs.get(id) === tab) {
+      if (requestId) previewReceipts.delete(requestId);
+      closeNativeTab(tab);
+      emit();
+    }
+    throw error;
+  }
   wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
     if (
       wc.isDestroyed() ||
+      !canUseBrowserHistory(tab) ||
       event.senderFrame !== wc.mainFrame ||
       !input ||
       typeof input !== "object" ||
       !("direction" in input)
     )
       return;
-    if (input.direction === "back" && wc.navigationHistory.canGoBack())
-      wc.navigationHistory.goBack();
-    if (input.direction === "forward" && wc.navigationHistory.canGoForward())
-      wc.navigationHistory.goForward();
+    if (input.direction === "back" || input.direction === "forward")
+      browserHistoryInput(
+        tab,
+        input.direction,
+        "source" in input && input.source === "wheel" ? "wheel" : "thumb",
+      );
   });
-  const acceptsUserFocus = () =>
-    tab.attached && activeTabId === id && browserAutomation?.controlOf(id) !== "tot";
+  const acceptsUserFocus = () => canUseBrowserHistory(tab);
+  wc.ipc.on("tot:browser-password-field", (event, focused: unknown) => {
+    if (event.senderFrame !== wc.mainFrame || focused !== true || tab.state.passwordField) return;
+    tab.state.passwordField = true;
+    emit();
+  });
+  wc.on("dom-ready", () => {
+    if (tab.state.privateLogin) wc.send("tot:browser-private-sign-in");
+  });
+  wc.ipc.on("tot:browser-sign-in-username", (event, username: unknown) => {
+    if (tab.state.privateLogin && event.senderFrame === wc.mainFrame)
+      passwords.rememberUsername(wc, username);
+  });
+  wc.on("context-menu", (_event, params) => {
+    if (!window || window.isDestroyed()) return;
+    const privateField = tab.state.privateLogin && params.isEditable;
+    if (privateField && tab.state.passwordField && browserPasswordOrigin(wc.getURL())) {
+      void command({ type: "passwords", tabId: id }).catch(() => {});
+    } else if (privateField || tab.watchToolbarEdge) {
+      Menu.buildFromTemplate([
+        ...(tab.watchToolbarEdge
+          ? [{ label: "Show Browser Toolbar", click: showBrowserToolbar }]
+          : []),
+        ...(privateField ? ([
+          ...(tab.watchToolbarEdge ? [{ type: "separator" as const }] : []),
+          { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" },
+        ] satisfies Electron.MenuItemConstructorOptions[]) : []),
+      ]).popup({ window });
+    }
+  });
+  // Chromium can send thumb-button history to the outer app even over a guest.
+  wc.on("before-mouse-event", (event, mouse) => {
+    if (mouse.type === "mouseMove") updateToolbarEdge(tab, mouse);
+    const button: string | undefined = mouse.button;
+    if (
+      (button !== "back" && button !== "forward") ||
+      (mouse.type !== "mouseDown" && mouse.type !== "mouseUp")
+    )
+      return;
+    event.preventDefault();
+    if (mouse.type === "mouseUp") browserHistoryInput(tab, button, "thumb");
+  });
   wc.on("before-input-event", (event, input) => {
     if (!acceptsUserFocus()) return;
-    if (interceptWorkbenchTabShortcut(event, input)) return;
+    if (tab.state.floatingPage && input.type === "keyDown" && input.control && input.key === "Tab") {
+      event.preventDefault();
+      const choices = [...tabs.values()].filter(canFloatTab);
+      const index = choices.indexOf(tab);
+      const next = choices.at((index + (input.shift ? -1 : 1)) % choices.length);
+      if (next && tab.floatingWindow) void attachFloatingTab(tab.floatingWindow, next, true).catch(() => {});
+      return;
+    }
+    if (!tab.floatingWindow && interceptWorkbenchTabShortcut(event, input)) return;
+    if (
+      input.type === "keyDown" &&
+      !input.shift &&
+      !input.control &&
+      ((input.alt && !input.meta && (input.key === "ArrowLeft" || input.key === "ArrowRight")) ||
+        (process.platform === "darwin" &&
+          input.meta &&
+          !input.alt &&
+          (input.key === "[" || input.key === "]")))
+    ) {
+      event.preventDefault();
+      navigateHistory(tab, input.key === "ArrowLeft" || input.key === "[" ? "back" : "forward");
+      return;
+    }
     if (
       input.type === "keyDown" &&
       (input.control || input.meta) &&
       input.key.toLowerCase() === "l"
     ) {
       event.preventDefault();
-      if (activeTabId === tab.state.id && window && !window.isDestroyed()) {
+      if (!tab.floatingWindow && activeTabId === tab.state.id && window && !window.isDestroyed()) {
         window.webContents.focus();
         window.webContents.send("tot:browser-focus-address");
       }
@@ -638,6 +839,7 @@ async function createTab(
   });
   wc.on("did-start-navigation", (_event, url, inPlace, mainFrame) => {
     if (!mainFrame || inPlace) return;
+    tab.state.passwordField = false;
     tab.state.error = null;
     tab.state.url = url;
     tab.state.favicon = null;
@@ -681,9 +883,21 @@ async function createTab(
       event.preventDefault();
     }
   });
-  wc.setWindowOpenHandler(({ url: target }) => {
+  wc.setWindowOpenHandler(({ url: target, disposition, postBody, referrer }) => {
     try {
+      if (tab.state.privateLogin) {
+        void createTab({ url: target, origin: "popup", activate: true }, undefined, true).catch(
+          () => {},
+        );
+        return { action: "deny" };
+      }
       const foreground = acceptsUserFocus();
+      if (!foreground && browserAutomation?.controlOf(id) === "tot" &&
+          disposition === "foreground-tab" && !postBody && /^https?:\/\//i.test(target) &&
+          new URL(target).origin === new URL(wc.getURL()).origin) {
+        void navigate(tab, target, referrer).catch(() => {});
+        return { action: "deny" };
+      }
       void create({
         url: target,
         projectId: tab.state.projectId,
@@ -714,7 +928,7 @@ async function createTab(
     void navigate(tab, url).catch(() => {});
   } else {
     await navigate(tab, url);
-    if (browserAutomation?.clientId)
+    if (!privateLogin && browserAutomation?.clientId)
       void browserAutomation.share({ id, wc }).catch((error) => {
         browserAutomation!.error = error.message;
         emit();
@@ -735,6 +949,7 @@ const TOT_CONTROLLED_PAUSES = new Set<DesktopCommand["type"]>([
   "zoom",
   "colorScheme",
   "clearData",
+  "passwords",
 ]);
 async function command(input: DesktopCommand) {
   const tab = current(input?.tabId),
@@ -745,10 +960,43 @@ async function command(input: DesktopCommand) {
   )
     throw new Error("Tot is using this tab. Take over to use it, or open your own tab.");
   switch (input?.type) {
+    case "adBlocking":
+      adBlocker.toggle(wc.getURL());
+      break;
+    case "passwords": {
+      if (
+        !window ||
+        window.isDestroyed() ||
+        !window.isFocused() ||
+        activeTabId !== tab.state.id ||
+        !browserPasswordOrigin(wc.getURL()) ||
+        browserStorage.status !== "protected"
+      )
+        throw new Error("Open the sign-in page over HTTPS to use saved passwords.");
+      if (!tab.state.privateLogin) {
+        tab.state.privateLogin = true;
+        browserAutomation?.makePrivate({ id: tab.state.id, wc });
+        wc.send("tot:browser-private-sign-in");
+        emit();
+      }
+      const owner = window;
+      await passwords.open(
+        wc,
+        owner,
+        () =>
+          !owner.isDestroyed() &&
+          activeTabId === tab.state.id &&
+          tab.state.privateLogin === true &&
+          browserStorage.status === "protected",
+      );
+      break;
+    }
     case "takeOver":
       if (!browserAutomation?.takeOver(tab.state.id)) throw new Error("Tot is not using this tab.");
       break;
     case "handBack":
+      if (tab.floatingWindow)
+        throw new Error("Return the page to its tab before handing control back.");
       browserAutomation?.handBack(tab.state.id);
       break;
     case "viewport":
@@ -762,16 +1010,8 @@ async function command(input: DesktopCommand) {
       await navigate(tab, input.url);
       break;
     case "back":
-      if (wc.navigationHistory.canGoBack()) {
-        tab.state.error = null;
-        wc.navigationHistory.goBack();
-      }
-      break;
     case "forward":
-      if (wc.navigationHistory.canGoForward()) {
-        tab.state.error = null;
-        wc.navigationHistory.goForward();
-      }
+      navigateHistory(tab, input.type);
       break;
     case "reload":
       tab.state.error = null;
@@ -805,12 +1045,14 @@ async function command(input: DesktopCommand) {
     case "colorScheme": {
       if (!["system", "light", "dark"].includes(input.value))
         throw new Error("Choose system, light or dark.");
-      if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-      await wc.debugger.sendCommand("Emulation.setEmulatedMedia", {
-        features:
-          input.value === "system" ? [] : [{ name: "prefers-color-scheme", value: input.value }],
-      });
+      const previous = tab.state.colorScheme;
       tab.state.colorScheme = input.value;
+      try {
+        await applyBrowserAppearance(tab.view, input.value, nativeTheme.shouldUseDarkColors);
+      } catch (error) {
+        if (tab.state.colorScheme === input.value) tab.state.colorScheme = previous;
+        throw error;
+      }
       break;
     }
     case "clearData": {
@@ -860,8 +1102,9 @@ async function command(input: DesktopCommand) {
   return snapshot();
 }
 function forgetNativeTab(tab: NativePreview) {
-  if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.view);
   tabs.delete(tab.state.id);
+  if (tab.floatingWindow && !tab.floatingWindow.isDestroyed()) tab.floatingWindow.close();
+  if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.clip);
   if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
   syncBrowserShield();
 }
@@ -877,8 +1120,119 @@ function closeNativeTab(tab: NativePreview) {
  * the two are told apart by route rather than by timing.
  */
 let browserShield: { view: WebContentsView; window: BrowserWindow } | null = null;
+let macToolbarHover: ReturnType<typeof setInterval> | undefined;
+let macWorkbenchExpanded: boolean | undefined;
+let macBrowserButtonsHidden: boolean | undefined;
+
+function showBrowserToolbar() {
+  if (window && !window.isDestroyed())
+    window.webContents.send("tot:workbench-shortcut", "show-browser-toolbar");
+}
+
+function publishToolbarEdge(tab: NativePreview, hovered: boolean) {
+  if (tab.toolbarEdgeHovered === hovered) return;
+  tab.toolbarEdgeHovered = hovered;
+  if (window && !window.isDestroyed())
+    window.webContents.send("tot:browser-toolbar-edge", tab.state.id, hovered);
+}
+
+function updateToolbarEdge(tab: NativePreview, mouse: MouseInputEvent) {
+  if (
+    process.platform === "darwin" ||
+    !tab.attached ||
+    tab.state.id !== activeTabId ||
+    !tab.watchToolbarEdge ||
+    tab.floatingWindow ||
+    !window ||
+    window.isDestroyed()
+  )
+    return;
+  // Widget coordinates can start at an embedded frame in the middle of the page.
+  // Use the event and window's shared coordinate space, including Wayland's window origin.
+  const { globalX, globalY } = mouse;
+  const { x: windowX, y: windowY } = window.getContentBounds();
+  const { x, y, width } = tab.pageBounds;
+  const left = windowX + x;
+  const top = windowY + y;
+  const edgeHeight = 8;
+  publishToolbarEdge(
+    tab,
+    tab.toolbarInset < edgeHeight &&
+      globalX !== undefined && globalY !== undefined &&
+      globalX >= left && globalX < left + width &&
+      globalY >= top && globalY < top + edgeHeight,
+  );
+}
+
+function macToolbarTarget() {
+  const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+  if (
+    !window ||
+    window.isDestroyed() ||
+    !window.isVisible() ||
+    window.isMinimized() ||
+    !tab?.attached ||
+    !tab.watchToolbarEdge ||
+    tab.floatingWindow
+  )
+    return;
+  return { owner: window, tab };
+}
+
+function syncMacToolbarHover() {
+  if (process.platform !== "darwin") return;
+  if (!macToolbarTarget()) {
+    clearInterval(macToolbarHover);
+    macToolbarHover = undefined;
+    return;
+  }
+  // macOS can route the pointer to the page, shell or title bar. Track the
+  // physical edge independently while a focused tab uses the floating toolbar.
+  macToolbarHover ??= setInterval(() => {
+    const target = macToolbarTarget();
+    if (!target) {
+      syncMacToolbarHover();
+      return;
+    }
+    const { owner, tab } = target;
+    const content = owner.getContentBounds();
+    const pointer = screen.getCursorScreenPoint();
+    const { x, y, width, height } = tab.toolbarBounds ?? {
+      ...tab.pageBounds,
+      height: tab.toolbarInset,
+    };
+    const left = content.x + x;
+    const top = content.y + y;
+    publishToolbarEdge(
+      tab,
+      pointer.x >= left &&
+        pointer.x < left + width &&
+        pointer.y >= top - 8 &&
+        pointer.y < top + Math.max(18, height),
+    );
+  }, 50);
+}
+
+function syncMacWindowControls() {
+  if (process.platform !== "darwin" || !window || window.isDestroyed() || window.isFullScreen()) return;
+  const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+  // Older renderers still send the expanded flag with the attached browser.
+  const hidden = macWorkbenchExpanded ?? Boolean(tab?.attached && tab.hideBrowserWindowControls);
+  const changed = macBrowserButtonsHidden !== hidden;
+  if (changed) {
+    window.setWindowButtonVisibility(!hidden);
+    macBrowserButtonsHidden = hidden;
+  }
+  if (hidden) return;
+  const desired = macWindowButtonPosition(window.webContents.getZoomFactor());
+  const current = window.getWindowButtonPosition();
+  if (changed || current?.x !== desired.x || current?.y !== desired.y)
+    window.setWindowButtonPosition(desired);
+}
+
 function syncBrowserShield() {
   if (!window || window.isDestroyed()) return;
+  syncMacWindowControls();
   const tab = activeTabId ? tabs.get(activeTabId) : undefined;
   const cover =
     tab?.attached &&
@@ -903,17 +1257,22 @@ function syncBrowserShield() {
     view.setBackgroundColor("#00000000");
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     view.webContents.on("will-navigate", (event) => event.preventDefault());
+    view.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
+    view.webContents.on("before-mouse-event", (_event, mouse) => {
+      const active = activeTabId ? tabs.get(activeTabId) : undefined;
+      if (active && mouse.type === "mouseMove") updateToolbarEdge(active, mouse);
+    });
     void view.webContents
       .loadURL("data:text/html,<style>html{background:transparent;cursor:default}</style>")
       .catch(() => {});
     browserShield = { view, window };
   }
   const shield = browserShield.view;
-  if (window.contentView.children[window.contentView.children.indexOf(cover.view) + 1] !== shield) {
+  if (window.contentView.children[window.contentView.children.indexOf(cover.clip) + 1] !== shield) {
     if (window.contentView.children.includes(shield)) window.contentView.removeChildView(shield);
-    window.contentView.addChildView(shield, window.contentView.children.indexOf(cover.view) + 1);
+    window.contentView.addChildView(shield, window.contentView.children.indexOf(cover.clip) + 1);
   }
-  const rectangle = cover.view.getBounds();
+  const rectangle = cover.clip.getBounds();
   const previous = shield.getBounds();
   if (
     Object.keys(rectangle).some(
@@ -928,20 +1287,49 @@ function syncBrowserShield() {
 async function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed() || !tab.viewportReady) return;
-  const viewport = tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null);
+  const viewport = tab.floatingWindow
+    ? null
+    : (tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null));
   await applyBrowserViewport(wc, viewport, tab.view.getBounds());
 }
+function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInset: number) {
+  const inset = Math.min(toolbarInset, Math.max(0, rectangle.height - 1));
+  if (tab.toolbarInset > inset) tab.toolbarEdgeHovered = undefined;
+  const clip = { ...rectangle, y: rectangle.y + inset, height: rectangle.height - inset };
+  // A Mac WebContentsView can paint past its parent clip. Keep the native page itself below the chrome.
+  const page = process.platform === "darwin"
+    ? { x: 0, y: 0, width: clip.width, height: clip.height }
+    : { x: 0, y: -inset, width: rectangle.width, height: rectangle.height };
+  const previousClip = tab.clip.getBounds();
+  const previousPage = tab.view.getBounds();
+  if (
+    Object.keys(clip).some(
+      (key) => clip[key as keyof Rectangle] !== previousClip[key as keyof Rectangle],
+    )
+  )
+    tab.clip.setBounds(clip);
+  if (
+    Object.keys(page).some(
+      (key) => page[key as keyof Rectangle] !== previousPage[key as keyof Rectangle],
+    )
+  )
+    tab.view.setBounds(page);
+  tab.pageBounds = rectangle;
+  tab.toolbarInset = inset;
+}
+
 async function bounds(input: PreviewBounds) {
   // React cleanup can arrive after the close command has already removed its native tab.
   if (input?.visible === false && !tabs.has(input.tabId)) return;
   const tab = current(input?.tabId);
+  if (tab.floatingWindow) return;
   if (!window || window.isDestroyed()) throw new Error("The Tot window has closed.");
   if (typeof input.visible !== "boolean") throw new Error("Invalid preview visibility.");
-  const rectangle = previewBounds(
-    input.bounds,
-    window.getContentSize(),
-    window.webContents.getZoomFactor(),
-  );
+  if (input.toolbar && (!Number.isFinite(input.toolbar.inset) || input.toolbar.inset < 0))
+    throw new Error("Invalid browser toolbar position.");
+  const zoom = window.webContents.getZoomFactor();
+  const size = window.getContentSize();
+  const rectangle = previewBounds(input.bounds, size, zoom);
   if (
     !input.visible ||
     tab.state.id !== activeTabId ||
@@ -957,7 +1345,7 @@ async function bounds(input: PreviewBounds) {
     ? Math.max(
         0,
         Math.min(
-          Math.round(cssRadius * window.webContents.getZoomFactor()),
+          Math.round(cssRadius * zoom),
           Math.floor(Math.min(rectangle.width, rectangle.height) / 2),
         ),
       )
@@ -966,20 +1354,22 @@ async function bounds(input: PreviewBounds) {
     tab.view.setBorderRadius(radius);
     tab.cornerRadius = radius;
   }
-  const previousBounds = tab.view.getBounds();
-  if (
-    Object.keys(rectangle).some(
-      (key) =>
-        rectangle[key as keyof typeof rectangle] !== previousBounds[key as keyof typeof rectangle],
-    )
-  )
-    tab.view.setBounds(rectangle);
+  const watch = Boolean(input.toolbar);
+  if (watch !== tab.watchToolbarEdge) tab.toolbarEdgeHovered = undefined;
+  tab.watchToolbarEdge = watch;
+  tab.toolbarBounds = input.toolbar?.edge && previewBounds(input.toolbar.edge, size, zoom);
+  tab.hideBrowserWindowControls = input.toolbar?.hideWindowControls === true;
+  layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
   const resuming = !tab.attached;
   if (!tab.attached) {
+    tab.toolbarEdgeHovered = undefined;
+    if (process.platform === "darwin") window.contentView.addChildView(tab.clip, 0);
+    tab.clip.setVisible(true);
     tab.view.setVisible(true);
     tab.attached = true;
     tab.view.webContents.invalidate();
   }
+  syncMacToolbarHover();
   syncBrowserShield();
   await applyViewport(tab);
   if (!tab.attached || tab.state.id !== activeTabId) return;
@@ -1005,7 +1395,127 @@ async function bounds(input: PreviewBounds) {
     }
   }
 }
+
+function canFloatTab(tab: NativePreview) {
+  return (
+    tabs.get(tab.state.id) === tab &&
+    tab.viewportReady === true &&
+    !tab.view.webContents.isDestroyed() &&
+    browserAutomation?.controlOf(tab.state.id) !== "tot" &&
+    /^https?:\/\//i.test(tab.state.url)
+  );
+}
+
+async function attachFloatingTab(
+  floating: NonNullable<NativePreview["floatingWindow"]>,
+  tab: NativePreview,
+  page: boolean,
+) {
+  const owner = window;
+  if (!owner || owner.isDestroyed() || floating.isDestroyed() || !canFloatTab(tab)) return false;
+  if (tab.floatingWindow === floating) return true;
+  const guest = tab.view;
+  const contents = guest.webContents;
+  const previousBounds = guest.getBounds();
+  hide(tab);
+  floating.attach(guest, () => {
+    tab.floatingWindow = undefined;
+    tab.state.floatingPage = false;
+    if (tab.state.floatingVideo) {
+      tab.state.floatingVideo = false;
+      tab.state.videoPictureInPicture = false;
+    }
+    if (!contents.isDestroyed() && !owner.isDestroyed() && tabs.get(tab.state.id) === tab) {
+      guest.setVisible(false);
+      contents.setAudioMuted(!tab.state.videoPictureInPicture);
+      guest.setBounds(previousBounds);
+      tab.clip.addChildView(guest);
+      void applyViewport(tab).catch(() => {});
+    }
+    emit();
+  });
+  tab.floatingWindow = floating;
+  tab.state.floatingPage = page;
+  if (page) floating.setTitle(tab.state.title);
+  else {
+    tab.state.floatingVideo = true;
+    tab.state.videoPictureInPicture = true;
+  }
+  browserAutomation?.takeOver(tab.state.id);
+  tab.cornerRadius = undefined;
+  guest.setBorderRadius(0);
+  emit();
+  try {
+    await applyViewport(tab);
+    if (contents.isDestroyed() || floating.isDestroyed() || tab.floatingWindow !== floating)
+      return false;
+    contents.setAudioMuted(false);
+    guest.setVisible(true);
+    floating.show(floatingPageCovered);
+    if (!page || !floatingPageCovered) contents.focus();
+    contents.invalidate();
+    return true;
+  } catch {
+    if (!floating.isDestroyed() && tab.floatingWindow === floating) floating.close();
+    return false;
+  }
+}
+
+function floatingBrowserAction(
+  floating: NonNullable<NativePreview["floatingWindow"]>,
+  action: FloatingBrowserAction,
+) {
+  const tab = [...tabs.values()].find((candidate) => candidate.floatingWindow === floating);
+  if (!tab || !canFloatTab(tab)) return;
+  if (action === "back" || action === "forward") navigateHistory(tab, action);
+  else if (action === "reload") tab.view.webContents.reload();
+  else {
+    Menu.buildFromTemplate(
+      [...tabs.values()].filter(canFloatTab).map((target) => ({
+        label: target.state.title.slice(0, 100),
+        type: "checkbox",
+        checked: target === tab,
+        click: () => void attachFloatingTab(floating, target, true).catch(() => {}),
+      })),
+    ).popup({ window: floating.window });
+  }
+}
+
+async function openFloatingBrowser(tab: NativePreview, ratio: number, page = false) {
+  const owner = window;
+  if (!owner || owner.isDestroyed() || activeTabId !== tab.state.id || !canFloatTab(tab))
+    return false;
+  const existing = [...tabs.values()].find((candidate) => candidate.floatingWindow);
+  if (page && existing?.state.floatingPage && existing.floatingWindow)
+    return attachFloatingTab(existing.floatingWindow, tab, true);
+  existing?.floatingWindow?.close();
+  const floating = createFloatingBrowser(owner, {
+    ratio,
+    onAction: page ? (action) => floatingBrowserAction(floating, action) : undefined,
+  });
+  try {
+    return await attachFloatingTab(floating, tab, page);
+  } finally {
+    if (
+      !floating.isDestroyed() &&
+      ![...tabs.values()].some((candidate) => candidate.floatingWindow === floating)
+    )
+      floating.close();
+  }
+}
 async function start() {
+  let systemDark = nativeTheme.shouldUseDarkColors;
+  const updateBrowserBackgrounds = () => {
+    const dark = nativeTheme.shouldUseDarkColors;
+    if (dark === systemDark) return;
+    systemDark = dark;
+    for (const tab of tabs.values()) {
+      if (tab.state.colorScheme === "system" && tab.viewportReady)
+        void applyBrowserAppearance(tab.view, "system", dark).catch(() => {});
+    }
+  };
+  nativeTheme.on("updated", updateBrowserBackgrounds);
+  app.once("will-quit", () => nativeTheme.off("updated", updateBrowserBackgrounds));
   const hostFetch: typeof fetch = async (input, options) => {
     const url = new URL(
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
@@ -1078,11 +1588,13 @@ async function start() {
   };
   const updates = new DesktopUpdates({
     beforeInstall: authorizeHostUpdate,
+    beforeRestart: preserveBrowserUpdate,
     // A Linux AppImage update is unpacked while Tot still runs, so the restart skips that step.
     ...(app.isPackaged && process.platform === "linux" && process.env.APPIMAGE_EXTRACT_AND_RUN
       ? { prepareInstall: (file: string) => prepareAppImageUpdate(file) }
       : {}),
     afterInstallFailure: async (version) => {
+      rmSync(updateCookiesFile, { force: true });
       if (!hostingHere) return;
       const [intent, owned] = await Promise.all([
         readUpdateIntent(updateIntentFile),
@@ -1284,7 +1796,7 @@ async function start() {
           },
         ] as Electron.MenuItemConstructorOptions[])),
     { role: "editMenu" },
-    { role: "viewMenu" },
+    { role: "viewMenu", id: "view" },
   ];
   const normalMenu = Menu.buildFromTemplate([...applicationMenu, { role: "windowMenu" }]);
   // AppKit can resolve Cmd+M through the Window menu before the focused guest receives a key.
@@ -1312,6 +1824,19 @@ async function start() {
           },
         ])
       : null;
+  for (const menu of [normalMenu, miniChatMenu]) {
+    const view = menu?.getMenuItemById("view")?.submenu;
+    if (!view) continue;
+    view.insert(
+      0,
+      new MenuItem({
+        label: "Show Browser Toolbar",
+        accelerator: "CommandOrControl+Shift+L",
+        click: showBrowserToolbar,
+      }),
+    );
+    view.insert(1, new MenuItem({ type: "separator" }));
+  }
   function enableMiniChatShortcut(enabled: boolean) {
     if (miniChatShortcutEnabled === enabled) return;
     miniChatShortcutEnabled = enabled;
@@ -1326,6 +1851,9 @@ async function start() {
   );
   if (browserStorage.status === "protected") {
     const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
+    await adBlocker
+      .install(browserSession, join(directory, "browser-filter-lists.txt.gz"))
+      .catch(() => console.warn("Tot could not load the bundled ad-blocking filters."));
     installPasskeyAccountSelection(browserSession, dialog, (frame) => {
       if (!frame || !window || window.isDestroyed()) return null;
       const tab = [...tabs.values()].find(
@@ -1377,9 +1905,37 @@ async function start() {
   });
   lifecycle.mainWindowOpened();
   window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
-    if (mainFrame && !inPlace) enableMiniChatShortcut(false);
+    if (mainFrame && !inPlace) {
+      enableMiniChatShortcut(false);
+      retainBrowserTabsOnShellReload();
+    }
   });
+  window.webContents.on("render-process-gone", retainBrowserTabsOnShellReload);
   window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
+  window.webContents.on("zoom-changed", () => setImmediate(syncMacWindowControls));
+  window.on("leave-full-screen", () => {
+    macBrowserButtonsHidden = undefined;
+    syncBrowserShield();
+  });
+  window.on("focus", syncMacToolbarHover);
+  window.on("blur", syncMacToolbarHover);
+  window.on("show", syncMacToolbarHover);
+  window.on("restore", syncMacToolbarHover);
+  if (process.platform === "darwin")
+    window.on("swipe", (event, direction) => {
+      const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+      if (!tab || !canUseBrowserHistory(tab) || (direction !== "left" && direction !== "right"))
+        return;
+      event.preventDefault();
+      browserHistoryInput(tab, direction === "left" ? "back" : "forward", "swipe");
+    });
+  window.on("app-command", (event, action) => {
+    if (action !== "browser-backward" && action !== "browser-forward") return;
+    const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+    if (!tab || !tab.attached) return;
+    event.preventDefault();
+    browserHistoryInput(tab, action === "browser-backward" ? "back" : "forward", "app-command");
+  });
   if (process.platform === "darwin")
     window.webContents.on("dom-ready", () => {
       void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
@@ -1439,6 +1995,24 @@ async function start() {
       case "browser-login":
         if (overlayCaller) throw new Error("Browser login settings require the main window.");
         return browserLogin(request.input);
+      case "browser-menu": {
+        if (overlayCaller || activeTabId !== request.input?.tabId) return null;
+        const tab = current(request.input.tabId);
+        return openBrowserMenu(
+          window,
+          {
+            ...tab.state,
+            adBlocking: adBlocker.enabled(tab.state.url),
+            controlledBy: browserAutomation?.controlOf(tab.state.id),
+          },
+          request.input,
+        );
+      }
+      case "browser-float-covered":
+        if (overlayCaller || typeof request.covered !== "boolean") return;
+        floatingPageCovered = request.covered;
+        for (const tab of tabs.values()) tab.floatingWindow?.setCovered(floatingPageCovered);
+        return;
       case "close-window":
         if (overlayCaller) throw new Error("Only the main window closes the app window.");
         setImmediate(() => {
@@ -1475,12 +2049,34 @@ async function start() {
       case "video-picture-in-picture": {
         if (overlayCaller) throw new Error("Use the browser menu to open a floating video.");
         const tab = current(request.input.tabId);
-        const canOpen = () => activeTabId === tab.state.id && /^https?:\/\//i.test(tab.state.url);
-        if (canOpen()) await tab.toggleVideoPictureInPicture?.(canOpen);
-        return;
+        if (tab.floatingWindow) {
+          tab.floatingWindow.close();
+          return "closed";
+        }
+        const canOpen = () =>
+          activeTabId === tab.state.id && canFloatTab(tab) && !tab.floatingWindow;
+        const floatPage = async () =>
+          (await openFloatingBrowser(tab, 1.5, true)) ? "opened" : "blocked";
+        if (!canOpen()) return;
+        if (request.input.page === true) return floatPage();
+        if (tab.state.privateLogin) return;
+        const result = await tab.toggleVideoPictureInPicture?.(
+          canOpen,
+          (ratio) => openFloatingBrowser(tab, ratio),
+          request.input.feed === true,
+        );
+        if (
+          canOpen() &&
+          request.input.feed !== true &&
+          (result === "unavailable" || result === "blocked")
+        )
+          return floatPage();
+        return result;
       }
       case "pick": {
         const tab = current(request.input.tabId);
+        if (tab.state.privateLogin)
+          throw new Error("Close the private sign-in tab before sharing a page.");
         const viewport = tab.state.viewport;
         const bounds = tab.view.getBounds();
         const scale = viewport
@@ -1531,25 +2127,41 @@ async function start() {
             throw new Error("Unknown update action.");
         }
       case "state":
-        await refreshBinding().catch(() => {
-          previewHost = null;
-          for (const tab of tabs.values()) tab.state.projectId = null;
-        });
-        return snapshot();
+        return refreshBinding().then(
+          () => snapshot(),
+          () => ({ ...snapshot(), previewHost: null }),
+        );
       case "create":
         return create(request.input);
       case "command":
         return command(request.input);
       case "bounds":
         return bounds(request.input);
+      case "workbench-expanded":
+        if (overlayCaller || typeof request.expanded !== "boolean")
+          throw new Error("Workbench layout requires the main window.");
+        if (process.platform === "darwin") {
+          macWorkbenchExpanded = request.expanded;
+          syncMacWindowControls();
+        }
+        return;
       case "capture": {
         const tab = current(request.input.tabId);
+        if (tab.state.privateLogin)
+          throw new Error("Close the private sign-in tab before sharing a page.");
+        const image = await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
+          stayHidden: true,
+        });
+        const frame =
+          request.input.display === true && tab.state.viewport
+            ? cropEmulatedPreviewCapture(
+                image,
+                tab.view.getBounds(),
+                screen.getDisplayMatching(window.getBounds()).scaleFactor,
+              )
+            : image;
         return {
-          dataUrl: (
-            await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
-              stayHidden: true,
-            })
-          ).toDataURL(),
+          dataUrl: frame.toDataURL(),
           url: tab.state.url,
           title: tab.state.title,
         };
@@ -1564,7 +2176,11 @@ async function start() {
     if (!window) return;
     for (const tab of tabs.values())
       if (tab.attached) {
-        tab.view.setBounds(previewBounds(tab.view.getBounds(), window.getContentSize()));
+        layoutBrowserPage(
+          tab,
+          previewBounds(tab.pageBounds, window.getContentSize()),
+          tab.toolbarInset,
+        );
         void applyViewport(tab).catch(() => {});
       }
     syncComposerOverlay();
@@ -1584,12 +2200,18 @@ async function start() {
     const closingTabs = [...tabs.values()];
     tabs.clear();
     activeTabId = null;
-    for (const tab of closingTabs) closeViewContents(tab.view);
+    for (const tab of closingTabs) {
+      if (tab.floatingWindow && !tab.floatingWindow.isDestroyed()) tab.floatingWindow.close();
+      closeViewContents(tab.view);
+    }
     composerRequested = false;
     closeViewContents(composerView);
     composerView = null;
     annotationQueue.clear();
     window = null;
+    macWorkbenchExpanded = undefined;
+    macBrowserButtonsHidden = undefined;
+    floatingPageCovered = false;
   });
   window.once("closed", () => {
     cancelHostUpdate();
@@ -1732,7 +2354,10 @@ async function start() {
     hosting: hostingHere,
     pages: () =>
       [...tabs.values()]
-        .filter((tab) => tab.view.webContents && !tab.view.webContents.isDestroyed())
+        .filter(
+          (tab) =>
+            !tab.state.privateLogin && tab.view.webContents && !tab.view.webContents.isDestroyed(),
+        )
         .map((tab) => ({
           id: tab.state.id,
           wc: tab.view.webContents,
@@ -1964,6 +2589,14 @@ else {
           : await initializeBrowserStorage(process.platform, safeStorage);
       } catch {
         browserStorage = storageCapability(process.platform, "unavailable", false);
+      }
+      if (browserStorage.status === "protected") {
+        await restoreBrowserUpdate(
+          getBrowserSession(),
+          updateCookiesFile,
+          safeStorage,
+          app.getVersion(),
+        ).catch(() => console.warn("Tot could not restore the browser session after its update."));
       }
       if (app.isPackaged && process.platform === "linux" && process.env.APPIMAGE) {
         try {

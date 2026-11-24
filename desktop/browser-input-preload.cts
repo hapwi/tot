@@ -14,6 +14,42 @@ import type {
   PreviewAnnotationSubmission,
 } from "./browser-annotation-types.ts";
 const { ipcRenderer, contextBridge }: typeof import("electron") = require("electron");
+
+// Brave supplies the themed canvas in its stylesheet. Use the same browser preference
+// for the blank canvas while that stylesheet loads. Its own styles still take precedence.
+if (process.isMainFrame && location.origin === "https://search.brave.com") {
+  const earlyScheme = document.createElement("meta");
+  earlyScheme.name = "color-scheme";
+  earlyScheme.content = "light dark";
+  const prepareSearchCanvas = () => {
+    const head = document.head;
+    if (!head) return false;
+    const scheme = [...head.querySelectorAll<HTMLMetaElement>('meta[name="color-scheme"]')]
+      .find((element) => element !== earlyScheme);
+    if (scheme) {
+      if (!scheme.content.trim()) scheme.content = earlyScheme.content;
+      earlyScheme.remove();
+      return true;
+    }
+    if (!earlyScheme.isConnected) head.prepend(earlyScheme);
+    return false;
+  };
+  if (!prepareSearchCanvas()) {
+    const observer = new MutationObserver(() => {
+      if (prepareSearchCanvas()) observer.disconnect();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    window.addEventListener(
+      "DOMContentLoaded",
+      () => {
+        observer.disconnect();
+        prepareSearchCanvas();
+      },
+      { once: true },
+    );
+  }
+}
+
 // stageDesktopSource inlines the self-contained installer into this sandboxed preload.
 declare const installPasskeyBridge: typeof import("./browser-passkey-bridge.ts").installPasskeyBridge;
 if (process.isMainFrame && process.argv.includes("--tot-browser-passkeys")) {
@@ -102,11 +138,11 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
       "all:initial;color:#6198ff;position:fixed;inset:0;width:100%;height:100%;contain:strict;overflow:hidden;z-index:2147483647;pointer-events:none;transition:opacity 150ms ease-out";
     const shadow = agentCursor.attachShadow({ mode: "closed" });
     shadow.innerHTML = `<style>
-      div{position:absolute;left:0;top:0;width:24px;height:24px;pointer-events:none;transition:transform 150ms ease-out}
+      div{position:absolute;left:0;top:0;width:24px;height:24px;pointer-events:none;transition:transform 85ms ease-out}
       svg{position:relative;width:22px;height:22px;filter:drop-shadow(0 1px 2px #0007)}
-      span{position:absolute;left:-6px;top:-6px;width:20px;height:20px;border-radius:50%;background:#6198ff55;opacity:0}
+      span{position:absolute;left:-8px;top:-8px;width:16px;height:16px;border-radius:50%;background:#6198ff55;opacity:0}
       @media(prefers-reduced-motion:reduce){:host,div{transition:none!important}}
-      </style><div><span></span><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg></div>`;
+      </style><span></span><div><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg></div>`;
     agentCursorPoint = shadow.querySelector("div");
     agentCursorRing = shadow.querySelector("span");
     document.documentElement.appendChild(agentCursor);
@@ -115,18 +151,22 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
     agentCursorPoint.style.transform = `translate3d(${point.x}px,${point.y}px,0)`;
   agentCursor.style.opacity = "1";
   if (point.phase === "click" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (agentCursorRing) {
+      agentCursorRing.style.left = `${point.x - 8}px`;
+      agentCursorRing.style.top = `${point.y - 8}px`;
+    }
     agentCursorRing?.getAnimations().forEach((animation) => animation.cancel());
     agentCursorRing?.animate(
       [
         { transform: "scale(.5)", opacity: 0.7 },
         { transform: "scale(2)", opacity: 0 },
       ],
-      { duration: 450 },
+      { duration: 320 },
     );
   }
   agentCursorTimer = setTimeout(() => {
-    if (agentCursor) agentCursor.style.opacity = ".35";
-  }, 700);
+    if (agentCursor) agentCursor.style.opacity = "0";
+  }, 950);
 });
 /**
  * Id source for picker annotations and their targets, one per page load.
@@ -328,6 +368,83 @@ const requestNavigationForButton = (event: MouseEvent): void => {
 window.addEventListener("mousedown", suppressNavigationButton, true);
 window.addEventListener("mouseup", requestNavigationForButton, true);
 window.addEventListener("auxclick", suppressNavigationButton, true);
+
+if (process.isMainFrame && location.protocol === "https:") {
+  let privateSignIn = false;
+  ipcRenderer.on("tot:browser-private-sign-in", () => {
+    privateSignIn = true;
+  });
+  const usernameField = (input: EventTarget | null): input is HTMLInputElement =>
+    input instanceof HTMLInputElement &&
+    /^(text|email|tel)$/.test(input.type) &&
+    (input.type === "email" ||
+      input.name === "identifier" ||
+      input.autocomplete.split(/\s+/).some((value) => value === "username" || value === "email"));
+  const passwordFocus = () => {
+    const input = document.activeElement;
+    ipcRenderer.send(
+      "tot:browser-password-field",
+      (input instanceof HTMLInputElement && input.type === "password") || usernameField(input),
+    );
+  };
+  window.addEventListener("focusin", passwordFocus, true);
+  window.addEventListener(
+    "focusout",
+    (event) => {
+      if (privateSignIn && event.isTrusted && usernameField(event.target) && event.target.value)
+        ipcRenderer.send("tot:browser-sign-in-username", event.target.value);
+      queueMicrotask(passwordFocus);
+    },
+    true,
+  );
+}
+
+// Trackpads can deliver a swipe as pixel wheel input. Leave horizontal carousels,
+// tables, scroll containers and pinch-to-zoom entirely in the page.
+if (process.isMainFrame && ["linux", "darwin"].includes(process.platform)) {
+  let previous = 0;
+  let travel = 0;
+  let handled = false;
+  window.addEventListener(
+    "wheel",
+    (event) => {
+      if (
+        !event.isTrusted ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.deltaMode !== 0
+      )
+        return;
+      if (event.timeStamp - previous > 220) {
+        travel = 0;
+        handled = false;
+      }
+      previous = event.timeStamp;
+      if (handled || Math.abs(event.deltaX) < Math.max(1, Math.abs(event.deltaY) * 2)) return;
+      const scrollable = (node: EventTarget) =>
+        node instanceof Element &&
+        node.scrollWidth > node.clientWidth + 1 &&
+        (node === document.scrollingElement ||
+          /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowX));
+      if (
+        event.composedPath().some(scrollable) ||
+        (document.scrollingElement && scrollable(document.scrollingElement))
+      ) {
+        travel = 0;
+        return;
+      }
+      travel = Math.sign(travel) === Math.sign(event.deltaX) ? travel + event.deltaX : event.deltaX;
+      if (Math.abs(travel) < 90) return;
+      handled = true;
+      ipcRenderer.send(MOUSE_NAVIGATE_CHANNEL, {
+        source: "wheel",
+        direction: travel < 0 ? "back" : "forward",
+      });
+    },
+    { passive: true },
+  );
+}
 
 const nextId = createAnnotationIdSource();
 
@@ -640,8 +757,20 @@ function strokeBounds(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+function annotationDialog(): Element | null {
+  const selector = "dialog[open], [role=dialog], [role=alertdialog]";
+  const focused = document.activeElement?.closest(selector);
+  const nativeModal = [...document.querySelectorAll("dialog:modal")].at(-1);
+  if (nativeModal && !nativeModal.contains(focused ?? null)) return nativeModal;
+  if (focused?.checkVisibility({ visibilityProperty: true })) return focused;
+  return [...document.querySelectorAll(selector)].findLast(
+    (dialog) => dialog.checkVisibility({ visibilityProperty: true }) && dialog.getClientRects().length > 0,
+  ) ?? null;
+}
+
 function startAnnotation(sendEnabled: boolean): void {
   activeSession?.teardown(false);
+  const dialog = annotationDialog();
   let finished = false;
   const host = document.createElement("div");
   host.setAttribute(OVERLAY_ATTRIBUTE, "");
@@ -780,9 +909,9 @@ function startAnnotation(sendEnabled: boolean): void {
     stylePanel.style.display = editorExpanded && selected.size > 0 ? "grid" : "none";
     queueEditorLayout();
     if (hasTargets && !editorWasShown) {
-      editorWasShown = true;
       window.setTimeout(() => comment.focus({ preventScroll: true }), 0);
     }
+    editorWasShown = hasTargets;
   };
 
   const refreshToolButtons = (): void => {
@@ -1587,7 +1716,15 @@ function startAnnotation(sendEnabled: boolean): void {
     document.documentElement.appendChild(inputLayer);
     inputLayer.focus({ preventScroll: true });
   }
-  document.documentElement.appendChild(host);
+  if (dialog) {
+    // Stay inside the page's focus trap while keeping viewport-relative overlay geometry.
+    host.popover = "manual";
+    host.style.cssText += ";margin:0;border:0;padding:0;max-width:none;max-height:none;width:auto;height:auto;background:transparent;overflow:visible";
+    dialog.appendChild(host);
+    host.showPopover();
+  } else {
+    document.documentElement.appendChild(host);
+  }
   rootResizeObserver.observe(document.documentElement);
   refreshToolButtons();
   updateStatus();

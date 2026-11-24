@@ -1,32 +1,35 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
 import { createOverlayWatcherCount } from "@/lib/overlay-watchers";
 
 import { useDesktop } from "@/state/desktop-store";
+import type { PreviewBounds } from "@/lib/workbench-bridge";
 
 /** The shared desktop shell state and its command runner. */
 export const useDesktopPreview = useDesktop;
 
+// Tooltips and their positioning wrappers are passive. Giving them the native surface
+// replaces a live browser page with a snapshot just by moving over a toolbar button.
 const OVERLAYS = [
   "[role=dialog]",
   "[role=alertdialog]",
   "[role=menu]",
   "[role=listbox]",
-  "[role=tooltip]",
-  "[data-radix-popper-content-wrapper]",
+  "[data-slot=popover-content]",
   "[data-slot=sheet-content]",
   "[data-slot=dialog-content]",
 ].join(",");
 
 // A closing overlay still covers the page until its exit animation ends and it unmounts; one left
 // mounted closed, without an animation, does not.
-const overlayPresent = () =>
+const overlayPresent = (covers?: (element: Element) => boolean) =>
   Array.from(document.body.querySelectorAll(OVERLAYS)).some(
     (element) =>
       !element.closest(".tot-mini-chat") &&
       (element.getAttribute("data-state") !== "closed" ||
-        element.getAnimations().some((animation) => animation.playState === "running")),
+        element.getAnimations().some((animation) => animation.playState === "running")) &&
+      (!covers || covers(element)),
   );
 
 // One count for every mounted watcher. Cleanup clears the barrier only at zero.
@@ -36,17 +39,17 @@ const overlayWatchers = createOverlayWatcherCount(() => nativeOverlayBarrier.set
  * Whether a menu or dialog covers the page. Disabled, it watches nothing and reports false, so a
  * caller that only needs the answer sometimes does not re-render each time a dialog opens.
  */
-export function useOverlayOpen(enabled = true) {
-  const [open, setOpen] = useState(() => enabled && overlayPresent());
+export function useOverlayOpen(enabled = true, covers?: (element: Element) => boolean) {
+  const [open, setOpen] = useState(() => enabled && overlayPresent(covers));
 
   useEffect(() => {
     if (!enabled) return;
-    const release = overlayWatchers.start();
+    const release = covers ? undefined : overlayWatchers.start();
     let frame = 0;
     const check = () => {
       frame = 0;
-      const next = overlayPresent();
-      nativeOverlayBarrier.setOpen(next);
+      const next = overlayPresent(covers);
+      if (!covers) nativeOverlayBarrier.setOpen(next);
       setOpen(next);
     };
     const schedule = () => {
@@ -58,7 +61,9 @@ export function useOverlayOpen(enabled = true) {
       if (
         records.some(
           (record) =>
-            record.type === "attributes" ||
+            (record.type === "attributes" &&
+              (record.attributeName === "data-state" ||
+                (record.target instanceof Element && record.target.matches(OVERLAYS)))) ||
             [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element),
         )
       )
@@ -68,21 +73,23 @@ export function useOverlayOpen(enabled = true) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-state"],
+      attributeFilter: covers ? ["data-state", "style"] : ["data-state"],
     });
     document.addEventListener("animationend", schedule, true);
     document.addEventListener("animationcancel", schedule, true);
+    if (covers) window.addEventListener("resize", schedule);
     check();
     return () => {
       observer.disconnect();
       document.removeEventListener("animationend", schedule, true);
       document.removeEventListener("animationcancel", schedule, true);
+      if (covers) window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
       // This watcher may be the one that opened the barrier, or it may not. Either way the
       // barrier stays up until the last mounted watcher leaves.
-      release();
+      release?.();
     };
-  }, [enabled]);
+  }, [enabled, covers]);
 
   return enabled && open;
 }
@@ -106,9 +113,27 @@ export function usePreviewBounds(
   host: RefObject<HTMLElement | null>,
   tabId: string | null,
   active: boolean,
+  toolbar: RefObject<HTMLElement | null> | null = null,
 ) {
   const { bridge } = useDesktop();
-  const overlay = useOverlayOpen();
+  const overlayOpen = useOverlayOpen();
+  const intersectsPage = useCallback((element: Element) => {
+    // Modal overlays cover the page even when their card is off to the side.
+    if (
+      element.getAttribute("aria-modal") === "true" ||
+      !element.closest(".tot-browser-menu, .tot-terminal-popover")
+    )
+      return true;
+    const page = host.current?.getBoundingClientRect();
+    if (!page) return false;
+    const chrome = toolbar?.current?.getBoundingClientRect();
+    const top = chrome?.height ? Math.max(page.top, chrome.bottom) : page.top;
+    // Radix animates the menu inside this wrapper. Use its settled placement.
+    const menu = (element.closest("[data-radix-popper-content-wrapper]") ?? element)
+      .getBoundingClientRect();
+    return menu.left < page.right && menu.right > page.left && menu.top < page.bottom && menu.bottom > top;
+  }, [host, toolbar]);
+  const overlay = useOverlayOpen(Boolean(bridge && active), intersectsPage);
   const documentHidden = useDocumentHidden();
   const shown = active && !documentHidden;
   const sent = useRef(new Map<string, string>());
@@ -117,6 +142,10 @@ export function usePreviewBounds(
   const surface = useNativeOverlaySurface(Boolean(bridge && tabId && shown));
   const [frozen, setFrozen] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (overlayOpen && !overlay) surface.current?.ticket()();
+  }, [overlayOpen, overlay, surface]);
+
   // The snapshot decode checks disposed before publishing; cleanup releases this generation.
   // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect
   useEffect(() => {
@@ -124,18 +153,31 @@ export function usePreviewBounds(
     const current = ++generation.current;
     let disposed = false;
     const id = tabId;
-    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0) => {
-      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}`;
+    const push = (
+      visible: boolean,
+      bounds = NO_BOUNDS,
+      cornerRadius = 0,
+      chrome?: PreviewBounds["toolbar"],
+    ) => {
+      const key = JSON.stringify([visible, bounds, cornerRadius, chrome]);
       if (sent.current.get(id) === key)
         return pendingBounds.current.get(id) ?? Promise.resolve(false);
       sent.current.set(id, key);
-      const pending = bridge.setPreviewBounds({ tabId: id, visible, bounds, cornerRadius }).then(
-        () => true,
-        () => {
-          if (sent.current.get(id) === key) sent.current.delete(id);
-          return false;
-        },
-      );
+      const pending = bridge
+        .setPreviewBounds({
+          tabId: id,
+          visible,
+          bounds,
+          cornerRadius,
+          ...(chrome ? { toolbar: chrome } : {}),
+        })
+        .then(
+          () => true,
+          () => {
+            if (sent.current.get(id) === key) sent.current.delete(id);
+            return false;
+          },
+        );
       pendingBounds.current.set(id, pending);
       void pending.finally(() => {
         if (pendingBounds.current.get(id) === pending) pendingBounds.current.delete(id);
@@ -164,7 +206,7 @@ export function usePreviewBounds(
         if (!disposed) reveal();
       };
       void bridge
-        .capturePreview({ tabId: id })
+        .capturePreview({ tabId: id, display: true })
         .then(async ({ dataUrl }) => {
           const image = new Image();
           image.src = dataUrl;
@@ -191,6 +233,7 @@ export function usePreviewBounds(
 
     const measure = () => {
       const rect = el.getBoundingClientRect();
+      const chrome = toolbar?.current?.getBoundingClientRect();
       const bounds = {
         x: Math.round(rect.x),
         y: Math.round(rect.y),
@@ -199,17 +242,24 @@ export function usePreviewBounds(
       };
       if (bounds.width <= 0 || bounds.height <= 0) hide();
       else
-        void push(true, bounds, parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0).then(
-          (updated) => {
-            if (!updated || disposed) return;
-            // Keep the captured page behind the guest until its restored surface can paint.
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                if (!disposed) setFrozen(null);
-              });
-            });
+        void push(
+          true,
+          bounds,
+          parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0,
+          chrome && {
+            inset: chrome.height ? Math.max(0, chrome.bottom - rect.top) : 0,
+            edge: { x: chrome.x, y: chrome.y, width: chrome.width, height: chrome.height },
+            hideWindowControls: toolbar?.current?.dataset.hideWindowControls === "true",
           },
-        );
+        ).then((updated) => {
+          if (!updated || disposed) return;
+          // Keep the captured page behind the guest until its restored surface can paint.
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (!disposed) setFrozen(null);
+            });
+          });
+        });
     };
     let frame = 0;
     const schedule = () => {
@@ -244,6 +294,7 @@ export function usePreviewBounds(
 
     const resizeObserver = new ResizeObserver(schedule);
     resizeObserver.observe(el);
+    if (toolbar?.current) resizeObserver.observe(toolbar.current);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
     document.addEventListener("transitionrun", startSettling, true);
@@ -260,7 +311,7 @@ export function usePreviewBounds(
       if (settling) cancelAnimationFrame(settling);
       release();
     };
-  }, [bridge, tabId, shown, overlay, host, surface]);
+  }, [bridge, tabId, shown, overlay, host, surface, toolbar]);
   return frozen;
 }
 

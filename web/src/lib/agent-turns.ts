@@ -29,6 +29,14 @@ export function agentTurns(
   activeRunId?: string | null,
 ): TurnRow[] {
   const rows: TurnRow[] = [];
+  const publications = new Map(
+    artifacts.flatMap((artifact) =>
+      artifact.itemId ? [[artifact.itemId, artifact] as const] : [],
+    ),
+  );
+  const runsWithVisuals = new Set(
+    items.filter((item) => item.itemId && publications.has(item.itemId)).map((item) => item.runId),
+  );
   const promptsByRun = new Map<string | undefined | null, number>();
   for (const item of items)
     if (threadUser(item)) promptsByRun.set(item.runId, (promptsByRun.get(item.runId) ?? 0) + 1);
@@ -58,21 +66,16 @@ export function agentTurns(
       .find((item) => threadAssistant(item) && item.text?.trim());
     const work = projected.filter((item) => item !== terminal);
     const hasWork = work.some((item) => !threadAssistant(item));
-    const push = (item: ThreadItem) => {
-      const artifact = artifacts.find((artifact) => artifact.itemId === item.itemId);
-      rows.push(
-        artifact
-          ? { kind: "visual", key: artifact.id, artifact }
-          : { kind: "message", key: threadItemKey(item), item },
-      );
-    };
+    const push = (item: ThreadItem) =>
+      rows.push({ kind: "message", key: threadItemKey(item), item });
     if (hasWork) {
       const failed = work.some((item) => /error|fail/.test(item.status ?? ""));
       // MCP does not expose each intermediate message's start timestamp. Use the
       // real run duration only for a complete run; a recent partial window says Worked.
       const start = Date.parse(run?.startedAt ?? ""),
         end = Date.parse(run?.completedAt ?? "");
-      const completeRun = items[0]?.position === 0 && promptsByRun.get(runId) === 1;
+      const completeRun =
+        items[0]?.position === 0 && promptsByRun.get(runId) === 1 && !runsWithVisuals.has(runId);
       const duration =
         !completeRun || boundary === "history" || !Number.isFinite(start) || !Number.isFinite(end)
           ? null
@@ -103,9 +106,14 @@ export function agentTurns(
     entries = [];
   };
   for (const item of items) {
+    const publication = item.itemId ? publications.get(item.itemId) : undefined;
     if (threadUser(item)) {
       flush(true);
       rows.push({ kind: "message", key: threadItemKey(item), item });
+      boundary = threadItemKey(item);
+    } else if (publication) {
+      flush(true);
+      rows.push({ kind: "visual", key: publication.id, artifact: publication });
       boundary = threadItemKey(item);
     } else {
       if (entries.length && entries[0].runId !== item.runId) {

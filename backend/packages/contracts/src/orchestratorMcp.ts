@@ -167,6 +167,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
         "Defaults to shared: use the parent's checkout. Worktree creates a separate checkout from the parent's current local commit before starting the child. Uncommitted edits are not copied.",
     }),
   ),
+  predecessorTaskId: Schema.optional(NodeId.annotate({
+    description: "Project bots only. Build on a completed child task in this project. Starts a fresh worktree from that task's verified committed HEAD. Omit isolation or use worktree.",
+  })),
   mode: Schema.optional(
     Schema.Literals(["async", "wait"]).annotate({
       description:
@@ -203,6 +206,9 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
   summary: Schema.NullOr(Schema.String),
+  usageLimitResetAt: Schema.optionalKey(IsoDateTime).annotate({
+    description: "Provider-reported reset for this failed run. Use it to explain when work can resume.",
+  }),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -438,6 +444,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  queueHeld: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 

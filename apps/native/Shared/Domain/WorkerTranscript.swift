@@ -28,7 +28,7 @@ enum WorkerTranscript {
         }
     }
 
-    struct Publication: Codable, Identifiable, Sendable { let id, title: String; let itemId: String? }
+    typealias Publication = ChatMessage.Artifact
     struct Page: Codable, Sendable {
         let artifacts: [Publication]
         let items: [Item]
@@ -87,10 +87,12 @@ enum WorkerTranscript {
 
     enum Row: Identifiable {
         case message(Item)
+        case visual(Publication)
         case turn(key: String, items: [Item], label: String, active: Bool, failed: Bool)
         var id: String {
             switch self {
             case .message(let item): item.id
+            case .visual(let publication): "visual:" + publication.id
             case .turn(let key, _, _, _, _): key
             }
         }
@@ -102,8 +104,10 @@ enum WorkerTranscript {
 
     /// Prompt boundaries, one stable fold for each run's intermediate work, terminal reply outside it.
     @MainActor
-    static func rows(_ items: [Item], runs: [Run], activeRunId: String?) -> [Row] {
+    static func rows(_ items: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = []) -> [Row] {
         var rows: [Row] = []
+        let publications = Dictionary(grouping: artifacts, by: \.itemId)
+        let runsWithVisuals = Set(items.filter { $0.itemId != nil && publications[$0.itemId] != nil }.map(\.runId))
         var prompts: [String: Int] = [:]
         for item in items where item.isUser { prompts[item.runId ?? "", default: 0] += 1 }
         var entries: [Item] = []
@@ -124,7 +128,7 @@ enum WorkerTranscript {
             let terminal = projected.last { $0.isAssistant && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             let work = projected.filter { $0 != terminal }
             if work.contains(where: { !$0.isAssistant }) {
-                let completeRun = items.first?.position == 0 && prompts[runId ?? ""] == 1
+                let completeRun = items.first?.position == 0 && prompts[runId ?? ""] == 1 && !runsWithVisuals.contains(runId)
                 var elapsed = ""
                 if completeRun, boundary != "history",
                    let start = run?.startedAt.flatMap(NativeTimestampParser.parse),
@@ -148,6 +152,10 @@ enum WorkerTranscript {
                 flush(closed: true)
                 rows.append(.message(item))
                 boundary = item.id
+            } else if let id = item.itemId, let visuals = publications[id] {
+                flush(closed: true)
+                rows.append(contentsOf: visuals.map(Row.visual))
+                boundary = id
             } else {
                 if let first = entries.first, first.runId != item.runId {
                     flush(closed: true)

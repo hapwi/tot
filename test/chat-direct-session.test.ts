@@ -10,6 +10,7 @@ import {
   ChatSession,
   chatMessageCommand,
   chatWorking,
+  foregroundChatRun,
   type MessageCommand,
 } from "../web/src/lib/chat/session.ts";
 import { ChatAcceptanceUnknown, type ChatRpc } from "../web/src/lib/chat/rpc.ts";
@@ -20,6 +21,24 @@ import {
   nativeRun,
 } from "./fixtures/native-projection.ts";
 import type { ChatCommand, ChatProjection } from "../src/chat/contracts.ts";
+
+test("an internal project follow-through does not appear as foreground work", () => {
+  const run = nativeRun("check", "thread", "running");
+  const input = nativeMessage(run.userMessageId!, {
+    runId: run.id,
+    role: "user",
+    createdBy: "agent",
+    notification: {
+      source: { kind: "background_task" },
+      outcome: "updated",
+      summary: "Calendar follow-through",
+    },
+  });
+  const projection = nativeProjection({ runs: [run], messages: [input] });
+  assert.equal(foregroundChatRun(projection), null);
+  const followup = nativeMessage("steered", { runId: run.id, role: "user", createdBy: "user" });
+  assert.equal(foregroundChatRun({ ...projection, messages: [input, followup] }), run);
+});
 
 function setup() {
   const values = new Map<string, string>();

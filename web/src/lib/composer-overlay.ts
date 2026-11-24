@@ -158,9 +158,29 @@ export function useComposerOverlayHost(
   const capable = Boolean(bridge?.setComposerOverlay) && hasCapability(snapshot, "composerOverlay");
   const visibleChat = coveringChat && !collapsed;
   const warm = coveringChat && nativePage && capable;
-  // The native browser yields to the window while a host menu is open. Put the mini chat
-  // in that same window layer so the menu can cover it without hiding the conversation.
-  const menuOpen = useOverlayOpen(visibleChat && warm);
+  const overlayBounds = useRef<Rect | null>(null);
+  const coversComposer = useStableCallback((element: Element) => {
+    if (
+      element.matches(
+        '[aria-modal="true"],[role=alertdialog],[data-slot=dialog-content],[data-slot=sheet-content]',
+      )
+    )
+      return true;
+    const panel = overlayBounds.current;
+    if (!panel) return false;
+    const menu = (element.closest("[data-radix-popper-content-wrapper]") ?? element)
+      .getBoundingClientRect();
+    return (
+      menu.width > 0 &&
+      menu.height > 0 &&
+      menu.left < panel.x + panel.width &&
+      menu.right > panel.x &&
+      menu.top < panel.y + panel.height &&
+      menu.bottom > panel.y
+    );
+  });
+  // The floating composer only hands back ownership when a host overlay actually covers it.
+  const menuOpen = useOverlayOpen(visibleChat && warm, coversComposer);
   const want = visibleChat && warm && !menuOpen;
   const [position, setPosition] = useState<MiniChatPosition | null>(loadMiniChatPosition);
   const [minimized, setMinimized] = useState(false);
@@ -206,10 +226,12 @@ export function useComposerOverlayHost(
     if (!area) return;
     const next = miniChatLayout(area, target, frame.height);
     if (active && shown && !peer.expanded && !menuOpen) {
+      const bounds = { ...next, x: area.x + next.x, y: area.y + next.y };
+      overlayBounds.current = bounds;
       void bridge
         ?.setComposerOverlay?.({
           visible: true,
-          bounds: { ...next, x: area.x + next.x, y: area.y + next.y },
+          bounds,
         })
         .catch(() => setFailedLease(claim.lease));
     } else if (!active && panel.current) {
@@ -345,7 +367,7 @@ export function useComposerOverlayHost(
   }, [measureLayout, areaId]);
 
   const native = owner === "native" && active;
-  const overlaySurface = useNativeOverlaySurface(native);
+  const overlaySurface = useNativeOverlaySurface(owner === "native" && menuOpen);
   const lease = claim.lease;
   // Shown only once the overlay has rendered the composer for this claim.
   const shown = native && peer.lease === lease && peer.active && peer.height > 0;
@@ -377,6 +399,14 @@ export function useComposerOverlayHost(
   };
   const frame = area ? miniChatLayout(area, anchoredPosition, panelHeight) : HIDDEN;
   const { x, y, width, height } = frame;
+  useLayoutEffect(() => {
+    overlayBounds.current =
+      area && width && height
+        ? peer.expanded
+          ? area
+          : { x: area.x + x, y: area.y + y, width, height }
+        : null;
+  }, [area, x, y, width, height, peer.expanded]);
   useLayoutEffect(() => {
     if (panel.current) panel.current.style.translate = "";
   }, [position, visibleChat, native]);

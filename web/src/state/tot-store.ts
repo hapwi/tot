@@ -36,6 +36,7 @@ import { openNativeConversation } from "@/lib/native-bootstrap";
 import { watchForeground } from "@/lib/chat/foreground";
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from "@/state/share";
 import { resumeProjectAgent, type ResumeReceipt } from "@/lib/agent-resume";
+import type { AgentTerminalState } from "../../../src/shared/agent-terminal-summary.ts";
 
 export type EntityTable<T extends { id: string }> = {
   readonly ids: readonly string[];
@@ -107,10 +108,12 @@ export type TotClientState = {
   readonly liveReplies: ChatMessage[];
   readonly agents: AgentsData | null;
   readonly agentsError: string | null;
+  readonly terminals: AgentTerminalState | null;
 };
 
 const EMPTY: never[] = [];
 const initial: TotClientState = {
+  terminals: null,
   loaded: false,
   error: null,
   live: false,
@@ -309,6 +312,9 @@ export class TotStore {
           if (generation === this.startupGeneration) this.onThread(frame);
         },
         canUseNativeClient(),
+        (terminals) => {
+          if (generation === this.startupGeneration) this.set({ terminals });
+        },
       );
     };
     if (!canUseNativeClient()) {

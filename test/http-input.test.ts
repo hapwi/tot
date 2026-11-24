@@ -335,6 +335,14 @@ test("Live Voice facts use replayable signed receipts and stay bound during reco
   assert.deepEqual(store.all("work"), []);
   assert.equal(store.get(`provider-input:${fact.messageId}`), null);
 
+  await assert.rejects(
+    chat.recordFact(fact, () => {
+      throw new Error("The fact owner changed.");
+    }),
+    /The fact owner changed/,
+  );
+  assert.equal(frames.length, 2);
+
   t.mock.method(chat.rpc, "connect", async () => {
     store.set("chat-session:session", {
       ...session,

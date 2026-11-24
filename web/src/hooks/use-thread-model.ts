@@ -1,9 +1,9 @@
 import type { Agent } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
-import { workerReasoning } from "../../../src/shared/reasoning-effort.ts";
+import { selectedEffortLabel } from "../../../src/shared/reasoning-effort.ts";
 import { useStoreSelector } from "@/state/selectors";
 
-/** `options`, when given, is the thread's own model selection and wins over the host's `reasoning`. */
+/** `options`, when given, is the displayed run or thread selection and wins over shell metadata. */
 export function useThreadModel(
   identity: Pick<Agent, "providerInstanceId" | "driverKind" | "model" | "reasoning"> & {
     options?: unknown;
@@ -25,19 +25,21 @@ export function useThreadModel(
   });
   const driverKind = provider?.driverKind ?? identity.driverKind;
   const advertised = provider?.models.find((item) => item.id === model);
-  const reasoning =
+  const reasoningLabel =
     identity.options === undefined
-      ? identity.reasoning
-      : (workerReasoning(identity.options, advertised) ?? identity.reasoning);
+      ? identity.reasoning?.effort
+        ? identity.reasoning.label
+        : undefined
+      : selectedEffortLabel(identity.options, advertised);
+  const providerName =
+    provider?.displayName ??
+    (driverKind || providerInstanceId ? providerLabel(driverKind ?? providerInstanceId) : null);
+  const modelName = advertised?.label ?? model;
   return {
     driverKind: driverKind ?? providerInstanceId,
-    label: [
-      provider?.displayName ??
-        (driverKind || providerInstanceId ? providerLabel(driverKind ?? providerInstanceId) : null),
-      advertised?.label ?? model,
-      reasoning?.label,
-    ]
-      .filter(Boolean)
-      .join(" · "),
+    providerName,
+    modelName,
+    reasoningLabel,
+    label: [providerName, modelName, reasoningLabel].filter(Boolean).join(" · "),
   };
 }

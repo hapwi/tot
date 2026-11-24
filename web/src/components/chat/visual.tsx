@@ -4,6 +4,7 @@ import { useChatAsset } from "./assets";
 import { useDirectChat } from "./chat-context";
 import {
   publishedHtmlReference,
+  isPublishedHtmlItem,
   htmlRenderFrameHeight,
   readHtmlRenderContentHeight,
   readHtmlRenderLinkRequest,
@@ -14,6 +15,7 @@ import {
   type HtmlRenderReference,
 } from "@/lib/chat/visual";
 import { nativeColorTokens } from "@/lib/native-theme";
+import { appHtmlRenderTheme } from "../../../../src/shared/visual-theme.ts";
 import { usePreferences } from "@/components/preferences";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -26,7 +28,7 @@ function Document({
   reference: HtmlRenderReference;
   expanded?: boolean;
 }) {
-  const { url, error } = useChatAsset({
+  const { url, error, retry } = useChatAsset({
     _tag: "attachment",
     attachmentId: reference.attachmentId,
     fileName: `${reference.title.replace(/[\\/:*?"<>|]/g, " ")}.html`,
@@ -41,14 +43,43 @@ function Document({
   const { prefs } = usePreferences();
   const theme = () => {
     const styles = getComputedStyle(document.documentElement);
+    const dark = document.documentElement.classList.contains("dark");
+    const active = appHtmlRenderTheme(
+      dark ? prefs.darkPalette : prefs.lightPalette,
+      dark ? "dark" : "light",
+    );
     return {
-      appearance: document.documentElement.classList.contains("dark") ? "dark" : "light",
-      variables: Object.fromEntries(
-        [...nativeColorTokens, "font-sans", "font-mono", "radius"].map((token) => [
-          `--${token}`,
-          styles.getPropertyValue(`--${token}`).trim(),
-        ]),
-      ),
+      ...active,
+      variables: {
+        ...active.variables,
+        ...Object.fromEntries(
+          [
+            ...nativeColorTokens,
+            "font-sans",
+            "font-mono",
+            "radius",
+            "accent-surface",
+            "accent-surface-foreground",
+            "success",
+            "success-foreground",
+            "warning",
+            "warning-foreground",
+            "info",
+            "info-foreground",
+            "code-background",
+            "code-foreground",
+          ].flatMap((token) => {
+            const value = styles.getPropertyValue(`--${token}`).trim();
+            const role =
+              token === "accent"
+                ? "accent-surface"
+                : token === "accent-foreground"
+                  ? "accent-surface-foreground"
+                  : token;
+            return value ? [[`--${role}`, value]] : [];
+          }),
+        ),
+      },
     };
   };
   const [fragment] = useState(() => `#t3-theme=${encodeURIComponent(JSON.stringify(theme()))}`);
@@ -112,10 +143,10 @@ function Document({
     const observer = new MutationObserver(postTheme);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "style"],
+      attributeFilter: ["class", "style", "data-tot-light-theme", "data-tot-dark-theme"],
     });
     return () => observer.disconnect();
-  }, [prefs.theme, prefs.color]);
+  }, [prefs.theme, prefs.color, prefs.lightPalette, prefs.darkPalette]);
   return (
     <div ref={box} className="w-full">
       {url ? (
@@ -131,9 +162,14 @@ function Document({
           onLoad={postTheme}
         />
       ) : (
-        <p role="status" className="p-4 text-sm text-muted-foreground">
-          {error ?? "Loading visual…"}
-        </p>
+        <div role="status" className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
+          <span>{error ? "This visualization couldn't load." : "Loading visualization…"}</span>
+          {error && (
+            <Button variant="ghost" size="sm" onClick={retry}>
+              Retry
+            </Button>
+          )}
+        </div>
       )}
       <Dialog
         open={!!image}
@@ -165,10 +201,11 @@ export function PublishedVisual({
   sourceThreadId: string;
 }) {
   const session = useDirectChat()!;
-  const [reference, setReference] = useState(() =>
-    publishedHtmlReference(item.type === "dynamic_tool" ? item.output : null),
-  );
-  const [error, setError] = useState<string | null>(null);
+  const inline = publishedHtmlReference(item.type === "dynamic_tool" ? item.output : null);
+  const [loaded, setLoaded] = useState<HtmlRenderReference>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const reference = inline ?? loaded;
   useEffect(() => {
     if (reference) return;
     let active = true;
@@ -176,37 +213,49 @@ export function PublishedVisual({
       .request("orchestration.getTurnItem", { threadId: sourceThreadId, itemId: item.id })
       .then(({ item: full }) => {
         if (!active) return;
-        const result = publishedHtmlReference(full?.type === "dynamic_tool" ? full.output : null);
-        if (result) setReference(result);
-        else setError("This visual is unavailable.");
+        const result =
+          full?.type === "dynamic_tool" && isPublishedHtmlItem(full)
+            ? publishedHtmlReference(full.output)
+            : undefined;
+        if (result) setLoaded(result);
+        else setFailed(true);
       })
       .catch(() => {
-        if (active) setError("This visual could not load.");
+        if (active) setFailed(true);
       });
     return () => {
       active = false;
     };
-  }, [session, item.id, sourceThreadId, reference]);
+  }, [session, item.id, sourceThreadId, reference, attempt]);
   if (!reference)
     return (
-      <p role="status" className="py-3 text-sm text-muted-foreground">
-        {error ?? "Loading visual…"}
-      </p>
+      <div role="status" className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
+        <span>{failed ? "This visualization couldn't load." : "Loading visualization…"}</span>
+        {failed && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setFailed(false);
+              setAttempt(attempt + 1);
+            }}
+          >
+            Retry
+          </Button>
+        )}
+      </div>
     );
   return (
-    <section className="relative my-3">
-      <Document reference={reference} />
+    <section className="my-3" aria-label={reference.title}>
       <Dialog>
-        <DialogTrigger asChild>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label={`Expand ${reference.title}`}
-            className="absolute top-2 right-2 bg-background"
-          >
-            <Maximize2Icon />
-          </Button>
-        </DialogTrigger>
+        <div className="mb-1 flex justify-end">
+          <DialogTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`Expand ${reference.title}`}>
+              <Maximize2Icon />
+            </Button>
+          </DialogTrigger>
+        </div>
+        <Document reference={reference} />
         <DialogContent className="max-w-[96vw] sm:max-w-[96vw]">
           <DialogTitle>{reference.title}</DialogTitle>
           <Document reference={reference} expanded />

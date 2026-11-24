@@ -580,17 +580,22 @@ export const PreviewAutomationScrollInput = Schema.Struct({
     }),
   ),
   selector: Schema.optional(LegacySelector).annotate({
-    description: "Legacy CSS selector for a scrollable container. Omit to scroll the viewport.",
+    description: "Legacy CSS selector for the element to scroll over.",
   }),
   locator: Schema.optional(Locator).annotate({
-    description: "Playwright selector for a scrollable container. Omit to scroll the viewport.",
+    description: "Locator for the pane or element to scroll over. Prefer an aria-ref from the latest snapshot.",
   }),
+  x: PointerTargetFields.x,
+  y: PointerTargetFields.y,
 })
   .check(
     Schema.makeFilter((input) => {
       if (input.selector !== undefined && input.locator !== undefined) {
         return "Provide at most one of selector or locator.";
       }
+      if ((input.x === undefined) !== (input.y === undefined)) return "Coordinates require both x and y.";
+      if (input.x !== undefined && (input.selector !== undefined || input.locator !== undefined))
+        return "Use either a locator or coordinates.";
       return (
         input.deltaX !== undefined || input.deltaY !== undefined || "Provide deltaX or deltaY."
       );
@@ -598,7 +603,7 @@ export const PreviewAutomationScrollInput = Schema.Struct({
   )
   .annotate({
     description:
-      "Scrolls the viewport, or a locator/selector container. Provide deltaX, deltaY, or both.",
+      "Send wheel input over a locator, a visible coordinate, or the center of the viewport. Provide deltaX, deltaY, or both.",
   });
 export type PreviewAutomationScrollInput = typeof PreviewAutomationScrollInput.Type;
 
@@ -727,6 +732,13 @@ export const PreviewAutomationSnapshot = Schema.Struct({
   title: Schema.String,
   loading: Schema.Boolean,
   visibleText: Schema.String,
+  layoutViewport: Schema.optional(
+    Schema.Struct({
+      widthCssPx: Schema.Int,
+      heightCssPx: Schema.Int,
+      horizontalOverflowCssPx: Schema.Int,
+    }),
+  ),
   interactiveElements: Schema.Array(PreviewAutomationElement),
   accessibilityTree: Schema.Unknown,
   consoleEntries: Schema.Array(PreviewAutomationConsoleEntry),
@@ -753,7 +765,7 @@ export const PreviewAutomationSnapshot = Schema.Struct({
       Schema.Struct({
         term: Schema.String,
         visibleText: Schema.Literals(["found", "not-found-in-scanned-text"]),
-        accessibilityTree: Schema.Literals(["found", "not-found-in-scanned-text"]),
+        accessibilityTree: Schema.Literals(["found", "not-found-in-scanned-text", "not-scanned"]),
         unreadFrames: Schema.Literals(["none", "unknown"]),
       }),
     ),

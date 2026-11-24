@@ -3,6 +3,14 @@ import type { DesktopRequest } from "./types.ts";
 const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
+  subscribeBrowserToolbarEdge: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, tabId: string, hovered: boolean) =>
+      listener(tabId, hovered);
+    ipcRenderer.on("tot:browser-toolbar-edge", handler);
+    return () => ipcRenderer.removeListener("tot:browser-toolbar-edge", handler);
+  },
+  openBrowserMenu: (input) => invoke({ action: "browser-menu", input }),
+  setFloatingPageCovered: (covered) => invoke({ action: "browser-float-covered", covered }),
   chooseProjectFolder: () => invoke({ action: "project-folder" }),
   browserLogin: (input) => invoke({ action: "browser-login", input }),
   pickPreview: (input) => invoke({ action: "pick", input }),
@@ -15,6 +23,7 @@ const bridge: DesktopBridge = {
       if (
         shortcut === "close-tab" ||
         shortcut === "new-browser-tab" ||
+        shortcut === "show-browser-toolbar" ||
         shortcut === "toggle-mini-chat" ||
         shortcut === "open"
       )
@@ -66,6 +75,7 @@ const bridge: DesktopBridge = {
   command: (input) => invoke({ action: "command", input }),
   toggleVideoPictureInPicture: (input) => invoke({ action: "video-picture-in-picture", input }),
   setPreviewBounds: (input) => invoke({ action: "bounds", input }),
+  setWorkbenchExpanded: (expanded) => invoke({ action: "workbench-expanded", expanded }),
   capturePreview: (input) => invoke({ action: "capture", input }),
   openExternal: (input) => invoke({ action: "external", input }),
   subscribe: (listener) => {

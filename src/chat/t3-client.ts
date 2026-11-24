@@ -1,4 +1,5 @@
 import { timeHandoffRpc } from "../handoff-timing.ts";
+import { MAX_PHOTO_BYTES } from "../photo-limits.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { PluginSessionRefresh } from "../shared/provider-plugins.ts";
 import type {
@@ -488,6 +489,62 @@ export class T3ChatClient {
     } finally {
       client.close();
     }
+  }
+  async readImageAttachment(
+    image: Pick<StoredPhoto, "id" | "name" | "mimeType" | "sizeBytes">,
+    environmentId: string,
+  ) {
+    const { id, name, mimeType, sizeBytes } = image;
+    if (
+      !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mimeType) ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes <= 0 ||
+      sizeBytes > MAX_PHOTO_BYTES
+    )
+      throw new Error("Unsupported image attachment.");
+    const runtime = this.runtime();
+    if (runtime.environmentId !== environmentId)
+      throw new Error("The Tot Chat environment for this image is unavailable.");
+    const { relativeUrl } = await this.request("assets.createUrl", {
+      resource: {
+        _tag: "attachment",
+        attachmentId: id,
+        fileName: name,
+        mimeType,
+        disposition: "inline",
+      },
+    });
+    const url = new URL(relativeUrl, runtime.endpoint);
+    if (url.origin !== runtime.endpoint || !url.pathname.startsWith("/api/assets/"))
+      throw new Error("The Tot Chat image address changed origin.");
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!response.ok || response.headers.get("content-type")?.split(";", 1)[0] !== mimeType)
+      throw new Error("The attached image could not be loaded.");
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length !== sizeBytes) throw new Error("The attached image has an unexpected size.");
+    return { bytes, mimeType };
+  }
+
+  async readVisualAttachment(attachmentId: string, environmentId: string) {
+    const runtime = this.runtime();
+    if (runtime.environmentId !== environmentId || !/^[a-z0-9_-]{1,120}-html$/i.test(attachmentId))
+      throw new Error("The environment for this visualization is unavailable.");
+    const { relativeUrl } = await this.request("assets.createUrl", {
+      resource: {
+        _tag: "attachment",
+        attachmentId,
+        fileName: "visual.html",
+        mimeType: "text/html",
+        disposition: "inline",
+      },
+    });
+    const url = new URL(relativeUrl, runtime.endpoint);
+    if (url.origin !== runtime.endpoint || !url.pathname.startsWith("/api/assets/"))
+      throw new Error("The visualization address changed origin.");
+    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!response.ok || response.headers.get("content-type")?.split(";", 1)[0] !== "text/html")
+      throw new Error("The published visualization could not be loaded.");
+    return response.text();
   }
   async upload(photo: StoredPhoto, sessionId: string) {
     const key = `chat-upload:${sessionId}:${photo.id}` as const;

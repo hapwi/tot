@@ -7,7 +7,16 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let work_id: String?
     let run_id: String?
     let created_at: String
-    struct Artifact: Codable, Equatable, Identifiable, Sendable { let id, title: String }
+    struct Artifact: Codable, Equatable, Identifiable, Sendable {
+        let id, title: String
+        var itemId: String? = nil
+        var height: Double? = nil
+        var heights: [[Double]]? = nil
+
+        var visual: HTMLVisualReference {
+            HTMLVisualReference(attachmentId: id, title: title, height: height ?? 480, heights: heights)
+        }
+    }
     var artifacts: [Artifact]? = nil
     var streaming: Bool?
     var photos: [Photo]?
@@ -40,7 +49,13 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     var presentationText: String { userPresentation.text }
 
     /// The text without a trailing task reference, as the web timeline shows it.
-    var visibleText: String { TaskReference.strip(personaReply?.text ?? presentationText) }
+    var visibleText: String {
+        if role == "assistant", text.hasPrefix("**Proof** · "),
+           sourceID.range(of: #"^tot-proof:[a-f0-9]{40}$"#, options: .regularExpression) != nil {
+            return ""
+        }
+        return TaskReference.strip(personaReply?.text ?? presentationText)
+    }
     var personaReply: (id: String, text: String)? {
         guard role == "assistant", let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }
         return (String(match.1), String(text[match.range.upperBound...]))

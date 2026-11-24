@@ -9,6 +9,7 @@ import {
   runBrowserAction,
 } from "../src/chat/browser-actions.ts";
 import { browserTiming } from "../src/chat/browser-performance.ts";
+import { BrowserHeldByUser } from "../src/desktop-browser.ts";
 import { totBrowserTools } from "../src/chat/tot-browser.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { McpTool, McpResult } from "../src/shared/worker-mcp.ts";
@@ -18,13 +19,14 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 
 const fields: Record<string, Record<string, unknown>> = {
-  click: { locator: { type: "string" }, button: { enum: ["left", "right", "middle"] } },
+  click: { locator: { type: "string" }, button: { enum: ["left", "right", "middle"] }, x: { type: "number" }, y: { type: "number" } },
   type: { locator: { type: "string" }, text: { type: "string" }, clear: { type: "boolean" } },
   press: { key: { type: "string" } },
   hover: { locator: { type: "string" } },
   select: { locator: { type: "string" }, values: { type: "array" } },
   scroll: { deltaY: { type: "number" } },
   navigate: { url: { type: "string" }, readiness: { enum: ["load", "domContentLoaded", "none"] } },
+  resize: { mode: { enum: ["fill", "freeform", "preset"] }, width: { type: "number" }, height: { type: "number" } },
   wait_for: {
     locator: { type: "string" },
     selector: { type: "string" },
@@ -52,6 +54,18 @@ const success = (): McpResult => ({
   structuredContent: { ok: true },
 });
 
+test("routine actions use text and workers request images for visual interactions", () => {
+  assert.equal(prepareBrowserAction(catalog, input, true).observation.includeImage, false);
+  assert.equal(prepareBrowserAction(catalog, { ...input, observation: { includeImage: true } }, true).observation.includeImage, true);
+  const navigate = { action: { kind: "navigate", input: { url: "https://example.test" } } };
+  assert.equal(prepareBrowserAction(catalog, navigate, true).observation.includeImage, false);
+  const resize = { action: { kind: "resize", input: { mode: "fill" } } };
+  assert.equal(prepareBrowserAction(catalog, resize, true).observation.includeImage, true);
+  assert.equal(prepareBrowserAction(catalog, { ...resize, observation: { includeImage: false } }, true).observation.includeImage, false);
+  const coordinate = { action: { kind: "click", input: { x: 30, y: 40 } } };
+  assert.equal(prepareBrowserAction(catalog, coordinate, true).observation.includeImage, true);
+});
+
 function runner() {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   let resolutions = 0;
@@ -76,9 +90,9 @@ function runner() {
       },
     };
   };
-  const run = (args: Record<string, unknown> = input) =>
+  const run = (args: Record<string, unknown> = input, worker = false) =>
     runBrowserAction(
-      prepareBrowserAction(catalog, args),
+      prepareBrowserAction(catalog, args, worker),
       pin,
       assertCurrent,
       async (name, args) => {
@@ -103,6 +117,28 @@ function runner() {
     },
   };
 }
+
+test("a worker can click, type and submit without requesting intermediate screenshots", async () => {
+  const r = runner();
+  for (const action of [
+    input.action,
+    { kind: "type", input: { locator: "aria-ref=e2", text: "Example" } },
+    { kind: "press", input: { key: "Enter" } },
+  ]) await r.run({ action }, true);
+  assert.deepEqual(r.calls.map((call) => call.name), [
+    "preview_click", "preview_snapshot", "preview_type", "preview_snapshot", "preview_press", "preview_snapshot",
+  ]);
+  assert.ok(r.calls.filter((call) => call.name === "preview_snapshot").every((call) =>
+    call.args.includeImage === false && call.args.tabId === "exact-tab"));
+});
+
+test("a user-held tab returns control status without an extra recovery capture", async () => {
+  const r = runner();
+  r.respond(async () => { throw new BrowserHeldByUser("The user is using this tab."); });
+  const result = await r.run();
+  assert.deepEqual(r.calls.map((call) => call.name), ["preview_click"]);
+  assert.equal(result.structuredContent?.guidance, "The user is using this tab.");
+});
 
 test("compound textual observations do not repeat the accessibility tree", async () => {
   const r = runner();
@@ -177,7 +213,7 @@ test("compound catalog embeds exact supported action, wait and snapshot schemas"
       variant.properties.input,
       catalog.find((t) => t.name === `preview_${variant.properties.kind.const}`)!.inputSchema,
     );
-  assert.equal(schema.properties.action.oneOf.length, 7);
+  assert.equal(schema.properties.action.oneOf.length, 8);
   assert.equal(browserActionTool(catalog.filter((t) => t.name !== "preview_snapshot")), undefined);
   assert.ok(totBrowserTools(catalog).some((t) => t.name === "tot_browser_act"));
   for (const kind of ["evaluate", "open", "close", "replay"])
@@ -185,6 +221,25 @@ test("compound catalog embeds exact supported action, wait and snapshot schemas"
       () => prepareBrowserAction(catalog, { action: { kind, input: {} } }),
       /supported/,
     );
+});
+
+test("a responsive check resizes once and returns CSS measurements in the same tool response", async () => {
+  const r = runner();
+  const layoutViewport = { widthCssPx: 390, heightCssPx: 844, horizontalOverflowCssPx: 26 };
+  r.respond(async (operation) => operation === "preview_snapshot"
+    ? { structuredContent: { layoutViewport, accessibilityTree: null }, content: [] }
+    : success());
+  const result = await r.run({
+    tabId: "exact-tab",
+    action: { kind: "resize", input: { mode: "freeform", width: 390, height: 844 } },
+    observation: { includeImage: false },
+  });
+  assert.deepEqual(r.calls.map(({ name, args }) => [name, args.tabId]), [
+    ["preview_resize", "exact-tab"], ["preview_snapshot", "exact-tab"],
+  ]);
+  assert.equal(r.resolutions, 1);
+  assert.equal(result.isError, false);
+  assert.match(result.content?.at(-1)?.text ?? "", /"horizontalOverflowCssPx":26/);
 });
 
 test("one model tool call resolves once and executes exactly one grounded action plus text observation", async (t) => {

@@ -62,7 +62,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     @apply ring-1 ring-inset ring-ring/55;
   }
 }
-:where(button, a, input, select, textarea, summary, [tabindex], [contenteditable]):focus-visible,
+:where(button, a, input, select, textarea, summary, [tabindex], [contenteditable]):not(:where(.tot-browser-menu, .tot-browser-menu *, [data-tot-browser-menu-trigger][aria-expanded="true"])):focus-visible,
 :where([data-slot="input-group"], [class*="focus-within:ring-"]):has(:focus-visible) {
   --tw-ring-offset-width: 0px;
   --tw-ring-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 55%, transparent);
@@ -275,9 +275,15 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 .tot-conversation-pane,
 .tot-workbench {
   margin: var(--tot-pane-inset, 8px);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: var(--tot-pane-border, 1px) solid var(--border);
+  border-radius: var(--tot-pane-radius, 12px);
   background: var(--background);
+}
+.tot-workbench {
+  --tot-browser-radius: calc(var(--tot-pane-radius, 12px) - var(--tot-pane-border, 1px));
+}
+.tot-workbench[data-browser-borderless] {
+  --tot-pane-border: 0px;
 }
 .tot-workbench:not([data-overlay]) {
   margin-left: 0;
@@ -291,6 +297,10 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     margin: 0;
     border: 0;
     border-radius: 0;
+  }
+  .tot-workbench {
+    --tot-pane-radius: 0px;
+    --tot-pane-border: 0px;
   }
   .tot-composer-context {
     display: none;
@@ -904,24 +914,22 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   .tot-workbench {
     --tot-bench: var(--background);
   }
-  .tot-workbench > [data-slot="workbench-header"] {
+  .tot-workbench [data-slot="workbench-header"] {
     border-radius: 11px 11px 0 0;
   }
   .tot-workbench-content {
     padding: 0 8px 8px;
-    --tot-browser-radius: 11px;
     border-radius: 0 0 var(--tot-browser-radius) var(--tot-browser-radius);
   }
   @media (max-width: 639px) {
     .tot-workbench {
       --tot-bench: var(--background);
     }
-    .tot-workbench > [data-slot="workbench-header"],
+    .tot-workbench [data-slot="workbench-header"],
     .tot-workbench-content {
       border-radius: 0;
     }
     .tot-workbench-content {
-      --tot-browser-radius: 0px;
       padding: 0;
     }
   }

@@ -1,10 +1,12 @@
-import { closeViewContents } from "../desktop/lifecycle.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
+import { cropEmulatedPreviewCapture } from "../desktop/capture.ts";
+import type { PreviewTab } from "../web/src/lib/workbench-bridge.ts";
 import {
+  MAX_TABS,
   initialWorkbench,
   surfaces,
   workbenchReducer,
@@ -18,6 +20,15 @@ const source = stripTypeScriptTypes(
 const from = source.indexOf("const hide = ");
 assert.notEqual(from, -1);
 const code = source.slice(from, source.indexOf("function current(", from));
+const bindHide = (platform: "darwin" | "linux", window?: unknown) =>
+  new Function(
+    "process",
+    "window",
+    "cancelBrowserAnnotation",
+    "syncMacToolbarHover",
+    "syncBrowserShield",
+    `${code};return hide`,
+  )({ platform }, window, () => {}, () => {}, () => {});
 
 test("automation tabs register without revealing or switching the work area", () => {
   const hook = stripTypeScriptTypes(
@@ -32,7 +43,10 @@ test("automation tabs register without revealing or switching the work area", ()
     .replace("export function", "function");
   let state = initialWorkbench;
   const actions: WorkbenchAction[] = [];
-  const snapshot = {
+  const snapshot: {
+    workAreaSessionId: string;
+    tabs: Pick<PreviewTab, "id" | "origin" | "projectId" | "retainedOnReload">[];
+  } = {
     workAreaSessionId: "first-session",
     tabs: [{ id: "automation", origin: "tot", projectId: null }],
   };
@@ -67,6 +81,15 @@ test("automation tabs register without revealing or switching the work area", ()
   snapshot.tabs.push({ id: "user-popup", origin: "popup", projectId: null });
   apply(dispatch);
   assert.equal(state.activeId, "browser:user-popup");
+  state = initialWorkbench;
+  seen.current.clear();
+  snapshot.tabs = [
+    { id: "personal", origin: "user", projectId: null, retainedOnReload: true },
+    { id: "user-popup", origin: "popup", projectId: null, retainedOnReload: true },
+  ];
+  apply(dispatch);
+  assert.equal(state.open, false, "restored tabs do not reopen the work area");
+  assert.deepEqual(state.surfaces.map((item) => item.id), ["browser:personal", "browser:user-popup"]);
   snapshot.tabs = [];
   snapshot.workAreaSessionId = "next-session";
   apply(dispatch);
@@ -78,63 +101,105 @@ test("automation tabs register without revealing or switching the work area", ()
   );
 });
 
+test("reloading the shell hides its browser layers and retains their tabs", () => {
+  const a = { state: { id: "tab-a" } };
+  const b = { state: { id: "tab-b" } };
+  const tabs = new Map([[a.state.id, a], [b.state.id, b]]);
+  const hidden: string[] = [];
+  const restoredChrome: unknown[] = [];
+  const start = source.indexOf("function retainBrowserTabsOnShellReload()");
+  assert.notEqual(start, -1);
+  const retain = new Function(
+    "tabs",
+    "hide",
+    "reportChrome",
+    `let macWorkbenchExpanded = true;
+      const syncMacWindowControls = () => reportChrome(macWorkbenchExpanded);
+      ${source.slice(start, source.indexOf("function current(", start))}
+      return retainBrowserTabsOnShellReload;`,
+  )(tabs, (tab: typeof a) => hidden.push(tab.state.id), (expanded: unknown) => restoredChrome.push(expanded));
+  retain();
+  assert.deepEqual(hidden, ["tab-a", "tab-b"]);
+  assert.deepEqual(restoredChrome, [undefined], "reload releases the old renderer's expanded state");
+  assert.deepEqual([...tabs.values()].map((tab) => tab.state), [
+    { id: "tab-a", retainedOnReload: true },
+    { id: "tab-b", retainedOnReload: true },
+  ]);
+});
+
+test("a full work area keeps native browser tabs reachable as more surfaces open", () => {
+  let state = initialWorkbench;
+  const send = (action: WorkbenchAction) => {
+    state = workbenchReducer(state, action);
+  };
+  for (let index = 0; index < MAX_TABS; index++)
+    send({ type: "open", surface: surfaces.file("project", `file-${index}.md`) });
+  const selected = state.activeId;
+  const worker = surfaces.browser("preview-worker");
+  send({ type: "register", surface: worker });
+  assert.equal(state.activeId, selected);
+  assert.equal(state.surfaces.at(-1), worker);
+  assert.equal(state.surfaces.length, MAX_TABS + 1);
+
+  send({ type: "move", id: worker.id, target: state.surfaces[0].id, after: false });
+  send({ type: "open", surface: surfaces.file("project", "another.md") });
+  assert.equal(state.surfaces[0], worker);
+  assert.equal(state.surfaces.length, MAX_TABS + 1);
+  send({ type: "activate", id: worker.id });
+  assert.equal(state.activeId, worker.id);
+  send({ type: "close", id: worker.id });
+  assert.equal(state.surfaces.includes(worker), false);
+});
+
 test("covering a page preserves its bounds and emulation without selecting or showing it", () => {
   const calls: unknown[] = [];
   const window = {
     isDestroyed: () => false,
-    contentView: { addChildView: (...values: unknown[]) => calls.push(["layer", ...values]) },
+    contentView: { removeChildView: () => calls.push(["detach"]) },
   };
-  const hide = new Function(
-    "window",
-    "AUTOMATION_VIEWPORT",
-    "applyViewport",
-    "cancelBrowserAnnotation",
-    "syncBrowserShield",
-    `${code};return hide`,
-  )(
-    window,
-    AUTOMATION_VIEWPORT,
-    () => calls.push(["emulation"]),
-    () => {},
-    () => {},
-  );
-  for (const [viewport, videoPictureInPicture] of [
-    [undefined, false],
-    [{ width: 1920, height: 1080 }, false],
-    [undefined, true],
-  ]) {
-    calls.length = 0;
-    const view = {
-      setVisible: (value: boolean) => calls.push(["visible", value]),
-      setBounds: (value: unknown) => calls.push(["bounds", value]),
-      webContents: { setAudioMuted: (value: boolean) => calls.push(["muted", value]) },
-    };
-    const tab = { view, state: { viewport, videoPictureInPicture }, attached: true };
-    hide(tab);
-    assert.equal(tab.attached, false);
-    assert.deepEqual(calls, [
-      ["visible", false],
-      ["muted", !videoPictureInPicture],
-    ]);
-    calls.length = 0;
-    hide({ ...tab, painting: true });
-    assert.deepEqual(
-      calls,
-      [],
-      "an already hidden guest must not be resized, reordered or reset by another overlay",
-    );
-    assert.equal(
-      calls.some((call) => Array.isArray(call) && call[0] === "layer"),
-      false,
-    );
+  for (const platform of ["darwin", "linux"] as const) {
+    const hide = bindHide(platform, window);
+    for (const [viewport, videoPictureInPicture] of [
+      [undefined, false],
+      [{ width: 1920, height: 1080 }, false],
+      [undefined, true],
+    ]) {
+      calls.length = 0;
+      const view = {
+        setVisible: (value: boolean) => calls.push(["visible", value]),
+        setBounds: (value: unknown) => calls.push(["bounds", value]),
+        webContents: { setAudioMuted: (value: boolean) => calls.push(["muted", value]) },
+      };
+      const clip = { setVisible: (value: boolean) => calls.push(["clip-visible", value]) };
+      const tab = { clip, view, state: { viewport, videoPictureInPicture }, attached: true };
+      hide(tab);
+      assert.equal(tab.attached, false);
+      assert.deepEqual(calls, [
+        ["visible", false],
+        ["clip-visible", false],
+        ...(platform === "darwin" ? [["detach"]] : []),
+        ["muted", !videoPictureInPicture],
+      ]);
+      calls.length = 0;
+      hide(tab);
+      assert.deepEqual(
+        calls,
+        [],
+        "an already hidden guest must not be resized, reordered or reset by another overlay",
+      );
+    }
   }
 });
 
-test("only popups from a visible user-controlled tab open in the foreground", () => {
+test("user popups stay foreground and worker links can reuse the current tab", () => {
   const start = source.indexOf("const acceptsUserFocus = ");
-  const until = source.indexOf('wc.on("before-input-event"', start);
-  const handler = source.indexOf("wc.setWindowOpenHandler(({ url: target }) => {", until);
-  assert.ok(start >= 0 && until > start && handler > until);
+  const until = source.indexOf('wc.ipc.on("tot:browser-password-field"', start);
+  const handler = source.indexOf("wc.setWindowOpenHandler(", until);
+  const focusStart = source.indexOf("function canUseBrowserHistory(");
+  const focusEnd = source.indexOf("const recentHistoryInput", focusStart);
+  assert.ok(
+    start >= 0 && until > start && handler > until && focusStart >= 0 && focusEnd > focusStart,
+  );
   const bind = new Function(
     "wc",
     "create",
@@ -143,40 +208,74 @@ test("only popups from a visible user-controlled tab open in the foreground", ()
     "id",
     "browserAutomation",
     "randomUUID",
-    source.slice(start, until) +
+    "navigate",
+    "privateLogin",
+    source.slice(focusStart, focusEnd) +
+      source.slice(start, until) +
       source.slice(handler, source.indexOf('wc.on("did-fail-load"', handler)),
   );
-  for (const [attached, selected, controller, foreground] of [
-    [false, false, "tot", false],
-    [true, true, "tot", false],
-    [true, false, null, false],
-    [true, true, "you", true],
-    [true, true, null, true],
+  for (const [attached, selected, controller, sourceUrl, foreground, reuse] of [
+    [false, false, "tot", "https://other.example", false, false],
+    [true, true, "tot", "https://example.com/earlier", false, true],
+    [true, false, null, "https://example.com/earlier", false, false],
+    [true, true, "you", "https://example.com/earlier", true, false],
+    [true, true, null, "https://other.example", true, false],
   ] as const) {
     const opens: Record<string, unknown>[] = [];
+    const navigations: unknown[] = [];
+    const referrer = { url: sourceUrl, policy: "default" };
     bind(
       {
-        setWindowOpenHandler(open: (args: { url: string }) => unknown) {
-          assert.deepEqual(open({ url: "https://example.com" }), { action: "deny" });
+        getURL: () => sourceUrl,
+        setWindowOpenHandler(open: (args: object) => unknown) {
+          assert.deepEqual(
+            open({ url: "https://example.com", disposition: "foreground-tab", referrer }),
+            { action: "deny" },
+          );
         },
       },
       async (input: Record<string, unknown>) => opens.push(input),
-      { attached, state: { projectId: null } },
+      { attached, state: { id: "tab", projectId: null } },
       selected ? "tab" : "other",
       "tab",
       { controlOf: () => controller },
       () => "popup-request-identity",
+      async (_tab: unknown, url: string, options: unknown) => navigations.push([url, options]),
+      false,
     );
-    assert.deepEqual(opens, [
-      {
-        url: "https://example.com",
-        projectId: null,
-        origin: foreground ? "popup" : "tot",
-        activate: foreground,
-        ...(foreground ? {} : { requestId: "popup-request-identity" }),
-      },
-    ]);
+    assert.deepEqual(navigations, reuse ? [["https://example.com", referrer]] : []);
+    assert.deepEqual(
+      opens,
+      reuse
+        ? []
+        : [
+            {
+              url: "https://example.com",
+              projectId: null,
+              origin: foreground ? "popup" : "tot",
+              activate: foreground,
+              ...(foreground ? {} : { requestId: "popup-request-identity" }),
+            },
+          ],
+    );
   }
+});
+
+test("full agent tab capacity leaves room for a personal browser tab", () => {
+  const start = source.indexOf("const backgroundAgent = Boolean(browserKey");
+  const end = source.indexOf("const id =", start);
+  assert.ok(start >= 0 && end > start);
+  const check = new Function(
+    "tabs",
+    "browserKey",
+    "input",
+    "MAX_AGENT_TABS",
+    "MAX_BROWSER_TABS",
+    source.slice(start, end),
+  );
+  const tabs = new Map(Array.from({ length: 8 }, (_, id) => [id, { backgroundAgent: true }]));
+  assert.doesNotThrow(() => check(tabs, undefined, {}, 8, 24));
+  assert.throws(() => check(tabs, {}, { origin: "tot" }, 8, 24), /eight background tabs/);
 });
 
 test("hidden manual tabs emulate the default canvas, while visible manual tabs regain normal sizing", async () => {
@@ -220,6 +319,123 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
   assert.equal(calls[1], "disable");
 });
 
+test("native toolbar hover uses the pane edge even when a frame reports its own origin", () => {
+  const start = source.indexOf("function updateToolbarEdge(");
+  const fn = source.slice(start, source.indexOf("function macToolbarTarget(", start));
+  const content = { x: 200, y: 100, width: 1000, height: 800 };
+  const hovered: boolean[] = [];
+  const tab = {
+    attached: true,
+    watchToolbarEdge: true,
+    toolbarInset: 0,
+    state: { id: "tab" },
+    pageBounds: { x: 320, y: 8, width: 600, height: 500 },
+  };
+  const update = new Function(
+    "process",
+    "activeTabId",
+    "window",
+    "publishToolbarEdge",
+    `${fn}; return updateToolbarEdge`,
+  )({ platform: "linux" }, "tab", {
+    isDestroyed: () => false,
+    getContentBounds: () => content,
+  }, (_tab: unknown, inside: boolean) => hovered.push(inside));
+
+  update(tab, { x: 12, y: 4, globalX: 700, globalY: 320 }); // Near the top of an embedded frame.
+  update(tab, { x: 120, y: 2, globalX: 700, globalY: 110 }); // At the pane edge.
+  update(tab, { x: 12, y: 4, globalX: 300, globalY: 110 }); // Outside the browser pane.
+  update(tab, { x: 12, y: 4 }); // No window-relative position.
+  content.x = 0;
+  content.y = 0;
+  update(tab, { x: 120, y: 2, globalX: 440, globalY: 10 }); // Wayland's window origin.
+  tab.toolbarInset = 80;
+  update(tab, { x: 120, y: 2, globalX: 440, globalY: 10 }); // Chrome is already showing.
+  assert.deepEqual(hovered, [false, true, false, false, true, false]);
+});
+
+test("the revealed Mac toolbar has no native browser view above or over it", () => {
+  const start = source.indexOf("function layoutBrowserPage(");
+  assert.notEqual(start, -1);
+  const layout = new Function(
+    "process",
+    `${source.slice(start, source.indexOf("async function bounds(", start))}; return layoutBrowserPage`,
+  );
+  const rectangle = { x: 320, y: 22, width: 600, height: 500 };
+  const nativeView = (initial: typeof rectangle) => {
+    let bounds = initial;
+    return {
+      getBounds: () => bounds,
+      setBounds: (value: typeof rectangle) => { bounds = value; },
+    };
+  };
+  for (const platform of ["darwin", "linux"]) {
+    const view = nativeView({ ...rectangle, x: 0, y: 0 });
+    const clip = nativeView(rectangle);
+    const tab = { view, clip, pageBounds: rectangle, toolbarInset: 0 };
+    const update = layout({ platform });
+    update(tab, rectangle, 72);
+    assert.deepEqual(clip.getBounds(), { ...rectangle, y: 94, height: 428 });
+    assert.deepEqual(view.getBounds(), platform === "darwin"
+      ? { x: 0, y: 0, width: 600, height: 428 }
+      : { x: 0, y: -72, width: 600, height: 500 });
+    assert.deepEqual(tab.pageBounds, rectangle);
+
+    update(tab, rectangle, 0);
+    assert.deepEqual(clip.getBounds(), rectangle);
+    assert.deepEqual(view.getBounds(), { x: 0, y: platform === "darwin" ? 0 : -0, width: 600, height: 500 });
+  }
+});
+
+test("Mac toolbar hover follows the chrome above a responsive page", () => {
+  const start = source.indexOf("function macToolbarTarget(");
+  const functions = source.slice(start, source.indexOf("function syncBrowserShield(", start));
+  const content = { x: 200, y: 100 };
+  const pointer = { x: 700, y: 110 };
+  const tab = {
+    attached: true,
+    watchToolbarEdge: true,
+    toolbarInset: 0,
+    toolbarBounds: { x: 320, y: 8, width: 600, height: 0 },
+    pageBounds: { x: 400, y: 80, width: 450, height: 500 },
+  };
+  let poll: (() => void) | undefined;
+  const hovered: boolean[] = [];
+  const sync = new Function(
+    "process", "window", "tabs", "activeTabId", "screen", "setInterval", "publishToolbarEdge",
+    `let macToolbarHover; ${functions}; return syncMacToolbarHover`,
+  )(
+    { platform: "darwin" },
+    { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, getContentBounds: () => content },
+    new Map([["tab", tab]]), "tab", { getCursorScreenPoint: () => pointer },
+    (callback: () => void) => { poll = callback; return 1; },
+    (_tab: unknown, inside: boolean) => hovered.push(inside),
+  );
+  sync();
+  assert.ok(poll);
+  poll();
+  pointer.y = content.y + tab.pageBounds.y;
+  poll();
+  tab.toolbarBounds.height = 96;
+  pointer.y = 192;
+  poll();
+  pointer.y = 300;
+  poll();
+  assert.deepEqual(hovered, [true, false, true, false]);
+});
+
+test("emulated preview capture crops to physical pixels on a Retina display", () => {
+  const cropped = {};
+  const crops: unknown[] = [];
+  const image = {
+    getSize: () => ({ width: 780, height: 1688 }),
+    crop: (rect: unknown) => { crops.push(rect); return cropped; },
+  } as unknown as Electron.NativeImage;
+  assert.equal(cropEmulatedPreviewCapture(image, { width: 195, height: 422 }, 2), cropped);
+  assert.deepEqual(crops, [{ x: 0, y: 0, width: 390, height: 844 }]);
+  assert.equal(cropEmulatedPreviewCapture(image, { width: 390, height: 844 }, 2), image);
+});
+
 test("repeated menu cover/reveal keeps a scaled page stable without reparenting", async () => {
   const calls: unknown[] = [];
   const radii: number[] = [];
@@ -238,24 +454,28 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
   const tab = {
     attached: true,
     state: { id: "tab", viewport: AUTOMATION_VIEWPORT },
+    toolbarInset: 0,
+    clip: {
+      getBounds: () => rectangle,
+      setBounds: (value: unknown) => calls.push(["clip", value]),
+      setVisible: (value: boolean) => calls.push(["clip-visible", value]),
+    },
     view: {
       webContents: wc,
       setBorderRadius: (radius: number) => radii.push(radius),
-      getBounds: () => rectangle,
+      getBounds: () => ({ ...rectangle, x: 0, y: 0 }),
       setBounds: (value: unknown) => calls.push(["bounds", value]),
       setVisible: (value: boolean) => calls.push(["visible", value]),
     },
   };
-  const hide = new Function("cancelBrowserAnnotation", "syncBrowserShield", `${code}; return hide`)(
-    () => {},
-    () => {},
-  );
-  const start = source.indexOf("async function bounds(");
+  const hide = bindHide("linux");
+  const start = source.indexOf("function layoutBrowserPage(");
   const fn = source.slice(start, source.indexOf("async function start()", start));
   const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
   await applyViewport();
   calls.length = 0;
   const update = new Function(
+    "process",
     "current",
     "tabs",
     "window",
@@ -265,8 +485,10 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     "applyViewport",
     "syncComposerOverlay",
     "syncBrowserShield",
+    "syncMacToolbarHover",
     `${fn}; return bounds`,
   )(
+    { platform: "linux" },
     () => tab,
     new Map([["tab", tab]]),
     {
@@ -281,6 +503,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     applyViewport,
     () => {},
     () => {},
+    () => {},
   );
   for (let i = 0; i < 3; i++) {
     await update({ tabId: "tab", visible: false, bounds: rectangle });
@@ -291,6 +514,8 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     calls,
     Array.from({ length: 3 }, () => [
       ["visible", false],
+      ["clip-visible", false],
+      ["clip-visible", true],
       ["visible", true],
     ]).flat(),
   );
@@ -369,34 +594,48 @@ test("browser annotation starts in the page and delivers the result without togg
 
 test("closing the hosting window closes native pages and starts a new work-area session", () => {
   const closed: string[] = [],
-    removed: unknown[] = [];
+    removed: unknown[] = [],
+    floatingClosed: string[] = [];
   const tabs = new Map(
     ["first", "second"].map((id) => [
       id,
-      { view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } } },
+      {
+        state: { id },
+        clip: id,
+        view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } },
+        ...(id === "second" && {
+          floatingWindow: { isDestroyed: () => false, close: () => floatingClosed.push(id) },
+        }),
+      },
     ]),
   );
   const start = source.indexOf("function closeWorkArea()");
   const fn = source.slice(start, source.indexOf("function current(", start));
+  const closeStart = source.indexOf("function forgetNativeTab(");
+  const close = source.slice(closeStart, source.indexOf("/**", closeStart));
   const run = new Function(
-    "closeViewContents",
     "tabs",
     "window",
     "hide",
     "randomUUID",
     "emit",
-    `let activeTabId = "first";let workAreaSessionId = "old";${fn};closeWorkArea();return {activeTabId,workAreaSessionId}`,
+    "syncBrowserShield",
+    `let activeTabId = "first";let workAreaSessionId = "old";${fn}${close};closeWorkArea();return {activeTabId,workAreaSessionId}`,
   );
   const state = run(
-    closeViewContents,
     tabs,
-    { contentView: { removeChildView: (view: unknown) => removed.push(view) } },
+    {
+      isDestroyed: () => false,
+      contentView: { removeChildView: (view: unknown) => removed.push(view) },
+    },
     () => {},
     () => "new",
     () => {},
+    () => {},
   );
   assert.deepEqual(closed, ["first", "second"]);
-  assert.equal(removed.length, 2);
+  assert.deepEqual(removed, ["first", "second"]);
+  assert.deepEqual(floatingClosed, ["second"]);
   assert.equal(tabs.size, 0);
   assert.deepEqual(state, { activeTabId: null, workAreaSessionId: "new" });
 });

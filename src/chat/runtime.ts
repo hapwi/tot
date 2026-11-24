@@ -196,8 +196,11 @@ export class TotChatRuntime {
       });
     const owned = join(this.directory, "chat");
     const baseDir = join(owned, "backend-data"),
-      workspace = join(owned, "workspace");
-    await mkdir(workspace, { recursive: true, mode: 0o700 });
+      workspace = join(owned, "workspace"),
+      temporary = join(owned, "tmp");
+    await Promise.all(
+      [workspace, temporary].map((path) => mkdir(path, { recursive: true, mode: 0o700 })),
+    );
     const instructionsFile = join(owned, "instructions.txt"),
       secretFile = join(owned, "gateway.key");
     let key;
@@ -267,12 +270,6 @@ export class TotChatRuntime {
       if (!isRecord(error) || error.code !== "ENOENT") throw error;
     }
     const providerSource = this.store.get("chat-provider-source");
-    const providerCredentials =
-      providerSource?.local === true &&
-      providerSource.environmentId === this.store.get("connection")?.environmentId &&
-      providerSource.credentialsDirectory
-        ? `Environment=${quote(`TOT_CHAT_PROVIDER_CREDENTIALS_DIR=${providerSource.credentialsDirectory}`)}\n`
-        : "";
     const args = [
       executable,
       "serve",
@@ -286,6 +283,7 @@ export class TotChatRuntime {
     const supervisedEnvironment = {
       HOME: homedir(),
       PATH: process.env.PATH ?? "/usr/bin:/bin",
+      TMPDIR: temporary,
       TOT_CHAT_INSTRUCTIONS_FILE: instructionsFile,
       TOT_CHAT_GATEWAY_URL: chatGatewayUrl(),
       TOT_CHAT_GATEWAY_SECRET_FILE: secretFile,
@@ -309,20 +307,25 @@ export class TotChatRuntime {
             args,
             cwd: workspace,
             log: join(owned, "backend.log"),
-            environment: {
-              HOME: homedir(),
-              PATH: process.env.PATH ?? "/usr/bin:/bin",
-              TOT_CHAT_INSTRUCTIONS_FILE: instructionsFile,
-              TOT_CHAT_GATEWAY_URL: chatGatewayUrl(),
-              TOT_CHAT_GATEWAY_SECRET_FILE: secretFile,
-              ...(providerSource?.local === true &&
-              providerSource.environmentId === this.store.get("connection")?.environmentId &&
-              providerSource.credentialsDirectory
-                ? { TOT_CHAT_PROVIDER_CREDENTIALS_DIR: providerSource.credentialsDirectory }
-                : {}),
-            },
+            environment: supervisedEnvironment,
           })
-        : `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll("%", "%%")}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_URL=${chatGatewayUrl()}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\n${providerCredentials}ExecStart=${args.map(quote).join(" ")}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
+        : [
+            marker,
+            "[Unit]",
+            "Description=Tot Chat backend",
+            "",
+            "[Service]",
+            "Type=simple",
+            `WorkingDirectory=${workspace.replaceAll("%", "%%")}`,
+            ...Object.entries(supervisedEnvironment).map(
+              ([key, value]) => `Environment=${quote(`${key}=${value}`)}`,
+            ),
+            `ExecStart=${args.map(quote).join(" ")}`,
+            "Restart=on-failure",
+            "RestartSec=3",
+            "UMask=0077",
+            "",
+          ].join("\n");
     if (previous && previous !== text) {
       if (
         !saved ||

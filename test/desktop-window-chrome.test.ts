@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { macWindowChromeCss, windowChrome } from "../desktop/window-chrome.ts";
+import { macWindowButtonPosition, macWindowChromeCss, windowChrome } from "../desktop/window-chrome.ts";
 
 test("only the macOS window drops its title bar", () => {
   assert.deepEqual(windowChrome("darwin"), {
@@ -10,6 +10,7 @@ test("only the macOS window drops its title bar", () => {
   });
   assert.deepEqual(windowChrome("linux"), {});
   assert.deepEqual(windowChrome("win32"), {});
+  assert.deepEqual(macWindowButtonPosition(1.25), { x: 30, y: 37 });
 });
 
 test("the injected macOS chrome still targets the shell's header and sidebar", async () => {

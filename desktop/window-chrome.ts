@@ -6,14 +6,18 @@ const WINDOW_BUTTON_RADIUS = 7;
 const PANE_INSET = 8;
 const PANE_CONTENT_INSET = PANE_INSET + 1;
 
+export function macWindowButtonPosition(zoom = 1) {
+  return {
+    x: Math.round((16 + PANE_INSET) * zoom),
+    y: Math.round((PANE_CONTENT_INSET + HEADER_ROW_HEIGHT / 2) * zoom - WINDOW_BUTTON_RADIUS),
+  };
+}
+
 export function windowChrome(platform: NodeJS.Platform): BrowserWindowConstructorOptions {
   if (platform !== "darwin") return {};
   return {
     titleBarStyle: "hiddenInset",
-    trafficLightPosition: {
-      x: 16 + PANE_INSET,
-      y: PANE_CONTENT_INSET + HEADER_ROW_HEIGHT / 2 - WINDOW_BUTTON_RADIUS,
-    },
+    trafficLightPosition: macWindowButtonPosition(),
   };
 }
 
@@ -28,15 +32,18 @@ export const macWindowChromeCss = `
   border-radius: 0;
 }
 /* A covering work area keeps the same inset and native-button clearance as the chat. */
-.tot-workbench[data-overlay] > [data-slot="workbench-header"] {
+.tot-workbench[data-overlay] [data-slot="workbench-header"] {
   height: ${HEADER_ROW_HEIGHT}px;
   padding-left: 84px;
   padding-top: var(--tot-safe-top, 0px);
   -webkit-app-region: drag;
 }
+.tot-workbench[data-mac-workbench-expanded] [data-slot="workbench-header"] {
+  padding-left: 8px;
+}
 /* Electron 44 inherits app-region. Match T3's titlebar boundary: blank chrome can drag, but the
    covering work area's tabs, overflow controls and composer toggle must receive pointer input. */
-.tot-workbench[data-overlay] > [data-slot="workbench-header"] > * {
+.tot-workbench[data-overlay] [data-slot="workbench-header"] > * {
   -webkit-app-region: no-drag;
 }
 /* The chat header centers its controls in this row. Center the work area's tabs and buttons the

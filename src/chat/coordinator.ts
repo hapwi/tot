@@ -3,6 +3,7 @@ import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
+import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
@@ -14,9 +15,12 @@ import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { resultPreviewView } from "./result-previews.ts";
 import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
-import { taskLifecycle, taskReview } from "../task-lifecycle.ts";
+import { taskLifecycle, taskReview, taskRows } from "../task-lifecycle.ts";
 import { continuationGate, type DurableWake } from "../autonomous-coordination.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
+import { pullRequestIdentity } from "../pull-requests.ts";
+import { prWatchNotice } from "./pr-watch-notice.ts";
+import { isPullRequestWatchRead } from "../tool-boundaries.ts";
 import type { ProofPost } from "../proof-attachments.ts";
 import { firstBy } from "../shared/first-by.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -39,7 +43,7 @@ import type {
   ChatThreadEvent,
   SavedChatRequest,
 } from "./contracts.ts";
-import type { Selection } from "../../web/src/lib/api.ts";
+import type { ModelOption, Selection } from "../../web/src/lib/api.ts";
 import type { T3 } from "../t3.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import { errorMessage, isRecord } from "../shared/json.ts";
@@ -69,6 +73,7 @@ import {
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
 import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
+import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { providerInstructions } from "../provider/instructions.ts";
 import { pendingPhotos } from "../photos.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
@@ -104,7 +109,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
-import { projectBotBinding } from "./project-bots.ts";
+import { projectBotBinding, projectWorkerReport, projectWorkersTool } from "./project-bots.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -197,6 +202,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     values: Map<string, boolean>;
   } | null = null;
   private publicFactsRead: { key: string; promise: Promise<void> } | null = null;
+  private pullRequestNotices = new Set<string>();
   synchronized = false;
   subscription = false;
   /** The chat thread whose predicted next prompt is being followed. */
@@ -500,17 +506,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         models: provider.models.map((model) => ({
           id: model.slug,
           label: model.name ?? model.label ?? model.slug,
-          options: (model.capabilities?.optionDescriptors ?? []).map((option) => ({
-            ...option,
-            currentValue: option.currentValue,
-            options:
-              option.type === "select"
-                ? option.options.map((choice) => ({
+          options: (model.capabilities?.optionDescriptors ?? []).map((option): ModelOption =>
+            option.type === "select"
+              ? {
+                  ...option,
+                  currentValue: typeof option.currentValue === "string" ? option.currentValue : null,
+                  options: option.options.map((choice) => ({
                     ...choice,
                     isDefault: choice.id === option.currentValue,
-                  }))
-                : undefined,
-          })),
+                  })),
+                }
+              : {
+                  ...option,
+                  currentValue: typeof option.currentValue === "boolean" ? option.currentValue : null,
+                },
+          ),
         })),
       })),
     };
@@ -1149,6 +1159,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return args;
   }
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (name === projectWorkerControlTool.name) {
+      if (!isRecord(args)) throw new Error("Choose an exact worker.");
+      const session = this.requireSession(sessionId);
+      const input = this.store.get(`provider-input:${session.activeInputId}`);
+      const work = input && this.work(input.workId);
+      if (!work?.run_id || this.store.get(`report-only:${work.id}`))
+        throw new Error("No live conversation owns this worker operation.");
+      if (args.action !== "read" && args.action !== "list")
+        workerControlEvidence(input?.kind === "user" ? work.request : undefined, args.evidence);
+      const authority = this.source({ workId: work.id, coordinatorRunId: work.run_id });
+      await authority.verify(projection);
+      return controlProjectWorker(this, args, () => authority.assertCurrent());
+    }
     if (hostTools.some((tool) => tool.name === name))
       return callHostTool(this, name, args, projection);
     if (threadWatchTools.some((tool) => tool.name === name))
@@ -2234,6 +2257,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.adoptNativeCompletion(message);
     const session = this.session(),
       enabledAt = this.store.get("chat-native-client-since");
+    if (session && message.threadId === session.threadId && prWatchNotice(message)) {
+      void this.relayPullRequestNotice(message).catch(() => {});
+      return;
+    }
     if (
       !enabledAt ||
       !session ||
@@ -2532,6 +2559,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (!message.streaming && this.store.get(`message-source:${id}`)?.streaming !== false)
         harnessLatency("final_reply", elapsed);
     }
+    this.rememberThreadImages(id, message, session);
     this.store.put("messages", {
       id,
       project_id: work.project_id,
@@ -2990,11 +3018,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
-  proofPost(): ProofPost | null {
+  proofPost(assertCurrent?: () => void): ProofPost | null {
     const session = this.session();
     if (!session || !this.active()) return null;
     return {
       post: async ({ messageId, text, files }) => {
+        assertCurrent?.();
         // T3's own upload path stores each file; the message then references the stored attachment.
         const attachments: FactAttachment[] = [];
         for (const file of files)
@@ -3015,12 +3044,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               session.id,
             )) as FactAttachment,
           );
-        const recorded = await this.recordFact({
-          messageId,
-          text,
-          attempt: Date.now(),
-          attachments,
-        });
+        const recorded = await this.recordFact(
+          { messageId, text, attempt: Date.now(), attachments },
+          assertCurrent,
+        );
         if (!recorded) throw new Error("Tot Chat is not available to show this proof.");
       },
     };
@@ -3029,6 +3056,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const session = this.session();
     if (!session || !this.active()) return null;
     const { threadId, environmentId } = session;
+    const link = (target: string, pr: Parameters<OwnPullRequests["link"]>[0], commandId: string) =>
+      this.command({
+        type: "thread.pull-request.link",
+        commandId,
+        threadId: target,
+        ...pr,
+        source: "agent",
+      });
     return {
       threadId,
       environmentId,
@@ -3052,19 +3087,86 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }));
       },
       link: async (pr) => {
+        await link(threadId, pr, `tot-pr-link:${hash(pr.url)}`);
+      },
+      linkWorker: async (taskId, pr) => {
+        const workers = new Map(
+          taskRows(this.store, taskId)
+            .flatMap((row) => this.store.get(`workers:${row.id}`, []))
+            .filter((worker) => !worker.delegatedFrom && worker.runId)
+            .map((worker) => [JSON.stringify([worker.environmentId, worker.threadId]), worker]),
+        );
+        if (workers.size !== 1 || continuationGate(this.store, taskId)) return;
+        const [worker] = workers.values();
+        if (!worker || worker.environmentId !== environmentId || worker.threadId === threadId)
+          return;
+        const projection = await this.rpc.request("orchestration.getThreadProjection", {
+          threadId: worker.threadId,
+        });
+        const thread = projection.thread;
+        if (
+          thread.id !== worker.threadId ||
+          thread.projectId !== worker.projectId ||
+          thread.lineage.parentThreadId ||
+          thread.deletedAt ||
+          thread.archivedAt ||
+          thread.settledAt ||
+          thread.settledOverride === "settled" ||
+          latestExecutedRun(projection.runs)?.id !== worker.runId ||
+          this.session()?.id !== session.id ||
+          continuationGate(this.store, taskId)
+        )
+          return;
+        const id = pullRequestIdentity(pr);
+        if ((thread.pullRequests ?? []).some((item) => pullRequestIdentity(item) === id))
+          return { threadId: worker.threadId, created: false };
+        await link(worker.threadId, pr, `tot-worker-pr-link:${randomUUID()}`);
+        return { threadId: worker.threadId, created: true };
+      },
+      unlinkWorker: async (target, pr) => {
+        if (this.session()?.id !== session.id)
+          throw new Error("Tot's active conversation changed before unlinking the worker's PR.");
         await this.command({
-          type: "thread.pull-request.link",
-          commandId: `tot-pr-link:${hash(pr.url)}`,
-          threadId,
+          type: "thread.pull-request.unlink",
+          commandId: `tot-worker-pr-unlink:${randomUUID()}`,
+          threadId: target,
           host: pr.host,
           repository: pr.repository,
           number: pr.number,
-          url: pr.url,
-          source: "agent",
         });
       },
     };
   }
+  private rememberThreadImages(id: string, message: PublicChatMessage, session: ChatProviderSession) {
+    const images = message.attachments
+      ?.filter((attachment) => attachment.type === "image")
+      .map(({ id, name, mimeType, sizeBytes }) => ({ id, name, mimeType, sizeBytes }));
+    const key = `message-thread-images:${id}` as const;
+    if (!images || (!images.length && !this.store.get(key))) return;
+    this.store.set(key, { threadId: session.threadId, environmentId: session.environmentId, images });
+  }
+
+  async readThreadImage(messageId: string | null, attachmentId: string) {
+    const session = this.session();
+    const saved = this.store.get(`message-thread-images:${messageId}`);
+    const image = saved?.images.find((entry) => entry.id === attachmentId);
+    const message = this.store.all("messages", "id=? AND role='assistant'", messageId)[0];
+    if (
+      !session ||
+      !this.active() ||
+      !image ||
+      !message ||
+      saved?.threadId !== session.threadId ||
+      saved.environmentId !== session.environmentId
+    )
+      throw new Error("This image was not published in the selected conversation message.");
+    return this.rpc.readImageAttachment(image, session.environmentId);
+  }
+
+  readVisualAttachment(attachmentId: string, environmentId: string) {
+    return this.rpc.readVisualAttachment(attachmentId, environmentId);
+  }
+
   // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
   mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
     const voiceUser =
@@ -3076,7 +3178,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       (message.role !== "assistant" && !voiceUser) ||
       message.runId ||
       message.streaming ||
-      !message.text.trim()
+      (!message.text.trim() && !message.attachments?.some((attachment) => attachment.type === "image"))
     )
       return;
     const row =
@@ -3091,6 +3193,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const workId = row ? (JSON.parse(String(row.value)).event?.workId ?? null) : null,
       work = workId ? this.work(workId) : null;
     const id = voiceUser ? message.id : `tot-chat-message:${session.environmentId}:${message.id}`;
+    this.rememberThreadImages(id, message, session);
     this.store.put("messages", {
       id,
       project_id: work?.project_id ?? "__workspace__",
@@ -3225,15 +3328,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   // T3 commits a signed fact and its receipt without starting a model turn, even while another
   // run is active. The same command ID replays its receipt.
-  async recordFact(fact: {
-    messageId: string;
-    text: string;
-    attempt: number;
-    attachments?: FactAttachment[];
-    role?: "user";
-    context?: NonNullable<ChatMessage["context"]>;
-    expectedConversation?: Pick<ChatProviderSession, "environmentId" | "threadId">;
-  }) {
+  async recordFact(
+    fact: {
+      messageId: string;
+      text: string;
+      attempt: number;
+      attachments?: FactAttachment[];
+      role?: "user";
+      context?: NonNullable<ChatMessage["context"]>;
+      expectedConversation?: Pick<ChatProviderSession, "environmentId" | "threadId">;
+    },
+    assertCurrent?: () => void,
+  ) {
     const session = this.session();
     if (!this.active() || !session) return null;
     const { expectedConversation } = fact;
@@ -3282,6 +3388,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     try {
       const secret = (await readFile(runtime.secretFile, "utf8")).trim();
       binding?.signal.throwIfAborted();
+      assertCurrent?.();
       const claim = {
         threadId: session.threadId,
         messageId: fact.messageId,
@@ -3305,6 +3412,32 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return { messageId: fact.messageId };
     } finally {
       unsubscribe?.();
+    }
+  }
+  async relayPullRequestNotice(message: PublicChatMessage, personaId?: string) {
+    const notice = prWatchNotice(message);
+    const session = this.session();
+    if (!notice || !session) return;
+    const key = `pr-watch-relay:${session.environmentId}:${message.id}`;
+    if (this.store.get(key) || this.pullRequestNotices.has(key)) return;
+    const assertCurrent = () => {
+      const current = this.session();
+      if (current?.id !== session.id || current.epoch !== session.epoch ||
+          (personaId ? this.actAs?.threadOwner(message.threadId)?.id !== personaId
+            : message.threadId !== current.threadId))
+        throw new Error("The pull request watch owner changed.");
+    };
+    assertCurrent();
+    this.pullRequestNotices.add(key);
+    try {
+      const recorded = await this.recordFact({
+        ...notice,
+        text: personaId ? `[[act-as:${personaId}]]\n\n${notice.text}` : notice.text,
+        attempt: 1,
+      }, assertCurrent);
+      if (recorded) this.store.set(key, true);
+    } finally {
+      this.pullRequestNotices.delete(key);
     }
   }
   retainedEventWork(event: WorkerEventReference) {
@@ -3860,30 +3993,62 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const childProjection =
         child &&
         (body.method === "tools/call" || (body.method === "tools/list" && !registeredPersona()))
-          ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
+          ? await this.nativeMcp.childScope(
+              claims,
+              body.method === "tools/call",
+              projectBot && body.params?.name === "task_status",
+            )
           : undefined;
       assertInvocation();
+      if (childProjection && body.method === "tools/call" && registeredPersona()) {
+        const provider = childProjection.providerThreads.find((thread) =>
+          thread.providerInstanceId === claims.providerInstanceId &&
+          thread.providerSessionId === claims.runtimeProviderSessionId);
+        const run = provider && childProjection.runs.findLast((item) =>
+          item.providerThreadId === provider.id && !terminalRunStatuses.has(item.status) &&
+          item.status !== "queued");
+        const monitor = run && prWatchNotice(childProjection.messages.find((message) =>
+          message.id === run.userMessageId));
+        if (monitor && !isPullRequestWatchRead(body.params?.name))
+          throw new Error("Pull request watches can read status and report updates. Further action needs an authorized request.");
+      }
       if (projectBot && childProjection && body.method === "tools/call") {
-        const owner = this.personaCollaboration.owner(claims, childProjection);
+        const args = body.params?.arguments;
+        const tool = body.params?.name;
+        const resultRead = tool === "task_status" && isRecord(args);
+        const workerRead = tool === projectWorkersTool.name ||
+          (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
+        const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
+        const monitor = prWatchNotice(childProjection.messages.find((message) =>
+          message.id === owner.run.userMessageId));
         const binding = projectBotBinding(
           this.store,
           session.environmentId,
           childProjection,
           owner.run.id,
         );
+        const canContinue = () => Boolean(binding &&
+          !binding.stopped && !this.store.get(`stop:${binding.originId}`) && !continuationGate(this.store, binding.originId));
+        const readStoredResult = resultRead && !canContinue();
         const invocation = assertInvocation;
         assertInvocation = () => {
           invocation();
           if (
-            !binding ||
             !this.actAs?.ownsThread(claims.threadId) ||
             this.store.get(`stopped-run:${owner.run.id}`) ||
-            this.store.get(`stop:${binding.originId}`) ||
-            continuationGate(this.store, binding.originId)
+            (!workerRead && !readStoredResult && !(monitor && isPullRequestWatchRead(tool)) && !canContinue())
           )
             throw new Error("The project bot's original request is unavailable, stopped or held.");
         };
         assertInvocation();
+        if (readStoredResult) {
+          if (body.id == null) return reply(202);
+          const value = projectWorkerReport(childProjection, args.taskId);
+          return reply(200, {
+            jsonrpc: "2.0", id: body.id,
+            result: { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] },
+          });
+        }
       }
       const consultation =
         childProjection && !registeredPersona()
@@ -3946,7 +4111,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         result = {
           tools: [
             ...(!child || registeredPersona() ? [usageTool] : []),
-            ...(!consultation ? [terminalTool] : []),
+            ...(!consultation ? [terminalTool, ...shadcnTools] : []),
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
@@ -3962,11 +4127,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     ? {
                         ...personaTotTool,
                         description:
-                          "Send Tot an update, cross-project decision, or blocker you cannot resolve. For implementation in your own project, delegate to your worker threads and stay responsible through integration.",
+                          "Send Tot an update, cross-project decision, blocker or unfinished step you cannot resolve in an existing worker. Include verified work and the exact remaining step. Delegate implementation within your own project and stay responsible through integration.",
                       }
                     : personaTotTool,
                 ]
               : []),
+            ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
               ? []
@@ -3975,6 +4141,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,
+                  projectWorkerControlTool,
                   ...threadWatchTools,
                   ...hostTools,
                   ...coordinatorTools.filter(
@@ -3984,12 +4151,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ],
         };
       } else if (body.method === "tools/call") {
+        const params = body.params;
         if (
-          !body.params?.name ||
-          (body.params.arguments != null && !isRecord(body.params.arguments))
+          !params?.name ||
+          (params.arguments != null && !isRecord(params.arguments))
         )
           throw new Error("Invalid Tot Chat tool request.");
-        const params = body.params;
+        if (isShadcnTool(params.name) && !consultation) {
+          result = await callShadcnTool(
+            params.name,
+            (params.arguments ?? {}) as Record<string, unknown>,
+          );
+          assertInvocation();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         if (projectBot && params.name === "t3_project_create")
           throw new Error(
             "Tot manages project registrations. This bot works in its assigned project.",
@@ -4044,13 +4219,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (params.name === personaCollaborationTool.name) {
-          if (!registeredPersona() || !childProjection)
-            throw new Error("Peer consultation is available only to a registered active persona.");
+          if ((!registeredPersona() && !consultation) || !childProjection)
+            throw new Error("Peer consultation needs an active persona or its accepted specialist handoff.");
           result = await this.personaCollaboration.call(
             claims,
             (params.arguments ?? {}) as Record<string, unknown>,
             childProjection,
             assertInvocation,
+            consultation ?? undefined,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
@@ -4180,6 +4356,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           );
         if (
           params.name === requestTool.name ||
+          params.name === projectWorkerControlTool.name ||
           threadWatchTools.some((tool) => tool.name === params.name) ||
           hostTools.some((tool) => tool.name === params.name) ||
           coordinatorTools.some((tool) => tool.name === params.name)
@@ -4187,7 +4364,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           const value =
               params.name === requestTool.name && !requestCommand(params.arguments)
                 ? await this.requestToolCall(session.id, params.arguments ?? {}, projection)
-                : await this.tool(session.id, body.params.name, params.arguments ?? {}, projection),
+                : await this.tool(session.id, params.name, params.arguments ?? {}, projection),
             text = JSON.stringify(value);
           if (Buffer.byteLength(text ?? "") > 32000)
             throw new Error("Retrieve a smaller scoped result.");
@@ -4239,35 +4416,35 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             assertInvocation();
           };
           result =
-            body.params.name.startsWith("app_") && this.appConnections
+            params.name.startsWith("app_") && this.appConnections
               ? await this.appConnections.call(
                   {
                     environmentId: session.environmentId,
                     threadId: session.threadId,
                     providerInstanceId: String(claims.providerInstanceId),
                   },
-                  body.params.name,
-                  body.params.arguments ?? {},
+                  params.name,
+                  params.arguments ?? {},
                   assertAppInvocation,
                 )
-              : !body.params.name.startsWith("worker_")
+              : !params.name.startsWith("worker_")
                 ? await this.nativeMcp.call(
                     binding,
                     claims,
-                    body.params.name,
-                    body.params.arguments ?? {},
+                    params.name,
+                    params.arguments ?? {},
                     { claims, binding, projection, assertCurrent: assertInvocation },
                   )
                 : await this.workerMcp.call(
                     binding,
-                    body.params.name.slice("worker_".length),
-                    body.params.name === "worker_t3_thread_launch"
+                    params.name.slice("worker_".length),
+                    params.name === "worker_t3_thread_launch"
                       ? await this.oneCallHandoff(
                           session.id,
-                          body.params.arguments ?? {},
+                          params.arguments ?? {},
                           projection,
                         )
-                      : (body.params.arguments ?? {}),
+                      : (params.arguments ?? {}),
                     projection,
                   );
         }

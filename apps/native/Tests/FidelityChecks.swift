@@ -40,8 +40,38 @@ extension ProtocolChecks {
         print("Active task membership passed")
     }
 
+    static func projectActivity() throws {
+        let decoder = JSONDecoder()
+        let threads = try decoder.decode([PersonaActivity.Thread].self, from: Data("""
+        [
+          {"threadId":"bot","title":"Main conversation","working":false,"waitingForWorkers":true},
+          {"threadId":"idle-side","title":"An old conversation","working":false}
+        ]
+        """.utf8))
+        let workers = try decoder.decode([PersonaActivity.Worker].self, from: Data("""
+        [{"threadId":"worker","title":"Current work","status":"running","startedAt":"2026-11-22T20:00:00Z"}]
+        """.utf8))
+        let project = PersonaActivity(id: "project", name: "Project", mainProjectThreadId: "bot",
+                                      threads: threads, workers: workers)
+        check(project.isWorking)
+        check(project.visibleThreads.map(\.id) == ["bot"])
+        check(project.mainProjectThread?.statusLabel == "Waiting for workers")
+        check(project.mainProjectThread?.reference(title: "Project", environment: "host").status == "waiting")
+
+        let idleBot = PersonaActivity.Thread(threadId: "bot", title: nil, working: false, attention: nil)
+        let idleProject = PersonaActivity(id: "project", name: "Project", mainProjectThreadId: "bot", threads: [idleBot])
+        check(!idleProject.isWorking && idleProject.visibleThreads.map(\.id) == ["bot"])
+        let activeWorker = try decoder.decode(Agent.self, from: Data("""
+        {"threadId":"worker","parentThreadId":"bot","title":"Current work","status":"running","environmentId":"host"}
+        """.utf8))
+        check(idleProject.children(in: [activeWorker], environment: "host").map(\.threadId) == ["worker"])
+        check(idleProject.children(in: [activeWorker], environment: "other-host").isEmpty)
+        print("Project activity keeps the main bot, hides idle side conversations, and scopes workers to their host.")
+    }
+
     @MainActor static func fidelity() throws {
         try activeTasks()
+        try projectActivity()
         try threadCards()
         let grant = ConnectionRecord(endpoint: "https://tot.example", instanceId: "i", origin: "https://tot.example",
                                      deviceId: "device", accessToken: "fixture-not-a-token", expiresAt: 2000, scopes: ["read", "chat:write"])
@@ -211,6 +241,14 @@ extension ProtocolChecks {
         let restored = ConversationRow.build(messages: state.messages, activityStarts: [:])
         check(restored == live, "Restored history and the live snapshot must place the same completion identically")
         check(WorkerResult(fact)?.summary == "Build 48 is installed.")
+        check(WorkerResult(fact)?.requestTitle(savedTitle: "Install Build 48", project: "Tot") == "Install Build 48")
+        check(WorkerResult(fact)?.requestTitle(savedTitle: nil, project: "Tot") == "Native cards")
+        var proof = ChatMessage(id: "tot-chat-message:env:tot-proof:" + String(repeating: "a", count: 40), role: "assistant", text: "**Proof** · Tot: Wait, what", work_id: "original-task", run_id: nil, created_at: fact.created_at, photos: nil)
+        check(!proof.hasContent, "Generated proof logs do not render as chat messages")
+        proof.artifacts = [.init(id: "user-result", title: "Screenshot")]
+        check(proof.hasContent && proof.visibleText.isEmpty, "Published attachments survive proof text filtering")
+        let prose = ChatMessage(id: "authored", role: "assistant", text: proof.text, work_id: nil, run_id: nil, created_at: fact.created_at, photos: nil)
+        check(prose.hasContent, "Ordinary conversational proof text remains visible")
         print("Completion chronology: live and restored runless worker facts follow newer conversation, preserve message identity and expose summaries: passed")
     }
 

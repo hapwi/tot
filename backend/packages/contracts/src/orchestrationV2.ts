@@ -689,6 +689,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   providerThreadId: Schema.NullOr(ProviderThreadId),
   childThreadId: Schema.NullOr(ThreadId),
+  predecessorTaskId: Schema.optionalKey(NodeId),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
@@ -2778,6 +2779,7 @@ export const OrchestrationV2Command = Schema.Union([
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
     manualContinuationOfRunId: Schema.optional(RunId),
+    resumeQueuedRunIds: Schema.optional(Schema.Array(RunId)),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     delegatedCompletion: Schema.optional(
@@ -2949,6 +2951,7 @@ export const OrchestrationV2Command = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
+    predecessorTaskId: Schema.optionalKey(NodeId),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -3201,7 +3204,11 @@ export const OrchestrationV2ThreadSendInput = Schema.Struct({
   messageId: MessageId,
   text: Schema.String,
   mode: Schema.Literals(["auto", "queue", "steer", "restart"]),
+  targetRunId: Schema.optional(RunId),
   resumeRunId: Schema.optional(RunId),
+  resumeQueuedRunIds: Schema.optional(Schema.Array(RunId)),
+  senderThreadId: Schema.optional(ThreadId),
+  modelSelection: Schema.optional(ModelSelection),
 });
 export const OrchestrationV2ThreadSendResult = Schema.Struct({
   threadId: ThreadId,
@@ -3210,6 +3217,7 @@ export const OrchestrationV2ThreadSendResult = Schema.Struct({
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   taskId: Schema.optional(NodeId),
+  queueHeld: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ThreadSendInput = typeof OrchestrationV2ThreadSendInput.Type;
 export type OrchestrationV2ThreadSendResult = typeof OrchestrationV2ThreadSendResult.Type;
@@ -3221,6 +3229,8 @@ export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2Dispatc
 
 export const OrchestrationV2GetThreadProjectionInput = Schema.Struct({
   threadId: ThreadId,
+  projectBotMessageIds: Schema.optionalKey(Schema.Array(MessageId).check(Schema.isMaxLength(32))),
+  recoverProjectBotCompletions: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;

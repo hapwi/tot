@@ -34,6 +34,8 @@ type Attached = Page & {
   lastRelease?: string;
   closing: boolean;
   controller: BrowserTabController;
+  controlRevision: number;
+  returnedToTot: boolean;
   focus: BrowserAutomationFocus;
   dispose: () => void;
 };
@@ -41,7 +43,7 @@ type Attached = Page & {
 const PASSIVE_CDP =
   /^(?:(?!Fetch\.)[A-Za-z]+\.(?:enable|disable|get[A-Z]\w*)|DOM\.(?:describeNode|querySelector|querySelectorAll|resolveNode|requestChildNodes|pushNodesByBackendIdsToFrontend)|Page\.(?:captureScreenshot|startScreencast|stopScreencast|screencastFrameAck)|Runtime\.runIfWaitingForDebugger|Target\.setAutoAttach)$/;
 const TAKEN_OVER =
-  "The user took over this browser tab. Do not act on it until they hand it back; if the work cannot wait, open a separate tab with tot_browser_open.";
+  "The user took over this browser tab. When it is handed back, take a fresh snapshot of this same tab before continuing.";
 const GUARDED_MOUSE = new Set(["mouseDown", "mouseUp", "mouseWheel", "contextMenu"]);
 /** The page stays in Electron on this device; only native automation messages reach the host. */
 export class DeviceBrowser {
@@ -69,6 +71,7 @@ export class DeviceBrowser {
   usingDuplex = false;
   outboxBytes = 0;
   pending = new Map<string, Promise<void>>();
+  private opening = new Map<string, Promise<Page>>();
   sending = false;
   outbox: Record<string, unknown>[] = [];
   constructor(options: {
@@ -255,6 +258,7 @@ export class DeviceBrowser {
     }
   }
   share(page: Page) {
+    if (this.privateContents.has(page.wc)) return Promise.resolve();
     const existing = this.pending.get(page.id);
     if (existing) return existing;
     const connection = this.connection;
@@ -268,7 +272,7 @@ export class DeviceBrowser {
       .then(async (key) => {
         if (connection !== this.connection || connection?.signal.aborted)
           throw new Error("Browser connection changed while sharing the tab.");
-        if (page.wc.isDestroyed()) {
+        if (page.wc.isDestroyed() || this.privateContents.has(page.wc)) {
           this.send({ type: "closed", ...key });
           return;
         }
@@ -280,13 +284,27 @@ export class DeviceBrowser {
     this.pending.set(page.id, request);
     return request;
   }
+  private readonly privateContents = new WeakSet<WebContents>();
+  makePrivate(page: Page) {
+    this.privateContents.add(page.wc);
+    const tab = this.attached.get(page.id);
+    if (!tab) return;
+    tab.closing = true;
+    tab.humanRevision++;
+    tab.relay = null;
+    this.attached.delete(page.id);
+    tab.dispose();
+    if (!page.wc.isDestroyed() && page.wc.debugger.isAttached()) page.wc.debugger.detach();
+    this.send({ type: "closed", ...tab.key });
+  }
   /** `reserve` marks a tab Tot opened or claimed; otherwise the tab keeps its current holder. */
   attach(page: Page, key: DesktopBrowserKey, reserve = false) {
+    if (this.privateContents.has(page.wc)) return;
     const existing = this.attached.get(page.id);
     if (existing && desktopBrowserKey(existing.key) === desktopBrowserKey(key)) {
       if (!page.wc.debugger.isAttached()) page.wc.debugger.attach("1.3");
       if (reserve && !existing.controller) this.setControl(existing, "tot");
-      this.send({ type: "attached", ...key, localTabId: page.id });
+      this.reportAttached(existing);
       return;
     }
     existing?.dispose();
@@ -294,7 +312,15 @@ export class DeviceBrowser {
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
     const focus = new BrowserAutomationFocus(
-      (enabled) => wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled }),
+      async (enabled) => {
+        const owner = this.attached.get(page.id);
+        if (wc.isDestroyed() || (owner && owner.focus !== focus)) return;
+        // Hidden tabs paint only while automation needs them. Keep Chromium's normal
+        // visibility and timer behavior once the tab goes idle again.
+        wc.backgroundThrottling = !enabled;
+        if (wc.debugger.isAttached())
+          await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled });
+      },
       (enabled) => this.painting(page.id, enabled),
     );
     const tab: Attached = {
@@ -308,6 +334,8 @@ export class DeviceBrowser {
       dispatchingInput: 0,
       closing: false,
       controller,
+      controlRevision: existing?.controlRevision ?? 0,
+      returnedToTot: existing?.returnedToTot ?? false,
       focus,
       dispose: () => {},
     };
@@ -363,8 +391,20 @@ export class DeviceBrowser {
       wc.off("devtools-closed", reopenDebugger);
     };
     this.attached.set(page.id, tab);
-    if (tab.controller !== (existing?.controller ?? null)) this.changed();
-    this.send({ type: "attached", ...key, localTabId: page.id });
+    if (tab.controller !== (existing?.controller ?? null) || (existing && existing.key.threadId !== key.threadId))
+      this.changed();
+    this.reportAttached(tab);
+  }
+  private reportAttached(tab: Attached) {
+    this.send({ type: "attached", ...tab.key, localTabId: tab.id, ...this.controlState(tab) });
+  }
+
+  private controlState(tab: Attached) {
+    return { controlledBy: tab.controller, controlRevision: tab.controlRevision, returnedToTot: tab.returnedToTot };
+  }
+
+  threadOf(pageId: string) {
+    return this.attached.get(pageId)?.key.threadId;
   }
   /** The tab's single controller, as shown to the user and enforced on both input paths. */
   controlOf(pageId: string): BrowserTabController {
@@ -372,8 +412,13 @@ export class DeviceBrowser {
   }
   private setControl(tab: Attached, next: BrowserTabController) {
     if (tab.controller === next) return;
+    tab.returnedToTot = tab.controller === "you" && next === "tot";
     tab.controller = next;
-    if (this.attached.get(tab.id) === tab) this.changed();
+    tab.controlRevision++;
+    if (this.attached.get(tab.id) === tab) {
+      this.send({ type: "control-changed", ...tab.key, ...this.controlState(tab) });
+      this.changed();
+    }
   }
   /** The user takes the tab from Tot. In-flight Tot input is invalidated, and new actions are refused. */
   takeOver(pageId: string) {
@@ -429,22 +474,6 @@ export class DeviceBrowser {
             }
             if (method.startsWith("Input.")) tab.agentAt = Date.now();
           }
-          // Show the agent's cursor where its own mouse events land, so a watcher can follow it.
-          // Frame sessions use frame coordinates, so only top-level events move the cursor.
-          if (
-            method === "Input.dispatchMouseEvent" &&
-            !sessionId &&
-            typeof params.x === "number" &&
-            typeof params.y === "number" &&
-            Number.isFinite(params.x) &&
-            Number.isFinite(params.y) &&
-            (params.type === "mouseMoved" || params.type === "mousePressed")
-          )
-            tab.wc.send("tot:browser-agent-pointer", {
-              phase: params.type === "mousePressed" ? "click" : "move",
-              x: Math.max(0, params.x),
-              y: Math.max(0, params.y),
-            });
           if (
             method === "DOM.setFileInputFiles" &&
             Array.isArray(params.files) &&
@@ -490,6 +519,8 @@ export class DeviceBrowser {
               }
               // A queued viewport or focus update must finish before mapping CSS input.
               await waitForBrowserViewport(tab.wc);
+              if (tab.closing || this.attached.get(tab.id) !== tab || tab.relay !== relay)
+                throw new Error("This browser tab is no longer available to Tot.");
               if (!passive && tab.controller === "you") throw new Error(TAKEN_OVER);
               if (!passive && !interactive && revisionAtStart !== tab.humanRevision)
                 throw new Error("The user interacted with this tab before the action ran. Inspect it again.");
@@ -523,6 +554,17 @@ export class DeviceBrowser {
                 throw new Error(
                   "The user interacted with this local browser during automation. Refresh the page observation before acting again.",
                 );
+              // Frame sessions use their own coordinates. Report only top-level input that ran.
+              if (method === "Input.dispatchMouseEvent" && !sessionId && !tab.wc.isDestroyed() &&
+                  this.attached.get(tab.id) === tab && tab.relay === relay &&
+                  typeof params.x === "number" && typeof params.y === "number" &&
+                  Number.isFinite(params.x) && Number.isFinite(params.y) &&
+                  (params.type === "mouseMoved" || params.type === "mousePressed" || params.type === "mouseWheel"))
+                tab.wc.send("tot:browser-agent-pointer", {
+                  phase: params.type === "mousePressed" ? "click" : "move",
+                  x: Math.max(0, params.x),
+                  y: Math.max(0, params.y),
+                });
               return value;
             }, method === "Page.captureScreenshot");
           } finally {
@@ -578,24 +620,30 @@ export class DeviceBrowser {
     }
     if (typeof command.threadId !== "string" || typeof command.tabId !== "string") return;
     const key = { threadId: command.threadId, tabId: command.tabId };
-    let tab = [...this.attached.values()].find(
-      (item) => desktopBrowserKey(item.key) === desktopBrowserKey(key),
-    );
+    const binding = desktopBrowserKey(key);
+    const tab = [...this.attached.values()].find((item) => desktopBrowserKey(item.key) === binding);
     if (command.type === "open") {
+      if (connection !== this.connection || connection?.signal.aborted) return;
       const localId = typeof command.localTabId === "string" ? command.localTabId : null;
-      const existing = localId ? this.pages().find((page) => page.id === localId) : undefined;
-      if (localId && (!existing || existing.wc.isDestroyed())) {
+      const existing = localId ? this.pages().find((page) => page.id === localId) : tab;
+      if ((localId && !existing) || existing?.wc.isDestroyed()) {
         this.send({ type: "closed", ...key });
         return;
       }
-      let page: Page | undefined;
+      let page: Page | undefined = existing;
       try {
-        page =
-          existing ??
-          (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
+        if (!page) {
+          let pending = this.opening.get(binding);
+          if (!pending) {
+            pending = this.create(typeof command.url === "string" ? command.url : "about:blank", key)
+              .finally(() => this.opening.delete(binding));
+            this.opening.set(binding, pending);
+          }
+          page = await pending;
+        }
         if (connection !== this.connection || connection?.signal.aborted) return;
         // A page Tot creates is Tot's; reopening a known local page keeps its current holder.
-        this.attach(page, key, !existing);
+        this.attach(page, key, !this.attached.has(page.id) && !localId);
       } catch (reason) {
         if (connection !== this.connection || connection?.signal.aborted) return;
         this.error =
@@ -699,7 +747,7 @@ export class DeviceBrowser {
       if (command.expectedOwner) {
         if (!tab || desktopBrowserKey(command.expectedOwner) !== desktopBrowserKey(tab.key))
           return { error: "changed" };
-        if (tab.controller === "you") return { error: "busy" };
+        if (tab.controller === "you" || tab.pendingCommands > 0) return { error: "busy" };
       }
       if (tab) tab.closing = true;
       try {
