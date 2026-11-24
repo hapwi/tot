@@ -8,6 +8,8 @@
 
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
+- The iPhone chat follows the system keyboard position from the first open, keeping the composer above it during dismissal.
+
 ## 0.58.1 - 2026-11-24
 
 Published as [`v0.58.1`](https://github.com/hapwi/tot/releases/tag/v0.58.1) from `8d004d56e409430b087ba6c11fad2e80c3a92e60`. GitHub release `456634724` was marked Latest stable with twelve verified assets.

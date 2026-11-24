@@ -2,6 +2,20 @@ import SwiftUI
 
 struct ConversationView: View {
     @Environment(\.conversationTheme) private var theme
+    @Binding var questionTarget: String?
+    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
+
+    var body: some View {
+        GeometryReader { resting in
+            KeyboardViewport(content: ConversationContent(restingHeight: resting.size.height, questionTarget: $questionTarget))
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background { theme.background.ignoresSafeArea() }
+    }
+}
+
+private struct ConversationContent: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,9 +32,12 @@ struct ConversationView: View {
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
     @State private var visibleHistoryAnchor: String?
-    @State private var dockMetrics = ComposerDockMetrics()
+    let restingHeight: CGFloat
     @Binding var questionTarget: String?
-    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
+    init(restingHeight: CGFloat, questionTarget: Binding<String?>) {
+        self.restingHeight = restingHeight
+        _questionTarget = questionTarget
+    }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var dockFocus: String?
@@ -51,12 +68,6 @@ struct ConversationView: View {
                     }
                 }
         }
-        .background {
-            Color.clear
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockMetrics.restingBottom = $0 }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-        }
-        .background { theme.background.ignoresSafeArea() }
         .sheet(item: $openWorker) { worker in
             NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
         }
@@ -207,9 +218,8 @@ struct ConversationView: View {
 
     // The inset reserves exactly the dock’s intrinsic height in the same layout pass as a send.
     private func composerDock(in geometry: GeometryProxy) -> some View {
-        let bottom = geometry.frame(in: .global).maxY
-        let lift = max(0, (dockMetrics.restingBottom ?? bottom) - bottom)
-        let travel = min(300, max(120, (geometry.size.height + lift) * 0.38))
+        let lift = max(0, restingHeight - geometry.size.height)
+        let travel = min(300, max(120, restingHeight * 0.38))
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -382,10 +392,6 @@ private struct TranscriptJumpButton: View {
     var body: some View {
         JumpToLatestButton(visible: tail.landed && !tail.following && !tail.atEnd, scroll: scroll)
     }
-}
-
-@MainActor @Observable private final class ComposerDockMetrics {
-    var restingBottom: CGFloat?
 }
 
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.

@@ -45,6 +45,27 @@ final class ViewportTests: XCTestCase {
         capture("short-and-long-acknowledged")
     }
 
+    func testColdComposerClearsKeyboardAndReturnsToRest() {
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launch()
+        let composer = app.textViews["tot.composer"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        let restingBottom = composer.frame.maxY
+
+        composer.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let aboveKeyboard = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            keyboard.exists && composer.isHittable && composer.frame.maxY <= keyboard.frame.minY + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [aboveKeyboard], timeout: 5), .completed)
+
+        dismissKeyboard(app)
+        XCTAssertTrue(composer.isHittable)
+        XCTAssertEqual(composer.frame.maxY, restingBottom, accuracy: 2)
+    }
+
     func testSendReturnsToBottomAndStaysThereForFollowUp() {
         continueAfterFailure = false
         let app = launch()
