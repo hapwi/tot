@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.58.1
+
 - Resized browser previews on Mac stay within their frame and keep the resize handles reachable.
 
 - The work area opens even when it has no tabs. Choose New tab or Open project from the empty state.
