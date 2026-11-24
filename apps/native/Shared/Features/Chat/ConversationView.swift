@@ -2,20 +2,6 @@ import SwiftUI
 
 struct ConversationView: View {
     @Environment(\.conversationTheme) private var theme
-    @Binding var questionTarget: String?
-    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
-
-    var body: some View {
-        GeometryReader { resting in
-            KeyboardViewport(content: ConversationContent(restingHeight: resting.size.height, questionTarget: $questionTarget))
-        }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .background { theme.background.ignoresSafeArea() }
-    }
-}
-
-private struct ConversationContent: View {
-    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -32,45 +18,46 @@ private struct ConversationContent: View {
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
     @State private var visibleHistoryAnchor: String?
-    let restingHeight: CGFloat
+    @State private var dockViewport = ComposerDockViewport()
     @Binding var questionTarget: String?
-    init(restingHeight: CGFloat, questionTarget: Binding<String?>) {
-        self.restingHeight = restingHeight
-        _questionTarget = questionTarget
-    }
+    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var dockFocus: String?
     @State private var position = ScrollPosition(edge: .bottom)
 
     var body: some View {
-        GeometryReader { viewport in
-            transcript
-                .safeAreaInset(edge: .bottom, spacing: 0) { composerDock(in: viewport) }
-                .overlayPreferenceValue(DockBounds.self) { anchors in
-                    if !anchors.isEmpty {
-                        GeometryReader { surface in
-                            TranscriptJumpButton(tail: tail) {
-                                // Coasting history keeps its own inertia, which fights the jump. End it first
-                                // so the jump's native animation alone carries the reader down.
-                                returning = true
-                                userScrolling = false
-                                tail.following = true
-                                if let view = scroller.view {
-                                    view.stopScrollingAndZooming()
-                                    scroller.moveToBottom(animated: !reduceMotion)
-                                } else {
-                                    position.scrollTo(edge: .bottom)
-                                }
+        transcript
+            .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
+            .overlayPreferenceValue(DockBounds.self) { anchors in
+                if !anchors.isEmpty {
+                    GeometryReader { surface in
+                        TranscriptJumpButton(tail: tail) {
+                            // End the history glide so the jump's animation can carry the reader down.
+                            returning = true
+                            userScrolling = false
+                            tail.following = true
+                            if let view = scroller.view {
+                                view.stopScrollingAndZooming()
+                                scroller.moveToBottom(animated: !reduceMotion)
+                            } else {
+                                position.scrollTo(edge: .bottom)
                             }
-                            .position(x: surface.size.width / 2, y: anchors.map { surface[$0].minY }.min()! - 25)
                         }
+                        .position(x: surface.size.width / 2, y: anchors.map { surface[$0].minY }.min()! - 25)
                     }
                 }
-        }
-        .sheet(item: $openWorker) { worker in
-            NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
-        }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockViewport.visibleHeight = $0 }
+            .background {
+                Color.clear
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockViewport.restingHeight = $0 }
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+            }
+            .background { theme.background.ignoresSafeArea() }
+            .sheet(item: $openWorker) { worker in
+                NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
+            }
     }
 
     private var transcript: some View {
@@ -216,21 +203,22 @@ private struct ConversationContent: View {
         }
     }
 
-    // The inset reserves exactly the dock’s intrinsic height in the same layout pass as a send.
-    private func composerDock(in geometry: GeometryProxy) -> some View {
-        let lift = max(0, restingHeight - geometry.size.height)
+    private var composerDock: some View {
+        let visibleHeight = dockViewport.visibleHeight
+        let restingHeight = dockViewport.restingHeight ?? visibleHeight
+        let lift = max(0, restingHeight - visibleHeight)
         let travel = min(300, max(120, restingHeight * 0.38))
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            ComposerView(maxEditorLines: max(1, min(8, min(208, geometry.size.height * 0.32) / editorLineHeight)),
+            ComposerView(maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
                          keyboardExpansion: min(1, lift / travel))
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
             GeometryReader { dock in
                 let glassInset = glass.map { max(0, dock[$0].minX) } ?? 0
                 Color.clear.allowsHitTesting(false)
-                    .overlay(alignment: .top) { dockCards(height: geometry.size.height, glassInset: glassInset) }
+                    .overlay(alignment: .top) { dockCards(height: visibleHeight, glassInset: glassInset) }
             }
         }
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
@@ -383,6 +371,12 @@ struct TranscriptScrollExtent: Equatable {
     var atEnd = true
     var following = true
     var landed = false
+}
+
+/// These measurements shape the dock. SwiftUI's safe area positions it above the keyboard.
+@MainActor @Observable private final class ComposerDockViewport {
+    var visibleHeight: CGFloat = 640
+    var restingHeight: CGFloat?
 }
 
 private struct TranscriptJumpButton: View {

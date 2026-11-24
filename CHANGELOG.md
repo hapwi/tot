@@ -8,7 +8,7 @@
 
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
-- The iPhone chat follows the system keyboard position from the first open, keeping the composer above it during dismissal.
+- iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
 ## 0.58.1 - 2026-11-24
 
