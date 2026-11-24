@@ -163,12 +163,32 @@ try {
     await project.locator("img").waitFor({ state: "visible" });
     await page.getByRole("option", { name: /Notes Studio/ }).locator("svg").waitFor({ state: "visible" });
     await project.click();
+    const projectChip = page.getByRole("button", { name: "Remove Calendar Studio" });
+    await projectChip.waitFor();
+    await editor.fill("a");
+    await editor.press("End");
+    await editor.press("Backspace");
+    assert.equal(await editor.inputValue(), "");
+    await projectChip.waitFor();
+    await editor.press("Backspace");
+    await projectChip.waitFor({ state: "hidden" });
+    assert.ok(await editor.evaluate((node) => document.activeElement === node));
+    await editor.fill("/studio");
+    await project.click();
     await editor.fill("/reviewer");
     await page.getByRole("option", { name: /Code Reviewer/ }).click();
     await page.getByRole("button", { name: "Remove Code Reviewer" }).waitFor();
     await editor.fill("/designer");
     await page.getByRole("option", { name: /Designer/ }).click();
-    await page.getByRole("button", { name: "Remove Designer" }).waitFor();
+    const designerChip = page.getByRole("button", { name: "Remove Designer" });
+    await designerChip.waitFor();
+    await editor.press("Backspace");
+    await designerChip.waitFor({ state: "hidden" });
+    await projectChip.waitFor();
+    await page.getByRole("button", { name: "Remove Code Reviewer" }).waitFor();
+    await editor.fill("/designer");
+    await page.getByRole("option", { name: /Designer/ }).click();
+    await designerChip.waitFor();
     assert.equal(await page.locator('[data-slot="composer-act-as"]').count(), 2);
     assert.equal(await page.locator('[data-slot="composer-project"]').count(), 1);
     await page.locator('[data-slot="composer-project"] img').waitFor({ state: "visible" });
@@ -183,7 +203,7 @@ try {
     assert.equal(wire.id, "project:calendar");
     assert.deepEqual(wire.participants, ["reviewer", "designer"]);
     assert.deepEqual(errors, []);
-    console.log("PASS slash recipients and app mentions send in one message");
+    console.log("PASS Backspace removes slash chips and recipients and app mentions send together");
   }
   for (const [platform, shortcut] of (recipientsOnly || signInOnly ? [] : [
     ["MacIntel", "Meta+s"],

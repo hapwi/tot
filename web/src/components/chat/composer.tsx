@@ -1947,8 +1947,10 @@ function ComposerEditor({
     editorRef,
     flushDraft,
     reply,
+    projectId,
     selectedIds,
     removePersona,
+    removeProject,
     mentionApps,
     mobile,
     pasteAsTextUntil,
@@ -2001,15 +2003,18 @@ function ComposerEditor({
       return;
     }
     if (
-      selectedIds.length > 0 &&
+      (projectId || selectedIds.length > 0) &&
       !reply &&
       customizeRequest(draft) === null &&
       event.key === "Backspace" &&
+      !event.nativeEvent.isComposing &&
       event.currentTarget.selectionStart === 0 &&
       event.currentTarget.selectionEnd === 0
     ) {
       event.preventDefault();
-      removePersona(selectedIds.at(-1)!);
+      const lastPersona = selectedIds.at(-1);
+      if (lastPersona) removePersona(lastPersona);
+      else removeProject();
       return;
     }
     if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
