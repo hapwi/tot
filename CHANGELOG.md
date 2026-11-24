@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot, project bots, and personas can watch pull requests and report changes in chat. Project workers can start watches for their project bot. Watch updates distinguish CI failures, approvals needed, and merged or closed pull requests.
+
 - Tot reuses a matching browser tab for the current task and ignores duplicate requests to create the same desktop tab.
 
 - On Mac, the hidden browser toolbar has a dedicated top-edge handle to reveal or pin it without opening a new tab.

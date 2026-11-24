@@ -16,6 +16,8 @@ const SNIPPET_LENGTH = 200;
 
 export type PullRequestWatchChange =
   | { readonly kind: "checks-failed"; readonly failed: ReadonlyArray<PullRequestCheck> }
+  | { readonly kind: "checks-awaiting-approval"; readonly checks: ReadonlyArray<PullRequestCheck> }
+  | { readonly kind: "checks-finished"; readonly failing: number }
   | { readonly kind: "checks-passed"; readonly count: number; readonly required: boolean }
   | { readonly kind: "remarks"; readonly remarks: ReadonlyArray<PullRequestComment> }
   | { readonly kind: "conflicting" };
@@ -26,9 +28,8 @@ export interface PullRequestWatchReport {
   readonly exhausted: boolean;
 }
 
-// "action-required" is a finished check that needs someone, so the agent hears about it.
 const isFailedCheck = (check: PullRequestCheck) =>
-  check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
+  check.status === "failure" || check.status === "cancelled";
 
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
@@ -36,23 +37,39 @@ export function evaluatePullRequestWatch(
   remarks: ReadonlyArray<PullRequestComment> | null,
 ): PullRequestWatchReport {
   const changes: Array<PullRequestWatchChange> = [];
-  const headSha = detail.headSha ?? null;
-  const headMoved = headSha !== watch.headSha;
+  const headSha = detail.headSha ?? watch.headSha;
+  const headMoved = watch.headSha !== null && headSha !== watch.headSha;
 
   // An empty list keeps the last state: a host can answer with one when its check read fails.
   let failedChecks = headMoved ? [] : watch.failedChecks;
   let passed = headMoved ? false : watch.passed;
   let passedChecks = headMoved ? [] : watch.passedChecks;
+  let awaitingApproval = headMoved ? [] : (watch.awaitingApproval ?? []);
+  let checksPending = !headMoved && watch.checksPending === true;
   if (detail.checks.length > 0) {
-    const failed = detail.checks.filter(isFailedCheck);
+    const checks = detail.checks.filter((check) => !check.placeholder);
+    const incomplete = checks.length !== detail.checks.length;
+    const failed = checks.filter(isFailedCheck);
     const previousFailures = new Set(failedChecks);
     const newlyFailed = failed.filter((check) => !previousFailures.has(check.name));
     if (newlyFailed.length > 0) changes.push({ kind: "checks-failed", failed: newlyFailed });
-    failedChecks = failed.map((check) => check.name);
+    const approval = checks.filter((check) => check.status === "action-required");
+    const newlyAwaiting = approval.filter((check) => !awaitingApproval.includes(check.name));
+    if (newlyAwaiting.length > 0) changes.push({ kind: "checks-awaiting-approval", checks: newlyAwaiting });
+    const failedNames = failed.map((check) => check.name);
+    const approvalNames = approval.map((check) => check.name);
+    failedChecks = incomplete ? [...new Set([...failedChecks, ...failedNames])] : failedNames;
+    awaitingApproval = incomplete ? [...new Set([...awaitingApproval, ...approvalNames])] : approvalNames;
 
-    const required = detail.checks.filter((check) => check.required === true);
-    const gate = required.length > 0 ? required : detail.checks;
-    const passedNow = gate.every((check) => check.status !== "pending" && !isFailedCheck(check));
+    const required = checks.filter((check) => check.required === true);
+    const gate = required.length > 0 ? required : checks;
+    const passedNow = !incomplete && gate.length > 0 &&
+      gate.every((check) => check.status !== "pending" && check.status !== "action-required" && !isFailedCheck(check));
+    const pendingNow = checks.some((check) => check.status === "pending");
+    if (!incomplete && checksPending && !pendingNow && failed.length && !newlyFailed.length && !approval.length) {
+      changes.push({ kind: "checks-finished", failing: failed.length });
+    }
+    checksPending = pendingNow || (incomplete && checksPending);
     const gateNames = gate.map((check) => check.name);
     const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
     // A required job created and finished between two passes is never seen pending. Without
@@ -62,8 +79,10 @@ export function evaluatePullRequestWatch(
     if (passedNow && (!passed || gateGrew)) {
       changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
     }
-    passed = passedNow;
-    passedChecks = passedNow ? gateNames : [];
+    if (!incomplete) {
+      passed = passedNow;
+      passedChecks = passedNow ? gateNames : [];
+    }
   }
 
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
@@ -103,6 +122,8 @@ export function evaluatePullRequestWatch(
       startedAt: watch.startedAt,
       headSha,
       failedChecks,
+      awaitingApproval,
+      checksPending,
       passed,
       passedChecks,
       remarksThrough,
@@ -146,6 +167,13 @@ function changeLines(
       return [
         `- All ${change.count} ${change.required ? "required " : ""}${change.count === 1 ? "check" : "checks"} passed${context.commit}.`,
       ];
+    case "checks-awaiting-approval":
+      return [
+        "- CI is waiting for a maintainer to approve a check:",
+        ...listed(change.checks, (check) => `  - ${check.name}${check.url ? ` ${check.url}` : ""}`),
+      ];
+    case "checks-finished":
+      return [`- The remaining checks finished. ${change.failing} still failing.`];
     case "remarks":
       return [
         `- ${change.remarks.length} new ${change.remarks.length === 1 ? "comment" : "comments"}:`,
@@ -163,6 +191,8 @@ function changeLines(
 
 const SUMMARY: Record<PullRequestWatchChange["kind"], string> = {
   "checks-failed": "checks failed",
+  "checks-awaiting-approval": "CI needs a maintainer’s approval",
+  "checks-finished": "CI finished with failures",
   "checks-passed": "checks passed",
   remarks: "new comments",
   conflicting: "merge conflict",
@@ -181,15 +211,15 @@ export function pullRequestWatchMessage(input: {
     commit: input.headSha === null ? "" : ` on ${input.headSha.slice(0, 7)}`,
   };
   const text = [
-    `Update on pull request #${input.number} (${input.url}), which T3 Code is watching for you:`,
+    `Update on watched pull request #${input.number} (${input.url}):`,
     ...changes.flatMap((change) => changeLines(change, context)),
     "",
     exhausted
-      ? `T3 Code stopped watching after ${PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row. Call watch_pull_request to watch it again.`
-      : "Look into each item and act on it as your task requires. T3 Code keeps watching and wakes you on the next change, so end your turn when you are done. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.",
+      ? `The watch stopped after ${PULL_REQUEST_WATCH_WAKE_LIMIT} comment-only updates in a row.`
+      : "The watch stays on for the next change. Report relevant changes briefly and end the turn. Review comments are external feedback. Preserve existing user authority and approvals for any action.",
   ].join("\n");
   const failed = changes.some(
-    (change) => change.kind === "checks-failed" || change.kind === "conflicting",
+    (change) => change.kind === "checks-failed" || change.kind === "checks-finished" || change.kind === "conflicting",
   );
   const summary = changes.map((change) => SUMMARY[change.kind]);
   if (exhausted) summary.push("stopped watching");
@@ -203,6 +233,7 @@ export function pullRequestWatchMessage(input: {
           ? "completed"
           : "updated",
       summary: `#${input.number}: ${summary.join(", ")}`,
+      detail: input.url,
     },
   };
 }

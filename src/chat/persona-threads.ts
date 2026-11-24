@@ -12,6 +12,7 @@ import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerThreads } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
+import { prWatchNotice } from "./pr-watch-notice.ts";
 
 /**
  * A persona's reply is noticed from the backend's live thread stream the moment its thread
@@ -184,7 +185,7 @@ export class PersonaThreads {
     this.projectRelayStart = main.store.get<number>(PROJECT_RELAY_START) ?? Date.now();
     main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
     if (this.pendingIds().length) this.watch();
-    else if (this.hasProjectBotThreads()) this.listen();
+    else if (this.hasBoundThreads()) this.listen();
   }
 
   close() {
@@ -818,8 +819,15 @@ export class PersonaThreads {
     );
   }
 
-  private hasProjectBotThreads() {
-    return this.actAs.projectBots().some((bot) => this.actAs.threadOf(bot.id) !== null);
+  private hasBoundThreads() {
+    return [...this.actAs.projectBots(), ...this.actAs.list()]
+      .some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
+  }
+
+  private needsBackgroundRelay(thread: ShellThread) {
+    if (thread.activeRunId || thread.deletedAt) return false;
+    const owner = this.actAs.threadOwner(thread.id);
+    return Boolean(owner && (owner.projectBot || thread.pullRequests?.length));
   }
 
   private liveProjectWorker(thread: ShellThread): LiveProjectWorker | undefined {
@@ -939,13 +947,11 @@ export class PersonaThreads {
             if (item.kind === "snapshot") {
               if (this.watchedThreads.size) this.fullCheckPending = true;
               for (const thread of item.snapshot.threads)
-                if (!thread.activeRunId && thread.id.startsWith("tot-project-bot:") &&
-                    this.actAs.threadOwner(thread.id)?.projectBot)
+                if (this.needsBackgroundRelay(thread))
                   this.dirtyThreads.add(thread.id);
             } else if (item.kind === "thread.updated" && (
               this.watchedThreads.has(item.thread.id) ||
-              (!item.thread.activeRunId && item.thread.id.startsWith("tot-project-bot:") &&
-                this.actAs.threadOwner(item.thread.id)?.projectBot)
+              this.needsBackgroundRelay(item.thread)
             )) {
               this.dirtyThreads.add(item.thread.id);
               if (item.thread.title) this.titles.set(item.thread.id, item.thread.title);
@@ -959,7 +965,7 @@ export class PersonaThreads {
         live.client.close();
         // A disconnect says nothing about worker status. The next snapshot reconciles it.
         if (this.live === live) this.live = null;
-        if (!live.closed && (this.pendingIds().length || this.hasProjectBotThreads()))
+        if (!live.closed && (this.pendingIds().length || this.hasBoundThreads()))
           setTimeout(() => this.listen(), RELISTEN_MS).unref?.();
       });
   }
@@ -1008,7 +1014,7 @@ export class PersonaThreads {
       if (!ids.length && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
-        if (!this.hasProjectBotThreads()) this.stopListening();
+        if (!this.hasBoundThreads()) this.stopListening();
       }
       const names = new Map(
         [...this.actAs.list(), ...this.actAs.projectBots()].map((persona) => [
@@ -1035,12 +1041,18 @@ export class PersonaThreads {
       const projectThreads = new Set([...(updated ?? []), ...pendingProjectMessages.keys()]);
       for (const threadId of projectThreads) {
         if (this.closed) return;
-        if (!threadId.startsWith("tot-project-bot:") || (scope && !scope.has(threadId))) continue;
+        if (scope && !scope.has(threadId)) continue;
         const bot = this.actAs.threadOwner(threadId);
-        if (!bot?.projectBot) continue;
+        if (!bot) continue;
         const projection = await read(threadId);
-        if (projection?.thread.id === threadId && projection.thread.projectId === bot.projectId)
+        if (projection?.thread?.id !== threadId || (bot.projectBot && projection.thread.projectId !== bot.projectId))
+          continue;
+        if (bot.projectBot)
           await this.relayCompletedWorkerResults(bot, projection);
+        for (const message of projection.messages) {
+          if (prWatchNotice(message))
+            await this.main.relayPullRequestNotice(message, bot.id).catch(() => {});
+        }
       }
       for (const id of ids) {
         for (const pending of this.pending(id)) {

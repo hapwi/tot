@@ -96,6 +96,26 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(watch(), plain, noRemarks).changes, []);
   });
 
+  it("reports approval separately and waits through incomplete reads", () => {
+    const approval = check("Deploy", "action-required");
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [approval] }), noRemarks);
+    assert.deepEqual(first.changes, [{ kind: "checks-awaiting-approval", checks: [approval] }]);
+    const partial = evaluatePullRequestWatch(first.next, detail({
+      checks: [{ ...check("Approval status", "neutral"), placeholder: true }],
+    }), noRemarks);
+    assert.deepEqual(partial.changes, []);
+    assert.deepEqual(evaluatePullRequestWatch(partial.next, detail({ checks: [approval] }), noRemarks).changes, []);
+  });
+
+  it("reports when remaining checks finish after an earlier failure exactly once", () => {
+    const failure = check("lint", "failure");
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [failure, check("test", "pending")] }), noRemarks);
+    const finished = detail({ checks: [failure, check("test", "success")] });
+    const report = evaluatePullRequestWatch(first.next, finished, noRemarks);
+    assert.deepEqual(report.changes, [{ kind: "checks-finished", failing: 1 }]);
+    assert.deepEqual(evaluatePullRequestWatch(report.next, finished, noRemarks).changes, []);
+  });
+
   it("reports passed again when a required check shows up already passed", () => {
     const required = (name: string, status: PullRequestCheck["status"]) => ({
       ...check(name, status),
@@ -273,11 +293,12 @@ describe("pullRequestWatchMessage", () => {
     });
     assert.include(message.text, "- Checks failed on aaaaaaa:\n  - lint https://ci.example/lint");
     assert.include(message.text, '  - reviewer on src/index.ts: "Needs a test."');
-    assert.include(message.text, "unwatch_pull_request");
+    assert.include(message.text, "The watch stays on");
     assert.deepEqual(message.notification, {
       source: { kind: "monitor" },
       outcome: "failed",
       summary: "#12: checks failed, new comments",
+      detail: "https://github.com/o/r/pull/12",
     });
   });
 });
