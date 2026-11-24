@@ -87,6 +87,30 @@ async function fixture(t: test.TestContext, options: { totOpened?: boolean } = {
 
 const input = (type = "mousePressed") => ({ type, x: 1, y: 1 });
 
+test("duplicate remote opens coalesce and do not take back a user-controlled page", async (t) => {
+  const { device, page } = await fixture(t);
+  let finish: () => void = () => {};
+  const started = Promise.withResolvers<void>();
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const opening = t.mock.method(device, "create", async () => {
+    started.resolve();
+    await pending;
+    return { ...page, id: "new-agent-tab" };
+  });
+  const command = { type: "open", threadId: "worker", tabId: "retry-tab", url: "https://example.com/" };
+  const first = device.command(command);
+  await started.promise;
+  const retry = device.command(command);
+  assert.equal(opening.mock.callCount(), 1);
+  finish();
+  await Promise.all([first, retry]);
+  assert.equal(device.controlOf("new-agent-tab"), "tot");
+  assert.equal(device.takeOver("new-agent-tab"), true);
+  await device.command(command);
+  assert.equal(opening.mock.callCount(), 1);
+  assert.equal(device.controlOf("new-agent-tab"), "you");
+});
+
 test("focusing an agent's automation target leaves native keyboard focus alone", async (t) => {
   const f = await fixture(t, { totOpened: true });
   assert.deepEqual((await f.cdp("Page.bringToFront")).result, {});

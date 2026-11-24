@@ -69,6 +69,7 @@ export class DeviceBrowser {
   usingDuplex = false;
   outboxBytes = 0;
   pending = new Map<string, Promise<void>>();
+  private opening = new Map<string, Promise<Page>>();
   sending = false;
   outbox: Record<string, unknown>[] = [];
   constructor(options: {
@@ -598,24 +599,30 @@ export class DeviceBrowser {
     }
     if (typeof command.threadId !== "string" || typeof command.tabId !== "string") return;
     const key = { threadId: command.threadId, tabId: command.tabId };
-    let tab = [...this.attached.values()].find(
-      (item) => desktopBrowserKey(item.key) === desktopBrowserKey(key),
-    );
+    const binding = desktopBrowserKey(key);
+    const tab = [...this.attached.values()].find((item) => desktopBrowserKey(item.key) === binding);
     if (command.type === "open") {
+      if (connection !== this.connection || connection?.signal.aborted) return;
       const localId = typeof command.localTabId === "string" ? command.localTabId : null;
-      const existing = localId ? this.pages().find((page) => page.id === localId) : undefined;
-      if (localId && (!existing || existing.wc.isDestroyed())) {
+      const existing = localId ? this.pages().find((page) => page.id === localId) : tab;
+      if ((localId && !existing) || existing?.wc.isDestroyed()) {
         this.send({ type: "closed", ...key });
         return;
       }
-      let page: Page | undefined;
+      let page: Page | undefined = existing;
       try {
-        page =
-          existing ??
-          (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
+        if (!page) {
+          let pending = this.opening.get(binding);
+          if (!pending) {
+            pending = this.create(typeof command.url === "string" ? command.url : "about:blank", key)
+              .finally(() => this.opening.delete(binding));
+            this.opening.set(binding, pending);
+          }
+          page = await pending;
+        }
         if (connection !== this.connection || connection?.signal.aborted) return;
         // A page Tot creates is Tot's; reopening a known local page keeps its current holder.
-        this.attach(page, key, !existing);
+        this.attach(page, key, !this.attached.has(page.id) && !localId);
       } catch (reason) {
         if (connection !== this.connection || connection?.signal.aborted) return;
         this.error =

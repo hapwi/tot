@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot reuses a matching browser tab for the current task and ignores duplicate requests to create the same desktop tab.
+
 - On Mac, the hidden browser toolbar has a dedicated top-edge handle to reveal or pin it without opening a new tab.
 
 - Thread result cards omit lookup timestamps, and live scores show without a status badge.
