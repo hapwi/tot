@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.56.0
+
+Tot can watch pull requests across agent roles, and browser workers use fewer screenshots and reuse tabs within a task.
+
 - Routine browser actions use lighter text and control observations. Visual interactions and explicitly requested screenshots still return images.
 
 - Browser tabs name their controlling agent and keep its badge blue while selected. Tot recognizes takeover and observes the same page after handback.
