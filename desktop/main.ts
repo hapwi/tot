@@ -1296,7 +1296,10 @@ function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInse
   const inset = Math.min(toolbarInset, Math.max(0, rectangle.height - 1));
   if (tab.toolbarInset > inset) tab.toolbarEdgeHovered = undefined;
   const clip = { ...rectangle, y: rectangle.y + inset, height: rectangle.height - inset };
-  const page = { x: 0, y: -inset, width: rectangle.width, height: rectangle.height };
+  // A Mac WebContentsView can paint past its parent clip. Keep the native page itself below the chrome.
+  const page = process.platform === "darwin"
+    ? { x: 0, y: 0, width: clip.width, height: clip.height }
+    : { x: 0, y: -inset, width: rectangle.width, height: rectangle.height };
   const previousClip = tab.clip.getBounds();
   const previousPage = tab.view.getBounds();
   if (

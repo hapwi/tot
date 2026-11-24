@@ -354,6 +354,39 @@ test("native toolbar hover uses the pane edge even when a frame reports its own 
   assert.deepEqual(hovered, [false, true, false, false, true, false]);
 });
 
+test("the revealed Mac toolbar has no native browser view above or over it", () => {
+  const start = source.indexOf("function layoutBrowserPage(");
+  assert.notEqual(start, -1);
+  const layout = new Function(
+    "process",
+    `${source.slice(start, source.indexOf("async function bounds(", start))}; return layoutBrowserPage`,
+  );
+  const rectangle = { x: 320, y: 22, width: 600, height: 500 };
+  const nativeView = (initial: typeof rectangle) => {
+    let bounds = initial;
+    return {
+      getBounds: () => bounds,
+      setBounds: (value: typeof rectangle) => { bounds = value; },
+    };
+  };
+  for (const platform of ["darwin", "linux"]) {
+    const view = nativeView({ ...rectangle, x: 0, y: 0 });
+    const clip = nativeView(rectangle);
+    const tab = { view, clip, pageBounds: rectangle, toolbarInset: 0 };
+    const update = layout({ platform });
+    update(tab, rectangle, 72);
+    assert.deepEqual(clip.getBounds(), { ...rectangle, y: 94, height: 428 });
+    assert.deepEqual(view.getBounds(), platform === "darwin"
+      ? { x: 0, y: 0, width: 600, height: 428 }
+      : { x: 0, y: -72, width: 600, height: 500 });
+    assert.deepEqual(tab.pageBounds, rectangle);
+
+    update(tab, rectangle, 0);
+    assert.deepEqual(clip.getBounds(), rectangle);
+    assert.deepEqual(view.getBounds(), { x: 0, y: platform === "darwin" ? 0 : -0, width: 600, height: 500 });
+  }
+});
+
 test("Mac toolbar hover follows the chrome above a responsive page", () => {
   const start = source.indexOf("function macToolbarTarget(");
   const functions = source.slice(start, source.indexOf("function syncBrowserShield(", start));

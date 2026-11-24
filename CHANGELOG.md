@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, the browser page stays below the floating toolbar when you reveal it by hovering.
+
 ## 0.56.0 - 2026-11-23
 
 Published as [`v0.56.0`](https://github.com/hapwi/tot/releases/tag/v0.56.0) from `8c62b21c82922b63d821702ddb965bebb704ff5d`. GitHub release `456381602` was marked Latest stable with twelve verified assets.
