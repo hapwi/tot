@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The project bot activity popover has even padding above and below its rows.
+
 - On Mac, the hover toolbar matches the pinned toolbar's color and sits flush against the browser page.
 
 - Browser agents use their own tabs, even when you have the same page open. Sharing a tab you opened requires your explicit request.

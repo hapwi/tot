@@ -241,7 +241,7 @@ function PersonaActivityCard({
                 className={cn(
                   personaThreadRow,
                   persona.projectBot &&
-                    "mb-0.5 bg-foreground/7 shadow-sm ring-1 ring-inset ring-foreground/12 hover:bg-foreground/16 focus-visible:bg-foreground/16",
+                    "bg-foreground/7 shadow-sm ring-1 ring-inset ring-foreground/12 hover:bg-foreground/16 focus-visible:bg-foreground/16",
                 )}
               >
                 <PersonaIcon persona={persona} className="size-6 shrink-0 rounded-md" />
