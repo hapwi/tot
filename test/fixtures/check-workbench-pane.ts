@@ -427,6 +427,26 @@ try {
         await chrome.waitFor({ state: "visible" });
         assert.deepEqual(await pageSurface.boundingBox(), responsive, "responsive preview keeps its bounds");
         await waitForInset(0, 0);
+        if (mode === "mac") {
+          await page.evaluate(() => (window as any).paneFixture.setTab({
+            origin: "tot", controlledBy: "you", viewport: { width: 390, height: 500 },
+          }));
+          const lastBounds = () => page.evaluate(() => (window as any).paneFixture.calls
+            .filter((request: any) => request.visible).at(-1)?.bounds);
+          await page.waitForFunction(() => {
+            const bounds = (window as any).paneFixture.calls
+              .filter((request: any) => request.visible).at(-1)?.bounds;
+            return bounds?.width === 390 && bounds.height === 500;
+          });
+          const before = await lastBounds();
+          await page.getByRole("separator", { name: "Resize work area" }).press("ArrowLeft");
+          await page.waitForFunction((oldX) => (window as any).paneFixture.calls
+            .filter((request: any) => request.visible).at(-1)?.bounds.x !== oldX, before.x);
+          const after = await lastBounds();
+          assert.equal(after.width, before.width, "moving a fitted preview does not resize its viewport");
+          assert.equal(after.height, before.height);
+          assert.equal(after.x, Math.round((await pageSurface.boundingBox())!.x));
+        }
       }
       if (mode === "linux") {
         const tab = page.getByRole("tab", { name: /^Fixture page/ });

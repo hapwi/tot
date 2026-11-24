@@ -113,8 +113,15 @@ export function usePreviewBounds(
   host: RefObject<HTMLElement | null>,
   tabId: string | null,
   active: boolean,
-  toolbar: RefObject<HTMLElement | null> | null = null,
-  toolbarCoversPage = false,
+  {
+    layoutRoot,
+    toolbar,
+    toolbarCoversPage,
+  }: {
+    layoutRoot: RefObject<HTMLElement | null>;
+    toolbar: RefObject<HTMLElement | null> | null;
+    toolbarCoversPage: boolean;
+  },
 ) {
   const { bridge } = useDesktop();
   const overlayOpen = useOverlayOpen();
@@ -313,6 +320,8 @@ export function usePreviewBounds(
 
     const resizeObserver = new ResizeObserver(schedule);
     resizeObserver.observe(el);
+    // A fitted page can move when the work area changes size even when the page's size is fixed.
+    if (layoutRoot.current) resizeObserver.observe(layoutRoot.current);
     if (toolbar?.current) resizeObserver.observe(toolbar.current);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
@@ -330,7 +339,7 @@ export function usePreviewBounds(
       if (settling) cancelAnimationFrame(settling);
       release();
     };
-  }, [bridge, tabId, shown, covered, host, surface, toolbar]);
+  }, [bridge, tabId, shown, covered, host, layoutRoot, surface, toolbar]);
   return frozen;
 }
 

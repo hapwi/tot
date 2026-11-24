@@ -60,7 +60,7 @@ export function fitViewport(viewport: BrowserViewport, width: number, height: nu
 // Electron's renderer-local device emulation. The logical desktop size stays independent
 // of the scaled native surface. See T3 Code ServerBrowser.applyZoom (MIT, T3-LICENSE.txt).
 const appliedViewports = new WeakMap<object, { key: string; scale: number }>();
-const viewportUpdates = new WeakMap<object, Promise<void>>();
+const viewportUpdates = new WeakMap<object, Promise<boolean>>();
 const requestedViewports = new WeakMap<object, string>();
 const observedDebuggers = new WeakSet<object>();
 export function applyBrowserViewport(
@@ -74,8 +74,8 @@ export function applyBrowserViewport(
   },
   viewport: BrowserViewport | null,
   bounds: { width: number; height: number },
-): Promise<void> {
-  if (bounds.width < 1 || bounds.height < 1) return Promise.resolve();
+): Promise<boolean> {
+  if (bounds.width < 1 || bounds.height < 1) return Promise.resolve(false);
   const scale = viewport
     ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height)
     : 1;
@@ -88,8 +88,8 @@ export function applyBrowserViewport(
   const update = (viewportUpdates.get(wc) ?? Promise.resolve())
     .catch(() => {})
     .then(async () => {
-      if (requestedViewports.get(wc) !== key) return;
-      if (appliedViewports.get(wc)?.key === key && wc.debugger.isAttached()) return;
+      if (requestedViewports.get(wc) !== key) return false;
+      if (appliedViewports.get(wc)?.key === key && wc.debugger.isAttached()) return false;
       if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
       if (viewport)
         await wc.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
@@ -103,6 +103,7 @@ export function applyBrowserViewport(
         });
       else await wc.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
       appliedViewports.set(wc, { key, scale });
+      return true;
     });
   viewportUpdates.set(wc, update);
   return update;
@@ -110,7 +111,7 @@ export function applyBrowserViewport(
 
 /** Input and snapshots observe the most recent coalesced native layout update. */
 export async function waitForBrowserViewport(wc: object) {
-  let previous: Promise<void> | undefined;
+  let previous: Promise<boolean> | undefined;
   while (viewportUpdates.get(wc) !== previous) {
     previous = viewportUpdates.get(wc);
     await previous;

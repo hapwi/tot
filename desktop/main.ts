@@ -1286,14 +1286,18 @@ function syncBrowserShield() {
   if (!shield.getVisible()) shield.setVisible(true);
   if (cover.view.webContents.isFocused()) shield.webContents.focus();
 }
-async function applyViewport(tab: NativePreview) {
+async function applyViewport(tab: NativePreview, moved = false) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed() || !tab.viewportReady) return;
   const viewport = tab.floatingWindow
     ? null
     // The background automation canvas is a fallback. Visible tabs emulate a device only on request.
     : (tab.state.viewport ?? (!tab.attached && !tab.toolbarCovered ? AUTOMATION_VIEWPORT : null));
-  await applyBrowserViewport(wc, viewport, tab.view.getBounds());
+  const updated = await applyBrowserViewport(wc, viewport, tab.view.getBounds());
+  // Repaint the guest at its final scale and position. The old Mac surface can
+  // otherwise keep painting beyond the resized view until the tab reattaches.
+  if (process.platform === "darwin" && tab.attached && !wc.isDestroyed() && (updated || (moved && viewport)))
+    wc.invalidate();
 }
 function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInset: number) {
   const inset = Math.min(toolbarInset, Math.max(0, rectangle.height - 1));
@@ -1305,20 +1309,17 @@ function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInse
     : { x: 0, y: -inset, width: rectangle.width, height: rectangle.height };
   const previousClip = tab.clip.getBounds();
   const previousPage = tab.view.getBounds();
-  if (
-    Object.keys(clip).some(
-      (key) => clip[key as keyof Rectangle] !== previousClip[key as keyof Rectangle],
-    )
-  )
-    tab.clip.setBounds(clip);
-  if (
-    Object.keys(page).some(
-      (key) => page[key as keyof Rectangle] !== previousPage[key as keyof Rectangle],
-    )
-  )
-    tab.view.setBounds(page);
+  const clipChanged = Object.keys(clip).some(
+    (key) => clip[key as keyof Rectangle] !== previousClip[key as keyof Rectangle],
+  );
+  const pageChanged = Object.keys(page).some(
+    (key) => page[key as keyof Rectangle] !== previousPage[key as keyof Rectangle],
+  );
+  if (clipChanged) tab.clip.setBounds(clip);
+  if (pageChanged) tab.view.setBounds(page);
   tab.pageBounds = rectangle;
   tab.toolbarInset = inset;
+  return clipChanged || pageChanged;
 }
 
 async function bounds(input: PreviewBounds) {
@@ -1366,7 +1367,7 @@ async function bounds(input: PreviewBounds) {
   tab.watchToolbarEdge = watch;
   tab.toolbarBounds = input.toolbar?.edge && previewBounds(input.toolbar.edge, size, zoom);
   tab.hideBrowserWindowControls = input.toolbar?.hideWindowControls === true;
-  layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
+  const moved = layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
   const resuming = !tab.attached;
   if (!tab.attached) {
     if (!tab.toolbarCovered) tab.toolbarEdgeHovered = undefined;
@@ -1379,7 +1380,7 @@ async function bounds(input: PreviewBounds) {
   }
   syncMacToolbarHover();
   syncBrowserShield();
-  await applyViewport(tab);
+  await applyViewport(tab, moved && !resuming);
   if (!tab.attached || tab.state.id !== activeTabId) return;
   tab.view.webContents.setAudioMuted(false);
   syncComposerOverlay();
@@ -2184,12 +2185,12 @@ async function start() {
     if (!window) return;
     for (const tab of tabs.values())
       if (tab.attached) {
-        layoutBrowserPage(
+        const moved = layoutBrowserPage(
           tab,
           previewBounds(tab.pageBounds, window.getContentSize()),
           tab.toolbarInset,
         );
-        void applyViewport(tab).catch(() => {});
+        void applyViewport(tab, moved).catch(() => {});
       }
     syncComposerOverlay();
     emit();
