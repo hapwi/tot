@@ -33,10 +33,10 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_claim",
     description:
-      "Claim one existing local Tot tab using its fresh tabRef from tot_browser_list. Tabs belong to this computer, not a project. Use an unclaimed tab or one whose worker is finished; active owners and recent human input are protected. Claiming preserves the page, login and foreground tab. Use the returned tabId for background work, then release it. Never use a tab from another computer or guess an ambiguous match.",
+      "Claim an existing Tot tab using its fresh tabRef from tot_browser_list. Use your own tab for routine browsing, even when the user has the same page open. For a tab the user opened, pass userAuthorized=true only when the user explicitly asks to share that exact tab. Claiming preserves the page, login and foreground tab. Use the returned tabId for the requested work, then release it. Active owners and recent human input are protected. Ask if the target is ambiguous.",
     inputSchema: {
       type: "object",
-      properties: { tabRef: { type: "string" } },
+      properties: { tabRef: { type: "string" }, userAuthorized: { type: "boolean", const: true } },
       required: ["tabRef"],
       additionalProperties: false,
     },
@@ -57,7 +57,7 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_list",
     description:
-      "Start here when the user refers to an existing browser tab or says 'this page'. List tabs on the requesting desktop, including user, Tot, worker and persona tabs. selected=true marks the selected browser tab. For an explicit request about the current page, use its fresh tabRef with tot_browser_claim, then read or act on the returned tabId and release it when done. Ask if no unique match can be identified. Use openedBy to distinguish tabs even at the same URL. Your own agent-created tabs include their tabId across turns. Returns site origins, selection, ownership and refs. Listing grants no authority to close a tab.",
+      "List tabs on the requesting desktop when the user explicitly asks you to use an existing tab. selected=true marks the selected browser tab. If the user asks you to use their exact tab, claim its fresh tabRef with userAuthorized=true, then use the returned tabId and release it when done. Ask if the target is ambiguous. Use openedBy to distinguish tabs even at the same URL. Your own agent-created tabs include their tabId across turns. Listing grants no authority to claim or close a user tab.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
@@ -109,9 +109,9 @@ const routing =
 
 const descriptions: Record<string, string> = {
   preview_status:
-    "Report this request's browser tabs with URL, title, loading, dialog, attachment and control state. Pass tabId for a specific owned tab. controlledBy=you means the user took over. Keep the tab ID and wait for handback. observationRequired means the user handed it back and you should snapshot that same tab. Without an owned tab, existingTabs lists local tabs you can identify and claim. attached=false means the debugger is disconnected.",
+    "Report this request's browser tabs with URL, title, loading, dialog, attachment and control state. Pass tabId for a specific owned tab. controlledBy=you means the user took over. Keep the tab ID and wait for handback. observationRequired means the user handed it back and you should snapshot that same tab. Without an owned tab, open your own tab for routine browsing. attached=false means the debugger is disconnected.",
   preview_open:
-    "Open a known entry URL in the background and keep the returned tabId for the whole task. Opening the same page again reuses your matching tab. After a timeout, check that tab with tot_browser_status. Pass reuseExistingTab=false only when you need to keep another page open for parallel work. For navigation within a site, inspect and click the rendered controls with tot_browser_act. Claim an existing tab only when you need that particular tab’s live state. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
+    "Open a known entry URL in the background and keep the returned tabId for the whole task. Opening the same page again reuses your matching agent tab. The user's tabs stay separate, even at the same URL. After a timeout, check your tab with tot_browser_status. Pass reuseExistingTab=false only when you need another page for parallel work. For navigation within a site, inspect and click the rendered controls with tot_browser_act. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
   preview_navigate:
     "Load a known URL, such as the initial page or a supplied permalink. Pass exactly one of url, or target {kind:'environment-port',port}. To verify a site's navigation, follow the page's visible controls with tot_browser_act. Localhost means the browser's own computer.",
   preview_click:
