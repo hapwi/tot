@@ -3,6 +3,90 @@ import test from "node:test";
 import { AgentTerminals } from "../src/chat/agent-terminals.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
+import { previewRoutes } from "../src/private-network.ts";
+
+test("live pages resolve private proxy and same-port links for running owners", async (t) => {
+  const host = "workstation.example.ts.net";
+  const routes = previewRoutes(host, {
+    TCP: { 8443: { HTTPS: true }, 443: { HTTPS: true }, 3009: { HTTP: true } },
+    Web: {
+      [`${host}:8443`]: { Handlers: { "/dev": { Proxy: "http://127.0.0.1:3000" } } },
+      [`${host}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3003" } } },
+      [`${host}:3009`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3999" } } },
+    },
+    AllowFunnel: { [`${host}:443`]: true },
+  });
+  assert.deepEqual(
+    routes.routes.map(({ url }) => url),
+    [`https://${host}:8443/dev`, `http://${host}:3009/`],
+  );
+  const owner = (threadId: string, name: string, status = "running") => ({
+    threadId,
+    status,
+    terminalId: `tot-agent:${name}:00000000-0000-0000-0000-000000000000`,
+  });
+  const next = owner("worker", "next-dev");
+  const second = owner("bot", "preview");
+  const stopped = owner("worker", "stopped", "exited");
+  const listening = (port: number, terminal: typeof next | null) => ({
+    url: `http://127.0.0.1:${port}/`,
+    terminal,
+  });
+  const request = t.mock.fn(
+    (
+      method: string,
+      _input: unknown,
+      options: {
+        onItem: (value: unknown) => void;
+        signal: AbortSignal;
+      },
+    ) => {
+      options.onItem(
+        method === "subscribeTerminalMetadata"
+          ? { type: "snapshot", terminals: [next, second, stopped] }
+          : {
+              servers: [
+                listening(3000, next),
+                listening(3001, second),
+                listening(3002, stopped),
+                listening(3003, next),
+                listening(3004, null),
+                listening(3009, next),
+              ],
+            },
+      );
+      return new Promise<void>((resolve) =>
+        options.signal.addEventListener("abort", () => resolve()),
+      );
+    },
+  );
+  const fetch = t.mock.method(globalThis, "fetch", (url: URL) =>
+    Promise.resolve(
+      new Response(null, {
+        status: 200,
+        headers: { "content-type": url.port === "3001" ? "text/html" : "application/json" },
+      }),
+    ),
+  );
+  const service = new AgentTerminals({ request } as unknown as T3ChatClient, {
+    previewRoutes: async () => routes,
+  });
+  const proxy = { name: "next-dev", url: `https://${host}:8443/dev` };
+  const direct = { name: "preview", url: `http://${host}:3001/` };
+  assert.deepEqual(
+    await Promise.all([
+      service.pages(),
+      service.pages("worker"),
+      service.pages(undefined, new Set(["bot"]), 3001),
+    ]),
+    [[proxy, direct], [proxy], [direct]],
+  );
+  assert.equal(request.mock.callCount(), 2);
+  assert.deepEqual(
+    fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port),
+    ["3001", "3003"],
+  );
+});
 
 test("the terminal menu inventory follows one native lifecycle stream", async () => {
   type Event = ChatMethods["subscribeTerminalMetadata"]["event"];

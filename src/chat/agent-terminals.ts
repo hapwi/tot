@@ -3,6 +3,9 @@ import { stripVTControlCharacters } from "node:util";
 import type { T3ChatClient } from "./t3-client.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
+import type { LivePage } from "../shared/live-page.ts";
+import type { PrivateNetwork } from "../private-network.ts";
+import { previewGuidance } from "./preview-guidance.ts";
 
 type Projection = ChatMethods["orchestration.getThreadProjection"]["output"];
 type ShellSnapshot = Awaited<ReturnType<T3ChatClient["shellSnapshot"]>>;
@@ -15,16 +18,23 @@ const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned terminals. List to identify a session when you do not already have its IDs. Reuse the returned threadId and terminalId to read output, stop, or restart it with its foreground command. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
+    "Manage host-owned terminals. List to identify a session when you do not already have its IDs. Reuse the returned threadId and terminalId to read output, stop, or restart it with its foreground command. Project terminals also support terminalId alone. To start a server in a worker’s checkout, pass its threadId. Give foreground dev servers short stable names and use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running. " +
+    previewGuidance,
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["start", "list", "read", "stop", "restart"] },
+      action: { type: "string", enum: ["start", "list", "read", "stop", "restart", "pages"] },
       name: { type: "string" },
       command: { type: "string" },
       interactiveShell: { type: "boolean" },
       threadId: { type: "string" },
       terminalId: { type: "string" },
+      port: {
+        type: "integer",
+        minimum: 1,
+        maximum: 65535,
+        description: "Optional local port for pages.",
+      },
     },
     required: ["action"],
     additionalProperties: false,
@@ -49,18 +59,107 @@ async function snapshot<T>(
   }
 }
 
+async function respondsWithPage(url: URL) {
+  try {
+    const response = await fetch(url, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(2000),
+    });
+    void response.body?.cancel().catch(() => {});
+    const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+    return (
+      (response.ok && (type === "text/html" || type === "application/xhtml+xml")) ||
+      ([301, 302, 303, 307, 308].includes(response.status) && response.headers.has("location"))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class AgentTerminals {
   readonly rpc: T3ChatClient;
-  constructor(rpc: T3ChatClient) {
+  private readonly network?: Pick<PrivateNetwork, "previewRoutes">;
+  constructor(rpc: T3ChatClient, network?: Pick<PrivateNetwork, "previewRoutes">) {
     this.rpc = rpc;
+    this.network = network;
   }
   private starting = new Set<string>();
   private live = new Map<string, AgentTerminalSummary>();
   private ready = false;
   private controller: AbortController | undefined;
+  private pageScan: ReturnType<AgentTerminals["scanPages"]> | undefined;
 
   current() {
     return [...this.live.values()];
+  }
+
+  private async scanPages() {
+    const terminals = this.ready ? this.current() : await this.metadata();
+    const live = new Map(
+      terminals
+        .filter((row) => managed.test(row.terminalId) && row.status === "running")
+        .map((row) => [JSON.stringify([row.threadId, row.terminalId]), row]),
+    );
+    if (!live.size) return [];
+    const network = await this.network?.previewRoutes();
+    if (!network) return [];
+    const { servers } = await snapshot<{
+      servers: { url: string; terminal: { threadId: string; terminalId: string } | null }[];
+    }>((onItem, signal) =>
+      this.rpc.request("subscribeDiscoveredLocalServers", {}, { onItem, signal }),
+    );
+    const pages = await Promise.all(
+      servers.map(async (server) => {
+        const owner = server.terminal;
+        if (!owner) return [];
+        const key = JSON.stringify([owner.threadId, owner.terminalId]);
+        if (!live.has(key)) return [];
+        const local = URL.parse(server.url);
+        if (!local) return [];
+        const port = local.port || (local.protocol === "https:" ? "443" : "80");
+        const urls = network.routes
+          .filter(
+            ({ target }) =>
+              target.protocol === local.protocol &&
+              target.port === local.port &&
+              (target.hostname === local.hostname ||
+                (target.hostname === "localhost" && local.hostname === "127.0.0.1")),
+          )
+          .map((route) => route.url);
+        if (!urls.length && !network.ports.has(port)) {
+          const address = new URL(local.href);
+          address.hostname = network.dnsName;
+          if (await respondsWithPage(address)) urls.push(address.href);
+        }
+        if (this.ready && this.live.get(key)?.status !== "running") return [];
+        const name = managed.exec(owner.terminalId)![1]!;
+        return urls.map((url) => ({ name, url, port: Number(port), ...owner }));
+      }),
+    );
+    return pages.flat();
+  }
+
+  async pages(
+    threadId?: string,
+    projectThreads?: ReadonlySet<string>,
+    port?: unknown,
+  ): Promise<LivePage[]> {
+    const scan = (this.pageScan ??= this.scanPages().finally(() => {
+      this.pageScan = undefined;
+    }));
+    const pages = await scan;
+    return [
+      ...new Map(
+        pages
+          .filter(
+            (page) =>
+              (!threadId || page.threadId === threadId) &&
+              (!projectThreads || projectThreads.has(page.threadId)) &&
+              (port === undefined || port === page.port),
+          )
+          .map(({ name, url }) => [url, { name, url }] as const),
+      ).values(),
+    ];
   }
 
   watch(changed: () => void) {
@@ -149,7 +248,11 @@ export class AgentTerminals {
         managed.test(row.terminalId) && (row.status === "running" || row.status === "starting"),
     ).length;
   }
-  async list(threadId?: string, projectThreads?: ReadonlySet<string>, projectShell?: ShellSnapshot) {
+  async list(
+    threadId?: string,
+    projectThreads?: ReadonlySet<string>,
+    projectShell?: ShellSnapshot,
+  ) {
     const rows = (await this.metadata()).filter(
       (row) =>
         managed.test(row.terminalId) &&
@@ -231,8 +334,12 @@ export class AgentTerminals {
       throw new Error("Select a terminal owned by this thread.");
     const wide = coordinator || projectThreads;
     const terminalThread = wide && args.threadId == null ? undefined : target;
-    if (args.action === "list")
-      return this.list(terminalThread, projectThreads, projectShell);
+    if (args.action === "pages") {
+      const pages = await this.pages(terminalThread, projectThreads, args.port);
+      guard();
+      return pages;
+    }
+    if (args.action === "list") return this.list(terminalThread, projectThreads, projectShell);
     if (args.action === "read" || args.action === "stop") {
       const terminalId = args.terminalId;
       if (typeof terminalId !== "string" || !managed.test(terminalId))

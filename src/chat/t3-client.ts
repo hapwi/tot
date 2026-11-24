@@ -7,6 +7,13 @@ import type {
   ManagedWorktreeCleanupReport,
 } from "../shared/managed-worktree-cleanup.ts";
 type NativeMethods = ChatMethods & {
+  subscribeDiscoveredLocalServers: {
+    input: Record<string, never>;
+    output: void;
+    event: {
+      servers: { url: string; terminal: { threadId: string; terminalId: string } | null }[];
+    };
+  };
   "provider.refreshPlugins": {
     input: { threadId: string; instanceId: string };
     output: PluginSessionRefresh;

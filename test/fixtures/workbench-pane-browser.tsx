@@ -19,11 +19,15 @@ import {
 import type { Project } from "../../web/src/lib/api";
 import { useMediaQuery } from "../../web/src/hooks/use-media-query";
 import { mobileWorkbenchQuery } from "../../web/src/lib/workbench";
+import type { AgentTerminalState } from "../../src/shared/agent-terminal-summary.ts";
 import "../../web/src/index.css";
 
 const params = new URLSearchParams(location.search);
 const project = { id: "fixture", title: "Demo project", workspaceRoot: "/fixture" } as Project;
 const shell = new TotStore();
+Object.assign(window, {
+  setAgentTerminals: (terminals: AgentTerminalState) => shell["set"]({ terminals }),
+});
 Object.assign(shell.getState(), {
   loaded: true,
   meta: { discovery: { projects: [project], providers: [] } },

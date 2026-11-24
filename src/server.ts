@@ -2648,6 +2648,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await projectTargets(store, t3, projectId));
       if (url.pathname === "/api/workbench/servers")
         return json(res, 200, await projectServers(store, projectId));
+      if (url.pathname === "/api/workbench/live-pages")
+        return json(res, 200, await chatProvider.terminals.pages());
       if (url.pathname === "/api/workbench/files")
         return json(res, 200, await projectFiles(store, projectId, path, options));
       if (url.pathname === "/api/workbench/file")

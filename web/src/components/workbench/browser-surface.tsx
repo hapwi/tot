@@ -8,6 +8,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -25,7 +26,8 @@ import {
   RotateCwIcon,
   SquareIcon,
 } from "@/components/icons";
-import { apiFetch, machineStorageKey } from "@/lib/machines";
+import { apiFetch, machineEpoch, machineStorageKey, subscribeMachines } from "@/lib/machines";
+import type { LivePage } from "../../../../src/shared/live-page";
 import { useStoreSelector } from "@/state/selectors";
 import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";
 import {
@@ -382,6 +384,59 @@ function pageLabel(url: string) {
 }
 /** The new-tab page shows only the latest few pages; the stored history stays intact. */
 const RECENT_SHOWN = 3;
+function LivePages({ onOpen }: { onOpen: (url: string) => void }) {
+  const active = useSurfaceActive();
+  const host = useSyncExternalStore(subscribeMachines, machineEpoch);
+  const [result, setResult] = useState<{ host: number; pages: LivePage[] }>();
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    let refresh: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      try {
+        if (document.visibilityState !== "visible") return;
+        const response = await apiFetch("/api/workbench/live-pages", { signal: controller.signal });
+        const pages: LivePage[] = response.ok ? await response.json() : [];
+        if (!controller.signal.aborted) setResult({ host, pages });
+      } catch {
+        if (!controller.signal.aborted) setResult({ host, pages: [] });
+      } finally {
+        if (!controller.signal.aborted) refresh = setTimeout(() => void load(), 15_000);
+      }
+    };
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(refresh);
+    };
+  }, [active, host]);
+  if (result?.host !== host || !result.pages.length) return null;
+  return (
+    <section aria-label="Live pages" className="flex min-w-0 flex-col gap-2">
+      <h3 className="text-ui-xs font-medium text-muted-foreground">Live pages</h3>
+      <ul className="grid min-w-0 grid-cols-1 gap-0.5 rounded-xl border bg-muted/35 p-2">
+        {result.pages.map(({ name, url }) => (
+          <li key={url} className="min-w-0">
+            <button
+              type="button"
+              title={url}
+              className="focus-ring flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent/70"
+              onClick={() => onOpen(url)}
+            >
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-green-500" />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-ui font-medium">{name}</span>
+                <span className="block truncate text-ui-xs text-muted-foreground">{url}</span>
+              </span>
+              <ArrowUpRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function RecentPages({ recent, onOpen }: { recent: string[]; onOpen: (url: string) => void }) {
   if (!recent.length) return null;
   return (
@@ -539,6 +594,7 @@ function NewTabPage({
           </div>
         </div>
         {favorites.length > 0 && <FavoritesGrid favorites={favorites} onOpen={onOpen} />}
+        <LivePages onOpen={onOpen} />
         <RecentPages recent={recent} onOpen={onOpen} />
         {children}
         {description && (

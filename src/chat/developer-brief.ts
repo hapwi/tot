@@ -5,6 +5,7 @@ import type { WorkRow } from "../shared/records.ts";
 import { absorbedRequests, assignmentRequest } from "./absorbed-requests.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
+import { previewGuidance } from "./preview-guidance.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
 import {
@@ -399,6 +400,7 @@ export function prepareDeveloperBrief(
     (input.readOnly || input.constraints?.length) && contract?.constraints.length &&
       `Constraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}`,
     checks && `Checks\n${checks}`,
+    previewGuidance,
     reporting,
   ]
     .filter(Boolean)
