@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.56.3
+
 - Composer activity cards show elapsed time only in their popovers, including Tot’s own working card.
 
 - The composer’s slash picker has a clearer outline and a more visible highlighted row.
