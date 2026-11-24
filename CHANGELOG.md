@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Tot can list unlinked pull requests across its registered repositories and report merges for an exact date range. Project agents can page through their own repository’s PRs.
-
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
@@ -11,6 +9,12 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.59.0 candidate
+
+- Ask Tot which pull requests merged on a given day across your registered repositories. Tot uses your requested timezone and reports any gaps in coverage.
+
+- Project agents can find pull requests in their repository, including ones that haven’t been linked to a thread.
 
 ## 0.58.1 - 2026-11-24
 
