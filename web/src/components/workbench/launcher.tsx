@@ -91,6 +91,12 @@ const actionDetails: Record<AddKey, string> = {
   routines: "View scheduled work",
 };
 
+const launcherLabels: Record<AddKey, string> = {
+  project: "Open project",
+  browser: "New tab",
+  routines: "Routines",
+};
+
 function ActionLabel({ action }: { action: AddAction }) {
   return (
     <>
@@ -101,7 +107,7 @@ function ActionLabel({ action }: { action: AddAction }) {
         <Kbd aria-hidden className="max-sm:hidden">{action.shortcut}</Kbd>
       </span>
       <span className="grid min-w-0 gap-0.5">
-        <span className="text-sm font-medium">{action.label}</span>
+        <span className="text-sm font-medium">{launcherLabels[action.key]}</span>
         <span className="text-ui-xs text-pretty text-muted-foreground">
           {action.reason ?? actionDetails[action.key]}
         </span>
@@ -143,7 +149,7 @@ export function Launcher({ context }: { context: AddContext }) {
               <button
                 key={action.key}
                 type="button"
-                aria-label={action.label}
+                aria-label={launcherLabels[action.key]}
                 aria-description={action.reason ?? actionDetails[action.key]}
                 aria-keyshortcuts={action.shortcut}
                 disabled={Boolean(action.reason)}
@@ -164,7 +170,7 @@ export function Launcher({ context }: { context: AddContext }) {
                     type="button"
                     autoFocus={action.key === firstAvailable}
                     aria-haspopup="dialog"
-                    aria-label={action.label}
+                    aria-label={launcherLabels[action.key]}
                     aria-description={actionDetails[action.key]}
                     aria-keyshortcuts={action.shortcut}
                     className={actionClass}

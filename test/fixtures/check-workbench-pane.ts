@@ -44,7 +44,8 @@ const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
 const composerStyleOnly = process.argv.includes("--composer-style");
 const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
-const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const emptyWorkAreaOnly = process.argv.includes("--empty-work-area");
+const miniChatOnly = emptyWorkAreaOnly || browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
 const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
@@ -268,9 +269,13 @@ try {
         await heldRefresh;
         await route.fulfill({ json: [livePage] });
       });
-      await workbench.getByRole("button", { name: "Browser", exact: true }).click();
+      await workbench.getByRole("button", { name: "New tab", exact: true }).click();
       await liveRow.waitFor();
       resumeRefresh();
+      await closeTabs.first().click();
+      await workbench.getByRole("button", { name: "Open project", exact: true }).click();
+      await page.getByRole("option", { name: "Demo project", exact: true }).click();
+      await workbench.getByRole("tab", { name: /Demo project/ }).waitFor();
       assert.deepEqual(errors, []);
       console.log("PASS: Live pages icons, compact rows and fast reopening, worker banner, and empty work area");
       await page.close();
@@ -837,6 +842,28 @@ try {
       await page.keyboard.press("Control+m");
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
+    if (emptyWorkAreaOnly) {
+      const show = page.getByRole("button", { name: "Show work area", exact: true });
+      const workArea = page.getByRole("complementary", { name: "Work area" });
+      const launcher = workArea.getByRole("heading", { name: "Work area", exact: true });
+      await show.click();
+      await launcher.waitFor();
+      assert.equal(await workArea.getByRole("tab").count(), 0);
+      await workArea.getByRole("button", { name: "Hide work area" }).click();
+      await workArea.waitFor({ state: "detached" });
+      await page.keyboard.press("Control+b");
+      await launcher.waitFor();
+      assert.equal(await workArea.getByRole("tab").count(), 0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator("#workbench[data-overlay]").waitFor();
+      await workArea.getByRole("button", { name: "Show mini chat" }).click();
+      await page.getByRole("region", { name: "Mini chat" }).waitFor();
+      await workArea.getByRole("button", { name: "Hide work area" }).click();
+      await show.waitFor();
+      console.log("PASS: the app opens and reopens an empty work area with the button and shortcut");
+      await context.close();
+      break miniChatChecks;
+    }
     if (!browserOverlayOnly)
       await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
     const composerStyle = (node: Element) => {
