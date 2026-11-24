@@ -347,7 +347,6 @@ function useShellShortcuts(
   benchRef: RefObject<WorkbenchState>,
   dispatch: Dispatch<WorkbenchAction>,
   composerRef: RefObject<HTMLTextAreaElement | null>,
-  open: (surface: Surface) => void,
 ) {
   // Mod+B (and the older Mod+J) shows or hides the work area.
   useEffect(() => {
@@ -375,20 +374,19 @@ function useShellShortcuts(
         if (now.open) {
           dispatch({ type: "hide" });
           composerRef.current?.focus({ preventScroll: true });
-        } else if (now.activeId) dispatch({ type: "show" });
-        else open(surfaces.launcher());
+        } else dispatch({ type: "show" });
       } else if (key === "t" && event.shiftKey) {
         // Not while typing: the composer and every field keep their own shortcuts.
         const target = event.target as HTMLElement | null;
         if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
         event.preventDefault();
-        if (now.open && now.activeId) requestAddMenu();
-        else open(surfaces.launcher());
+        if (now.open) requestAddMenu();
+        else dispatch({ type: "show" });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, benchRef, dispatch, composerRef]);
+  }, [benchRef, dispatch, composerRef]);
 }
 
 // Mod+W closes the work area's active tab, and once none is open, the window as usual. A shell that
@@ -905,7 +903,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   useEffect(() => {
     benchRef.current = bench;
   }, [bench]);
-  useShellShortcuts(benchRef, dispatch, composerRef, open);
+  useShellShortcuts(benchRef, dispatch, composerRef);
   useEffect(() => {
     if (!directChat) return;
     for (const event of referenceEvents) window.addEventListener(event, showContextComposer);
@@ -1072,9 +1070,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                   onOpenSettings={() => setSettingsOpen(true)}
                   onOpenUsage={() => setUsageOpen(true)}
                   onOpenProviderSettings={openProviderSettings}
-                  onShowWorkArea={() =>
-                    bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
-                  }
+                  onShowWorkArea={() => dispatch({ type: "show" })}
                 />
               )}
               <ShellStage

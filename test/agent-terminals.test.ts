@@ -8,17 +8,23 @@ import { previewRoutes } from "../src/private-network.ts";
 test("live pages resolve private proxy and same-port links for running owners", async (t) => {
   const host = "workstation.example.ts.net";
   const routes = previewRoutes(host, {
-    TCP: { 8443: { HTTPS: true }, 443: { HTTPS: true }, 3009: { HTTP: true } },
+    TCP: {
+      8443: { HTTPS: true },
+      443: { HTTPS: true },
+      3009: { HTTP: true },
+      3407: { HTTPS: true },
+    },
     Web: {
       [`${host}:8443`]: { Handlers: { "/dev": { Proxy: "http://127.0.0.1:3000" } } },
       [`${host}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3003" } } },
       [`${host}:3009`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3999" } } },
+      [`${host}:3407`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3407" } } },
     },
     AllowFunnel: { [`${host}:443`]: true },
   });
   assert.deepEqual(
     routes.routes.map(({ url }) => url),
-    [`https://${host}:8443/dev`, `http://${host}:3009/`],
+    [`https://${host}:8443/dev`, `http://${host}:3009/`, `https://${host}:3407/`],
   );
   const owner = (threadId: string, name: string, status = "running") => ({
     threadId,
@@ -27,10 +33,12 @@ test("live pages resolve private proxy and same-port links for running owners", 
   });
   const next = owner("worker", "next-dev");
   const second = owner("bot", "preview");
+  const thanksgiving = owner("bot", "thanksgiving-preview");
   const stopped = owner("worker", "stopped", "exited");
-  const listening = (port: number, terminal: typeof next | null) => ({
+  const listening = (port: number, terminal: typeof next | null, pid: number | null = null) => ({
     url: `http://127.0.0.1:${port}/`,
     terminal,
+    pid,
   });
   const request = t.mock.fn(
     (
@@ -43,7 +51,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
     ) => {
       options.onItem(
         method === "subscribeTerminalMetadata"
-          ? { type: "snapshot", terminals: [next, second, stopped] }
+          ? { type: "snapshot", terminals: [next, second, thanksgiving, stopped] }
           : {
               servers: [
                 listening(3000, next),
@@ -51,7 +59,9 @@ test("live pages resolve private proxy and same-port links for running owners", 
                 listening(3002, stopped),
                 listening(3003, next),
                 listening(3004, null),
+                listening(3005, thanksgiving),
                 listening(3009, next),
+                listening(3407, null, process.pid),
               ],
             },
       );
@@ -60,31 +70,74 @@ test("live pages resolve private proxy and same-port links for running owners", 
       );
     },
   );
-  const fetch = t.mock.method(globalThis, "fetch", (url: URL) =>
-    Promise.resolve(
-      new Response(null, {
+  const fetch = t.mock.method(globalThis, "fetch", (url: URL) => {
+    const titles: Record<string, string> = {
+      "3001": "NFL Pick&#x27;em &amp; Picks | Home",
+      "3005": "NFL Pick&#x27;em &amp; Picks | Home",
+      "8443": "Project preview",
+      "3407": "The Wellness Current",
+    };
+    return Promise.resolve(
+      new Response(titles[url.port] ? `<title>${titles[url.port]}</title>` : null, {
         status: 200,
-        headers: { "content-type": url.port === "3001" ? "text/html" : "application/json" },
+        headers: { "content-type": titles[url.port] ? "text/html" : "application/json" },
       }),
-    ),
-  );
-  const service = new AgentTerminals({ request } as unknown as T3ChatClient, {
-    previewRoutes: async () => routes,
+    );
   });
-  const proxy = { name: "next-dev", url: `https://${host}:8443/dev` };
-  const direct = { name: "preview", url: `http://${host}:3001/` };
+  const service = new AgentTerminals(
+    {
+      request,
+      shellSnapshot: async () => ({
+        projects: [
+          { id: "wellness", title: "Wellness", workspaceRoot: "/unrelated" },
+          { id: "nfl", title: "NFL Pick'em", workspaceRoot: "/nfl" },
+        ],
+        threads: [
+          { id: "worktree", projectId: "wellness", worktreePath: process.cwd() },
+          { id: "bot", projectId: "nfl" },
+        ],
+      }),
+    } as unknown as T3ChatClient,
+    {
+      previewRoutes: async () => routes,
+    },
+  );
+  const proxy = { name: "Project preview", url: `https://${host}:8443/dev` };
+  const direct = { name: "NFL Pick'em & Picks", url: `http://${host}:3001/`, projectId: "nfl" };
+  const preview = { name: "Thanksgiving preview", url: `http://${host}:3005/`, projectId: "nfl" };
+  const configured = {
+    name: "The Wellness Current",
+    url: `https://${host}:3407/`,
+    projectId: "wellness",
+  };
+  const worktreePages =
+    process.platform === "linux" || process.platform === "darwin" ? [configured] : [];
+  const raw =
+    "Preview [open](http://localhost:3001/pool?q=1#picks). Keep `http://localhost:3001` and http://localhost.example.com.";
   assert.deepEqual(
     await Promise.all([
       service.pages(),
       service.pages("worker"),
       service.pages(undefined, new Set(["bot"]), 3001),
+      service.pages("worktree"),
+      service.sharePreviewLinks(raw, "bot"),
+      service.sharePreviewLinks(raw, "another-thread", "nfl"),
+      service.sharePreviewLinks(raw, "unrelated"),
     ]),
-    [[proxy, direct], [proxy], [direct]],
+    [
+      [proxy, direct, preview, ...worktreePages],
+      [proxy],
+      [direct],
+      worktreePages,
+      raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
+      raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
+      raw,
+    ],
   );
   assert.equal(request.mock.callCount(), 2);
   assert.deepEqual(
-    fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port),
-    ["3001", "3003"],
+    fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port).sort(),
+    ["3001", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
   );
 });
 

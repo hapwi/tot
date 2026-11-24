@@ -10,6 +10,19 @@ import {
 import type { WorkbenchState } from "../web/src/lib/workbench.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
+test("closing the last tab leaves an open work area in its current layout", () => {
+  const tab = surfaces.browser("only");
+  const opened = workbenchReducer(initialWorkbench, { type: "open", surface: tab });
+  const expanded = workbenchReducer(opened, { type: "maximize", value: true });
+  const empty = workbenchReducer(expanded, { type: "close", id: tab.id });
+  assert.equal(empty.open, true);
+  assert.equal(empty.maximized, true);
+  assert.equal(empty.activeId, null);
+  assert.deepEqual(empty.surfaces, []);
+  const hidden = workbenchReducer(empty, { type: "hide" });
+  assert.deepEqual(workbenchReducer(hidden, { type: "show" }), empty);
+});
+
 test("moving a browser tab keeps the selected tab and its recent order", () => {
   const tabs = ["first", "second", "third"].map((id) => surfaces.browser(id));
   const state = {

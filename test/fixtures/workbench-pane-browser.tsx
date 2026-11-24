@@ -23,7 +23,10 @@ import type { AgentTerminalState } from "../../src/shared/agent-terminal-summary
 import "../../web/src/index.css";
 
 const params = new URLSearchParams(location.search);
-const project = { id: "fixture", title: "Demo project", workspaceRoot: "/fixture" } as Project;
+const project = {
+  id: "fixture", title: "Demo project", workspaceRoot: "/fixture",
+  ...(params.has("live-page-icon") ? { faviconPath: "/fixture/favicon.png" } : {}),
+} as Project;
 const shell = new TotStore();
 Object.assign(window, {
   setAgentTerminals: (terminals: AgentTerminalState) => shell["set"]({ terminals }),
@@ -50,7 +53,7 @@ function Fixture() {
   const overlay = state.maximized || narrow;
   const add = {
     open: (surface: Surface) => dispatch({ type: "open", surface }),
-    newBrowser: noop,
+    newBrowser: () => dispatch({ type: "open", surface: browserSurface }),
     desktop: true,
     connected: true,
     filesReason: null,

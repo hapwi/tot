@@ -48,7 +48,7 @@ const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
 const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
-const livePage = { name: "next-dev", url: "http://workstation.example.ts.net:3001/" };
+const livePage = { name: "Thanksgiving preview", url: "http://workstation.example.ts.net:3001/", projectId: "fixture" };
 try {
   for (const mode of miniChatOnly ? [] : browserRecentPagesOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
@@ -84,7 +84,7 @@ try {
           revision: 1,
           platform: mac ? "darwin" : "linux",
           nativePreview: true,
-          capabilities: [],
+          capabilities: recentPages ? ["totControl"] : [],
           tabs: [
             {
               id: "fixture-browser",
@@ -158,6 +158,14 @@ try {
     );
     await page.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
+      if (browserRecentPagesOnly && path === "/api/project-icon")
+        return route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") });
+      if (browserRecentPagesOnly && path === "/api/act-as")
+        return route.fulfill({ json: { personas: [], projectBots: [{
+          id: "fixture-project", name: "Demo project", projectBot: true,
+          threadId: "tot-project-bot:fixture",
+          workers: [{ threadId: "fixture-worker", title: "Add Thanksgiving celebration" }],
+        }] } });
       const json =
         path === "/api/workbench/files"
           ? {
@@ -174,12 +182,13 @@ try {
       return route.fulfill({ json });
     });
     if (browserRecentPagesOnly) {
-      await page.goto("http://127.0.0.1:5201/__pane?agent-terminals");
+      await page.goto("http://127.0.0.1:5201/__pane?agent-terminals&live-page-icon");
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       const recent = page.getByRole("region", { name: "Recent pages" });
       const live = page.getByRole("region", { name: "Live pages" });
-      const liveRow = live.getByRole("button", { name: /next-dev/ });
+      const liveRow = live.getByRole("button", { name: /Thanksgiving preview/ });
       assert.equal(await liveRow.getAttribute("title"), livePage.url);
+      await liveRow.locator("img").waitFor();
       assert.ok((await live.boundingBox())!.y < (await recent.boundingBox())!.y);
       const shortRow = recent.getByRole("button").first();
       const longRow = recent.getByRole("button").last();
@@ -190,6 +199,7 @@ try {
         await shortRow.hover();
         assert.equal(await recent.evaluate((section) => section.scrollWidth), await recent.evaluate((section) => section.clientWidth));
         assert.equal(await live.evaluate((section) => section.scrollWidth), await live.evaluate((section) => section.clientWidth));
+        assert.equal((await liveRow.boundingBox())!.height, (await shortRow.boundingBox())!.height);
         const list = (await recent.getByRole("list").boundingBox())!;
         for (const row of [shortRow, longRow]) {
           const bounds = (await row.boundingBox())!;
@@ -207,6 +217,16 @@ try {
       await longRow.click();
       const navigation = await page.evaluate(() => (window as any).paneFixture.calls.at(-1));
       assert.deepEqual(navigation, { type: "navigate", tabId: "fixture-browser", url });
+      await page.evaluate(() => (window as any).paneFixture.setTab({
+        url: "https://preview.example.test/admin", agentThreadId: "fixture-worker",
+        origin: "tot", controlledBy: "tot",
+      }));
+      await page.getByText("A worker is using this tab. Take over to click or type here.").waitFor();
+      await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "you" }));
+      await page.getByText("You are using this tab. Hand it back to the worker when you’re done.").waitFor();
+      await page.evaluate(() => (window as any).paneFixture.setTab({
+        url: "about:blank", origin: "user", controlledBy: null,
+      }));
       await page.evaluate(() => {
         const set = (window as any).setAgentTerminals;
         const row = { terminalId: "test", threadId: "worker", name: "next-dev", cwd: "/fixture" };
@@ -228,8 +248,25 @@ try {
       });
       await menu.getByText("No running agent terminals").waitFor();
       assert.equal(await menu.getByText("next-dev").count(), 0);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      const workbench = page.getByRole("complementary", { name: "Work area" });
+      const closeTabs = workbench.getByRole("button", { name: /^Close / });
+      const initialTabs = await closeTabs.count();
+      for (let index = 0; index < initialTabs; index++) await closeTabs.first().click();
+      await workbench.getByRole("heading", { name: "Work area" }).waitFor();
+      assert.equal(await workbench.getByRole("tab").count(), 0);
+      let resumeRefresh!: () => void;
+      const heldRefresh = new Promise<void>((resolve) => { resumeRefresh = resolve; });
+      await page.route("**/api/workbench/live-pages", async (route) => {
+        await heldRefresh;
+        await route.fulfill({ json: [livePage] });
+      });
+      await workbench.getByRole("button", { name: "Browser", exact: true }).click();
+      await liveRow.waitFor();
+      resumeRefresh();
       assert.deepEqual(errors, []);
-      console.log("PASS: live and recent page links fit and navigate; exited terminals disappear");
+      console.log("PASS: Live pages icons, compact rows and fast reopening, worker banner, and empty work area");
       await page.close();
       continue;
     }
