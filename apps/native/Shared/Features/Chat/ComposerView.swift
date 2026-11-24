@@ -693,9 +693,36 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     let cancel: (() -> Void)?
     let select: (ComposerAttachmentAction) -> Void
 
-    final class Coordinator {
+    @MainActor final class Coordinator {
         var cancel: (() -> Void)?
         var showsActivity: Bool?
+        var personas: [(id: String, name: String)] = []
+        var select: ((ComposerAttachmentAction) -> Void)?
+
+        func options(for button: UIButton) -> UIMenu {
+            UIMenu(children: [
+                UIAction(title: "Photo library", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in self?.select?(.photos) },
+                UIAction(title: "Choose file", image: UIImage(systemName: "folder")) { [weak self] _ in self?.select?(.file) },
+                UIAction(title: "Personas", image: UIImage(systemName: "theatermasks"),
+                         attributes: .keepsMenuPresented) { [weak self, weak button] _ in
+                    guard let self, let button else { return }
+                    let back = UIAction(title: "Back", image: UIImage(systemName: "chevron.left"),
+                                        attributes: .keepsMenuPresented) { [weak self, weak button] _ in
+                        guard let self, let button else { return }
+                        button.contextMenuInteraction?.updateVisibleMenu { _ in self.options(for: button) }
+                    }
+                    let create = UIAction(title: "Create a persona", image: UIImage(systemName: "plus")) { [weak self] _ in
+                        self?.select?(.persona("actas"))
+                    }
+                    let choices = self.personas.map { persona in
+                        UIAction(title: persona.name, subtitle: "/" + persona.id) { [weak self] _ in
+                            self?.select?(.persona(persona.id))
+                        }
+                    }
+                    button.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(children: [back, create] + choices) }
+                },
+            ])
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -708,8 +735,11 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.personas = personas
+        coordinator.select = select
         let showsActivity = uploading && cancel == nil
-        if context.coordinator.showsActivity != showsActivity {
+        if coordinator.showsActivity != showsActivity {
             var configuration = UIButton.Configuration.plain()
             configuration.image = UIImage(systemName: "plus")
             configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
@@ -719,43 +749,27 @@ private struct AttachmentMenuButton: UIViewRepresentable {
                 button.configuration = configuration
                 button.layoutIfNeeded()
             }
-            context.coordinator.showsActivity = showsActivity
+            coordinator.showsActivity = showsActivity
         }
-        if (context.coordinator.cancel == nil) != (cancel == nil) {
+        if (coordinator.cancel == nil) != (cancel == nil) {
             // Rotate the existing plus on the waveform’s animation transaction.
             context.animate {
                 button.imageView?.transform = cancel == nil ? .identity : CGAffineTransform(rotationAngle: .pi / 4)
             }
         }
-        context.coordinator.cancel = cancel
+        coordinator.cancel = cancel
         button.isEnabled = cancel != nil || enabled
         button.showsMenuAsPrimaryAction = cancel == nil
         button.accessibilityIdentifier = cancel == nil ? "tot.attach" : "tot.dictation.cancel"
         button.accessibilityLabel = cancel != nil ? "Cancel dictation" : uploading ? "Uploading attachments" : "Attach photos or files"
         guard !button.isHeld else { return }
-        button.menu = cancel == nil ? options(for: button) : nil
-    }
-
-    private func options(for button: UIButton) -> UIMenu {
-        var items: [UIMenuElement] = [
-            UIAction(title: "Photo library", image: UIImage(systemName: "photo.on.rectangle")) { _ in select(.photos) },
-            UIAction(title: "Choose file", image: UIImage(systemName: "folder")) { _ in select(.file) }
-        ]
-        items.append(UIAction(title: "Personas", image: UIImage(systemName: "theatermasks"),
-                              attributes: .keepsMenuPresented) { [weak button] _ in
-            guard let button else { return }
-            let back = UIAction(title: "Back", image: UIImage(systemName: "chevron.left"),
-                                attributes: .keepsMenuPresented) { [weak button] _ in
-                guard let button else { return }
-                button.contextMenuInteraction?.updateVisibleMenu { _ in options(for: button) }
-            }
-            let create = UIAction(title: "Create a persona", image: UIImage(systemName: "plus")) { _ in select(.persona("actas")) }
-            let choices = [create] + personas.map { persona in
-                UIAction(title: persona.name, subtitle: "/" + persona.id) { _ in select(.persona(persona.id)) }
-            }
-            button.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(children: [back] + choices) }
-        })
-        return UIMenu(children: items)
+        // Geometry updates can move the plus every frame. Its menu can read current actions
+        // from the coordinator when tapped, so it only needs to be installed once.
+        if cancel == nil {
+            if button.menu == nil { button.menu = coordinator.options(for: button) }
+        } else if button.menu != nil {
+            button.menu = nil
+        }
     }
 }
 
