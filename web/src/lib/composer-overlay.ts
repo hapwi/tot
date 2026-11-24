@@ -9,11 +9,12 @@ import { machineStorageKey } from "@/lib/machines";
 import { hasCapability } from "@/lib/workbench-bridge";
 import { useDesktop } from "@/state/desktop-store";
 import { useNativeOverlaySurface, useOverlayOpen } from "@/hooks/use-desktop-preview";
-import { REPLY_EVENT } from "@/lib/chat/reply-context";
+import { MESSAGE_RECIPIENT_EVENT, REPLY_EVENT } from "@/lib/chat/reply-context";
 
 export const referenceEvents = [
   "tot-routine-reference",
   REPLY_EVENT,
+  MESSAGE_RECIPIENT_EVENT,
 ] as const;
 const composerEvents = [...referenceEvents, "tot-compose", "tot-refine-goal"] as const;
 

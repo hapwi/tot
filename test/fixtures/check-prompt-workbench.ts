@@ -5,6 +5,7 @@ import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { signInExpression } from "../../src/chat/browser-sign-in.ts";
+import { REPLY_EVENT, replyRecord } from "../../web/src/lib/chat/reply-context.ts";
 const { chromium } = createRequire(
   process.env.TOT_PLAYWRIGHT_PACKAGE ??
     new URL("../../backend/apps/server/package.json", import.meta.url),
@@ -226,8 +227,38 @@ try {
     assert.match(wire.text, /Review Notes/);
     assert.equal(wire.id, "project:calendar");
     assert.deepEqual(wire.participants, ["reviewer", "designer"]);
+    await page.reload();
+    await editor.fill("/notes");
+    await page.getByRole("option", { name: /Notes Studio/ }).click();
+    await editor.fill("/designer");
+    await page.getByRole("option", { name: /Designer/ }).click();
+    await editor.fill("Could you check the notification layout?");
+    await page.evaluate(({ event, record }) => window.dispatchEvent(
+      new CustomEvent(event, { detail: record }),
+    ), {
+      event: REPLY_EVENT,
+      record: replyRecord({
+        environmentId: "fixture", threadId: "thread", messageId: "old-reply", runId: null,
+        personaId: "designer", text: "A quote from the previous recipient.",
+      }),
+    });
+    await page.getByText("A quote from the previous recipient.").waitFor();
+    await page.getByRole("button", { name: "Message Calendar Studio" }).click();
+    const recipients = page.getByLabel("Chat recipients");
+    await recipients.getByRole("button", { name: "Remove Calendar Studio" }).waitFor();
+    assert.equal(await recipients.getByRole("button").count(), 1);
+    assert.equal(await page.getByText("A quote from the previous recipient.").count(), 0);
+    assert.equal(await editor.inputValue(), "Could you check the notification layout?");
+    assert.ok(await editor.evaluate((node) => document.activeElement === node));
+    const switchedSend = page.waitForRequest(
+      (request) => new URL(request.url()).pathname === "/api/act-as/message",
+    );
+    await editor.press("Enter");
+    const switchedWire = (await switchedSend).postDataJSON();
+    assert.equal(switchedWire.id, "project-bot-calendar");
+    assert.equal(switchedWire.participants, undefined);
     assert.deepEqual(errors, []);
-    console.log("PASS projects lead the slash menu, arrow keys scroll, and Backspace removes chips");
+    console.log("PASS slash menu navigation, Backspace removal, and switching the recipient from chat");
   }
   for (const [platform, shortcut] of (recipientsOnly || signInOnly ? [] : [
     ["MacIntel", "Meta+s"],

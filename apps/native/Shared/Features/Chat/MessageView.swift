@@ -497,18 +497,47 @@ struct SpeakerHeader: View {
             switch speaker {
             case .persona(let id):
                 let profile = store.personaProfiles[id]
-                PersonaTile(id: id, icon: profile?.icon, color: profile?.color ?? .slate, updatedAt: profile?.updatedAt ?? "", size: 22)
-                Text(store.personaName(id))
+                if profile != nil {
+                    Button { store.selectSpeaker(id) } label: {
+                        HStack(spacing: 8) {
+                            personaLabel(id, profile: profile)
+                            Image(systemName: "plus")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(theme.mutedForeground)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.trailing, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.canSelectSpeaker(id))
+                    .accessibilityLabel("Message \(store.personaName(id))")
+                    .accessibilityIdentifier(speakerIdentifier)
+                } else {
+                    HStack(spacing: 8) { personaLabel(id, profile: nil) }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier(speakerIdentifier)
+                }
             case .tot, .routine:
-                TotAvatar().frame(width: 22, height: 22)
-                Text(store.nickname)
+                HStack(spacing: 8) {
+                    TotAvatar().frame(width: 22, height: 22)
+                    Text(store.nickname)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(speakerIdentifier)
             }
         }
         .font(.tot(.footnote, weight: .medium)).foregroundStyle(theme.foreground.opacity(0.85))
         .lineLimit(1)
-        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier(speakerIdentifier)
+    }
+
+    @ViewBuilder
+    private func personaLabel(_ id: String, profile: PersonaProfile?) -> some View {
+        PersonaTile(id: id, icon: profile?.icon, color: profile?.color ?? .slate, updatedAt: profile?.updatedAt ?? "", size: 22)
+            .accessibilityHidden(true)
+        Text(store.personaName(id))
     }
 
     private var speakerIdentifier: String {

@@ -629,6 +629,21 @@ final class TotStore {
         composerFocusRequest += 1
     }
 
+    func canSelectSpeaker(_ id: String) -> Bool {
+        personaProfiles[id] != nil && draft.pending == nil && !sending && connection?.canChat == true
+    }
+
+    func selectSpeaker(_ id: String) {
+        guard canSelectSpeaker(id) else { return }
+        selectedPersona = id
+        selectedComposerProject = nil
+        if let reply = draft.reply, reply.personaID != id {
+            draft.reply = nil
+            persist()
+        }
+        composerFocusRequest += 1
+    }
+
     func clearReply() {
         guard draft.pending == nil else { return }
         draft.reply = nil; persist(); composerFocusRequest += 1

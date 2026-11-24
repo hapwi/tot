@@ -58,7 +58,10 @@ final class PhoneViewportTests: XCTestCase {
             }
             XCTAssertTrue(reply.exists && reply.isHittable, "The exact desktop persona reply must reach the existing native conversation")
             // The persona's own picture and name head its group, as in a group conversation.
-            XCTAssertTrue(reply.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.persona.' AND label == %@", "Fantasy Manager")).firstMatch.exists)
+            XCTAssertTrue(reply.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH 'tot.persona.' AND (label == %@ OR label == %@)",
+                "Message Fantasy Manager", "Fantasy Manager"
+            )).firstMatch.exists)
             XCTAssertFalse(reply.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "[[act-as:")).firstMatch.exists)
             XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", reply.identifier)).count, 1)
             XCTAssertEqual(composer.value as? String, draft)

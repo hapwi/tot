@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Click or tap a project bot’s or persona’s name in chat to make it the composer’s only recipient.
+
+- On iPhone, the slash menu shows projects first and Backspace at the start of the composer removes the last recipient.
+
 ## 0.57.1 - 2026-11-24
 
 Published as [`v0.57.1`](https://github.com/hapwi/tot/releases/tag/v0.57.1) from `d47011928a49580e8f22d982d0d7f7d49a329658`. GitHub release `456539418` was marked Latest stable with twelve verified assets.
