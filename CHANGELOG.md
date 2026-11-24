@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+Candidate: 0.57.1
+
 - Press Backspace at the start of the composer to remove the last slash chip, including a selected project.
 
 - The composer’s slash menu shows projects before personas and keeps the highlighted choice in view as you use the arrow keys.
 
-Candidate: 0.57.0
+## 0.57.0 - 2026-11-24
+
+Published as [`v0.57.0`](https://github.com/hapwi/tot/releases/tag/v0.57.0) from `f6eb199cebc25fe8e39fa1826afb712f1cafd963`. GitHub release `456519947` was marked Latest stable with twelve verified assets.
 
 - New browser tabs list live web previews above Recent pages. Tot and its agents use the same Tailnet links when sharing previews.
 
