@@ -214,9 +214,22 @@ try {
       await page.goto(`http://127.0.0.1:5201/__pane?${expanded ? "expanded" : mode === "linux-light" ? "light" : mode === "mac" ? "agent-terminals" : ""}`);
       if (mac) await page.addStyleTag({ content: macWindowChromeCss });
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      const chrome = page.locator("#workbench-browser-chrome");
+      const pane = page.locator(".tot-workbench");
+      const pageSurface = page.getByLabel("Native page preview", { exact: true });
+      const chromeStyle = () => chrome.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          background: style.backgroundColor,
+          corners: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+          shadow: style.boxShadow,
+        };
+      });
+      const pinnedChrome = await chrome.boundingBox();
+      const pinnedPage = await pageSurface.boundingBox();
+      const pinnedStyle = await chromeStyle();
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       const edge = page.getByRole("button", { name: "Reveal browser toolbar" });
-      const chrome = page.locator("#workbench-browser-chrome");
       const waitForInset = (min: number, max: number) => page.waitForFunction(({ min, max }) => {
         const inset = ((window as any).paneFixture.calls as any[])
           .filter((request) => request.visible).at(-1)?.toolbar?.inset;
@@ -239,53 +252,55 @@ try {
         background: getComputedStyle(element).backgroundColor,
         grip: getComputedStyle(element, "::after").content,
       })), { background: "rgba(0, 0, 0, 0)", grip: "none" }, "the hover target is invisible");
-      const pane = page.locator(".tot-workbench");
-      const pageSurface = page.getByLabel("Native page preview", { exact: true });
-      assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), "0px");
+      assert.equal(await pane.evaluate((el) => getComputedStyle(el).borderTopWidth), mac ? "1px" : "0px");
       const hiddenPageBounds = await pageSurface.boundingBox();
       const paneBounds = (await pane.boundingBox())!;
       const revealSpace = mac ? rect!.height : 0;
+      const border = mac ? 1 : 0;
       assert.deepEqual(hiddenPageBounds, {
-        ...paneBounds,
-        y: paneBounds.y + revealSpace,
-        height: paneBounds.height - revealSpace,
+        x: paneBounds.x + border,
+        y: paneBounds.y + border + revealSpace,
+        width: paneBounds.width - 2 * border,
+        height: paneBounds.height - 2 * border - revealSpace,
       }, "Mac reserves the hit area outside the native view");
       assert.equal(
         await pane.locator(".tot-workbench-content").evaluate((el) => getComputedStyle(el).borderTopLeftRadius),
-        "12px",
-        "the pane clips its full-height browser at the rounded top edge",
+        mac ? "0px" : "12px",
+        "the outer page container follows the toolbar layout",
       );
       assert.equal(
         await page.evaluate(() => (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1)?.cornerRadius),
-        12,
+        mac ? 11 : 12,
         "the native surface keeps the same rounded corners when the toolbar is hidden",
       );
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
-      const hoverStyle = await chrome.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return {
-          background: style.backgroundColor,
-          corners: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
-          shadow: style.boxShadow,
-        };
-      });
-      assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
-      assert.notEqual(
-        hoverStyle.background,
-        await pane.evaluate((el) => getComputedStyle(el).backgroundColor),
-        "the hover toolbar has its own background tone",
-      );
-      assert.deepEqual(hoverStyle.corners, ["12px", "12px", "0px", "0px"]);
-      assert.match(hoverStyle.shadow, /0px -1px 0px 0px inset/, "the separator stays inside the toolbar");
+      const hoverStyle = await chromeStyle();
+      if (mac) {
+        assert.deepEqual(hoverStyle, pinnedStyle, "the Mac hover toolbar shares the pinned toolbar's paint");
+        assert.deepEqual(await chrome.boundingBox(), pinnedChrome);
+        assert.deepEqual(await pageSurface.boundingBox(), pinnedPage);
+        const { y, height } = (await chrome.boundingBox())!;
+        assert.equal(pinnedPage!.y, y + height, "the browser meets the toolbar without a gap or overlap");
+        await page.waitForFunction((expected) => {
+          const native = (window as any).paneFixture.calls.filter((request: any) => request.visible).at(-1);
+          return native?.toolbar?.inset === 0 && native?.bounds?.y === Math.round(expected!.y) &&
+            native?.bounds?.height === Math.round(expected!.height);
+        }, pinnedPage);
+      } else {
+        assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
+        assert.notEqual(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));
+        assert.deepEqual(hoverStyle.corners, ["12px", "12px", "0px", "0px"]);
+        assert.match(hoverStyle.shadow, /0px -1px 0px 0px inset/);
+      }
       await pageSurface.hover();
       await chrome.waitFor({ state: "hidden" });
       await waitForInset(0, 0);
       await edge.hover();
       await chrome.waitFor({ state: "visible" });
       await chrome.getByRole("textbox", { name: "Search or enter address" }).click();
-      await waitForInset(51, 200);
-      assert.deepEqual(await pageSurface.boundingBox(), hiddenPageBounds, "hover chrome floats over the page");
+      await waitForInset(mac ? 0 : 51, mac ? 0 : 200);
+      assert.deepEqual(await pageSurface.boundingBox(), mac ? pinnedPage : hiddenPageBounds);
       if (mac) {
         assert.equal(await page.evaluate(() => (window as any).paneFixture.expansions.at(-1)), expanded);
       }
