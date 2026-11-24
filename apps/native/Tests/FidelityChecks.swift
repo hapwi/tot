@@ -69,6 +69,22 @@ extension ProtocolChecks {
         print("Project activity keeps the main bot, hides idle side conversations, and scopes workers to their host.")
     }
 
+    static func replyStreaming() {
+        check(ReplyLayoutCache.proseParagraphs("First paragraph\n") == ["First paragraph"])
+        check(ReplyLayoutCache.proseParagraphs("First paragraph\n\n") == ["First paragraph"])
+        check(ReplyLayoutCache.proseParagraphs("First paragraph\n\nSecond") == ["First paragraph", "Second"])
+        check(ReplyLayoutCache.proseParagraphs("First **bold**") == nil)
+        check(ReplyLayoutCache.proseParagraphs("1. List item") == nil)
+        for marker in ["```", "```tot-", "```tot-result\n{", "~~~tot-r"] {
+            check(ResultSegment.split("So far\n\n" + marker, streaming: true) == [.markdown("So far")])
+        }
+        let code = "So far\n\n```swift\nlet value = 1"
+        check(ResultSegment.split(code, streaming: true) == [.markdown(code)])
+        let example = "````md\n```tot-"
+        check(ResultSegment.split(example, streaming: true) == [.markdown(example)])
+        print("Streaming prose and partial result fences passed")
+    }
+
     @MainActor static func fidelity() throws {
         try activeTasks()
         try projectActivity()

@@ -109,6 +109,21 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
 
 /// Measurements belong to the paired session and are invalid when text, width or type size changes.
 final class ReplyLayoutCache {
+    private static let markup = CharacterSet(charactersIn: "#*_-+=>[]()<`~|\\&\t")
+
+    /// The growing last paragraph can end in a newline before the next chunk arrives.
+    /// Keep that intermediate state on the same path as the surrounding prose.
+    static func proseParagraphs(_ text: String) -> [Substring]? {
+        guard text.rangeOfCharacter(from: markup) == nil else { return nil }
+        var prose = text[...]
+        while prose.last == "\n" { prose.removeLast() }
+        let parts = prose.split(separator: "\n\n", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && !$0.contains("\n") && !$0.hasPrefix(" ") &&
+            $0.range(of: #"^\d{1,9}\.\s"#, options: .regularExpression) == nil
+        }) else { return nil }
+        return parts
+    }
+
     final class Entry {
         let paragraphs: [Substring]?
         var width: CGFloat = 0
@@ -117,14 +132,7 @@ final class ReplyLayoutCache {
         var height: CGFloat = 0
 
         init(_ text: String? = nil) {
-            // A conservative fast path for ordinary prose. Keep every Markdown construct in the SDK.
-            let markup = CharacterSet(charactersIn: "#*_-+=>[]()<`~|\\&\t")
-            guard let text, text.rangeOfCharacter(from: markup) == nil else { paragraphs = nil; return }
-            let parts = text.split(separator: "\n\n", omittingEmptySubsequences: false)
-            guard parts.allSatisfy({ !$0.isEmpty && !$0.contains("\n") && !$0.hasPrefix(" ") &&
-                $0.range(of: #"^\d{1,9}\.\s"#, options: .regularExpression) == nil
-            }) else { paragraphs = nil; return }
-            paragraphs = parts
+            paragraphs = text.flatMap(ReplyLayoutCache.proseParagraphs)
         }
     }
 

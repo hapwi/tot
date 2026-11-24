@@ -11,6 +11,7 @@ struct ProtocolChecks {
 
     static func main() async throws {
         if CommandLine.arguments.contains("--thread-text") { try threadText(); return }
+        if CommandLine.arguments.contains("--reply-streaming") { replyStreaming(); return }
         if CommandLine.arguments.contains("--active-tasks") { try activeTasks(); return }
         if CommandLine.arguments.contains("--project-activity") { try projectActivity(); return }
         if CommandLine.arguments.contains("--settings-and-echo") { try await settingsAndEcho(); return }

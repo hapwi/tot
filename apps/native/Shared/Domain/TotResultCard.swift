@@ -384,8 +384,11 @@ enum ResultSegment: Equatable, Sendable {
     /// Valid blocks become cards. Invalid, incomplete or still-streaming blocks are presentation
     /// data, not prose, so they are left out as on desktop. Other fenced code, including a literal
     /// `tot-result` example inside a longer fence, stays Markdown.
-    static func split(_ text: String) -> [ResultSegment] {
-        guard text.contains("tot-result") else { return [.markdown(text)] }
+    static func split(_ text: String, streaming: Bool = false) -> [ResultSegment] {
+        // An opener at the live edge can be split across chunks. Wait for its info string
+        // before letting the Markdown renderer show a code block that may become a card.
+        let pendingOpener = streaming && hasPendingResultOpener(text)
+        guard text.contains("tot-result") || pendingOpener else { return [.markdown(text)] }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         var segments: [ResultSegment] = [], prose: [Substring] = []
         func flush() {
@@ -397,7 +400,7 @@ enum ResultSegment: Equatable, Sendable {
         while index < lines.count {
             let line = lines[index]
             guard let open = fence(line) else { prose.append(line); index += 1; continue }
-            let info = line.drop { $0 == " " }.dropFirst(open.count).trimmingCharacters(in: .whitespaces)
+            let info = fenceInfo(line, open: open)
             let result = info.split(whereSeparator: \.isWhitespace).first == "tot-result"
             var body: [Substring] = [], closed = false
             var next = index + 1
@@ -410,7 +413,7 @@ enum ResultSegment: Equatable, Sendable {
             }
             if result {
                 if closed, let card = TotResultCard(json: body.joined(separator: "\n")) { flush(); segments.append(.card(card)) }
-            } else {
+            } else if !(pendingOpener && index == lines.count - 1) {
                 prose.append(contentsOf: lines[index..<next])
             }
             index = next
@@ -422,6 +425,17 @@ enum ResultSegment: Equatable, Sendable {
     /// The reply's prose with result blocks removed, for previews and summaries.
     static func prose(_ text: String) -> String {
         split(text).compactMap { if case .markdown(let value) = $0 { value } else { nil } }.joined(separator: "\n\n")
+    }
+
+    private static func fenceInfo(_ line: Substring, open: Substring) -> String {
+        line.drop { $0 == " " }.dropFirst(open.count).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func hasPendingResultOpener(_ text: String) -> Bool {
+        let start = text.lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+        let line = text[start...]
+        guard let open = fence(line) else { return false }
+        return "tot-result".hasPrefix(fenceInfo(line, open: open))
     }
 
     /// A CommonMark fence opener: up to three spaces, then three or more backticks or tildes.

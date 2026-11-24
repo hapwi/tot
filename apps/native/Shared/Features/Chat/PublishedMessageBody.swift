@@ -8,7 +8,7 @@ struct PublishedMessageBody: View, Equatable {
 
     /// Reply order is kept: prose, host media and native result cards interleave as written.
     private var parts: [Part] {
-        ResultSegment.split(message.visibleText).flatMap { segment -> [Part] in
+        ResultSegment.split(message.visibleText, streaming: message.streaming == true).flatMap { segment -> [Part] in
             switch segment {
             case .markdown(let text): media(in: text)
             case .card(let card): [.card(card)]
@@ -51,7 +51,9 @@ struct PublishedMessageBody: View, Equatable {
         let content = parts
         ForEach(content.indices, id: \.self) { index in
             switch content[index] {
-            case .text(let text): MarkdownView(text: text, lead: lead, streaming: message.streaming == true)
+            case .text(let text):
+                MarkdownView(text: text, lead: lead, streaming: message.streaming == true && index == content.indices.last)
+                    .equatable()
             case .media(let photo): MessageAttachments(photos: [photo], published: true)
             case .card(let card): ResultCardView(card: card)
             }

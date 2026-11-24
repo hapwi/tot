@@ -241,9 +241,8 @@ final class TotStore {
         projectionNeeded = true
         guard projectionTask == nil else { return }
         projectionTask = Task {
-            // Coalesce stream updates, but finish each projection so a busy stream cannot starve the UI.
+            // Publish the first chunk promptly, then coalesce subsequent chunks during the same burst.
             while projectionNeeded {
-                try? await Task.sleep(for: .milliseconds(40))
                 let generation = transcriptGeneration
                 let input = transcriptInput
                 projectionNeeded = false
@@ -256,6 +255,7 @@ final class TotStore {
                         saveConversationSnapshot()
                     }
                 }
+                try? await Task.sleep(for: .milliseconds(40))
             }
             projectionTask = nil
         }
