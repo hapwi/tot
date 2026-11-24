@@ -4,7 +4,9 @@
 
 - Browser agents use their own tabs, even when you have the same page open. Sharing a tab you opened requires your explicit request.
 
-Candidate: 0.56.1
+## 0.56.1 - 2026-11-24
+
+Published as [`v0.56.1`](https://github.com/hapwi/tot/releases/tag/v0.56.1) from `53b5b4391c3dc65a4f2d2c59aec35c32404da716`. GitHub release `456405076` was marked Latest stable with twelve verified assets.
 
 - On Mac, the browser page stays below the floating toolbar when you reveal it by hovering.
 
