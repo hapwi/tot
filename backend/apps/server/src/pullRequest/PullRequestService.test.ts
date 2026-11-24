@@ -921,6 +921,38 @@ it.effect("uses a provider's raw cursor advance when it consumed malformed rows"
   }),
 );
 
+it.effect("uses merge time for a day report and stops paging each repository past the start", () =>
+  Effect.gen(function* () {
+    const start = "2026-07-02T07:00:00Z";
+    const end = "2026-07-03T07:00:00Z";
+    const older = "2026-07-02T06:59:59Z";
+    const request = (number: number, updatedAt: string, mergedAt: string): ProviderChangeRequest =>
+      ({ ...changeRequest(number, updatedAt), state: "merged", mergedAt });
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "First", workspaceRoot: "/a", repository: "acme/first" }),
+        project({ id: "p2", title: "Second", workspaceRoot: "/b", repository: "acme/second" }),
+      ],
+      providers: [
+        fakeProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: (input) =>
+            Effect.succeed({
+              items: input.repository === "acme/first"
+                ? [request(1, end, end), request(2, end, start), request(3, older, older)]
+                : [request(4, end, start), request(5, start, older)],
+              truncated: true,
+              continues: true,
+            }),
+        }),
+      ],
+    });
+    const result = yield* service.list({ state: "merged", mergedBetween: { from: start, before: end } });
+    assert.deepStrictEqual(result.entries.map(({ number, mergedAt }) => [number, mergedAt]), [[2, start], [4, start]]);
+    assert.deepStrictEqual(Object.keys(result.nextCursors), ["github.com acme/second"]);
+    assert.isTrue(result.truncated);
+  }),
+);
+
 it.effect("reads only the repositories it was asked to carry on with", () =>
   Effect.gen(function* () {
     const listed: string[] = [];

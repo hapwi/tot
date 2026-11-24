@@ -4,8 +4,10 @@ import type { ChatProjection } from "./contracts.ts";
 import type { FleetRequest } from "../shared/host-links.ts";
 import { fleetChangesState, fleetControlOperations } from "../shared/host-links.ts";
 import { isRecord } from "../shared/json.ts";
+import { projectPullRequestsTool, readProjectPullRequests } from "./project-pull-requests.ts";
 
 export const hostTools: McpTool[] = [
+  projectPullRequestsTool,
   {
     name: "tot_hosts",
     description:
@@ -46,7 +48,7 @@ export async function callHostTool(
   input: unknown,
   projection?: ChatProjection,
 ) {
-  if (!chat.hostLinks || !chat.hostFleet || !isRecord(input))
+  if (!isRecord(input))
     throw new Error("Tot's host integration is unavailable.");
   if (
     name === "tot_host_thread" &&
@@ -76,6 +78,16 @@ export async function callHostTool(
       throw new Error("This host operation belongs to a former Tot conversation.");
   };
   assertCurrent();
+  if (name === projectPullRequestsTool.name) {
+    const result = await readProjectPullRequests(input, async (request) => {
+      assertCurrent();
+      return chat.rpc.request("pullRequests.list", request);
+    });
+    assertCurrent();
+    return result;
+  }
+  if (!chat.hostLinks || !chat.hostFleet)
+    throw new Error("Tot's host integration is unavailable.");
   if (name === "tot_hosts")
     return { local: { hostId: "local", ...chat.hostFleet.descriptor() }, ...chat.hostLinks.view() };
   if (

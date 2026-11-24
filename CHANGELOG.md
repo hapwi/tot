@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot can list unlinked pull requests across its registered repositories and report merges for an exact date range. Project agents can page through their own repository’s PRs.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.

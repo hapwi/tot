@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { pullRequestSyncKey } from "../../../pullRequest/pullRequestSyncKey.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -189,6 +190,7 @@ function projectForPullRequest(
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
+  const pullRequests = yield* PullRequestService.PullRequestService;
 
   const projects = yield* ProjectService.ProjectService;
   const crypto = yield* Crypto.Crypto;
@@ -516,6 +518,24 @@ const make = Effect.gen(function* () {
       requireThread(PullRequestListFailedError, input.threadId).pipe(
         Effect.map(listThreadPullRequests),
       ),
+    ),
+    pull_request_list: McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const thread = yield* requireThread(PullRequestListFailedError, undefined);
+        const page = yield* pullRequests.list({
+          ...input,
+          projectId: thread.projectId,
+          state: input.state ?? (input.mergedBetween ? "merged" : "open"),
+          limit: input.limit ?? 20,
+        }).pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
+        return {
+          pullRequests: page.entries,
+          providers: page.providers,
+          errors: page.errors,
+          truncated: page.truncated,
+          nextCursors: page.nextCursors,
+        };
+      }),
     ),
     watch_pull_request: writesThread((input) => setWatching(input, true)),
     unwatch_pull_request: writesThread((input) => setWatching(input, false)),
