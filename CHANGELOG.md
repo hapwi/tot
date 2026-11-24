@@ -8,7 +8,9 @@
 
 - Agent browser tabs fit the work area by default. Explicit device emulation stays available for responsive checks.
 
-Candidate: 0.56.3
+## 0.56.3 - 2026-11-24
+
+Published as [`v0.56.3`](https://github.com/hapwi/tot/releases/tag/v0.56.3) from `ae8bb1eb7b14a87be4068c70be0dfdaff8dad7ae`. GitHub release `456492199` was marked Latest stable with twelve verified assets.
 
 - Composer activity cards show elapsed time only in their popovers, including Tot’s own working card.
 
