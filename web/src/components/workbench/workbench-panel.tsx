@@ -132,8 +132,9 @@ export function WorkbenchPanel({
   }, [macExpanded, setWorkbenchExpanded]);
   const floatingToolbar = autoHide && Boolean(bridge?.subscribeBrowserToolbarEdge);
   const macToolbarEdge = mac && floatingToolbar;
-  // A responsive native view on macOS can paint beyond its clip when the chrome overlaps it.
-  const toolbarOverlaysPage = floatingToolbar && !(mac && browserTab?.viewport);
+  // On macOS the revealed toolbar occupies the same space as the pinned toolbar,
+  // so the native page can sit directly below either one.
+  const toolbarOverlaysPage = floatingToolbar && !mac;
   const browserToolbar = useMemo(
     () => ({
       target: toolbarSlot,
@@ -367,7 +368,7 @@ export function WorkbenchPanel({
       aria-label="Work area"
       data-overlay={overlay || undefined}
       data-mac-workbench-expanded={macExpanded || undefined}
-      data-browser-borderless={floatingToolbar || undefined}
+      data-browser-borderless={toolbarOverlaysPage || undefined}
       data-composer-floating={(overlay && composerInset > 0 && !composerReserved) || undefined}
       onKeyDown={onPanelKey}
       style={
@@ -379,8 +380,6 @@ export function WorkbenchPanel({
       className={cn(
         "tot-workbench flex min-h-0 min-w-0 flex-col",
         overlay ? "absolute inset-0 z-20" : "relative w-(--workbench-width) shrink-0",
-        // The native Mac view must start below the reveal target even while the toolbar floats.
-        macToolbarEdge && toolbarOverlaysPage && "pt-3.5",
       )}
     >
       {!overlay && (
@@ -448,7 +447,7 @@ export function WorkbenchPanel({
           id="workbench-browser-chrome"
           hidden={autoHide && !revealed}
           className={cn(
-            floatingToolbar &&
+            toolbarOverlaysPage &&
               "rounded-t-(--tot-browser-radius) bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]",
           )}
         >
@@ -510,7 +509,7 @@ export function WorkbenchPanel({
         className={cn(
           "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
           (current.kind === "browser" || current.kind === "agent") && "p-0",
-          floatingToolbar && "rounded-t-(--tot-browser-radius)",
+          toolbarOverlaysPage && "rounded-t-(--tot-browser-radius)",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
       >
