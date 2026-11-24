@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Press Backspace at the start of the composer to remove the last slash chip, including a selected project.
+
 Candidate: 0.57.0
 
 - New browser tabs list live web previews above Recent pages. Tot and its agents use the same Tailnet links when sharing previews.
