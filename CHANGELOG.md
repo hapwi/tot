@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.57.0
+
 - New browser tabs list live web previews above Recent pages. Tot and its agents use the same Tailnet links when sharing previews.
 
 - The terminal menu removes exited sessions automatically while keeping their output available to workers.
