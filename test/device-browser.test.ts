@@ -23,7 +23,7 @@ function fixture(t: test.TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   const requests: { name: string; input: Record<string, unknown> }[] = [];
-  const sessions: { tabId: string; navStatus?: { _tag: "Success"; url: string } }[] = [];
+  const sessions: { tabId: string; navStatus?: { _tag: "Success" | "LoadFailed"; url: string } }[] = [];
   const chat = {
     rpc: {
       request: async (name: string, input: Record<string, unknown>) => {
@@ -71,7 +71,7 @@ function fixture(t: test.TestContext) {
     browsers.attachClient(clientId, auth, stream.res);
     return { clientId, auth, ...stream };
   };
-  return { browsers, requests, runtime, connect, store, response };
+  return { browsers, requests, runtime, connect, store, response, sessions };
 }
 
 test("phone/PWA browsing prefers the hosting desktop, then another connected browser, without allowing remote host impersonation", (t) => {
@@ -1470,7 +1470,7 @@ test("device browser opens its own tab even when the same thread has the user's 
 });
 
 test("persona and worker steps reuse their own site tab and can open parallel tabs", async (t) => {
-  const { browsers, connect } = fixture(t);
+  const { browsers, connect, sessions } = fixture(t);
   const device = connect("desktop");
   const open = browsers.open.bind(browsers);
   t.mock.method(browsers, "open", async (...args: Parameters<typeof browsers.open>) => {
@@ -1542,6 +1542,19 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
     assert.deepEqual(calls.slice(beforeReopen), [
       { name: "preview_status", args: { tabId: parallel.tabId } },
     ]);
+    sessions.find((item) => item.tabId === first.tabId)!.navStatus = {
+      _tag: "LoadFailed",
+      url: "https://example.com/a",
+    };
+    const recovered = await browsers.call(
+      device.clientId, thread, "preview_open",
+      { url: "https://example.com/a" }, invoke,
+    );
+    assert.equal(recovered.structuredContent?.tabId, first.tabId);
+    assert.deepEqual(calls.at(-1), {
+      name: "preview_navigate",
+      args: { tabId: first.tabId, url: "https://example.com/a", readiness: "domContentLoaded" },
+    });
     const reused = (
       await browsers.call(
         device.clientId,

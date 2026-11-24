@@ -445,21 +445,24 @@ const emit = () => {
     composerView.webContents.send("tot:desktop-state", snapshot());
   syncBrowserShield();
 };
-const hide = (tab: NativePreview) => {
-  if (!tab.attached) return;
-  cancelBrowserAnnotation(tab.view.webContents);
-  tab.view.setVisible(false);
-  tab.clip.setVisible(false);
-  // Remove the entire native layer on macOS so an inactive tab can't cover or intercept the shell.
-  if (process.platform === "darwin" && window && !window.isDestroyed())
-    window.contentView.removeChildView(tab.clip);
-  tab.attached = false;
-  if (tab.toolbarEdgeHovered) publishToolbarEdge(tab, false);
+const hide = (tab: NativePreview, toolbarCovered = false) => {
+  if (!tab.attached && !tab.toolbarCovered) return;
+  tab.toolbarCovered = toolbarCovered;
+  if (tab.attached) {
+    cancelBrowserAnnotation(tab.view.webContents);
+    tab.view.setVisible(false);
+    tab.clip.setVisible(false);
+    // Remove the native layer on macOS so it can't cover or intercept the shell.
+    if (process.platform === "darwin" && window && !window.isDestroyed())
+      window.contentView.removeChildView(tab.clip);
+    tab.attached = false;
+  }
+  if (!toolbarCovered && tab.toolbarEdgeHovered) publishToolbarEdge(tab, false);
   syncMacToolbarHover();
   syncBrowserShield();
   // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
   // as displayed so a second overlay cannot capture a resized or reflowed page.
-  tab.view.webContents.setAudioMuted(!tab.state.videoPictureInPicture);
+  if (!toolbarCovered) tab.view.webContents.setAudioMuted(!tab.state.videoPictureInPicture);
 };
 function closeWorkArea() {
   for (const tab of tabs.values()) closeNativeTab(tab);
@@ -1170,7 +1173,7 @@ function macToolbarTarget() {
     window.isDestroyed() ||
     !window.isVisible() ||
     window.isMinimized() ||
-    !tab?.attached ||
+    !(tab?.attached || tab?.toolbarCovered) ||
     !tab.watchToolbarEdge ||
     tab.floatingWindow
   )
@@ -1289,7 +1292,7 @@ async function applyViewport(tab: NativePreview) {
   const viewport = tab.floatingWindow
     ? null
     // The background automation canvas is a fallback. Visible tabs emulate a device only on request.
-    : (tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null));
+    : (tab.state.viewport ?? (!tab.attached && !tab.toolbarCovered ? AUTOMATION_VIEWPORT : null));
   await applyBrowserViewport(wc, viewport, tab.view.getBounds());
 }
 function layoutBrowserPage(tab: NativePreview, rectangle: Rectangle, toolbarInset: number) {
@@ -1336,7 +1339,11 @@ async function bounds(input: PreviewBounds) {
     rectangle.width < 1 ||
     rectangle.height < 1
   ) {
-    hide(tab);
+    const coveredEdge =
+      process.platform === "darwin" && !input.visible && tab.watchToolbarEdge &&
+      tab.state.id === activeTabId && input.toolbar?.edge;
+    if (coveredEdge) tab.toolbarBounds = previewBounds(coveredEdge, size, zoom);
+    hide(tab, Boolean(coveredEdge));
     return;
   }
   // Native guests paint above the shell, outside the workbench's CSS clip.
@@ -1362,7 +1369,8 @@ async function bounds(input: PreviewBounds) {
   layoutBrowserPage(tab, rectangle, Math.round((input.toolbar?.inset ?? 0) * zoom));
   const resuming = !tab.attached;
   if (!tab.attached) {
-    tab.toolbarEdgeHovered = undefined;
+    if (!tab.toolbarCovered) tab.toolbarEdgeHovered = undefined;
+    tab.toolbarCovered = false;
     if (process.platform === "darwin") window.contentView.addChildView(tab.clip, 0);
     tab.clip.setVisible(true);
     tab.view.setVisible(true);

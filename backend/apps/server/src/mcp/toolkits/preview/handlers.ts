@@ -192,6 +192,7 @@ const handlers = {
     return invokeTargeted<PreviewAutomationSnapshot>("snapshot", {
       ...operationInput,
       captureImage: includeImage === true || save === true,
+      ...(save === true && includeImage !== true && !operationInput.confirm?.length && { imageOnly: true }),
     });
   }),
   preview_click: McpToolAccess.actsAsCaller((input) =>

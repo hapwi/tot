@@ -6,9 +6,10 @@ export async function capturePage(
   wc: Pick<WebContents, "isDestroyed" | "capturePage">,
   current = () => true,
   options?: Parameters<WebContents["capturePage"]>[1],
+  attempts = 3,
 ) {
   let error;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     if (wc.isDestroyed() || !current()) throw new Error("This preview tab has closed or changed.");
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -30,7 +31,7 @@ export async function capturePage(
     } finally {
       clearTimeout(timer);
     }
-    if (attempt < 2) await delay(120);
+    if (attempt + 1 < attempts) await delay(120);
   }
   throw error;
 }
@@ -38,10 +39,18 @@ export async function capturePage(
 /** Preserve native pixels so screenshot and page coordinate spaces stay consistent. */
 export async function captureBrowserSnapshot(
   wc: Pick<WebContents, "isDestroyed" | "capturePage">,
-  current = () => true,
+  current: () => boolean,
+  surfaceCapture: () => Promise<string>,
 ) {
-  const image = await capturePage(wc, current, { stayHidden: true });
-  return image.toPNG({ scaleFactor: 1 });
+  try {
+    const image = await capturePage(wc, current, { stayHidden: true }, 1);
+    return image.toPNG({ scaleFactor: 1 }).toString("base64");
+  } catch (error) {
+    if (wc.isDestroyed() || !current()) throw error;
+    const data = await surfaceCapture();
+    if (wc.isDestroyed() || !current()) throw new Error("This preview tab has closed or changed.");
+    return data;
+  }
 }
 
 /** Device emulation can place the displayed page in one corner of a larger backing bitmap. */

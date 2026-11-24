@@ -406,6 +406,34 @@ it.live.each([
   ).pipe(Effect.provide(layer)),
 );
 
+it.live("reloads the selected tab and saves its screenshot without inspecting the DOM", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const { page } = contexts[0]!;
+      const before = page.goto.mock.calls.length;
+      yield* broker.invoke({
+        scope,
+        tabId,
+        operation: "navigate",
+        input: { reload: true, readiness: "domContentLoaded" },
+      });
+      expect(page.reload).toHaveBeenCalledWith(expect.objectContaining({ waitUntil: "domcontentloaded" }));
+      expect(page.goto.mock.calls).toHaveLength(before);
+      page.evaluate.mockClear();
+      const snapshot = yield* broker.invoke<PreviewAutomationSnapshot>({
+        scope,
+        tabId,
+        operation: "snapshot",
+        input: { captureImage: true, imageOnly: true },
+      });
+      expect(snapshot.screenshot.data).toBe("ZnJhbWU=");
+      expect(page.evaluate).not.toHaveBeenCalled();
+      expect(page.ariaSnapshot).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.live("enforces provider ownership and explicit targets when a session has multiple tabs", () =>
   Effect.scoped(
     Effect.gen(function* () {

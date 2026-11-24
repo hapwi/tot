@@ -100,10 +100,14 @@ function devOrigin(value: unknown) {
 }
 type PageStatus = { navStatus?: { _tag?: string; url?: string } };
 const address = (page: PageStatus) => page.navStatus?.url;
-function alreadyOnPage(page: PageStatus | undefined, url: unknown) {
+function sameAddress(page: PageStatus | undefined, url: unknown) {
   const current = page && address(page);
-  return page?.navStatus?._tag !== "LoadFailed" && typeof url === "string" && current &&
+  return typeof url === "string" && current &&
     URL.canParse(current) && URL.canParse(url) && new URL(current).href === new URL(url).href;
+}
+
+function alreadyOnPage(page: PageStatus | undefined, url: unknown) {
+  return page?.navStatus?._tag !== "LoadFailed" && sameAddress(page, url);
 }
 
 /** Prefer the exact page, then another page of this task on the same web origin. */
@@ -112,7 +116,7 @@ function matchingPage<T extends PageStatus>(pages: readonly T[], url: unknown) {
   const site = tabSite(url);
   if (site === "local or blank page") return;
   return (
-    pages.findLast((page) => alreadyOnPage(page, url)) ??
+    pages.findLast((page) => sameAddress(page, url)) ??
     pages.findLast((page) => tabSite(address(page) ?? "") === site)
   );
 }
@@ -1253,7 +1257,7 @@ export class DesktopBrowsers {
         discovery?.assertCurrent();
         const pages = sessions.filter((session) => candidates.some((item) => item.tabId === session.tabId));
         const page = args.reuseExistingTab === true
-          ? pages.findLast((candidate) => alreadyOnPage(candidate, args.url))
+          ? pages.findLast((candidate) => sameAddress(candidate, args.url))
           : matchingPage(pages, args.url);
         tab = page
           ? candidates.find((item) => item.tabId === page.tabId)
@@ -1415,6 +1419,11 @@ export class DesktopBrowsers {
   ) {
     if (!tab.claimed || tab.pendingRelease || tab.claimPending || tab.closed)
       throw new Error("This request no longer owns that browser tab. Open your own tab to continue.");
+    const savedScreenshot =
+      name === "preview_snapshot" && args.save === true && args.includeImage !== true &&
+      (!Array.isArray(args.confirm) || args.confirm.length === 0);
+    if (savedScreenshot && tab.controlledBy === "you")
+      throw new BrowserHeldByUser(controlStatus(tab).controlNote);
     if (!["preview_status", "preview_snapshot", "preview_wait_for"].includes(name)) {
       const state = controlStatus(tab);
       if (tab.controlledBy === "you") throw new BrowserHeldByUser(state.controlNote);
@@ -1422,7 +1431,7 @@ export class DesktopBrowsers {
     }
     const revision = tab.controlRevision;
     const value = await invoke(name, args);
-    if (name === "preview_snapshot" && !value.isError && !unavailable(value) &&
+    if (name === "preview_snapshot" && !savedScreenshot && !value.isError && !unavailable(value) &&
         tab.controlRevision === revision) tab.observationRequired = false;
     return value;
   }
@@ -1621,7 +1630,7 @@ export class DesktopBrowsers {
           )
         : [];
       const matching = args.reuseExistingTab === true
-        ? candidates.findLast((candidate) => alreadyOnPage(candidate, args.url))
+        ? candidates.findLast((candidate) => sameAddress(candidate, args.url))
         : matchingPage(candidates, args.url) ?? (candidates.length === 1 ? candidates[0] : undefined);
       const target =
         matching ?? (args.tabId !== undefined || args.reuseExistingTab === true ? tab : undefined);

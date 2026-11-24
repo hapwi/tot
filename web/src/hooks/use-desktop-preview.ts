@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 
 import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
 import { createOverlayWatcherCount } from "@/lib/overlay-watchers";
@@ -114,6 +114,7 @@ export function usePreviewBounds(
   tabId: string | null,
   active: boolean,
   toolbar: RefObject<HTMLElement | null> | null = null,
+  toolbarCoversPage = false,
 ) {
   const { bridge } = useDesktop();
   const overlayOpen = useOverlayOpen();
@@ -134,6 +135,7 @@ export function usePreviewBounds(
     return menu.left < page.right && menu.right > page.left && menu.top < page.bottom && menu.bottom > top;
   }, [host, toolbar]);
   const overlay = useOverlayOpen(Boolean(bridge && active), intersectsPage);
+  const covered = overlay || toolbarCoversPage;
   const documentHidden = useDocumentHidden();
   const shown = active && !documentHidden;
   const sent = useRef(new Map<string, string>());
@@ -141,15 +143,20 @@ export function usePreviewBounds(
   const generation = useRef(0);
   const surface = useNativeOverlaySurface(Boolean(bridge && tabId && shown));
   const [frozen, setFrozen] = useState<string | null>(null);
+  const coveredReady = useRef(false);
+  const coveredChrome = useEffectEvent(() =>
+    toolbarCoversPage ? toolbar?.current?.getBoundingClientRect() : undefined,
+  );
 
   useEffect(() => {
-    if (overlayOpen && !overlay) surface.current?.ticket()();
+    if (overlayOpen && (!overlay || coveredReady.current)) surface.current?.ticket()();
   }, [overlayOpen, overlay, surface]);
 
   // The snapshot decode checks disposed before publishing; cleanup releases this generation.
   // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect
   useEffect(() => {
     if (!bridge || !tabId) return;
+    coveredReady.current = false;
     const current = ++generation.current;
     let disposed = false;
     const id = tabId;
@@ -198,12 +205,24 @@ export function usePreviewBounds(
       setFrozen(null);
       return;
     }
-    if (overlay) {
-      const reveal = surface.current?.ticket() ?? (() => {});
+    if (covered) {
       const uncover = async () => {
         if (disposed) return;
-        await hide();
-        if (!disposed) reveal();
+        const chrome = coveredChrome();
+        // macOS places the native page above the shell. Keep its last frame in place and
+        // continue tracking the toolbar while the native page is temporarily behind the shell.
+        if (chrome) {
+          await push(false, NO_BOUNDS, 0, {
+            inset: 0,
+            edge: { x: chrome.x, y: chrome.y, width: chrome.width, height: chrome.height },
+          });
+        } else {
+          await hide();
+        }
+        if (!disposed) {
+          coveredReady.current = true;
+          surface.current?.ticket()();
+        }
       };
       void bridge
         .capturePreview({ tabId: id, display: true })
@@ -311,7 +330,7 @@ export function usePreviewBounds(
       if (settling) cancelAnimationFrame(settling);
       release();
     };
-  }, [bridge, tabId, shown, overlay, host, surface, toolbar]);
+  }, [bridge, tabId, shown, covered, host, surface, toolbar]);
   return frozen;
 }
 

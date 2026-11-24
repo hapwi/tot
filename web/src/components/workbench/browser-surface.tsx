@@ -1353,7 +1353,7 @@ function OpenBrowser({
   onOpenOwnTab?: () => void;
 }) {
   const active = useSurfaceActive();
-  const { target: toolbarTarget, overlay: toolbarOverlay } = useContext(BrowserToolbarContext);
+  const { target: toolbarTarget, overlay: toolbarOverlay, coversPage } = useContext(BrowserToolbarContext);
   const floating = Boolean(tab.floatingVideo || tab.floatingPage);
   const host = useRef<HTMLDivElement>(null);
   const viewportArea = useRef<HTMLDivElement>(null);
@@ -1383,7 +1383,7 @@ function OpenBrowser({
   const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = deriveOpenBrowserBlank(tab);
-  const frozen = usePreviewBounds(host, tab.id, active && !blank && !floating, toolbarOverlay);
+  const frozen = usePreviewBounds(host, tab.id, active && !blank && !floating, toolbarOverlay, coversPage);
   const runForTab: DesktopRun = (fn) => run(fn, tab.id);
   const activateSurface = useEffectEvent(() => {
     if (active && snapshot?.activeTabId !== tab.id)

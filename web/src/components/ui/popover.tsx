@@ -15,14 +15,16 @@ function PopoverContent({
   className,
   align = "center",
   sideOffset = 4,
+  outsideMiniChat = false,
   ...props
-}: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+}: React.ComponentProps<typeof PopoverPrimitive.Content> & { outsideMiniChat?: boolean }) {
   const panel = useMiniChatPortals();
+  const container = outsideMiniChat ? undefined : panel;
   return (
-    <PopoverPrimitive.Portal container={panel}>
+    <PopoverPrimitive.Portal container={container}>
       <PopoverPrimitive.Content
         data-slot="popover-content"
-        collisionBoundary={panel ?? undefined}
+        collisionBoundary={container ?? undefined}
         align={align}
         sideOffset={sideOffset}
         className={cn(
