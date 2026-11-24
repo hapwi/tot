@@ -11,8 +11,9 @@ import type { AgentTerminalSummary } from "../../../src/shared/agent-terminal-su
 function HostTerminalsMenu() {
   const data = useStoreSelector((state) => state.terminals);
   const agents = useAgentList();
-  const rows = data?.terminals ?? [];
-  const count = rows.filter((row) => row.status === "running" || row.status === "starting").length;
+  const rows =
+    data?.terminals.filter((row) => row.status === "running" || row.status === "starting") ?? [];
+  const count = rows.length;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   async function stop(row: AgentTerminalSummary) {
@@ -87,14 +88,10 @@ function HostTerminalsMenu() {
                     size="xs"
                     variant="outline"
                     disabled={!!busy}
-                    aria-label={`Close ${row.name}`}
+                    aria-label={`Stop ${row.name}`}
                     onClick={() => void stop(row)}
                   >
-                    {busy === row.terminalId
-                      ? "Closing…"
-                      : row.status === "running" || row.status === "starting"
-                        ? "Stop"
-                        : "Close"}
+                    {busy === row.terminalId ? "Stopping…" : "Stop"}
                   </Button>
                 )}
               </div>

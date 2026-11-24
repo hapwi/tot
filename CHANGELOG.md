@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New browser tabs list live web previews above Recent pages. Tot and its agents use the same Tailnet links when sharing previews.
+
+- The terminal menu removes exited sessions automatically while keeping their output available to workers.
+
+- Agent browser tabs fit the work area by default. Explicit device emulation stays available for responsive checks.
+
 Candidate: 0.56.3
 
 - Composer activity cards show elapsed time only in their popovers, including Tot’s own working card.

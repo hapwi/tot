@@ -1,0 +1,2 @@
+export const previewGuidance =
+  'For a web preview link you share with the user or send in a handoff, call tot_terminal with action "pages" and use the returned Tailnet URL. Match the requested server or local port. If no link is available, say so. Keep the usual dev server command and use managed terminals for long-running servers only. Run port and readiness checks as short shell commands. Reuse an existing server when it serves the requested checkout. Preserve the user’s permissions and existing network configuration.';

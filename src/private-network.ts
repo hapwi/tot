@@ -20,6 +20,38 @@ type ServeConfig = {
   Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>;
   AllowFunnel?: Record<string, boolean>;
 };
+export type PreviewRoute = { target: URL; url: string };
+
+export function previewRoutes(dnsName: string, config: ServeConfig) {
+  const ports = new Set(Object.keys(config.TCP ?? {}));
+  const routes: PreviewRoute[] = [];
+  for (const [address, site] of Object.entries(config.Web ?? {})) {
+    const port = address.slice(dnsName.length + 1);
+    if (!address.startsWith(`${dnsName}:`) || !/^\d{1,5}$/.test(port)) continue;
+    ports.add(port);
+    if (config.AllowFunnel?.[address] || Number(port) < 1 || Number(port) > 65535) continue;
+    const listener = config.TCP?.[port];
+    if (!isRecord(listener)) continue;
+    const protocol = listener.HTTPS === true ? "https" : listener.HTTP === true ? "http" : null;
+    if (!protocol) continue;
+    for (const [mount, handler] of Object.entries(site.Handlers ?? {})) {
+      if (!mount.startsWith("/") || !handler.Proxy) continue;
+      const target = URL.parse(handler.Proxy.replace(/^https\+insecure:/, "https:"));
+      if (
+        !target ||
+        !["http:", "https:"].includes(target.protocol) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||
+        target.username ||
+        target.password
+      )
+        continue;
+      const url = new URL(`${protocol}://${address}`);
+      url.pathname = mount;
+      routes.push({ target, url: url.href });
+    }
+  }
+  return { dnsName, routes, ports };
+}
 export type PrivateNetworkStatus = {
   mode?: "system" | "embedded";
   state?: import("./builtin-tailnet.ts").TailnetState;
@@ -39,7 +71,7 @@ export class PrivateNetwork {
     this.localOrigin = localOrigin;
   }
 
-  private async inspect(port: number) {
+  private async readServeConfig() {
     const [rawStatus, rawServe] = await Promise.all([
       tailscale(["status", "--json"]),
       tailscale(["serve", "status", "--json"]),
@@ -49,7 +81,21 @@ export class PrivateNetwork {
       typeof status.Self?.DNSName === "string" ? status.Self.DNSName.replace(/\.$/, "") : "";
     if (status.BackendState !== "Running" || !/^[a-z0-9.-]+\.ts\.net$/i.test(dnsName))
       throw new Error("Sign in to Tailscale on this host and enable MagicDNS, then refresh.");
-    const config: ServeConfig = JSON.parse(rawServe);
+    const config = JSON.parse(rawServe) as ServeConfig | null;
+    return { dnsName: dnsName.toLowerCase(), config: config ?? {} };
+  }
+
+  async previewRoutes() {
+    try {
+      const { dnsName, config } = await this.readServeConfig();
+      return previewRoutes(dnsName, config);
+    } catch {
+      return null;
+    }
+  }
+
+  private async inspect(port: number) {
+    const { dnsName, config } = await this.readServeConfig();
     const key = `${dnsName}:${port}`;
     const handlers = config.Web?.[key]?.Handlers;
     const proxy = handlers?.["/"]?.Proxy;

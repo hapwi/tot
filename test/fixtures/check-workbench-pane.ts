@@ -48,6 +48,7 @@ const miniChatOnly = browserOverlayOnly || composerStyleOnly || process.env.TOT_
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
 const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
+const livePage = { name: "next-dev", url: "http://workstation.example.ts.net:3001/" };
 try {
   for (const mode of miniChatOnly ? [] : browserRecentPagesOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
@@ -167,13 +168,19 @@ try {
             }
           : path === "/api/workbench/targets"
             ? { targets: [] }
-            : { personas: [] };
+            : path === "/api/workbench/live-pages"
+              ? browserRecentPagesOnly ? [livePage] : []
+              : { personas: [] };
       return route.fulfill({ json });
     });
     if (browserRecentPagesOnly) {
-      await page.goto("http://127.0.0.1:5201/__pane");
+      await page.goto("http://127.0.0.1:5201/__pane?agent-terminals");
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       const recent = page.getByRole("region", { name: "Recent pages" });
+      const live = page.getByRole("region", { name: "Live pages" });
+      const liveRow = live.getByRole("button", { name: /next-dev/ });
+      assert.equal(await liveRow.getAttribute("title"), livePage.url);
+      assert.ok((await live.boundingBox())!.y < (await recent.boundingBox())!.y);
       const shortRow = recent.getByRole("button").first();
       const longRow = recent.getByRole("button").last();
       for (const width of [1440, 390]) {
@@ -182,6 +189,7 @@ try {
           document.querySelector("#workbench")?.hasAttribute("data-overlay") === narrow, width < 640);
         await shortRow.hover();
         assert.equal(await recent.evaluate((section) => section.scrollWidth), await recent.evaluate((section) => section.clientWidth));
+        assert.equal(await live.evaluate((section) => section.scrollWidth), await live.evaluate((section) => section.clientWidth));
         const list = (await recent.getByRole("list").boundingBox())!;
         for (const row of [shortRow, longRow]) {
           const bounds = (await row.boundingBox())!;
@@ -192,12 +200,36 @@ try {
           span.scrollWidth > span.clientWidth && getComputedStyle(span).textOverflow === "ellipsis"),
         "the long query is visually truncated");
       }
+      await liveRow.click();
+      assert.deepEqual(await page.evaluate(() => (window as any).paneFixture.calls.at(-1)),
+        { type: "navigate", tabId: "fixture-browser", url: livePage.url });
       const url = await longRow.getAttribute("title");
       await longRow.click();
       const navigation = await page.evaluate(() => (window as any).paneFixture.calls.at(-1));
       assert.deepEqual(navigation, { type: "navigate", tabId: "fixture-browser", url });
+      await page.evaluate(() => {
+        const set = (window as any).setAgentTerminals;
+        const row = { terminalId: "test", threadId: "worker", name: "next-dev", cwd: "/fixture" };
+        set({ canStop: true, terminals: [
+          { ...row, status: "running", exitCode: null },
+          { ...row, terminalId: "check", name: "port-check", status: "exited", exitCode: 0 },
+        ] });
+      });
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole("button", { name: "Agent terminals, 1 running" }).click();
+      const menu = page.getByRole("dialog", { name: "Agent terminals" });
+      await menu.getByRole("button", { name: "Stop next-dev" }).waitFor();
+      assert.equal(await menu.getByText("port-check").count(), 0);
+      await page.evaluate(() => {
+        (window as any).setAgentTerminals({ canStop: true, terminals: [{
+          terminalId: "test", threadId: "worker", name: "next-dev", cwd: "/fixture",
+          status: "exited", exitCode: 0,
+        }] });
+      });
+      await menu.getByText("No running agent terminals").waitFor();
+      assert.equal(await menu.getByText("next-dev").count(), 0);
       assert.deepEqual(errors, []);
-      console.log("PASS: recent page rows stay within the list and open the full URL");
+      console.log("PASS: live and recent page links fit and navigate; exited terminals disappear");
       await page.close();
       continue;
     }

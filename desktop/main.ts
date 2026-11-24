@@ -694,7 +694,6 @@ async function createTab(
       requestId: input.origin === "tot" ? (input.requestId ?? null) : null,
       creationKey: input.creationKey ?? null,
       ...(privateLogin ? { privateLogin: true } : {}),
-      ...(browserKey ? { viewport: { ...AUTOMATION_VIEWPORT } } : {}),
     },
   };
   tabs.set(id, tab);
@@ -1289,6 +1288,7 @@ async function applyViewport(tab: NativePreview) {
   if (wc.isDestroyed() || !tab.viewportReady) return;
   const viewport = tab.floatingWindow
     ? null
+    // The background automation canvas is a fallback. Visible tabs emulate a device only on request.
     : (tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null));
   await applyBrowserViewport(wc, viewport, tab.view.getBounds());
 }

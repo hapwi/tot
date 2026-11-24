@@ -3,6 +3,7 @@ import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
 import { ownerRequestId } from "../request-owner.ts";
 import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
+import { PrivateNetwork } from "../private-network.ts";
 import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
@@ -238,7 +239,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   ) {
     super(store, worker, directory, origin, notify, true);
     this.rpc = new T3ChatClient(store);
-    this.terminals = new AgentTerminals(this.rpc);
+    this.terminals = new AgentTerminals(this.rpc, new PrivateNetwork(origin));
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
     this.threadWatchHost = new ThreadWatchHost(this);
