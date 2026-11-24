@@ -41,6 +41,7 @@ const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", hea
 try {
   const page = await browser.newPage();
   const projectBotOnly = process.argv.includes("--project-bot");
+  const timersOnly = process.argv.includes("--timers");
   const errors: string[] = [];
   const pauses: unknown[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -51,6 +52,33 @@ try {
     }
     return route.fulfill({ json: { personas: [], entries: [] } });
   });
+  if (timersOnly) {
+    const startedAt = new Date(Date.now() - 70_000).toISOString();
+    await page.route("**/api/act-as", (route) => route.fulfill({ json: {
+      personas: [{ id: "research", name: "Research", threadId: "research-thread", working: true, startedAt }],
+      projectBots: [{ id: "lead", name: "Fixture lead", projectBot: true, threadId: "lead-thread", working: true, startedAt }],
+    } }));
+    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active");
+    const row = page.locator('[data-slot="composer-activity-row"]');
+    const cases = [
+      [row.getByRole("button", { name: "View Tot activity" }), "Tot activity"],
+      [row.getByRole("button", { name: "View Research threads" }), "Research threads"],
+      [row.getByRole("button", { name: "View Fixture lead threads" }), "Fixture lead threads"],
+      [row.getByRole("button").filter({ hasText: "Working in Project 0" }), "Project 0 threads"],
+    ] as const;
+    const timer = /\b(?:\d+h\s+\d+m|\d+m\s+\d+s|\d+s)\b/;
+    for (const [trigger, name] of cases) {
+      await trigger.waitFor();
+      assert.doesNotMatch(await row.innerText(), timer);
+      await trigger.click();
+      const menu = page.getByRole("dialog", { name });
+      await menu.getByText(timer).waitFor();
+      assert.doesNotMatch(await row.innerText(), timer);
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+    }
+    console.log("PASS elapsed time appears only in Tot, persona, project bot and worker popovers");
+  }
   if (projectBotOnly) {
     const at = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 10_000).toISOString();
     await page.route("**/api/act-as", (route) => route.fulfill({ json: {
@@ -92,7 +120,7 @@ try {
     ["phone", 390, 844],
     ["narrow", 320, 568],
   ] as const;
-  for (const [name, width, height] of projectBotOnly ? [] : layouts) {
+  for (const [name, width, height] of projectBotOnly || timersOnly ? [] : layouts) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active&cold");
