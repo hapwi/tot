@@ -64,8 +64,8 @@ struct UserMessageView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(theme.muted, in: .rect(cornerRadius: 12))
                 .modifier(SentBubbleMotion(
+                    fill: theme.muted,
                     editor: reduceMotion ? nil : editor,
                     launch: launch,
                     rightToLeft: layoutDirection == .rightToLeft
@@ -87,27 +87,45 @@ struct UserMessageView: View {
     }
 }
 
-/// Draw the real bubble from the editor's text origin, then land it in the already laid-out row.
+/// The draft lifts before it drifts toward the trailing edge. Its surface forms in flight.
 private struct SentBubbleMotion: ViewModifier {
+    let fill: Color
     let editor: CGRect?
     let launch: Bool
     let rightToLeft: Bool
 
+    private struct Flight: Sendable {
+        var lift = 0.0
+        var drift = 0.0
+        var surface = 0.0
+    }
+
     func body(content: Content) -> some View {
         if let editor {
-            content.keyframeAnimator(initialValue: 0.0, trigger: launch) { bubble, progress in
-                bubble.visualEffect { effect, geometry in
-                    let destination = geometry.frame(in: .global)
-                    // Align the text insets (editor 5/8, bubble 16/12), not the outer borders.
-                    let horizontal = rightToLeft ? editor.maxX + 11 - destination.maxX : editor.minX - 11 - destination.minX
-                    let vertical = editor.minY - 4 - destination.minY
-                    return effect.offset(x: horizontal * (1 - progress), y: vertical * (1 - progress))
-                }
+            content.keyframeAnimator(initialValue: Flight(), trigger: launch) { message, flight in
+                message
+                    .background(fill.opacity(flight.surface), in: .rect(cornerRadius: 12))
+                    .visualEffect { effect, geometry in
+                        let destination = geometry.frame(in: .global)
+                        // Align the text insets (editor 5/8, bubble 16/12), not the outer borders.
+                        let horizontal = rightToLeft ? editor.maxX + 11 - destination.maxX : editor.minX - 11 - destination.minX
+                        let vertical = editor.minY - 4 - destination.minY
+                        return effect.offset(x: horizontal * (1 - flight.drift), y: vertical * (1 - flight.lift))
+                    }
             } keyframes: { _ in
-                CubicKeyframe(1.0, duration: 0.3, startVelocity: 4, endVelocity: 0)
+                KeyframeTrack(\.lift) {
+                    CubicKeyframe(1, duration: 0.28, startVelocity: 6, endVelocity: 0)
+                }
+                KeyframeTrack(\.drift) {
+                    CubicKeyframe(1, duration: 0.28, startVelocity: 2.6, endVelocity: 0)
+                }
+                KeyframeTrack(\.surface) {
+                    LinearKeyframe(0, duration: 0.035)
+                    CubicKeyframe(1, duration: 0.245, startVelocity: 0, endVelocity: 0)
+                }
             }
         } else {
-            content
+            content.background(fill, in: .rect(cornerRadius: 12))
         }
     }
 }

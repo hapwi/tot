@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Sent messages on iPhone travel from the composer into the conversation without dismissing the keyboard.
+- On iPhone, sent text lifts out of the composer and settles into its bubble without dismissing the keyboard.
 
 - Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 
