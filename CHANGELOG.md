@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-- Tot, project bots, and workers can inspect the page’s scroll position, wait for scrolling inside embedded panes, and reject clicks based on coordinates outside the current browser viewport.
-
-- Tot reuses its browser tab when checking different sections of the same site. Other destinations stay in the current task tab unless a separate tab is needed, and your tabs stay untouched.
-
-- In expanded picture-in-picture chat, messages scroll behind the activity row and composer just like in the main chat.
-
-- Model selection, saved prompts, and other popovers open outside the compact picture-in-picture chat without changing its size.
-
-- The Send button fades to its inactive color without flashing a spinner during a brief submission.
-
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
@@ -19,6 +9,20 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.60.2 candidate
+
+Tot browses more reliably without opening duplicate tabs, and picture-in-picture chat stays steady while you work.
+
+- Tot, project bots, and workers scroll the page they’re already on and wait for embedded panes to settle before inspecting them. Clicks outside the visible page are rejected.
+
+- Tot reuses its own tab when checking different sections of a site. It opens a separate tab when both pages need to stay open, and leaves your tabs alone.
+
+- In expanded picture-in-picture chat, messages scroll behind the activity row and composer just like in the main chat.
+
+- Model selection, saved prompts, and other popovers open without resizing minimized picture-in-picture chat.
+
+- The Send button fades to its inactive color without flashing a spinner during a brief submission.
 
 ## 0.60.1 - 2026-11-24
 
