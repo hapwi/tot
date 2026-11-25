@@ -10,11 +10,14 @@ final class MessageSendTransitionCoordinator: NSObject {
         let overlay: UIView
         let sourceOrigin: CGPoint
         let sourceTextAnchor: CGPoint
+        let sourceFontSize: CGFloat
         let capturedAt: CFTimeInterval
         var started: CFTimeInterval?
         weak var destination: UITextView?
         weak var surface: UIView?
         var destinationAnchor = CGPoint.zero
+        var destinationSize = CGSize.zero
+        var fontRatio: CGFloat = 1
     }
 
     weak var editor: UITextView?
@@ -59,7 +62,8 @@ final class MessageSendTransitionCoordinator: NSObject {
         copy.contentOffset = editor.contentOffset
 
         flight = Flight(id: id, window: window, overlay: overlay, sourceOrigin: frame.origin,
-                        sourceTextAnchor: textAnchor(in: editor), capturedAt: CACurrentMediaTime())
+                        sourceTextAnchor: textAnchor(in: editor), sourceFontSize: editor.font?.pointSize ?? 16,
+                        capturedAt: CACurrentMediaTime())
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
         let maxRate = Float(window.windowScene?.screen.maximumFramesPerSecond ?? 60)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maxRate), maximum: maxRate, preferred: maxRate)
@@ -72,19 +76,24 @@ final class MessageSendTransitionCoordinator: NSObject {
         guard var current = flight, current.id == id else { return }
         if current.destination !== view {
             UIView.performWithoutAnimation {
-                current.destination?.alpha = 1
+                Self.restore(current.destination)
                 view.alpha = 0
             }
             current.destination = view
         }
         current.destinationAnchor = textAnchor(in: view)
+        current.destinationSize = view.bounds.size
+        if let text = view.attributedText, text.length > 0,
+           let font = text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont {
+            current.fontRatio = font.pointSize / current.sourceFontSize
+        }
         flight = current
     }
 
     func bindSurface(_ view: UIView, id: String) {
         guard var current = flight, current.id == id, current.surface !== view else { return }
         UIView.performWithoutAnimation {
-            current.surface?.alpha = 1
+            Self.restore(current.surface)
             view.alpha = 0
         }
         current.surface = view
@@ -95,8 +104,8 @@ final class MessageSendTransitionCoordinator: NSObject {
         displayLink?.invalidate()
         displayLink = nil
         UIView.performWithoutAnimation {
-            flight?.destination?.alpha = 1
-            flight?.surface?.alpha = 1
+            Self.restore(flight?.destination)
+            Self.restore(flight?.surface)
             flight?.overlay.removeFromSuperview()
         }
         flight = nil
@@ -118,7 +127,11 @@ final class MessageSendTransitionCoordinator: NSObject {
         let target = flight.destination
         let rect = target.flatMap { view -> CGRect? in
             guard view.window === flight.window, !view.bounds.isEmpty else { return nil }
-            return renderedRect(view, in: flight.window)
+            // Ignore our additive translation on the text itself, but include the live scroll position.
+            guard let parent = view.superview else { return nil }
+            let parentLayer = parent.layer.presentation() ?? parent.layer
+            let windowLayer = flight.window.layer.presentation() ?? flight.window.layer
+            return parentLayer.convert(view.frame, to: windowLayer)
         }
         guard let target, let rect, flight.started != nil || rect.intersects(flight.window.bounds) else {
             if flight.started == nil { flight.overlay.frame.origin.y = launchY }
@@ -127,6 +140,11 @@ final class MessageSendTransitionCoordinator: NSObject {
         let started = flight.started ?? max(flight.capturedAt, link.timestamp)
         if flight.started == nil {
             flight.started = started
+            self.flight = flight
+        }
+        if flight.destinationSize != target.bounds.size {
+            flight.destinationAnchor = textAnchor(in: target)
+            flight.destinationSize = target.bounds.size
             self.flight = flight
         }
         let time = max(0, now - started)
@@ -138,17 +156,45 @@ final class MessageSendTransitionCoordinator: NSObject {
         let lift = min(12, abs(dx) * 0.065, max(0, -dy * 0.20))
         let origin = CGPoint(x: flight.sourceOrigin.x + dx * progress,
                              y: launchY + dy * progress - lift * 4 * progress * (1 - progress))
-        // Crossfade only once the glyphs meet. A time-only fade can show two messages if the
-        // destination is still moving with a large scroll or keyboard adjustment.
-        let remaining = hypot(end.x - origin.x, end.y - origin.y)
-        let arrival = ComposerInputLayout.morphProgress(at: (3 - remaining) / 3)
+        let offset = CGPoint(x: origin.x - end.x, y: origin.y - end.y)
+        let formation = ComposerInputLayout.morphProgress(at: (progress - 0.50) / 0.40)
         UIView.performWithoutAnimation {
-            flight.overlay.frame.origin = origin
-            // Form the stationary bubble as the text enters it, on the same display tick.
-            flight.surface?.alpha = ComposerInputLayout.morphProgress(at: (progress - 0.58) / 0.36)
-            flight.overlay.alpha = 1 - arrival
-            target.alpha = arrival
+            // The surface follows the glyph baseline from its first visible frame.
+            if let surface = flight.surface {
+                Self.place(surface, offset: offset)
+                surface.alpha = formation
+            }
+            if progress < 0.70 {
+                let scale = 1 + (flight.fontRatio - 1) * ComposerInputLayout.morphProgress(at: progress / 0.70)
+                let overlay = flight.overlay
+                let anchor = flight.sourceTextAnchor
+                overlay.transform = CGAffineTransform(scaleX: scale, y: scale)
+                overlay.center = CGPoint(x: origin.x + anchor.x + (overlay.bounds.midX - anchor.x) * scale,
+                                         y: origin.y + anchor.y + (overlay.bounds.midY - anchor.y) * scale)
+            } else {
+                // Switch glyphs in one transaction. The final text and surface travel the
+                // rest of the way together, already using the transcript's real layout.
+                Self.place(target, offset: offset)
+                target.alpha = 1
+                flight.overlay.isHidden = true
+            }
         }
+    }
+
+    // A presentation-only offset leaves SwiftUI's layout and the measured landing frame intact.
+    private static let landingKey = "tot.send.landing"
+    private static func place(_ view: UIView, offset: CGPoint) {
+        let shift = CABasicAnimation(keyPath: "position")
+        shift.isAdditive = true
+        shift.fromValue = NSValue(cgPoint: offset)
+        shift.toValue = shift.fromValue
+        shift.duration = ComposerMotion.sendDuration
+        view.layer.add(shift, forKey: landingKey)
+    }
+
+    private static func restore(_ view: UIView?) {
+        view?.layer.removeAnimation(forKey: landingKey)
+        view?.alpha = 1
     }
 
     private func renderedRect(_ view: UIView, in window: UIWindow) -> CGRect {

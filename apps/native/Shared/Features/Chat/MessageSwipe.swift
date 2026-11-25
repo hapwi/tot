@@ -32,7 +32,7 @@ struct MessageSwipe: ViewModifier {
         case .began, .changed:
             replyOffset = min(72, max(0, distance) * 0.8)
         case .ended, .cancelled, .failed:
-            let shouldReply = state == .ended && replyOffset >= 52
+            let shouldReply = state == .ended && distance * 0.8 >= 52
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) {
                 replyOffset = 0
             }
@@ -81,6 +81,17 @@ private struct HorizontalMessagePan: UIGestureRecognizerRepresentable {
                 view = current.superview
             }
             return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard other is UIPanGestureRecognizer else { return false }
+            var view = other.view
+            while let current = view {
+                if let text = current as? UITextView { return text.selectedRange.length == 0 }
+                view = current.superview
+            }
+            return false
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
