@@ -71,16 +71,24 @@ test("desktop staging preserves module and sandboxed CommonJS preload filenames"
   await mkdir(source);
   await writeFile(
     join(source, "main.ts"),
-    'import type { View } from "./types.ts";\nimport { capture } from "./capture.ts";\nvoid capture;',
+    'import type { View } from "./types.ts";\nimport { capture } from "./capture.ts";\nvoid capture;\nexport { workbenchActionShortcut } from "./workbench-shortcuts.ts";',
   );
   await writeFile(join(source, "capture.ts"), 'export const capture = (): string => "painted";');
+  await writeFile(
+    join(source, "workbench-shortcuts.ts"),
+    await readFile(new URL("../desktop/workbench-shortcuts.ts", import.meta.url), "utf8"),
+  );
   await writeFile(
     join(source, "preload.cts"),
     'const name: string = "Tot"; module.exports = name;',
   );
   await writeFile(join(source, "package.json"), '{"type":"module","main":"main.js"}');
   await stageDesktopSource(source, output);
-  await import(pathToFileURL(join(output, "main.js")).href);
+  const { workbenchActionShortcut } = await import(pathToFileURL(join(output, "main.js")).href);
+  assert.equal(
+    workbenchActionShortcut({ key: "S", primary: true, shift: true, alt: false }),
+    "attach-browser-screenshot",
+  );
   const main = await readFile(join(output, "main.js"), "utf8");
   assert.match(main, /from "\.\/capture\.js"/);
   assert.doesNotMatch(main, /types\.ts/);
