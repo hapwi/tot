@@ -391,8 +391,6 @@
   "src/sourceControl/githubStackRebase.test.ts": 2.9,
   "src/startupAccess.test.ts": 0.5,
   "src/storageCleanup.test.ts": 2.8,
-  "src/telemetry/AnalyticsService.test.ts": 0.4,
-  "src/telemetry/Identify.test.ts": 0.4,
   "src/terminal/Manager.test.ts": 4.7,
   "src/terminal/NodePtyAdapter.test.ts": 0.2,
   "src/terminal/OutputProtocol.test.ts": 0.9,
