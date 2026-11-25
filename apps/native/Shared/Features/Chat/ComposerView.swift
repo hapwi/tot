@@ -83,7 +83,7 @@ struct ComposerView: View {
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: 0) { composerSurface }
+        composerSurface
         .onDisappear { cancelVoice() }
         .task {
             // After the first frame, never on the send tap.
@@ -152,6 +152,31 @@ struct ComposerView: View {
     }
 
     private var composerSurface: some View {
+        GlassEffectContainer(spacing: 0) {
+            composerContents.glassEffect(.regular, in: .rect(cornerRadius: 26))
+        }
+        .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
+        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
+        // Keep the UIKit button above the glass container so it stays sharp and its menu lifts only the plus.
+        .overlayPreferenceValue(AttachmentSlot.self) { slot in
+            GeometryReader { proxy in
+                if let slot {
+                    let rect = proxy[slot]
+                    attachmentControl
+                        .animation(voiceAnimation, value: voiceActive)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
+        .overlay {
+            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
+        }
+        // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
+        .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
+    }
+
+    private var composerContents: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let token = slashToken, !slashOptions(token).isEmpty { slashMenu(token) }
             if showsRecipientChips { recipientChips }
@@ -186,27 +211,6 @@ struct ComposerView: View {
             guard !Task.isCancelled, store.api === api else { return }
             projects = api.projectFolders.rows ?? []
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
-        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
-        // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
-        // leaves the composer drawn in place instead of morphing the whole glass into the menu.
-        .overlayPreferenceValue(AttachmentSlot.self) { slot in
-            GeometryReader { proxy in
-                if let slot {
-                    let rect = proxy[slot]
-                    attachmentControl
-                        .animation(voiceAnimation, value: voiceActive)
-                        .frame(width: rect.width, height: rect.height)
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
-        }
-        .overlay {
-            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
-        }
-        // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
-        .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
     }
 
     private var editorInput: some View {
