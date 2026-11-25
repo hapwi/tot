@@ -4,6 +4,16 @@ import Foundation
 struct ConversationSnapshot: Codable, Sendable {
     let savedAt: Date
     let payload: Data
+    let speakerDevice: String?
+    let speakers: [SpeakerIdentity]?
+
+    /// Reading-only identity. Never restore an actionable persona catalog from disk.
+    struct SpeakerIdentity: Codable, Sendable {
+        let id, name: String
+        let icon: String?
+        let color, version: String
+        let projectId: String?
+    }
 
     /// Message IDs in the turn order the live window last showed. Snapshots written before this field
     /// existed have none, so their messages fall back to timestamp order until the window returns.
@@ -39,7 +49,8 @@ struct ConversationSnapshot: Codable, Sendable {
         if FileManager.default.fileExists(atPath: workers.path) { try FileManager.default.removeItem(at: workers) }
     }
 
-    static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = []) throws {
+    static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = [],
+                     speakerDevice: String? = nil, speakers: [SpeakerIdentity] = []) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
         let allowed = ["instanceId", "rev", "messages", "history", "preferences", "service", "routineRuns"]
@@ -76,7 +87,8 @@ struct ConversationSnapshot: Codable, Sendable {
         #else
         let options: Data.WritingOptions = [.atomic]
         #endif
-        try JSONEncoder().encode(Self(savedAt: .now, payload: payload)).write(to: url, options: options)
+        let copy = Self(savedAt: .now, payload: payload, speakerDevice: speakerDevice, speakers: Array(speakers.prefix(160)))
+        try JSONEncoder().encode(copy).write(to: url, options: options)
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try url.setResourceValues(values)
     }
@@ -84,7 +96,9 @@ struct ConversationSnapshot: Codable, Sendable {
 
 actor ConversationSnapshotWriter {
     static let shared = ConversationSnapshotWriter()
-    func save(_ data: Data, instance: String, messages: [ChatMessage], order: [String]) throws {
-        try ConversationSnapshot.save(data, instance: instance, messages: messages, order: order)
+    func save(_ data: Data, instance: String, messages: [ChatMessage], order: [String],
+              speakerDevice: String, speakers: [ConversationSnapshot.SpeakerIdentity]) throws {
+        try ConversationSnapshot.save(data, instance: instance, messages: messages, order: order,
+                                      speakerDevice: speakerDevice, speakers: speakers)
     }
 }

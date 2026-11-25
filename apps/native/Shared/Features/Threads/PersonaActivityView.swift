@@ -3,6 +3,7 @@ import SwiftUI
 struct PersonaActivityView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.conversationTheme) private var theme
     let persona: PersonaActivity
     let environment: String
 
@@ -23,8 +24,9 @@ struct PersonaActivityView: View {
                         let isBot = thread.id == activity.mainProjectThreadId
                         let title = isBot ? "Project bot" : thread.title ?? persona.name
                         NavigationLink(value: thread.reference(title: thread.title ?? persona.name, environment: environment)) {
-                            threadLabel(title, status: current == nil ? "Open conversation" : thread.statusLabel)
+                            threadLabel(title, status: current == nil ? "Open conversation" : thread.statusLabel, bot: isBot)
                         }
+                        .listRowBackground(rowSurface)
                     }
                 } header: { Text("Conversations") }
             }
@@ -35,15 +37,18 @@ struct PersonaActivityView: View {
                             threadLabel(child.title, status: child.attention == "approval" ? "Approval needed"
                                         : child.attention == "question" ? "Needs your response" : child.status.capitalized)
                         }
+                        .listRowBackground(rowSurface)
                     }
                     ForEach(retained) { worker in
                         NavigationLink(value: WorkerReference(threadId: worker.id, environmentId: environment, title: worker.title, status: worker.status)) {
                             threadLabel(worker.title, status: worker.status == "completed" ? "Finished" : worker.status.capitalized)
                         }
+                        .listRowBackground(rowSurface)
                     }
                 } header: { Text("Workers") }
             }
         }
+        .listStyle(.insetGrouped)
         .phoneListSurface()
         .navigationTitle(persona.name)
         .inlineNavigationTitle()
@@ -55,11 +60,37 @@ struct PersonaActivityView: View {
         }
     }
 
-    private func threadLabel(_ title: String, status: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.tot(.subheadline, weight: .medium))
-            Text(status).font(.tot(.caption)).foregroundStyle(.secondary)
+    private var rowSurface: some View {
+        theme.card.overlay(theme.foreground.opacity(0.055))
+    }
+
+    private func threadLabel(_ title: String, status: String, bot: Bool = false) -> some View {
+        let profile = store.personaProfiles[persona.id]
+        let active = ["Running", "Working", "Starting"].contains(status)
+        let waiting = ["Waiting for workers", "Approval needed", "Needs your response"].contains(status)
+        return HStack(spacing: 12) {
+            if bot {
+                PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                            updatedAt: profile?.updatedAt ?? "", size: 32)
+            } else {
+                Image(systemName: "bubble.left")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(theme.mutedForeground)
+                    .frame(width: 32, height: 32)
+                    .background(theme.foreground.opacity(0.08), in: .rect(cornerRadius: 9))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.tot(.subheadline, weight: .medium))
+                HStack(spacing: 5) {
+                    if active || waiting {
+                        Circle().fill(waiting ? theme.waiting : theme.settled).frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                    }
+                    Text(status).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                }
+            }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }

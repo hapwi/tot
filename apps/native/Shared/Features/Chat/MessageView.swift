@@ -29,7 +29,7 @@ struct UserMessageView: View {
         let text = content.source
         let collapsible = content.collapsible
         VStack(alignment: .trailing, spacing: 6) {
-            if let id = message.reply_to_message_id { ReplyQuote(messageId: id) }
+            if let id = message.reply_to_message_id { ReplyQuote(messageId: id).modifier(sendContext) }
             if let recipient = presentation.recipient {
                 let profile = store.personaProfiles[recipient.id]
                 HStack(spacing: 6) {
@@ -38,17 +38,16 @@ struct UserMessageView: View {
                     Text("To \(profile?.name ?? recipient.name)")
                         .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 }
+                .modifier(sendContext)
             }
             HStack(spacing: 0) {
                 Spacer(minLength: 48)
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task) }
-                    MessageAttachments(photos: message.photos ?? [])
+                    MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
                     if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
-                        let bodyText = Text(content.attributed)
-                            .modifier(TranscriptBodyStyle()).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground, fitWidth: true)
                         if collapsible && !expanded {
                             bodyText.frame(maxHeight: 176, alignment: .top).clipped()
                                 .mask {
@@ -71,11 +70,10 @@ struct UserMessageView: View {
                     rightToLeft: layoutDirection == .rightToLeft
                 ))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
-                .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
             DeliveryNotice(messageId: message.id)
-            MessageMeta(text: text, createdAt: message.created_at)
         }
+        .modifier(MessageSwipe(createdAt: message.created_at))
         .accessibilityElement(children: .contain)
         .onAppear {
             guard store.claimSendEntrance(message.id) else { return }
@@ -84,6 +82,28 @@ struct UserMessageView: View {
         }
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
+    }
+    private var sendContext: SentContextMotion {
+        SentContextMotion(animated: editor != nil && !reduceMotion, launch: launch)
+    }
+
+}
+
+private struct SentContextMotion: ViewModifier {
+    let animated: Bool
+    let launch: Bool
+
+    func body(content: Content) -> some View {
+        if animated {
+            content.keyframeAnimator(initialValue: 0.0, trigger: launch) { detail, opacity in
+                detail.opacity(opacity)
+            } keyframes: { _ in
+                LinearKeyframe(0, duration: 0.10)
+                CubicKeyframe(1, duration: 0.13, startVelocity: 0, endVelocity: 0)
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -114,14 +134,14 @@ private struct SentBubbleMotion: ViewModifier {
                     }
             } keyframes: { _ in
                 KeyframeTrack(\.lift) {
-                    CubicKeyframe(1, duration: 0.28, startVelocity: 6, endVelocity: 0)
+                    CubicKeyframe(1, duration: 0.23, startVelocity: 8.2, endVelocity: 0)
                 }
                 KeyframeTrack(\.drift) {
-                    CubicKeyframe(1, duration: 0.28, startVelocity: 2.6, endVelocity: 0)
+                    CubicKeyframe(1, duration: 0.23, startVelocity: 4.2, endVelocity: 0)
                 }
                 KeyframeTrack(\.surface) {
-                    LinearKeyframe(0, duration: 0.035)
-                    CubicKeyframe(1, duration: 0.245, startVelocity: 0, endVelocity: 0)
+                    LinearKeyframe(0, duration: 0.02)
+                    CubicKeyframe(1, duration: 0.21, startVelocity: 0, endVelocity: 0)
                 }
             }
         } else {
@@ -247,16 +267,14 @@ struct ResponseView: View {
                             }
                         }
                     }
+                    .modifier(MessageSwipe(createdAt: message.created_at, reply: replyAction(for: message)))
                     .accessibilityIdentifier("tot.reply.\(message.id)")
                 case .activity(let items): WorkLogView(items: items, settled: settled)
                 }
             }
             if let workId { ConversationResults(workId: workId) }
             if let error = work?.error { TurnErrorRow(text: error) }
-            if let last = messages.last, last.streaming != true, WorkerResult(last) == nil {
-                MessageMeta(text: last.visibleText, createdAt: last.created_at,
-                            reply: replyAction(for: last))
-            }
+
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
@@ -267,17 +285,7 @@ struct ResponseView: View {
     private func replyText(_ message: ChatMessage, lead: Bool = false) -> some View {
         PublishedMessageBody(message: message, lead: lead).equatable()
             .foregroundStyle(lead ? theme.mutedForeground : theme.foreground.opacity(0.9))
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(message.visibleText) }
-                if store.canReply(to: message) {
-                    Button("Reply", systemImage: "arrowshape.turn.up.left") { store.reply(to: message) }
-                }
-            }
-            .accessibilityActions {
-                if store.canReply(to: message) {
-                    Button("Reply") { store.reply(to: message) }
-                }
-            }
+
     }
 
     /// Messages that open a new speaker group: the first reply after a different speaker.
@@ -416,45 +424,6 @@ private struct TurnErrorRow: View {
 }
 
 /// Web `MessageMeta`: copy with a brief confirmation, then the time.
-private struct MessageMeta: View {
-    let text: String
-    let createdAt: String
-    /// Web timeline reply button: Tot responses only, while no submission is pending.
-    var reply: (@MainActor () -> Void)? = nil
-    @State private var copied = false
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Button {
-                Clipboard.copy(text)
-                copied = true
-            } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.caption).frame(width: 44, height: 44).contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(copied ? "Copied" : "Copy message")
-            if let reply {
-                Button(action: reply) {
-                    Image(systemName: "arrowshape.turn.up.left").font(.caption).frame(width: 44, height: 44).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Reply to message")
-            }
-            if let date = NativeTimestampParser.parse(createdAt) {
-                Text(date, format: .dateTime.hour().minute()).monospacedDigit()
-            }
-        }
-        .font(.tot(.caption2))
-        .foregroundStyle(Color(uiColor: .secondaryLabel))
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(2))
-            copied = false
-        }
-    }
-}
-
 /// The response a user message replied to, quoted above its bubble; tapping scrolls to it.
 private struct ReplyQuote: View {
     @Environment(\.conversationTheme) private var theme
@@ -497,6 +466,7 @@ struct MessageAttachments: View {
     @Environment(\.conversationTheme) private var theme
     let photos: [Photo]
     var published = false
+    var linkedImage = false
     @State private var preview: Photo?
 
     var body: some View {
@@ -510,7 +480,7 @@ struct MessageAttachments: View {
                                 .background(theme.card, in: .rect(cornerRadius: 10))
                                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
                         } else {
-                            AttachmentImage(photo: photo, edge: published ? 1200 : 400)
+                            AttachmentImage(photo: photo, edge: published ? 1200 : 400, linkedImage: linkedImage)
                                 .frame(height: published ? 240 : 140).frame(maxWidth: .infinity)
                                 .clipShape(.rect(cornerRadius: 12))
                         }
@@ -518,7 +488,7 @@ struct MessageAttachments: View {
                     .buttonStyle(.plain).accessibilityLabel("Open \(photo.name)")
                 }
             }
-            .sheet(item: $preview) { photo in NavigationStack { AttachmentViewer(photo: photo) }.sheetSizing() }
+            .sheet(item: $preview) { photo in NavigationStack { AttachmentViewer(photo: photo, linkedImage: linkedImage) }.sheetSizing() }
         }
     }
 }
@@ -564,6 +534,7 @@ struct SpeakerHeader: View {
                     .accessibilityIdentifier(speakerIdentifier)
                 } else {
                     HStack(spacing: 8) { personaLabel(id, profile: nil) }
+                        .frame(minHeight: 44)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier(speakerIdentifier)
                 }

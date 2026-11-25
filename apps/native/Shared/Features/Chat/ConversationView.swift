@@ -3,12 +3,12 @@ import SwiftUI
 struct ConversationView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
     /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
     @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
     private static let cardGap: CGFloat = 6
+    @State private var timestamps = TranscriptTimestamps()
     @State private var userScrolling = false
     @State private var tail = TranscriptTail()
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
@@ -122,6 +122,7 @@ struct ConversationView: View {
             // History that arrives after an empty first frame gets a fresh scroll view, so its initial
             // offset is placed at the end of real rows instead of carried over from no content.
             .id(rows.isEmpty && (store.state == nil || store.restoredSnapshot))
+            .environment(timestamps)
             .scrollEdgeEffectHidden(true, for: .bottom)
             .accessibilityIdentifier("tot.transcript")
             #if DEBUG
@@ -155,11 +156,10 @@ struct ConversationView: View {
                     }
                 }
             }
-            .task(id: rows.isEmpty || scenePhase != .active) {
-                guard !rows.isEmpty, scenePhase == .active, tail.following, !userScrolling,
-                      !scroller.readerControlsScroll, questionTarget == nil else { return }
+            .task(id: rows.isEmpty) {
+                // The native bottom anchor lands the reading copy. Reconnects and foregrounding
+                // must not issue a second scroll after it is already visible.
                 if firstDisplayedID == nil { firstDisplayedID = rows.first?.id }
-                position.scrollTo(edge: .bottom)
             }
             // A notification opens its request in the composer dock; the reader's place is unchanged.
             .onChange(of: questionTarget, initial: true) { _, key in

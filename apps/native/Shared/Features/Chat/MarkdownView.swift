@@ -24,7 +24,12 @@ struct MarkdownView: View, Equatable {
         // New prose can paint in this layout pass. Only actual Markdown needs the background renderer.
         let entry = streaming ? streamingLayout : store.replyLayout.entry(for: text)
         let paragraphs = streaming ? ReplyLayoutCache.proseParagraphs(text) : entry.paragraphs
-        if let paragraphs {
+        if let paragraphs, !streaming {
+            SelectableTranscriptText(text: AttributedString(paragraphs.joined(separator: "\n")),
+                                     color: lead ? theme.mutedForeground : theme.foreground,
+                                     lead: lead, paragraphSpacing: resultDetails ? 8 : 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let paragraphs {
             VStack(alignment: .leading, spacing: resultDetails ? 8 : 12) {
                 ForEach(paragraphs.indices, id: \.self) { index in
                     Text(verbatim: String(paragraphs[index]))
