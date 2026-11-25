@@ -631,8 +631,9 @@ struct ComposerView: View {
 
     private var attachmentControl: some View {
         let cancelAction: (() -> Void)? = voiceActive ? { cancelVoice() } : nil
+        // Loading older messages doesn't prevent editing or attaching to the current draft.
         return AttachmentMenuButton(personas: store.personaSummaries.map { ($0.id, $0.name) },
-                             enabled: editable && !store.busy && !store.uploading && store.draft.pending == nil,
+                             enabled: editable && !store.uploading && store.draft.pending == nil,
                              uploading: store.uploading, cancel: cancelAction) { action in
             switch action {
             case .photos: choosingPhoto = true
