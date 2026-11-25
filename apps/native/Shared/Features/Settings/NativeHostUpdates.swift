@@ -86,45 +86,61 @@ struct NativeHostUpdates: View {
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
 
-            if let progress {
-                ProgressView(value: progress) {
-                    Text("Download progress")
-                } currentValueLabel: {
-                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                }
-                .font(.footnote)
-                .progressViewStyle(.linear)
-                .tint(theme.foreground)
-            } else if (installing && (connectionError == nil || transportInterrupted)) || checking {
-                ProgressView()
-                    .controlSize(.regular)
-                    .accessibilityHidden(true)
-            } else if let version = installOffer {
-                Button {
-                    Task { await requestUpdate(version) }
-                } label: {
-                    Label("Install (version)", systemImage: "arrow.down.circle")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(theme.foreground)
-                .foregroundStyle(theme.background)
-                .accessibilityIdentifier("tot.host-updates.install")
-            } else if !installing, store.api != nil {
-                Button {
-                    Task { await refresh() }
-                } label: {
-                    Label("Check for updates", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("tot.host-updates.check")
-            }
+            updateControl
+                .frame(minHeight: 56)
         }
         .buttonBorderShape(.capsule)
         .padding(20)
         .frame(maxWidth: .infinity)
         .background(theme.card, in: .rect(cornerRadius: 24))
+    }
+
+    @ViewBuilder private var updateControl: some View {
+        if let progress {
+            ProgressView(value: progress) {
+                Text("Download progress")
+            } currentValueLabel: {
+                Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            .font(.footnote)
+            .progressViewStyle(.linear)
+            .tint(theme.foreground)
+        } else if installing {
+            if connectionError == nil || transportInterrupted {
+                ProgressView().accessibilityHidden(true)
+            }
+        } else if let version = installOffer {
+            Button {
+                Task { await requestUpdate(version) }
+            } label: {
+                Label("Install \(version)", systemImage: "arrow.down.circle")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(theme.foreground)
+            .foregroundStyle(theme.background)
+            .disabled(checking)
+            .accessibilityIdentifier("tot.host-updates.install")
+        } else if store.api != nil {
+            Button {
+                Task { await refresh() }
+            } label: {
+                Label {
+                    Text("Check for updates")
+                } icon: {
+                    Image(systemName: "arrow.clockwise")
+                        .opacity(checking ? 0 : 1)
+                        .overlay {
+                            if checking { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                        }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(checking)
+            .accessibilityLabel(checking ? "Checking for updates" : "Check for updates")
+            .accessibilityIdentifier("tot.host-updates.check")
+        }
     }
 
     private func versions(_ view: UpdateView) -> some View {
@@ -183,18 +199,14 @@ struct NativeHostUpdates: View {
         }
     }
 
-    private var checking: Bool {
-        store.api != nil && connectionError == nil
-            && (checkingManually || (!installing && !isComplete && !checked && checkError == nil))
+    private var checking: Bool { checkingManually || checkingInitialVersion }
+    private var checkingInitialVersion: Bool {
+        store.api != nil && connectionError == nil && !installing && !checked && checkError == nil
     }
     private var failure: String? { error ?? view?.failedRequest.map { $0.error ?? "The host could not finish the update." } }
     private var installOffer: String? {
         guard manage, view?.available == true, connectionError == nil else { return nil }
         return offered
-    }
-    private var isComplete: Bool {
-        guard let view, let request = view.request else { return false }
-        return completed(view, id: request.id, instanceId: view.instanceId)
     }
     private var progress: Double? {
         guard !waitingForHost, connectionError == nil, view?.available == true,
@@ -216,11 +228,10 @@ struct NativeHostUpdates: View {
         }
         if startingVersion != nil { return "Starting update" }
         if connectionError != nil || store.api == nil { return "Host unavailable" }
-        if checking { return "Checking for updates" }
+        if checkingInitialVersion { return "Checking for updates" }
         if failure != nil { return "Update didn’t complete" }
-        if let offered { return "Tot (offered) is available" }
+        if let offered { return "Tot \(offered) is available" }
         if checkError != nil { return "Couldn’t check for updates" }
-        if isComplete { return "Update installed" }
         if let view, view.appVersion != view.backendVersion { return "Host version not verified" }
         return "Tot is up to date"
     }
@@ -236,12 +247,12 @@ struct NativeHostUpdates: View {
                 return detail
             }
             if let version = view?.activeRequest?.version ?? startingVersion {
-                return "Tot (version) is being installed on your hosting computer. You can leave this screen while it finishes."
+                return "Tot \(version) is being installed on your hosting computer. You can leave this screen while it finishes."
             }
         }
         if let connectionError { return connectionError }
         if store.api == nil { return "Connect this iPhone to your Tot host to check for updates." }
-        if checking { return "Looking for the latest Tot release for your hosting computer." }
+        if checkingInitialVersion { return "Looking for the latest Tot release for your hosting computer." }
         if let failure {
             if installOffer != nil { return "\(failure) Retrying restarts Tot on your hosting computer." }
             return failure
@@ -254,15 +265,15 @@ struct NativeHostUpdates: View {
                 : "Install on your hosting computer and restart Tot. Active threads must finish first."
         }
         if let checkError { return checkError }
-        if isComplete, let version = view?.appVersion { return "Tot (version) is running on your hosting computer." }
         if view?.appVersion != view?.backendVersion { return "Open Tot on the hosting computer to verify the installed version." }
+        if let version = view?.appVersion { return "Tot \(version) is running on your hosting computer." }
         return "Your hosting computer has the latest version of Tot."
     }
 
     private var badgeSymbol: String {
         if installing { return "arrow.down.circle" }
         if connectionError != nil || store.api == nil { return "wifi.slash" }
-        if checking { return "arrow.clockwise" }
+        if checkingInitialVersion { return "arrow.clockwise" }
         if failure != nil || (checkError != nil && offered == nil) { return "exclamationmark.triangle" }
         if offered != nil { return "arrow.down.circle" }
         if view?.appVersion != view?.backendVersion { return "desktopcomputer" }

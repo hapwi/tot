@@ -325,6 +325,7 @@ struct ConversationView: View {
 
 /// A streaming update should only rebuild the content of rows whose inputs actually changed.
 private struct TranscriptRowContent: View, Equatable {
+    @Environment(TotStore.self) private var store
     let row: ConversationRow
     let speaker: Speaker?
     @Binding var dockFocus: String?
@@ -336,7 +337,7 @@ private struct TranscriptRowContent: View, Equatable {
     var body: some View {
         switch row {
         case .day(let date): DayMarker(date: date)
-        case .user(let message): UserMessageView(message: message)
+        case .user(let message): UserMessageView(message: message, editor: store.sendSource(for: message.id))
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })

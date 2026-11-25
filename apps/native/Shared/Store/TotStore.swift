@@ -16,7 +16,7 @@ final class TotStore {
             replyLayout.clear()
             retireConversationSocket()
             snapshotPayload = nil
-            directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = []; requestDrafts = [:]
+            directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
         }
     }
@@ -57,7 +57,8 @@ final class TotStore {
     /// This host's last known turn order (message IDs). Reset with the host, saved with the snapshot.
     @ObservationIgnored private var knownOrder: [String] = []
     /// Messages tapped Send on this device whose bubble has not yet shown its entrance.
-    @ObservationIgnored private var sendEntrances: Set<String> = []
+    private struct SendEntrance { let source: CGRect? }
+    @ObservationIgnored private var sendEntrances: [String: SendEntrance] = [:]
     /// When the host last delivered a full state projection; drives the freshness notice.
     private(set) var lastSynced: Date?
     private(set) var restoredSnapshot = false
@@ -1006,7 +1007,7 @@ final class TotStore {
           catch { return error.localizedDescription }
     }
 
-    func send() {
+    func send(from editor: CGRect? = nil) {
         guard canSend else {
             if let reason = sendAvailability.reason { error = reason }
             return
@@ -1066,7 +1067,7 @@ final class TotStore {
                 followUps[pending.id] = followUps[previous] ?? .message(previous)
             }
         }
-        sendEntrances.insert(pending.id)
+        sendEntrances[pending.id] = SendEntrance(source: editor)
         publish(pending, newSend: true)
         lastOutgoingMessageId = pending.id
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
@@ -1112,7 +1113,8 @@ final class TotStore {
         }
     }
     /// One entrance per send: acknowledgement, refetch and lazy-row reappearance find it claimed.
-    func claimSendEntrance(_ id: String) -> Bool { sendEntrances.remove(id) != nil }
+    func claimSendEntrance(_ id: String) -> Bool { sendEntrances.removeValue(forKey: id) != nil }
+    func sendSource(for id: String) -> CGRect? { sendEntrances[id]?.source }
 
     var activeChatRunId: String? {
         if let threadWindow { return threadCurrent ? threadWindow.steerableRunId : nil }
