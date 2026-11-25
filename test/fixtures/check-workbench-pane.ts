@@ -85,7 +85,7 @@ try {
           revision: 1,
           platform: mac ? "darwin" : "linux",
           nativePreview: true,
-          capabilities: recentPages ? ["totControl"] : [],
+          capabilities: recentPages ? ["totControl"] : browserToolbarOnly ? ["annotate", "capture"] : [],
           tabs: [
             {
               id: "fixture-browser",
@@ -109,6 +109,7 @@ try {
         const shortcuts = new Set<(shortcut: string) => void>();
         const toolbarEdges = new Set<(tabId: string, hovered: boolean) => void>();
         let captures = 0;
+        let picks = 0;
         Object.assign(window, {
           paneFixture: {
             calls,
@@ -117,6 +118,7 @@ try {
             toolbarEdge: (hovered: boolean) =>
               toolbarEdges.forEach((fn) => fn("fixture-browser", hovered)),
             captures: () => captures,
+            picks: () => picks,
             setTab: (change: Partial<(typeof snapshot.tabs)[number]>) => {
               Object.assign(snapshot.tabs[0]!, change);
               snapshot.revision++;
@@ -153,6 +155,7 @@ try {
               captures++;
               return { dataUrl: `data:image/png;base64,${png}` };
             },
+            pickPreview: async () => { picks++; },
           },
         });
       },
@@ -396,9 +399,20 @@ try {
         await page.getByRole("button", { name: "Expand over the conversation" }).click();
         await page.waitForFunction(() => (window as any).paneFixture.expansions.at(-1) === true);
       }
-      await page.getByRole("button", { name: "Hide browser toolbar" }).click();
-      await page.keyboard.press("Control+Shift+L");
+      const modifier = mac ? "Meta" : "Control";
+      await page.keyboard.press(`${modifier}+Shift+L`);
+      await chrome.waitFor({ state: "hidden" });
+      await page.keyboard.press(`${modifier}+Shift+L`);
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();
+      await page.keyboard.press(`${modifier}+Shift+B`);
+      await page.getByRole("button", { name: expanded ? "Expand over the conversation" : "Restore beside the conversation" }).waitFor();
+      await page.evaluate(() => (window as any).paneFixture.shortcut("toggle-workbench-size"));
+      await page.getByRole("button", { name: expanded ? "Restore beside the conversation" : "Expand over the conversation" }).waitFor();
+      await page.keyboard.press(`${modifier}+Shift+A`);
+      await page.waitForFunction(() => (window as any).paneFixture.picks() === 1);
+      const beforeScreenshot = await page.evaluate(() => (window as any).paneFixture.captures());
+      await page.evaluate(() => (window as any).paneFixture.shortcut("attach-browser-screenshot"));
+      await page.waitForFunction((before) => (window as any).paneFixture.captures() === before + 1, beforeScreenshot);
       await page.getByRole("button", { name: "Hide browser toolbar" }).click();
       await page.evaluate(() => (window as any).paneFixture.shortcut("show-browser-toolbar"));
       await page.getByRole("button", { name: "Hide browser toolbar" }).waitFor();

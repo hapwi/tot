@@ -59,7 +59,7 @@ export type WorkerReasoning = NonNullable<ReturnType<typeof workerReasoning>>;
 export function selectedEffortLabel(options: OptionList, model: AdvertisedModel) {
   const reasoning = workerReasoning(options, model);
   if (reasoning?.effort) return reasoning.label;
-  if (effortOption(model)?.options.length) return "Default effort";
+  if (effortOption(model)?.options.length) return "Not recorded";
 }
 
 export function withEffortChoice(options: OptionList, id: string, value: string) {

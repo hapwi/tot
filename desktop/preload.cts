@@ -24,6 +24,10 @@ const bridge: DesktopBridge = {
         shortcut === "close-tab" ||
         shortcut === "new-browser-tab" ||
         shortcut === "show-browser-toolbar" ||
+        shortcut === "toggle-workbench-size" ||
+        shortcut === "toggle-browser-toolbar" ||
+        shortcut === "toggle-browser-annotation" ||
+        shortcut === "attach-browser-screenshot" ||
         shortcut === "toggle-mini-chat" ||
         shortcut === "open"
       )

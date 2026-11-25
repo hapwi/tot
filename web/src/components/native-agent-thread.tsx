@@ -20,7 +20,9 @@ import { LocalNavigationContext } from "@/lib/local-navigation";
 import {
   effortOption,
   recordedEffort,
+  selectedEffortLabel,
   withEffortChoice,
+  withResolvedEffort,
 } from "../../../src/shared/reasoning-effort.ts";
 import {
   Select,
@@ -93,7 +95,9 @@ export function NativeAgentThread({
   });
   const workerProviders = catalog?.providers.filter((provider) => provider.canRunChildTask) ?? [];
   const draft = handoff && handoff.runId === projectionRun?.id ? handoff.selection : null;
-  const nextSelection = draft ?? nativeThread?.modelSelection;
+  const nextSelection = draft ??
+    (state.status === "live" ? projectionRun?.modelSelection : undefined) ??
+    nativeThread?.modelSelection;
   const nextModel = nextSelection?.model;
   const nextProvider = workerProviders.find(
     (provider) => provider.providerInstanceId === nextSelection?.instanceId,
@@ -330,6 +334,7 @@ export function NativeAgentThread({
                           chooseSelection({
                             instanceId: provider.providerInstanceId,
                             model: choice.id,
+                            options: withResolvedEffort(undefined, choice),
                           });
                         }
                         break;
@@ -391,7 +396,7 @@ export function NativeAgentThread({
                         size="sm"
                         className="max-w-28 text-xs data-[size=sm]:h-6"
                       >
-                        <SelectValue placeholder="Default effort" />
+                      <SelectValue placeholder={selectedEffortLabel(nextSelection?.options, nextAdvertisedModel)} />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectGroup>

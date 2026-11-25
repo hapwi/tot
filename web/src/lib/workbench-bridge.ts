@@ -186,6 +186,7 @@ export type DesktopBridge = {
       | "close-tab"
       | "new-browser-tab"
       | "show-browser-toolbar"
+      | import("../../../src/shared/workbench-shortcuts.ts").WorkbenchActionShortcut
       | "toggle-mini-chat"
       | "open") => void,
   ): () => void;
