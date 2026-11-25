@@ -1044,7 +1044,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <MiniChatPortals target={miniChat ? composerHost.panel : null}>
+          <MiniChatPortals target={miniChatExpanded ? composerHost.panel : null}>
             <div
               ref={composerHost.panel}
               className={
@@ -1063,7 +1063,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                       width: frame.width,
                       height: composerHost.minimized ? undefined : frame.height,
                       maxHeight: composerHost.maxHeight,
-                      ["--mini-chat-expanded-height" as string]: `${composerHost.maxHeight}px`,
                     }
                   : undefined
               }
@@ -1562,7 +1561,7 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   const minimized = overlay.active && overlay.minimized;
   return (
     <LocalNavigationContext.Provider value={overlay.navigation}>
-      <MiniChatPortals target={panel}>
+      <MiniChatPortals target={miniChatExpanded ? panel : null}>
         <div
           ref={panel}
           data-minimized={minimized || undefined}
@@ -1576,7 +1575,6 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
             width: overlay.width,
             height: minimized ? undefined : overlay.maxHeight,
             maxHeight: overlay.maxHeight,
-            ["--mini-chat-expanded-height" as string]: `${overlay.maxHeight}px`,
             visibility: overlay.active ? undefined : "hidden",
           }}
         >

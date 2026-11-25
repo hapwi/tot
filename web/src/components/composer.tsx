@@ -298,7 +298,9 @@ function ComposerSendButton({
       : label;
   const tone = stopAction
     ? "bg-foreground text-background hover:bg-foreground/85"
-    : "disabled:bg-muted disabled:text-muted-foreground/70";
+    : canSend
+      ? null
+      : "bg-muted text-muted-foreground/70";
   return (
     <InputGroupButton
       type={stopAction ? "button" : "submit"}
@@ -306,7 +308,7 @@ function ComposerSendButton({
       size="icon-sm"
       data-action={stopAction ? "stop" : "send"}
       className={cn(
-        "size-8 rounded-lg transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
+        "size-8 rounded-lg transition-colors duration-150 ease-out active:not-aria-[haspopup]:translate-y-0 disabled:opacity-100 motion-reduce:transition-none [&_svg:not([class*=size-])]:size-4",
         tone,
       )}
       disabled={stopAction ? stopping : !canSend}
@@ -316,7 +318,7 @@ function ComposerSendButton({
       aria-busy={pending}
       title={actionLabel}
     >
-      {pending ? (
+      {stopAction && stopping ? (
         <Spinner />
       ) : stopAction ? (
         <SquareIcon className="size-3! fill-current" />
