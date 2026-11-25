@@ -84,7 +84,7 @@ final class ViewportTests: XCTestCase {
         for message in ["Viewport send\nfrom history", "Viewport follow-up"] {
             editor.typeText(message)
             let send = app.buttons["tot.send"]
-            if !keyboard.exists || keyboard.frame.height < 150 { restoreSoftwareKeyboard(app, field: editor, settling: send) }
+            restoreSoftwareKeyboard(app, field: editor, settling: send)
             send.tap()
             let bubble = app.descendants(matching: .any).matching(NSPredicate(
                 format: "identifier BEGINSWITH 'tot.message.' AND NOT (identifier BEGINSWITH 'tot.message.fixture-') AND identifier != %@", previousID
@@ -362,7 +362,7 @@ final class ViewportTests: XCTestCase {
         for message in ["Tap to visible", "Tap to visible follow-up"] {
             editor.typeText(message)
             let send = app.buttons["tot.send"]
-            if !keyboard.exists || keyboard.frame.height < 150 { restoreSoftwareKeyboard(app, field: editor, settling: send) }
+            restoreSoftwareKeyboard(app, field: editor, settling: send)
             let composerOrigin = editor.frame.minY
             send.tap()
             let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'visible='"), object: control)

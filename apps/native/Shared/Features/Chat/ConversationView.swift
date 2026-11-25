@@ -174,11 +174,11 @@ struct ConversationView: View {
                 if !tail.following { proxy.scrollTo(pageAnchor, anchor: .top) }
             }
             .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                // Follow the keyboard and the added row with the bottom anchor. A send from
-                // history starts only one physical scroll, not another on every keyboard frame.
+                // At the end, the native size anchor follows the new row. A send from history
+                // can change the extent after the first scroll target, so use Jump to Latest.
                 guard pending != nil,
                       !tail.following || !(scroller.atEnd ?? tail.atEnd) || userScrolling || returning else { return }
-                followSentMessage()
+                returnToLatest()
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -200,15 +200,6 @@ struct ConversationView: View {
         } else {
             withAnimation(animated ? .easeOut(duration: 0.22) : nil) { position.scrollTo(edge: .bottom) }
         }
-    }
-
-    private func followSentMessage() {
-        returning = false
-        userScrolling = false
-        tail.following = true
-        pageAnchor = nil
-        scroller.view?.stopScrollingAndZooming()
-        moveToLatest(animated: !reduceMotion)
     }
 
     private var composerDock: some View {
