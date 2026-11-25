@@ -43,39 +43,42 @@ struct UserMessageView: View {
                 }
                 .modifier(sendContext)
             }
-            HStack(spacing: 0) {
-                Spacer(minLength: Self.leadingClearance)
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task).modifier(sendContext) }
-                    MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
-                    if !text.isEmpty {
-                        // The same synchronous renderer must measure optimistic and saved text.
-                        let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground, fitWidth: true)
-                        sentText {
-                            if collapsible && !expanded {
-                                bodyText.frame(maxHeight: 176, alignment: .top).clipped()
-                                    .mask {
-                                        LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
-                                                       startPoint: .top, endPoint: .bottom)
-                                    }
-                            } else { bodyText }
-                        }
-                    }
-                    if collapsible {
-                        Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                            .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
-                            .frame(minHeight: 28)
-                            .modifier(sendContext)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task).modifier(sendContext) }
+                MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
+                if !text.isEmpty {
+                    // The same synchronous renderer must measure optimistic and saved text.
+                    let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground, fitWidth: true)
+                    sentText {
+                        if collapsible && !expanded {
+                            bodyText.frame(maxHeight: 176, alignment: .top).clipped()
+                                .mask {
+                                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                }
+                        } else { bodyText }
                     }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .background {
-                    RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+                if collapsible {
+                    Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
+                        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
+                        .frame(minHeight: 28)
                         .modifier(sendContext)
                 }
-                .accessibilityIdentifier("tot.bubble.\(message.id)")
             }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background {
+                RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+                    .modifier(sendContext)
+            }
+            .accessibilityIdentifier("tot.bubble.\(message.id)")
+            .padding(.leading, Self.leadingClearance)
+            .frame(maxWidth: .infinity, alignment: .trailing)
             DeliveryNotice(messageId: message.id)
+        }
+        // Seat the bubble and its context at their final layout before the text flies in.
+        .transaction { transaction in
+            if transaction.outgoingTextID != nil { transaction.animation = nil }
         }
         .accessibilityElement(children: .contain)
         .onAppear {
@@ -91,6 +94,9 @@ struct UserMessageView: View {
     private func sentText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if animates {
             content().matchedGeometryEffect(id: message.id, in: sendSpace, properties: .position, anchor: .topLeading)
+                .transaction { transaction in
+                    if transaction.outgoingTextID == message.id { transaction.animation = ComposerMotion.spring }
+                }
         } else {
             content()
         }
