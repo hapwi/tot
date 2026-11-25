@@ -142,6 +142,28 @@ export type PointerReporter = (
 ) => Promise<void>;
 const noPointer: PointerReporter = async () => {};
 
+async function viewportPoint(
+  page: Page,
+  input: { readonly x?: number | undefined; readonly y?: number | undefined },
+) {
+  const viewport =
+    page.viewportSize() ??
+    (await page.evaluate<{ width: number; height: number }>(
+      "({ width: innerWidth, height: innerHeight })",
+    ));
+  const x = input.x ?? viewport.width / 2;
+  const y = input.y ?? viewport.height / 2;
+  if (
+    !Number.isFinite(x) || !Number.isFinite(y) ||
+    x < 0 || x >= viewport.width || y < 0 || y >= viewport.height
+  )
+    throw new ServerBrowserOperationError(
+      "PreviewAutomationInvalidSelectorError",
+      `Pointer coordinates must be inside the current ${viewport.width} × ${viewport.height} CSS pixel viewport. Take a fresh snapshot and use its layoutViewport, not raw screenshot pixels.`,
+    );
+  return { x, y };
+}
+
 // Adapted from T3 Code's current ServerBrowserPage (MIT, backend/LICENSE).
 // A dynamic page may replace a row while it scrolls; retry locating, never the click.
 const scrollIntoView = async (locator: Locator, timeout: () => number) => {
@@ -159,7 +181,7 @@ const targetPoint = async (
   input: { readonly x?: number | undefined; readonly y?: number | undefined },
   timeout: () => number,
 ) => {
-  if (locator === null) return { x: input.x ?? 0, y: input.y ?? 0 };
+  if (locator === null) return viewportPoint(page, input);
   let box = await locator.boundingBox({ timeout: timeout() });
   const viewport = page.viewportSize();
   // Playwright's click/hover already scroll clipped targets. Avoid a preliminary scroll
@@ -185,6 +207,8 @@ const SNAPSHOT_SCRIPT = `(() => {
       widthCssPx: window.innerWidth,
       heightCssPx: window.innerHeight,
       horizontalOverflowCssPx: Math.max(0, contentWidth - availableWidth),
+      scrollXCssPx: window.scrollX,
+      scrollYCssPx: window.scrollY,
     },
     interactiveElements: [],
   };
@@ -815,9 +839,10 @@ export const hover = async (
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const timeout = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
-  await pointer(await targetPoint(page, locator, input, timeout), "move");
+  const point = await targetPoint(page, locator, input, timeout);
+  await pointer(point, "move");
   if (locator === null) {
-    await page.mouse.move(input.x ?? 0, input.y ?? 0);
+    await page.mouse.move(point.x, point.y);
     return;
   }
   await locator.hover({ timeout: timeout() });
@@ -908,31 +933,36 @@ const wheelSettled = `new Promise((resolve) => {
   moved();
 })`;
 
+async function scrollTargetFrame(locator: Locator) {
+  const element = await locator.elementHandle({ timeout: 500 });
+  try {
+    return await element.ownerFrame();
+  } finally {
+    await element.dispose();
+  }
+}
+
 export const scroll = async (page: Page, input: PreviewAutomationScrollInput, pointer: PointerReporter = noPointer) => {
   const deltaX = input.deltaX ?? 0;
   const deltaY = input.deltaY ?? 0;
   if (!deltaX && !deltaY) return;
   const locator = targetLocator(page, input);
+  let scrollSurface: Page | Frame = page;
   if (locator) {
     await locator.hover({ timeout: DEFAULT_TIMEOUT_MS });
+    scrollSurface = (await scrollTargetFrame(locator).catch(() => null)) ?? page;
     if (pointer !== noPointer) {
       const box = await locator.boundingBox({ timeout: 500 }).catch(() => null);
       if (box) await pointer({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, "move");
     }
   } else {
-    const viewport = page.viewportSize() ?? await page.evaluate<{ width: number; height: number }>(
-      "({ width: innerWidth, height: innerHeight })",
-    );
-    const x = input.x ?? viewport.width / 2;
-    const y = input.y ?? viewport.height / 2;
-    if (x < 0 || x >= viewport.width || y < 0 || y >= viewport.height)
-      throw new ServerBrowserOperationError("PreviewAutomationInvalidSelectorError", "Scroll coordinates must be inside the current viewport. Take a fresh screenshot.");
+    const { x, y } = await viewportPoint(page, input);
     await page.mouse.move(x, y);
     await pointer({ x, y }, "move");
   }
   await page.mouse.wheel(deltaX, deltaY);
-  // Wheel dispatch returns before compositor scrolling. Allow the updated UI to settle.
-  await page.evaluate(wheelSettled).catch(constVoid);
+  // Scroll events stay in their own frame. Wait there before observing the updated page.
+  await scrollSurface.evaluate(wheelSettled).catch(constVoid);
 };
 
 /**

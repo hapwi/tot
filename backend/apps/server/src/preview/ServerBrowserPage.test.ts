@@ -74,11 +74,11 @@ describe("server browser element refs", () => {
     await page.setContent('<!doctype html><style>body { margin: 0 }</style><main style="width: 415px">Bookings</main>');
     await page.setViewportSize({ width: 390, height: 844 });
     const narrow = await takeSnapshot();
-    expect(narrow.layoutViewport).toEqual({ widthCssPx: 390, heightCssPx: 844, horizontalOverflowCssPx: 25 });
+    expect(narrow.layoutViewport).toMatchObject({ widthCssPx: 390, heightCssPx: 844, horizontalOverflowCssPx: 25 });
     expect(narrow.screenshot.data).toBeUndefined();
     await page.setViewportSize({ width: 1280, height: 800 });
     const desktop = await takeSnapshot();
-    expect(desktop.layoutViewport).toEqual({ widthCssPx: 1280, heightCssPx: 800, horizontalOverflowCssPx: 0 });
+    expect(desktop.layoutViewport).toMatchObject({ widthCssPx: 1280, heightCssPx: 800, horizontalOverflowCssPx: 0 });
   });
 
   it("returns masked page text when the accessibility tree times out", async () => {
@@ -375,7 +375,57 @@ describe("server browser element refs", () => {
     expect(await page.evaluate("window.wheels")).toEqual([true, true]);
     expect(await page.evaluate("window.scrollY")).toBe(0);
     await ServerBrowserPage.scroll(page, { deltaY: 225 });
-    expect(await page.evaluate("window.scrollY")).toBe(225);
+    expect((await takeSnapshot()).layoutViewport).toMatchObject({ scrollXCssPx: 0, scrollYCssPx: 225 });
+  });
+
+  it("waits for wheel scrolling inside an embedded pane before inspecting and clicking its new control", async () => {
+    await page.setContent(`<iframe title="Feed" style="width:400px;height:260px;border:0"></iframe>`);
+    const frame = page.frames()[1]!;
+    await frame.setContent(`<main aria-label="Results" style="height:200px;overflow:auto">
+      <div style="height:750px"></div></main>
+      <script>
+        const pane = document.querySelector('main');
+        pane.addEventListener('wheel', (event) => {
+          if (!event.isTrusted) return;
+          event.preventDefault();
+          let step = 0;
+          const timer = setInterval(() => {
+            pane.scrollTop += 60;
+            if (++step < 6) return;
+            clearInterval(timer);
+            pane.firstElementChild.style.height = '510px';
+            const button = document.createElement('button');
+            button.textContent = 'Open result';
+            button.onclick = () => { button.textContent = 'Opened result'; };
+            pane.append(button);
+          }, 32);
+        }, { passive: false, once: true });
+      </script>`);
+    const feed = (await takeSnapshot()).accessibilityTree;
+    const results = String(feed).split("\n").find((line) => line.includes('main "Results"'));
+    const pane = locators(results ?? "")[0];
+    expect(pane).toBeDefined();
+    await ServerBrowserPage.scroll(page, { locator: pane!, deltaY: 360 });
+    const scrolled = await takeSnapshot();
+    expect(scrolled.layoutViewport?.scrollYCssPx).toBe(0);
+    expect(await frame.locator("main").evaluate((pane) => pane.scrollTop)).toBeGreaterThan(300);
+    expect(scrolled.accessibilityTree).toContain('button "Open result"');
+    await ServerBrowserPage.click(page, { locator: buttonLocator(scrolled.accessibilityTree, "Open result") });
+    expect(await frame.getByRole("button").textContent()).toBe("Opened result");
+  });
+
+  it("rejects points outside the CSS viewport without sending pointer input", async () => {
+    await page.setViewportSize({ width: 400, height: 300 });
+    const dispatch = vi.spyOn(page.mouse, "click");
+    const wheel = vi.spyOn(page.mouse, "wheel");
+    const point = { x: 550, y: 80 };
+    await expect(ServerBrowserPage.click(page, point)).rejects.toThrow(/400 × 300 CSS pixel viewport/);
+    await expect(ServerBrowserPage.scroll(page, { ...point, deltaY: 100 })).rejects.toThrow(/not raw screenshot pixels/);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(wheel).not.toHaveBeenCalled();
+    await page.setContent(`<button style="position:absolute;left:30px;top:30px" onclick="this.textContent='Opened'">Open</button>`);
+    await ServerBrowserPage.click(page, { x: 50, y: 40 });
+    expect(await page.getByRole("button").textContent()).toBe("Opened");
   });
 
   it("presents a headless page as Chrome, with client hints that agree", async () => {

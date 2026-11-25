@@ -741,6 +741,8 @@ export const PreviewAutomationSnapshot = Schema.Struct({
       widthCssPx: Schema.Int,
       heightCssPx: Schema.Int,
       horizontalOverflowCssPx: Schema.Int,
+      scrollXCssPx: Schema.optional(Schema.Finite),
+      scrollYCssPx: Schema.optional(Schema.Finite),
     }),
   ),
   interactiveElements: Schema.Array(PreviewAutomationElement),

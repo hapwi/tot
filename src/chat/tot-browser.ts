@@ -115,7 +115,9 @@ const descriptions: Record<string, string> = {
   preview_navigate:
     "Refresh a broken page after a fix with the exact tabId and reload=true. Reuse that tab and take a fresh snapshot. For a different destination, pass url or target {kind:'environment-port',port}. For navigation within a site, use visible controls. Localhost means the browser's own computer.",
   preview_click:
-    "Click one visible link, tab, button, thumbnail or viewer control in the chosen tab on the requesting device or Tot host. Prefer locator='aria-ref=<ref>' from a fresh snapshot. If necessary use x and y from the current screenshot. For visual review prefer tot_browser_act with observation.includeImage=true to inspect the result of the click.",
+    "Click one visible link, tab, button, thumbnail or viewer control in your chosen tab. Prefer locator='aria-ref=<ref>' from a fresh snapshot, including after scrolling. If necessary use the latest screenshot and convert its image pixels to viewport CSS pixels using layoutViewport and screenshot dimensions. Prefer tot_browser_act to inspect the result before the next action.",
+  preview_scroll:
+    "Scroll the actual page with mouse wheel input in your current tab. Use a fresh locator for a nested feed or pane, or a point inside it in viewport CSS pixels. With no target, scroll over the center. Positive deltaY scrolls down. Use tot_browser_act to scroll one screen and inspect that same tab before the next click. Top-level scroll offsets do not describe nested panes.",
   preview_resize:
     "Set the actual CSS viewport of your tab using the same Dimensions control as the desktop. Pass its exact tabId and mode preset with a named device, or freeform with width and height. Fill restores the panel size (desktop defaults while hidden). For responsive verification, use tot_browser_act with action.kind=resize to resize and inspect in one call. Do not use iframe wrappers, CSS zoom or the outer app size as a substitute.",
   preview_snapshot:
