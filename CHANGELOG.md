@@ -10,13 +10,13 @@
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
 - The iPhone composer’s plus button stays sharp in both layouts and remains available while older messages load.
 
-- On iPhone, the compact composer centers its placeholder. When you send, text lifts from the editor and the bubble forms as it arrives. The composer and keyboard stay open. Stop replaces Send when a response starts.
+- On iPhone, the compact composer centers its placeholder. When you send, text starts lifting from the editor while the thread lays out the new bubble. The composer and keyboard stay open. Stop replaces Send when a response starts.
 
 - Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 
 - iPhone Host updates now shows installed and available versions, download progress, and restart status in one native screen. Tapping Install starts that version without a second prompt.
 
-- iPhone dictation can use Bluetooth hands-free microphones that iOS makes available. If it can’t access a microphone or hear enough speech, it tells you instead of silently closing.
+- iPhone dictation interrupts music playing from the phone while recording, including over Bluetooth or CarPlay. It can use hands-free microphones that iOS makes available. If it can’t access a microphone or hear enough speech, it tells you instead of silently closing.
 
 - On iPhone, new messages and replies stay in view without a separate scroll when you’re already at the bottom. Reading older messages keeps your place.
 
