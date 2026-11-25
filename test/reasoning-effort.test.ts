@@ -96,9 +96,10 @@ test("Tot reports a known effort and distinguishes an unrecorded historic one", 
   assert.equal(workerReasoning([], { options: [] }), undefined);
 });
 
-test("the thread header distinguishes a recorded choice from provider default effort", () => {
+test("the thread header uses concrete recorded effort and never labels missing data as a default", () => {
   assert.equal(selectedEffortLabel([{ id: "reasoningEffort", value: "xhigh" }], sol), "Extra high");
-  assert.equal(selectedEffortLabel([], sol), "Default effort");
+  assert.equal(selectedEffortLabel([{ id: "reasoningEffort", value: "medium" }], sol), "Medium");
+  assert.equal(selectedEffortLabel([], sol), "Not recorded");
   assert.equal(selectedEffortLabel([], { options: [] }), undefined);
 });
 

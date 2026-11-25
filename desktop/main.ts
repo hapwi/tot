@@ -101,6 +101,7 @@ import { hostControllerPollMs } from "../src/update-timing.ts";
 import { randomUUID } from "node:crypto";
 import { DeviceBrowser } from "./device-browser.ts";
 import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
+import { workbenchActionShortcut } from "../src/shared/workbench-shortcuts.ts";
 import { hostUpdateFeedback } from "./host-update-progress.ts";
 import type { HostUpdateView } from "./host-update-client.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
@@ -264,7 +265,7 @@ function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.In
   const primaryModifier =
     process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
   const shortcut = input.shift
-    ? (primaryModifier && key === "l" ? "show-browser-toolbar" : null)
+    ? workbenchActionShortcut({ key, primary: primaryModifier, shift: true, alt: input.alt })
     : key === "m" && primaryModifier
       ? "toggle-mini-chat"
       : key === "w"
@@ -1839,9 +1840,12 @@ async function start() {
     view.insert(
       0,
       new MenuItem({
-        label: "Show Browser Toolbar",
+        label: "Toggle Browser Toolbar",
         accelerator: "CommandOrControl+Shift+L",
-        click: showBrowserToolbar,
+        click: (_item, focused) => {
+          if (window && focused === window)
+            window.webContents.send("tot:workbench-shortcut", "toggle-browser-toolbar");
+        },
       }),
     );
     view.insert(1, new MenuItem({ type: "separator" }));

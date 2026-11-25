@@ -75,6 +75,11 @@ import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-conte
 import { SharedBrowserView } from "./shared-browser-surface";
 import { DeviceToolbar } from "./device-toolbar";
 import { BrowserScreenshotMenu } from "./browser-screenshot-menu";
+import {
+  useWorkbenchShortcut,
+  workbenchShortcutAria,
+  workbenchShortcutLabel,
+} from "@/hooks/use-workbench-shortcut";
 import { ViewportResizeHandles } from "./viewport-resize-handles";
 import { fitViewport, MAX_VIEWPORT, MAX_VIEWPORT_AREA } from "../../../../desktop/browser-viewport";
 
@@ -866,6 +871,44 @@ function BrowserToolbar({
   const unavailable = (capability: BridgeCapability) => !hasCapability(snapshot, capability);
   const web = /^https?:\/\//i.test(tab.url);
   const stopUnavailable = tab.loading && unavailable("stop");
+  const canAnnotate = web && !tab.privateLogin && !tab.floatingPage && !unavailable("annotate");
+  const active = useSurfaceActive();
+  const toggleAnnotation = () => {
+    if (picking) {
+      void cancelPicking();
+      return;
+    }
+    setPicking(true);
+    void run(async (api) => {
+      if (!api.pickPreview) return;
+      const style = getComputedStyle(document.documentElement);
+      const color = (name: string, fallback: string) =>
+        style.getPropertyValue(name).trim() || fallback;
+      await api.pickPreview({
+        tabId: tab.id,
+        theme: {
+          colorScheme: style.colorScheme.includes("dark") ? "dark" : "light",
+          radius: "8px",
+          background: color("--background", "#202126"),
+          foreground: color("--foreground", "#eeeeee"),
+          popover: color("--popover", "#26272b"),
+          popoverForeground: color("--popover-foreground", "#eeeeee"),
+          primary: color("--primary", "#6d83f2"),
+          primaryForeground: color("--primary-foreground", "#ffffff"),
+          muted: color("--muted", "#303136"),
+          mutedForeground: color("--muted-foreground", "#a0a0a8"),
+          accent: color("--accent", "#383a41"),
+          accentForeground: color("--accent-foreground", "#eeeeee"),
+          border: color("--border", "#45464d"),
+          input: color("--input", "#45464d"),
+          ring: color("--ring", "#6d83f2"),
+          fontSans: "system-ui, sans-serif",
+          fontMono: "ui-monospace, monospace",
+        },
+      });
+    }).finally(() => setPicking(false));
+  };
+  useWorkbenchShortcut("toggle-browser-annotation", active && canAnnotate, toggleAnnotation);
   const toggleVideo = (mode?: "feed" | "page") =>
     void run(async (api) => {
       const result = await api.toggleVideoPictureInPicture?.({
@@ -916,45 +959,12 @@ function BrowserToolbar({
         variant="ghost"
         size="icon-sm"
         aria-label="Annotate elements, regions, and drawings"
-        title={picking ? "Exit annotation mode (Esc)" : "Annotate elements, regions, and drawings"}
+        title={`${picking ? "Exit annotation mode" : "Annotate elements, regions, and drawings"} (${workbenchShortcutLabel("toggle-browser-annotation")})`}
+        aria-keyshortcuts={workbenchShortcutAria("toggle-browser-annotation")}
         aria-pressed={picking}
-        disabled={!web || tab.privateLogin || unavailable("annotate")}
+        disabled={!canAnnotate}
         className={picking ? "bg-accent text-accent-foreground" : undefined}
-        onClick={() => {
-          if (picking) {
-            void cancelPicking();
-            return;
-          }
-          setPicking(true);
-          void run(async (api) => {
-            if (!api.pickPreview) return;
-            const style = getComputedStyle(document.documentElement);
-            const color = (name: string, fallback: string) =>
-              style.getPropertyValue(name).trim() || fallback;
-            await api.pickPreview({
-              tabId: tab.id,
-              theme: {
-                colorScheme: style.colorScheme.includes("dark") ? "dark" : "light",
-                radius: "8px",
-                background: color("--background", "#202126"),
-                foreground: color("--foreground", "#eeeeee"),
-                popover: color("--popover", "#26272b"),
-                popoverForeground: color("--popover-foreground", "#eeeeee"),
-                primary: color("--primary", "#6d83f2"),
-                primaryForeground: color("--primary-foreground", "#ffffff"),
-                muted: color("--muted", "#303136"),
-                mutedForeground: color("--muted-foreground", "#a0a0a8"),
-                accent: color("--accent", "#383a41"),
-                accentForeground: color("--accent-foreground", "#eeeeee"),
-                border: color("--border", "#45464d"),
-                input: color("--input", "#45464d"),
-                ring: color("--ring", "#6d83f2"),
-                fontSans: "system-ui, sans-serif",
-                fontMono: "ui-monospace, monospace",
-              },
-            });
-          }).finally(() => setPicking(false));
-        }}
+        onClick={toggleAnnotation}
       >
         <MousePointer2Icon />
       </Button>

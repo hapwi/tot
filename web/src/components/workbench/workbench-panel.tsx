@@ -47,6 +47,11 @@ import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
 import { BrowserToolbarContext, SurfaceActiveContext } from "./surface-active";
 import { desktopBridge } from "@/lib/workbench-bridge";
+import {
+  useWorkbenchShortcut,
+  workbenchShortcutAria,
+  workbenchShortcutLabel,
+} from "@/hooks/use-workbench-shortcut";
 
 const toolbarPreference = "tot:browser-toolbar-hidden";
 const inlineToolbar = {
@@ -126,6 +131,18 @@ export function WorkbenchPanel({
     // A private sign-in page must never be captured to show hovering chrome.
     !(mac && browserTab.privateLogin);
   const autoHide = Boolean(state.open && canHideToolbar && toolbarHidden);
+  const toggleToolbar = () => {
+    if (toolbarHidden) pinToolbar();
+    else {
+      setRevealed(false);
+      setKeyboardFocused(false);
+      setToolbarHidden(true);
+    }
+  };
+  useWorkbenchShortcut("toggle-browser-toolbar", Boolean(state.open && canHideToolbar), toggleToolbar);
+  useWorkbenchShortcut("toggle-workbench-size", state.open && !narrow, () =>
+    dispatch({ type: "maximize", value: !state.maximized }),
+  );
   const bridge = desktopBridge();
   const setWorkbenchExpanded = mac ? bridge?.setWorkbenchExpanded : undefined;
   const macExpanded = state.open && overlay && Boolean(setWorkbenchExpanded);
@@ -145,22 +162,11 @@ export function WorkbenchPanel({
     }),
     [toolbarSlot, floatingToolbar, coversPage, showToolbar],
   );
-  useEffect(() => {
-    const unsubscribe = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
+  useEffect(() =>
+    bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
       if (autoHide && shortcut === "show-browser-toolbar") pinToolbar();
-    });
-    const key = (event: globalThis.KeyboardEvent) => {
-      if (!autoHide || !event.shiftKey || event.altKey || !(event.metaKey || event.ctrlKey) ||
-          event.key.toLowerCase() !== "l") return;
-      event.preventDefault();
-      pinToolbar();
-    };
-    window.addEventListener("keydown", key, true);
-    return () => {
-      unsubscribe?.();
-      window.removeEventListener("keydown", key, true);
-    };
-  }, [autoHide, bridge, pinToolbar]);
+    }),
+  [autoHide, bridge, pinToolbar]);
   useEffect(() => {
     if (!floatingToolbar) return;
     return bridge?.subscribeBrowserToolbarEdge?.((tabId, inside) => {
@@ -474,15 +480,9 @@ export function WorkbenchPanel({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
-                title={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
-                onClick={() => {
-                  if (toolbarHidden) pinToolbar();
-                  else {
-                    setRevealed(false);
-                    setKeyboardFocused(false);
-                    setToolbarHidden(true);
-                  }
-                }}
+                title={`${toolbarHidden ? "Show" : "Hide"} browser toolbar (${workbenchShortcutLabel("toggle-browser-toolbar")})`}
+                aria-keyshortcuts={workbenchShortcutAria("toggle-browser-toolbar")}
+                onClick={toggleToolbar}
               >
                 {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
               </Button>
@@ -527,7 +527,7 @@ export function WorkbenchPanel({
               inert={!shown}
               className="h-full min-h-0 min-w-0 overflow-hidden"
             >
-              <SurfaceActiveContext.Provider value={shown}>
+              <SurfaceActiveContext.Provider value={state.open && shown}>
                 <BrowserToolbarContext.Provider
                   value={nativeBrowser && shown ? browserToolbar : inlineToolbar}
                 >
@@ -866,7 +866,8 @@ function WorkbenchPanelDetails({
           aria-label={
             state.maximized ? "Restore beside the conversation" : "Expand over the conversation"
           }
-          title={state.maximized ? "Restore" : "Expand"}
+          title={`${state.maximized ? "Restore" : "Expand"} work area (${workbenchShortcutLabel("toggle-workbench-size")})`}
+          aria-keyshortcuts={workbenchShortcutAria("toggle-workbench-size")}
           aria-pressed={state.maximized}
           onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
         >

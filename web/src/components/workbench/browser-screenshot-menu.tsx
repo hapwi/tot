@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircleIcon,
   CameraIcon,
@@ -14,6 +14,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  useWorkbenchShortcut,
+  workbenchShortcutAria,
+  workbenchShortcutLabel,
+} from "@/hooks/use-workbench-shortcut";
+import { useSurfaceActive } from "./surface-active";
 
 export function BrowserScreenshotMenu({
   capture,
@@ -25,6 +31,7 @@ export function BrowserScreenshotMenu({
   disabled?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
+  const capturing = useRef(false);
   const [copiedAt, setCopiedAt] = useState<number | null>(null);
   const copied = copiedAt !== null;
   const [error, setError] = useState("");
@@ -37,6 +44,8 @@ export function BrowserScreenshotMenu({
   }, [copiedAt]);
 
   const takeScreenshot = async (destination: "composer" | "clipboard") => {
+    if (disabled || capturing.current) return;
+    capturing.current = true;
     setBusy(true);
     setCopiedAt(null);
     setError("");
@@ -55,9 +64,14 @@ export function BrowserScreenshotMenu({
           : "Couldn't capture the screenshot.";
       setError(reason instanceof Error && reason.message ? reason.message : fallback);
     } finally {
+      capturing.current = false;
       setBusy(false);
     }
   };
+  const active = useSurfaceActive();
+  useWorkbenchShortcut("attach-browser-screenshot", active && !disabled, () =>
+    void takeScreenshot("composer"),
+  );
 
   return (
     <>
@@ -83,9 +97,15 @@ export function BrowserScreenshotMenu({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="tot-browser-menu min-w-44 outline-hidden">
           <DropdownMenuGroup>
-            <DropdownMenuItem onSelect={() => void takeScreenshot("composer")}>
+            <DropdownMenuItem
+              onSelect={() => void takeScreenshot("composer")}
+              aria-keyshortcuts={workbenchShortcutAria("attach-browser-screenshot")}
+            >
               <PaperclipIcon />
               Attach to composer
+              <span aria-hidden className="ml-auto text-xs text-muted-foreground">
+                {workbenchShortcutLabel("attach-browser-screenshot")}
+              </span>
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!canCopy}
