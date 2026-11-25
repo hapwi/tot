@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- On Mac, the browser’s device toolbar keeps the emulated page inside its fitted preview frame.
-
-- Tot removes inherited usage analytics and keeps diagnostic logs and traces on the host.
-
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
@@ -13,6 +9,14 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.59.1 candidate
+
+This update fixes the Mac browser preview and removes built-in usage analytics.
+
+- On Mac, websites stay inside the work area when you open the device toolbar or change the preview size.
+
+- Tot no longer includes usage tracking. Troubleshooting logs and diagnostics stay on the host.
 
 ## 0.59.0 - 2026-11-24
 
