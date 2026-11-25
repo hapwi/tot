@@ -111,7 +111,7 @@ const descriptions: Record<string, string> = {
   preview_status:
     "Report this request's browser tabs with URL, title, loading, dialog, attachment and control state. Pass tabId for a specific owned tab. controlledBy=you means the user took over. Keep the tab ID and wait for handback. observationRequired means the user handed it back and you should snapshot that same tab. Without an owned tab, open your own tab for routine browsing. attached=false means the debugger is disconnected.",
   preview_open:
-    "Open a known entry URL in the background and keep the returned tabId for the whole task. Opening the same page again reuses your matching agent tab. The user's tabs stay separate, even at the same URL. After a timeout, check your tab with tot_browser_status. Pass reuseExistingTab=false only when you need another page for parallel work. For navigation within a site, inspect and click the rendered controls with tot_browser_act. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
+    "Start with tot_browser_status. If you already have a tab for this request, keep its tabId and navigate within it. Inspect and click visible site controls with tot_browser_act. Use this tool for a known entry URL; it prefers your existing tab on that site, then your current tab. Never open separate tabs just to check more sections, filters, or views of a page. Pass reuseExistingTab=false only if both pages need to remain open at once. The user's tabs stay separate, even at the same URL. After a timeout, check your tab with tot_browser_status. Set open=true only when the user asks to see the page. Use the exact preview origin to preserve sign-in. Resize the same tab for responsive checks.",
   preview_navigate:
     "Refresh a broken page after a fix with the exact tabId and reload=true. Reuse that tab and take a fresh snapshot. For a different destination, pass url or target {kind:'environment-port',port}. For navigation within a site, use visible controls. Localhost means the browser's own computer.",
   preview_click:
@@ -156,7 +156,7 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
         ) {
           delete inputSchema.properties.reuseExistingTab.default;
           inputSchema.properties.reuseExistingTab.description =
-            "Omit to continue in this task’s single tab or a matching tab. Set false only when a separate tab must stay open, or pass the exact tabId.";
+            "Omit to reuse a tab on this site or continue in the current task tab. Set false only if both pages must remain open at once. Pass tabId to target one exact tab.";
         }
         return {
           ...definition,

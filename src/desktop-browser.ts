@@ -1207,12 +1207,14 @@ export class DesktopBrowsers {
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
     discovery?: BrowserDiscovery,
+    requestOwnerId = ownerId,
   ) {
-    const run = () => this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery);
+    const run = () =>
+      this.callDevice(clientId, threadId, name, args, invoke, ownerId, discovery, requestOwnerId);
     return name === "preview_open"
       ? this.serializeOpen(discovery?.workerProject
         ? JSON.stringify([clientId, discovery.workerProject])
-        : JSON.stringify([clientId, threadId, ownerId]), run)
+        : JSON.stringify([clientId, threadId, requestOwnerId]), run)
       : run();
   }
 
@@ -1232,6 +1234,7 @@ export class DesktopBrowsers {
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
     discovery?: BrowserDiscovery,
+    requestOwnerId?: string,
   ): Promise<NativeResult> {
     discovery?.assertCurrent();
     const initialClient = this.connected(clientId);
@@ -1250,21 +1253,26 @@ export class DesktopBrowsers {
           "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
         );
       const candidates = owned.filter((item) => item.agentCreated);
-      if (args.tabId === undefined && args.reuseExistingTab !== false && candidates.length) {
+      // A focused step can continue a page opened earlier in this same request.
+      const requestTabs =
+        requestOwnerId && requestOwnerId !== ownerId
+          ? this.ownedDeviceTabs(clientId, threadId, requestOwnerId).filter((item) => item.agentCreated)
+          : [];
+      const eligible = [...requestTabs, ...candidates];
+      if (args.tabId === undefined && args.reuseExistingTab !== false && eligible.length) {
         const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
         if (this.connected(clientId).response !== channel || this.runtime !== runtime)
           throw this.connectionChanged();
         discovery?.assertCurrent();
-        const pages = sessions.filter((session) => candidates.some((item) => item.tabId === session.tabId));
-        const page = args.reuseExistingTab === true
-          ? pages.findLast((candidate) => sameAddress(candidate, args.url))
-          : matchingPage(pages, args.url);
-        tab = page
-          ? candidates.find((item) => item.tabId === page.tabId)
-          : args.reuseExistingTab === true
-            ? (candidates.findLast((item) => item.attached) ?? candidates.at(-1))
-            : candidates.length === 1 ? candidates[0] : undefined;
+        const sessionById = new Map(sessions.map((session) => [session.tabId, session]));
+        const pages = eligible.map((item) => sessionById.get(item.tabId)).filter((page) => page !== undefined);
+        const page = matchingPage(pages, args.url);
+        tab =
+          eligible.find((item) => item.tabId === page?.tabId) ??
+          candidates.findLast((item) => item.attached) ??
+          candidates.at(-1);
         keepPage = Boolean(alreadyOnPage(page, args.url));
+        if (tab && !owned.includes(tab)) owned = [...owned, tab];
       }
       if (!tab && args.reuseExistingTab !== false && args.open !== true && discovery?.workerProject) {
         const preview = await this.reuseWorkerPreview(clientId, threadId, args.url, discovery);
@@ -1596,10 +1604,11 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
+    requestOwnerId = ownerId,
   ) {
-    const run = () => this.callHostBrowser(threadId, name, args, invoke, ownerId);
+    const run = () => this.callHostBrowser(threadId, name, args, invoke, ownerId, requestOwnerId);
     return name === "preview_open"
-      ? this.serializeOpen(JSON.stringify([null, threadId, ownerId ?? threadId]), run)
+      ? this.serializeOpen(JSON.stringify([null, threadId, requestOwnerId ?? threadId]), run)
       : run();
   }
 
@@ -1609,6 +1618,7 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
+    requestOwnerId?: string,
   ): Promise<NativeResult> {
     const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
     const owned = sessions.filter(
@@ -1622,18 +1632,19 @@ export class DesktopBrowsers {
     if (args.tabId !== undefined && !tab)
       throw new Error("That tab belongs to a desktop device. Open a browser on this client.");
     if (name === "preview_open") {
-      const candidates = args.tabId === undefined && args.reuseExistingTab !== false
-        ? owned.filter(
-            (item) => this.hostOwners.get(desktopBrowserKey({ threadId, tabId: item.tabId })) ===
-                (ownerId ?? threadId) &&
-              (item.profileId ?? "default") === (args.profileId ?? "default"),
-          )
-        : [];
-      const matching = args.reuseExistingTab === true
-        ? candidates.findLast((candidate) => sameAddress(candidate, args.url))
-        : matchingPage(candidates, args.url) ?? (candidates.length === 1 ? candidates[0] : undefined);
-      const target =
-        matching ?? (args.tabId !== undefined || args.reuseExistingTab === true ? tab : undefined);
+      let target = args.tabId !== undefined ? tab : undefined;
+      if (args.tabId === undefined && args.reuseExistingTab !== false) {
+        const candidatesFor = (owner: string) => sessions.filter(
+          (item) => !item.desktopRequired &&
+            (item.profileId ?? "default") === (args.profileId ?? "default") &&
+            this.hostOwners.get(desktopBrowserKey({ threadId, tabId: item.tabId })) === owner,
+        );
+        const candidates = candidatesFor(ownerId ?? threadId);
+        const requestTabs = requestOwnerId && requestOwnerId !== ownerId
+          ? candidatesFor(requestOwnerId)
+          : [];
+        target = matchingPage([...requestTabs, ...candidates], args.url) ?? candidates.at(-1);
+      }
       const value = await invoke(name, {
         ...args,
         // Autonomous Tot/persona browsing must not reveal the work area by default.
@@ -1642,7 +1653,8 @@ export class DesktopBrowsers {
         ...(alreadyOnPage(target, args.url) ? { url: undefined } : {}),
         ...(target ? { tabId: target.tabId, reuseExistingTab: true } : { reuseExistingTab: false }),
       });
-      if (target || value.isError) return this.filtered(value, owned);
+      if (target || value.isError)
+        return this.filtered(value, target && !owned.includes(target) ? [...owned, target] : owned);
       const next = await this.chat.rpc.request("preview.list", { threadId });
       const previous = new Set(sessions.map((item) => item.tabId));
       const created = next.sessions.filter(
