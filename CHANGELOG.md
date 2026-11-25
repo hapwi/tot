@@ -18,10 +18,6 @@
 
 - iPhone dictation can use Bluetooth hands-free microphones that iOS makes available. If it can’t access a microphone or hear enough speech, it tells you instead of silently closing.
 
-- Open a project’s Pull requests tab in the work area to browse its open, merged, and closed PRs. Tot’s PR lookups stay within projects you’ve added to Tot.
-
-- New branches that Tot names automatically use `tot/` by default. Existing branches and custom naming settings stay unchanged.
-
 - On iPhone, new messages and replies stay in view without a separate scroll when you’re already at the bottom. Reading older messages keeps your place.
 
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
@@ -31,6 +27,14 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.61.0 candidate
+
+Browse pull requests in the work area for projects you’ve added to Tot.
+
+- Open a project’s Pull requests tab in the work area to browse its open, merged, and closed PRs. Tot’s PR lookups stay within projects you’ve added to Tot.
+
+- New branches that Tot names automatically use `tot/` by default. Existing branches and custom naming settings stay unchanged.
 
 ## 0.60.2 - 2026-11-25
 
