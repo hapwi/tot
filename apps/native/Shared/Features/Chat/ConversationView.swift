@@ -8,7 +8,6 @@ struct ConversationView: View {
     /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
     @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
     private static let cardGap: CGFloat = 6
-    @State private var timestamps = TranscriptTimestamps()
     @State private var userScrolling = false
     @State private var tail = TranscriptTail()
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
@@ -91,7 +90,6 @@ struct ConversationView: View {
             // History that arrives after an empty first frame gets a fresh scroll view, so its initial
             // offset is placed at the end of real rows instead of carried over from no content.
             .id(rows.isEmpty && (store.state == nil || store.restoredSnapshot))
-            .environment(timestamps)
             .scrollEdgeEffectHidden(true, for: .bottom)
             .accessibilityIdentifier("tot.transcript")
             #if DEBUG

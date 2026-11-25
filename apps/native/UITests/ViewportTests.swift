@@ -103,21 +103,6 @@ final class ViewportTests: XCTestCase {
         XCTAssertFalse(app.buttons["tot.jump-to-latest"].exists)
     }
 
-    func testTimestampSwipeDoesNotMoveLatestMessageVertically() {
-        let app = launch()
-        app.buttons["Short"].tap()
-        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
-        let composer = app.textViews["tot.composer"]
-        assertLatest(latest, above: composer)
-        let baseline = latest.frame.minY
-        let start = latest.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-        let end = start.withOffset(CGVector(dx: -95, dy: -10))
-        start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.4)
-        assertLatest(latest, above: composer)
-        XCTAssertEqual(latest.frame.minY, baseline, accuracy: 2)
-        XCTAssertFalse(app.buttons["tot.jump-to-latest"].exists)
-    }
-
     func testNewReplyStaysAboveComposerWithoutAnotherScroll() {
         let app = launch()
         let composer = app.textViews["tot.composer"]
