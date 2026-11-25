@@ -194,6 +194,31 @@ final class ViewportTests: XCTestCase {
         assertLatest(latest, above: composer)
     }
 
+    func testJumpToLatestIgnoresTrailingPaddingAboveKeyboard() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        app.buttons["Working"].tap()
+        let composer = app.textViews["tot.composer"]
+        let transcript = app.scrollViews["tot.transcript"]
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let jump = app.buttons["tot.jump-to-latest"]
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        assertLatest(latest, above: composer)
+        let bottomY = latest.frame.maxY
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.24))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 19)),
+                    withVelocity: .slow, thenHoldForDuration: 0.35)
+        let movement = latest.frame.maxY - bottomY
+        XCTAssertTrue((3...22).contains(movement), "The drag should only consume the tail padding")
+        XCTAssertFalse(jump.exists, "No jump is needed while the last message is visible")
+
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 130)),
+                    withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(jump.waitForExistence(timeout: 3), "Reading older messages still offers a jump back")
+    }
+
     func testThreadCardsAndWorkingPills() {
         let app = launch()
         app.buttons["Short"].tap()
