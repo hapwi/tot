@@ -304,6 +304,7 @@ export type WorkspaceTarget = {
 export type WorkbenchCapabilities = {
   files: "local-read-only";
   changes: "local-read-only";
+  pullRequests?: boolean;
   terminal: "unavailable";
   preview: "desktop-only";
   previewAutomation: "not-exposed-by-external-t3";

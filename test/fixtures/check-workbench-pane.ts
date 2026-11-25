@@ -54,10 +54,11 @@ const miniChatOnly =
   miniChatPopoversOnly || sendButtonOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
-const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
+const projectPullRequestsOnly = process.argv.includes("--project-pull-requests");
+const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly || projectPullRequestsOnly;
 const livePage = { name: "Thanksgiving preview", url: "http://workstation.example.ts.net:3001/", projectId: "fixture" };
 try {
-  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
+  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly || projectPullRequestsOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -173,7 +174,24 @@ try {
       },
     );
     await page.route("**/api/**", (route) => {
-      const path = new URL(route.request().url()).pathname;
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      if (projectPullRequestsOnly && path === "/api/workbench/pull-requests") {
+        assert.equal(url.searchParams.get("projectId"), "fixture");
+        const state = url.searchParams.get("state");
+        const more = url.searchParams.has("cursors");
+        if (more) assert.equal(url.searchParams.get("cursors"), '{"fixture":"next"}');
+        return route.fulfill({ json: {
+          pullRequests: [{
+            host: "github.com", repository: "example/project", number: more ? 22 : 21,
+            title: more ? "Earlier review" : state === "merged" ? "Shipped settings" : "Improve settings",
+            state, isDraft: !more && state === "open", baseBranch: "main", headBranch: "tot/settings",
+            url: `https://github.com/example/project/pull/${more ? 22 : 21}`,
+          }],
+          errors: [], providers: [{ host: "github.com", configured: true }], coverageIssues: [],
+          complete: more || state !== "open", nextCursors: !more && state === "open" ? { fixture: "next" } : {},
+        } });
+      }
       if (browserRecentPagesOnly && path === "/api/project-icon")
         return route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") });
       if (browserRecentPagesOnly && path === "/api/act-as")
@@ -197,6 +215,24 @@ try {
               : { personas: [] };
       return route.fulfill({ json });
     });
+    if (projectPullRequestsOnly) {
+      await page.goto("http://127.0.0.1:5201/__pane");
+      await page.getByRole("tab", { name: "Demo project", exact: true }).click();
+      await page.getByRole("tab", { name: "Pull requests", exact: true }).click();
+      const row = page.getByRole("link", { name: /Improve settings/ });
+      assert.equal(await row.getAttribute("href"), "https://github.com/example/project/pull/21");
+      await row.getByText("Draft", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Load more", exact: true }).click();
+      await page.getByRole("link", { name: /Earlier review/ }).waitFor();
+      await row.waitFor();
+      await page.getByRole("button", { name: "Merged", exact: true }).click();
+      await page.getByRole("link", { name: /Shipped settings/ }).waitFor();
+      assert.equal(await row.count(), 0);
+      assert.deepEqual(errors, []);
+      console.log("PASS: project PR tab scopes requests, renders draft state, paginates, and switches filters");
+      await page.close();
+      continue;
+    }
     if (browserRecentPagesOnly) {
       await page.goto("http://127.0.0.1:5201/__pane?agent-terminals&live-page-icon");
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();

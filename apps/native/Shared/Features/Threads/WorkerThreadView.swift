@@ -70,9 +70,7 @@ struct WorkerThreadView: View {
             .scrollIndicators(.hidden)
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { _, _ in
-                if following && !userScrolling { position.scrollTo(edge: .bottom) }
-            }
+            .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height + geometry.contentInsets.bottom
                     - (geometry.contentOffset.y + geometry.containerSize.height) <= 40

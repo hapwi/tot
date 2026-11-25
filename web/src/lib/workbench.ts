@@ -1,7 +1,7 @@
 import type { Agent } from "./api";
 
 /** A project tab shows one of these views of the same authorized project. */
-export type ProjectView = "files" | "changes" | "changelog";
+export type ProjectView = "files" | "changes" | "changelog" | "pull-requests";
 
 /**
  * Which workspace a project's files and changes come from. `checkout` is the registered project

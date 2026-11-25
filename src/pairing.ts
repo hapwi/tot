@@ -167,6 +167,7 @@ const reads = new Set([
   "/api/workbench/actions",
   "/api/workbench/thread",
   "/api/workbench/changelogs",
+  "/api/workbench/pull-requests",
   "/api/workbench/targets",
   "/api/workbench/servers",
   "/api/workbench/live-pages",

@@ -133,14 +133,9 @@ struct ConversationView: View {
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
-            // UIKit clamps the offset when the keyboard retreats and the visible area grows.
-            // Only pull the tail into view if layout has moved it farther below the viewport.
-            .onScrollGeometryChange(for: TranscriptScrollExtent.self) { TranscriptScrollExtent($0) } action: { old, new in
-                guard new.endOffset > old.endOffset, tail.following, !userScrolling,
-                      !returning, !scroller.readerControlsScroll else { return }
-                if scroller.view != nil { scroller.moveToBottom(animated: false) }
-                else { position.scrollTo(edge: .bottom) }
-            }
+            // Keep the actual bottom visible as the composer resizes and replies gain height.
+            // While reading history, leave size changes anchored to the reader instead.
+            .defaultScrollAnchor(tail.following && !userScrolling ? .bottom : nil, for: .sizeChanges)
             .onScrollPhaseChange { _, phase in
                 let wasScrolling = userScrolling
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
@@ -190,13 +185,16 @@ struct ConversationView: View {
                 if !tail.following { proxy.scrollTo(pageAnchor, anchor: .top) }
             }
             .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                // At the tail, layout changes keep the insertion and composer resize in view.
+                // Sending from history returns to the conversation. At the bottom, the native
+                // size-change anchor keeps it visible without starting another scroll animation.
                 guard pending != nil, !tail.following || userScrolling || returning else { return }
                 scroller.view?.stopScrollingAndZooming()
                 userScrolling = false
-                returning = true
+                returning = !tail.atEnd
                 tail.following = true
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { position.scrollTo(edge: .bottom) }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                    position.scrollTo(edge: .bottom)
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -349,20 +347,6 @@ private struct TranscriptRowContent: View, Equatable {
         case .workLog(let workId): WorkLogRowView(workId: workId)
         case .visual(_, let card): ConversationVisualView(card: card)
         }
-    }
-}
-
-/// Layout changes which can move the end of a transcript. Offset changes alone do not count.
-struct TranscriptScrollExtent: Equatable {
-    let contentHeight: CGFloat
-    let viewportHeight: CGFloat
-    let bottomInset: CGFloat
-    var endOffset: CGFloat { contentHeight + bottomInset - viewportHeight }
-
-    init(_ geometry: ScrollGeometry) {
-        contentHeight = geometry.contentSize.height
-        viewportHeight = geometry.containerSize.height
-        bottomInset = geometry.contentInsets.bottom
     }
 }
 

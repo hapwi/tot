@@ -1,4 +1,6 @@
 import { isRecord } from "../shared/json.ts";
+import { settingsProjects } from "../projects.ts";
+import type { T3ChatClient } from "./t3-client.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 
 const states = ["open", "closed", "merged", "all"] as const;
@@ -36,6 +38,34 @@ export type ProjectPullRequestListPage = {
   truncated: boolean;
   nextCursors: Cursors;
 };
+
+// Both the work area and Tot's reports use the same live registry, never a forge-wide search.
+export async function readRegisteredProjectPullRequests(
+  rpc: Pick<T3ChatClient, "projectSnapshot" | "runtime" | "request">,
+  input: Record<string, unknown>,
+  assertCurrent = () => {},
+) {
+  const runtime = rpc.runtime();
+  const projects = await rpc.projectSnapshot();
+  const ids = new Set(
+    settingsProjects(projects, runtime)
+      .filter((project) => !project.deletedAt && Boolean(project.workspaceRoot))
+      .map(({ id }) => id),
+  );
+  return readProjectPullRequests(input, (request) => {
+    assertCurrent();
+    if (rpc.runtime().environmentId !== runtime.environmentId)
+      throw new Error("Tot’s project registry changed. Refresh and try again.");
+    const projectIds = [...new Set(request.projectIds ?? ids)];
+    if (projectIds.some((id) => !ids.has(id)))
+      throw new Error("Only projects already added to Tot can be checked for pull requests.");
+    if (projectIds.length > 100)
+      throw new Error("Select up to 100 projects already added to Tot per pull request lookup.");
+    return projectIds.length
+      ? rpc.request("pullRequests.list", { ...request, projectIds })
+      : Promise.resolve({ entries: [], errors: [], providers: [], truncated: false, nextCursors: {} });
+  });
+}
 
 export const projectPullRequestsTool: McpTool = {
   name: "tot_pull_requests",

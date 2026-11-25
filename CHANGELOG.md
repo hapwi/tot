@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Open a project’s Pull requests tab in the work area to browse its open, merged, and closed PRs. Tot’s PR lookups stay within projects you’ve added to Tot.
+
+- New branches that Tot names automatically use `tot/` by default. Existing branches and custom naming settings stay unchanged.
+
+- On iPhone, new messages and replies stay in view without a separate scroll when you’re already at the bottom. Reading older messages keeps your place.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
