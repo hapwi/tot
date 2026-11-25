@@ -5,7 +5,7 @@ import {
   workbenchActionKeys,
   workbenchActionShortcut,
   type WorkbenchActionShortcut,
-} from "../../../src/shared/workbench-shortcuts.ts";
+} from "../../../desktop/workbench-shortcuts.ts";
 
 const mac = () => /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
 const actions = new Map<WorkbenchActionShortcut, () => void>();

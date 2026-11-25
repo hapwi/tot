@@ -101,7 +101,7 @@ import { hostControllerPollMs } from "../src/update-timing.ts";
 import { randomUUID } from "node:crypto";
 import { DeviceBrowser } from "./device-browser.ts";
 import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
-import { workbenchActionShortcut } from "../src/shared/workbench-shortcuts.ts";
+import { workbenchActionShortcut } from "./workbench-shortcuts.ts";
 import { hostUpdateFeedback } from "./host-update-progress.ts";
 import type { HostUpdateView } from "./host-update-client.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
