@@ -53,6 +53,7 @@ export function previewBounds(
   input: Partial<Rectangle> | null | undefined,
   size: readonly number[],
   zoom = 1,
+  rounding: "nearest" | "inside" = "nearest",
 ) {
   const { x, y, width, height } = input ?? {};
   if (
@@ -66,12 +67,17 @@ export function previewBounds(
     zoom <= 0
   )
     throw new Error("Invalid browser viewport.");
-  const left = Math.max(0, Math.min(size[0], Math.round(x * zoom)));
-  const top = Math.max(0, Math.min(size[1], Math.round(y * zoom)));
+  const roundStart = rounding === "inside" ? Math.ceil : Math.round;
+  const left = Math.max(0, Math.min(size[0], roundStart(x * zoom)));
+  const top = Math.max(0, Math.min(size[1], roundStart(y * zoom)));
+  // Match the visible CSS frame: rounding the origin and extent independently can
+  // put the native guest outside the frame after zooming.
+  const right = rounding === "inside" ? Math.floor((x + width) * zoom) : left + Math.round(width * zoom);
+  const bottom = rounding === "inside" ? Math.floor((y + height) * zoom) : top + Math.round(height * zoom);
   return {
     x: left,
     y: top,
-    width: Math.max(0, Math.min(size[0] - left, Math.round(width * zoom))),
-    height: Math.max(0, Math.min(size[1] - top, Math.round(height * zoom))),
+    width: Math.max(0, Math.min(size[0], right) - left),
+    height: Math.max(0, Math.min(size[1], bottom) - top),
   };
 }

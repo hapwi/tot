@@ -355,12 +355,14 @@ try {
         mac ? 11 : 12,
         "the native surface keeps the same rounded corners when the toolbar is hidden",
       );
-      if (mac) await page.evaluate(() => (window as any).paneFixture.toolbarEdge(true));
+      const gutterPoint = { x: paneBounds.x + paneBounds.width / 2, y: paneBounds.y / 2 };
+      if (mac) await page.mouse.move(gutterPoint.x, gutterPoint.y);
       else await edge.hover();
       await chrome.waitFor({ state: "visible" });
       const hoverStyle = await chromeStyle();
       if (mac) {
         assert.equal(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));
+        assert.deepEqual(hoverStyle.corners, ["0px", "0px", "0px", "0px"], "the shared clip rounds the opaque toolbar fill");
         assert.deepEqual(await chrome.boundingBox(), pinnedChrome);
         assert.deepEqual(await pageSurface.boundingBox(), hiddenPageBounds);
         assert.ok(hiddenPageBounds!.y < pinnedPage!.y, "the page stays behind the revealed toolbar");
@@ -381,7 +383,7 @@ try {
             const page = workbench.querySelector('[aria-label="Native page preview"]')!.getBoundingClientRect();
             const native = (window as any).paneFixture.calls.at(-1);
             return workbench.hasAttribute("data-overlay") === value && native?.visible === false &&
-              native.bounds.x === Math.round(page.x) && native.bounds.width === Math.round(page.width) &&
+              native.bounds.x === page.x && native.bounds.width === page.width &&
               native.toolbar?.edge.x === toolbar.x && native.toolbar?.edge.width === toolbar.width;
           }, expectedExpanded);
         };
@@ -394,6 +396,9 @@ try {
         await page.keyboard.press("Meta+Shift+B");
         await assertCoveredLayout(expanded);
         assert.ok(await chrome.isVisible(), "pointer over either layout keeps the whole toolbar open");
+        await page.mouse.move(gutterPoint.x, gutterPoint.y);
+        await page.waitForTimeout(200);
+        assert.equal(await edge.getAttribute("aria-expanded"), "true", "moving back up stays inside the hover area");
       } else {
         assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
         assert.notEqual(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));

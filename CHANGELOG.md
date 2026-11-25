@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, move the pointer to the top edge of the window above the browser to reveal its toolbar. The toolbar and page stay inside the work area’s rounded corners.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.

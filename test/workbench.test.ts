@@ -13,6 +13,7 @@ import {
   changedProjects,
 } from "../src/workbench.ts";
 import { browserUrl, serviceOrigin, trustedSender, previewBounds } from "../desktop/guards.ts";
+import { macToolbarHoverContains } from "../desktop/browser-toolbar-geometry.ts";
 
 test("project browser reads actual files and git changes and rejects escaped/secret/unauthorized paths", async () => {
   const parent = await mkdtemp(join(tmpdir(), "tot-workbench-"));
@@ -163,4 +164,28 @@ test("desktop controls reject guest/subframe IPC and unsafe navigation; clamp gu
     height: 650,
   });
   assert.throws(() => previewBounds({ x: 0, y: 0, width: NaN, height: 10 }, [1000, 700]));
+});
+
+test("Mac browser bounds snap inward at fractional zoom instead of crossing the frame", () => {
+  const frame = { x: 13.75, y: 8.75, width: 100.5, height: 120.25 };
+  assert.deepEqual(previewBounds(frame, [900, 700], 1.25, "inside"), {
+    x: 18, y: 11, width: 124, height: 150,
+  });
+  assert.deepEqual(previewBounds(frame, [900, 700], 1.25), {
+    x: 17, y: 11, width: 126, height: 150,
+  });
+});
+
+test("Mac toolbar hover covers the titlebar gutter but stops at the window top and browser sides", () => {
+  const toolbar = { x: 250, y: -70, width: 550, height: 0 };
+  const windowTop = -94;
+  assert.equal(macToolbarHoverContains({ x: 250, y: -94 }, toolbar, windowTop), true);
+  assert.equal(macToolbarHoverContains({ x: 799, y: -88 }, toolbar, windowTop), true);
+  assert.equal(macToolbarHoverContains({ x: 799, y: -95 }, toolbar, windowTop), false);
+  assert.equal(macToolbarHoverContains({ x: 249, y: -88 }, toolbar, windowTop), false);
+  assert.equal(macToolbarHoverContains({ x: 800, y: -88 }, toolbar, windowTop), false);
+  assert.equal(macToolbarHoverContains({ x: 799, y: -52 }, toolbar, windowTop), false);
+  const revealed = { ...toolbar, height: 106 };
+  assert.equal(macToolbarHoverContains({ x: 799, y: 35 }, revealed, windowTop), true);
+  assert.equal(macToolbarHoverContains({ x: 799, y: 36 }, revealed, windowTop), false);
 });
