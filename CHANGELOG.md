@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Project bots can arrange for a rate-limited worker to resume in the same thread and checkout when its provider resets. You can choose another provider if there is no confirmed reset.
-
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
@@ -11,6 +9,12 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.60.0 candidate
+
+This update adds work area shortcuts, improves the floating Mac toolbar, and lets project bots resume workers after provider limits reset.
+
+- Project bots can arrange for a rate-limited worker to resume in the same thread and checkout when its provider resets. You can choose another provider if there is no confirmed reset.
 
 - Expand the work area, hide the browser toolbar, annotate the page, or attach a screenshot to the composer with keyboard shortcuts. The controls show their shortcuts.
 
