@@ -19,6 +19,7 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--request-answers") { try requestAnswers(); return }
         if CommandLine.arguments.contains("--interrupted-photo") { try interruptedPhoto(); return }
         if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }
+        if CommandLine.arguments.contains("--image-reply") { imageReply(); return }
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
         if CommandLine.arguments.contains("--completion-state") { try completionState(); return }
         if CommandLine.arguments.contains("--completion-cards") { try threadCards(); try completionRows(); return }

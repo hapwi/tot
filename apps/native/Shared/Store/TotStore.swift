@@ -629,8 +629,8 @@ final class TotStore {
     /// Web composer `withReply`: one reply at a time, the newest replaces any earlier one.
     func reply(to message: ChatMessage) {
         guard canReply(to: message) else { return }
-        let excerpt = message.visibleText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        draft.reply = .init(messageId: message.id, excerpt: String(excerpt.prefix(240)), personaID: message.personaReply?.id, sourceID: message.sourceID)
+        draft.reply = .init(messageId: message.id, excerpt: message.replyExcerpt,
+                            personaID: message.personaReply?.id, sourceID: message.sourceID)
         persist(); composerFocusRequest += 1
     }
 
@@ -964,11 +964,9 @@ final class TotStore {
     var linkedImagesReady: Bool { threadCurrent }
 
     func linkedImage(_ path: String) async throws -> Data {
-        guard let channel = conversationSocket, let api else { throw TotError.message("Reconnect to load this image.") }
-        let url = try await channel.linkedImageURL(path)
-        guard conversationSocket === channel, self.api === api else { throw CancellationError() }
-        let data = try await api.signedImage(url)
-        guard conversationSocket === channel, self.api === api else { throw CancellationError() }
+        guard let channel = conversationSocket else { throw TotError.message("Reconnect to load this image.") }
+        let data = try await channel.linkedImage(path)
+        guard conversationSocket === channel else { throw CancellationError() }
         return data
     }
 

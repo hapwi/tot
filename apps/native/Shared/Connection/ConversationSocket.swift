@@ -206,8 +206,19 @@ final class ConversationSocket {
         ])
     }
 
-    func linkedImageURL(_ path: String) async throws -> URL {
-        try await assetURL(["_tag": "media-file", "threadId": target.threadId, "path": path])
+    func linkedImage(_ path: String) async throws -> Data {
+        let url = try await assetURL(["_tag": "media-file", "threadId": target.threadId, "path": path])
+        // The gateway also requires the browser cookie issued during this socket's bootstrap.
+        // A signed URL on its own is not enough, and the API client's session disables cookies.
+        let (data, response) = try await session.data(for: URLRequest(url: url))
+        guard let http = response as? HTTPURLResponse else { throw TotError.message("The host returned an invalid image response.") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw TotError.message("The host could not load this image (HTTP \(http.statusCode)).")
+        }
+        guard http.mimeType?.hasPrefix("image/") == true, data.count <= 50 * 1024 * 1024 else {
+            throw TotError.message("The host response is not a supported image.")
+        }
+        return data
     }
 
     private func assetURL(_ resource: [String: Any]) async throws -> URL {

@@ -73,6 +73,76 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Same host image references used by the transcript and by reply thumbnails.
+struct ChatImageLink {
+    let path: String
+    let label: String
+
+    func photo(messageId: String) -> Photo {
+        Photo(id: messageId + ":" + path, type: "image", name: URL(fileURLWithPath: path).lastPathComponent,
+              mimeType: "image", sizeBytes: 0, url: path)
+    }
+
+    static func links(in line: Substring, includeMarkdownImages: Bool = false) -> [Self] {
+        line.matches(of: /`[^`]*`|(!?)\[([^\]\n]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))\s*\)/).compactMap { match in
+            guard let marker = match.1, includeMarkdownImages || marker.isEmpty,
+                  let target = match.3 ?? match.4, let path = path(String(target)) else { return nil }
+            return Self(path: path, label: match.2.map(String.init) ?? "")
+        }
+    }
+
+    static func first(in text: String) -> Self? {
+        var fence: Character?
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: \.isWhitespace)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                if fence == trimmed.first { fence = nil }
+                else if fence == nil { fence = trimmed.first }
+                continue
+            }
+            if fence == nil, let image = links(in: line, includeMarkdownImages: true).first { return image }
+        }
+        return nil
+    }
+
+    private static func path(_ link: String) -> String? {
+        let file: String
+        if link.hasPrefix("file:") {
+            guard let url = URL(string: link), url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else { return nil }
+            file = url.path
+        } else {
+            guard !link.hasPrefix("//"), !link.hasPrefix("#"), !link.hasPrefix("?"),
+                  link.range(of: #"^[a-z][a-z0-9+.-]*:"#, options: .caseInsensitive.union(.regularExpression)) == nil,
+                  let path = link.removingPercentEncoding else { return nil }
+            file = path
+        }
+        guard !file.isEmpty, !file.unicodeScalars.contains(where: { $0.value < 32 }),
+              ["png", "jpg", "jpeg", "webp", "gif", "avif"].contains((file as NSString).pathExtension.lowercased()) else { return nil }
+        return file
+    }
+
+}
+
+extension ChatMessage {
+    var replyImage: (photo: Photo, linked: Bool)? {
+        if let photo = photos?.first(where: { $0.type == "image" || $0.mimeType.hasPrefix("image/") }) {
+            return (photo, false)
+        }
+        return ChatImageLink.first(in: visibleText).map { ($0.photo(messageId: id), true) }
+    }
+
+    var replyExcerpt: String { Self.replyExcerpt(visibleText, hasImage: replyImage != nil) }
+
+    static func replyExcerpt(_ source: String, hasImage: Bool = false) -> String {
+        let plain = (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            .map { String($0.characters) } ?? source
+        let excerpt = plain.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let label = ChatImageLink.first(in: source)?.label ?? ""
+        if hasImage, excerpt.isEmpty || excerpt == "\u{FFFC}" { return label.isEmpty ? "Image" : label }
+        return String(excerpt.prefix(240))
+    }
+}
+
 /// User bubbles keep Foundation's inline Markdown and reuse it on return visits to history.
 @MainActor final class UserMessageTextCache {
     final class Entry {
