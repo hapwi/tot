@@ -16,6 +16,8 @@
 
 - The worker header shows the active run’s recorded reasoning effort. When you change worker models, Tot saves a concrete effort with the new selection.
 
+- On Mac, the floating browser toolbar stays open across its full hover area. Expanding or restoring the work area updates the page behind it and keeps the corners clipped.
+
 ## 0.59.1 - 2026-11-24
 
 Published as [`v0.59.1`](https://github.com/hapwi/tot/releases/tag/v0.59.1) from `b0c83b8b6f3e7ca58c0df1b9e201eb585f724d36`. GitHub release `457626014` was marked Latest stable with twelve verified assets.

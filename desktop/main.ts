@@ -1346,6 +1346,13 @@ async function bounds(input: PreviewBounds) {
       tab.state.id === activeTabId && input.toolbar?.edge;
     if (coveredEdge) tab.toolbarBounds = previewBounds(coveredEdge, size, zoom);
     hide(tab, Boolean(coveredEdge));
+    if (coveredEdge && !tab.state.privateLogin && rectangle.width > 0 && rectangle.height > 0) {
+      const moved = layoutBrowserPage(tab, rectangle, 0);
+      if (moved) {
+        await applyViewport(tab);
+        if (!tab.view.webContents.isDestroyed()) tab.view.webContents.invalidate();
+      }
+    }
     return;
   }
   // Native guests paint above the shell, outside the workbench's CSS clip.

@@ -184,7 +184,11 @@ export function WorkbenchPanel({
       setHovered(true);
       showToolbar();
     };
-    const leave = () => setHovered(false);
+    const leave = () => {
+      // On Mac, native hit testing can leave the DOM without leaving the toolbar.
+      // The shell tracks exits from its full rectangle, including the drag region.
+      if (!(mac && floatingToolbar)) setHovered(false);
+    };
     const focus = (event: FocusEvent) => {
       const focused =
         event.target instanceof Element && event.target.matches(":focus-visible, input");
@@ -205,14 +209,16 @@ export function WorkbenchPanel({
       element.removeEventListener("focusin", focus);
       element.removeEventListener("focusout", blur);
     };
-  }, [autoHide, showToolbar]);
+  }, [autoHide, floatingToolbar, mac, showToolbar]);
   useEffect(() => {
     if (!floatingToolbar || !revealed) return;
-    const track = (event: globalThis.PointerEvent) => {
-      setHovered(event.target instanceof Node && Boolean(toolbar.current?.contains(event.target)));
+    const track = ({ clientX, clientY }: globalThis.PointerEvent) => {
+      const rect = toolbar.current?.getBoundingClientRect();
+      setHovered(Boolean(rect && clientX >= rect.left && clientX < rect.right &&
+        clientY >= rect.top && clientY < rect.bottom));
     };
-    window.addEventListener("pointermove", track);
-    return () => window.removeEventListener("pointermove", track);
+    window.addEventListener("pointermove", track, true);
+    return () => window.removeEventListener("pointermove", track, true);
   }, [floatingToolbar, revealed]);
   const overlayOpen = useOverlayOpen(autoHide && revealed);
   useEffect(() => {
@@ -418,125 +424,133 @@ export function WorkbenchPanel({
         </div>
       )}
       <div
-        ref={toolbar}
-        data-hide-window-controls={
-          !setWorkbenchExpanded && floatingToolbar && overlay && !revealed ? "true" : undefined
-        }
-        className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
-      >
-        {autoHide && (
-          <button
-            type="button"
-            aria-label="Reveal browser toolbar"
-            aria-expanded={revealed}
-            aria-controls="workbench-browser-chrome"
-            tabIndex={revealed ? -1 : 0}
-            className={cn(
-              "block h-1.5 w-full rounded-t-(--tot-browser-radius) [-webkit-app-region:no-drag] focus-visible:bg-ring",
-              floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
-              revealed && "pointer-events-none opacity-0",
-            )}
-            onPointerEnter={() => {
-              setHovered(true);
-              showToolbar();
-            }}
-            onFocus={() => {
-              setKeyboardFocused(true);
-              showToolbar();
-            }}
-            onClick={pinToolbar}
-          />
+        data-browser-frame=""
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col",
+          mac && floatingToolbar && "overflow-clip rounded-(--tot-browser-radius)",
         )}
+      >
         <div
-          id="workbench-browser-chrome"
-          hidden={autoHide && !revealed}
+          ref={toolbar}
+          data-hide-window-controls={
+            !setWorkbenchExpanded && floatingToolbar && overlay && !revealed ? "true" : undefined
+          }
+          className={floatingToolbar ? "absolute inset-x-0 top-0 z-20" : "relative shrink-0"}
+        >
+          {autoHide && (
+            <button
+              type="button"
+              aria-label="Reveal browser toolbar"
+              aria-expanded={revealed}
+              aria-controls="workbench-browser-chrome"
+              tabIndex={revealed ? -1 : 0}
+              className={cn(
+                "block h-1.5 w-full rounded-t-(--tot-browser-radius) [-webkit-app-region:no-drag] focus-visible:bg-ring",
+                floatingToolbar || revealed ? "absolute inset-x-0 top-0 z-10" : "relative bg-background",
+                revealed && "pointer-events-none opacity-0",
+              )}
+              onPointerEnter={() => {
+                setHovered(true);
+                showToolbar();
+              }}
+              onFocus={() => {
+                setKeyboardFocused(true);
+                showToolbar();
+              }}
+              onClick={pinToolbar}
+            />
+          )}
+          <div
+            id="workbench-browser-chrome"
+            hidden={autoHide && !revealed}
+            className={cn(
+              floatingToolbar && "rounded-t-(--tot-browser-radius)",
+              floatingToolbar && (mac
+                ? "bg-background"
+                : "bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]"),
+            )}
+          >
+            <div
+              data-slot="workbench-header"
+              className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+            >
+              {/* Center the 32px tabs on the same line as the 28px header controls. */}
+              <div className="flex min-w-0 items-center gap-1.5">
+                <TabStrip
+                  stripRef={strip}
+                  surfaces={state.surfaces}
+                  activeId={state.activeId}
+                  onActivate={(id) => dispatch({ type: "activate", id })}
+                  onCloseSurface={onCloseSurface}
+                  onTabKey={onTabKey}
+                  onMove={(id, target, after) => dispatch({ type: "move", id, target, after })}
+                />
+                <AddSurfaceMenu context={add} />
+              </div>
+              <span className="min-w-0 flex-1" />
+              {canHideToolbar && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
+                  title={`${toolbarHidden ? "Show" : "Hide"} browser toolbar (${workbenchShortcutLabel("toggle-browser-toolbar")})`}
+                  aria-keyshortcuts={workbenchShortcutAria("toggle-browser-toolbar")}
+                  onClick={toggleToolbar}
+                >
+                  {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
+                </Button>
+              )}
+              {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
+              <WorkbenchPanelDetails
+                sectionState={{
+                  overlay,
+                  onToggleComposer,
+                  composerHidden,
+                  narrow,
+                  state,
+                  dispatch,
+                  onReturnToComposer,
+                }}
+              />
+            </div>
+            <div ref={setToolbarSlot} />
+          </div>
+        </div>
+        {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
+            it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
+        <div
           className={cn(
+            "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
+            (current?.kind === "browser" || current?.kind === "agent") && "p-0",
             floatingToolbar && "rounded-t-(--tot-browser-radius)",
-            floatingToolbar && (mac
-              ? "bg-background"
-              : "bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]"),
+            overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
           )}
         >
-          <div
-            data-slot="workbench-header"
-            className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
-          >
-            {/* Center the 32px tabs on the same line as the 28px header controls. */}
-            <div className="flex min-w-0 items-center gap-1.5">
-              <TabStrip
-                stripRef={strip}
-                surfaces={state.surfaces}
-                activeId={state.activeId}
-                onActivate={(id) => dispatch({ type: "activate", id })}
-                onCloseSurface={onCloseSurface}
-                onTabKey={onTabKey}
-                onMove={(id, target, after) => dispatch({ type: "move", id, target, after })}
-              />
-              <AddSurfaceMenu context={add} />
-            </div>
-            <span className="min-w-0 flex-1" />
-            {canHideToolbar && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={toolbarHidden ? "Show browser toolbar" : "Hide browser toolbar"}
-                title={`${toolbarHidden ? "Show" : "Hide"} browser toolbar (${workbenchShortcutLabel("toggle-browser-toolbar")})`}
-                aria-keyshortcuts={workbenchShortcutAria("toggle-browser-toolbar")}
-                onClick={toggleToolbar}
+          {!current && renderSurface(surfaces.launcher())}
+          {/* The shown surface and the two most recent stay mounted, hidden; the rest unmount. */}
+          {mountedSurfaces(state).map((surface) => {
+            const shown = surface.id === current?.id;
+            return (
+              <div
+                key={surface.id}
+                id={shown ? "workbench-surface" : undefined}
+                role={shown ? "tabpanel" : undefined}
+                aria-labelledby={shown ? tabId(surface) : undefined}
+                hidden={!shown}
+                inert={!shown}
+                className="h-full min-h-0 min-w-0 overflow-hidden"
               >
-                {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
-              </Button>
-            )}
-            {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
-            <WorkbenchPanelDetails
-              sectionState={{
-                overlay,
-                onToggleComposer,
-                composerHidden,
-                narrow,
-                state,
-                dispatch,
-                onReturnToComposer,
-              }}
-            />
-          </div>
-          <div ref={setToolbarSlot} />
+                <SurfaceActiveContext.Provider value={state.open && shown}>
+                  <BrowserToolbarContext.Provider
+                    value={nativeBrowser && shown ? browserToolbar : inlineToolbar}
+                  >
+                    {renderSurface(surface)}
+                  </BrowserToolbarContext.Provider>
+                </SurfaceActiveContext.Provider>
+              </div>
+            );
+          })}
         </div>
-      </div>
-      {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
-          it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
-      <div
-        className={cn(
-          "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
-          (current?.kind === "browser" || current?.kind === "agent") && "p-0",
-          floatingToolbar && "rounded-t-(--tot-browser-radius)",
-          overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
-        )}
-      >
-        {!current && renderSurface(surfaces.launcher())}
-        {/* The shown surface and the two most recent stay mounted, hidden; the rest unmount. */}
-        {mountedSurfaces(state).map((surface) => {
-          const shown = surface.id === current?.id;
-          return (
-            <div
-              key={surface.id}
-              id={shown ? "workbench-surface" : undefined}
-              role={shown ? "tabpanel" : undefined}
-              aria-labelledby={shown ? tabId(surface) : undefined}
-              hidden={!shown}
-              inert={!shown}
-              className="h-full min-h-0 min-w-0 overflow-hidden"
-            >
-              <SurfaceActiveContext.Provider value={state.open && shown}>
-                <BrowserToolbarContext.Provider
-                  value={nativeBrowser && shown ? browserToolbar : inlineToolbar}
-                >
-                  {renderSurface(surface)}
-                </BrowserToolbarContext.Provider>
-              </SurfaceActiveContext.Provider>
-            </div>
-          );
-        })}
       </div>
     </aside>
   );

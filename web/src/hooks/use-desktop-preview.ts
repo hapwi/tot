@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
 import { createOverlayWatcherCount } from "@/lib/overlay-watchers";
@@ -151,9 +151,6 @@ export function usePreviewBounds(
   const surface = useNativeOverlaySurface(Boolean(bridge && tabId && shown));
   const [frozen, setFrozen] = useState<string | null>(null);
   const coveredReady = useRef(false);
-  const coveredChrome = useEffectEvent(() =>
-    toolbarCoversPage ? toolbar?.current?.getBoundingClientRect() : undefined,
-  );
 
   useEffect(() => {
     if (overlayOpen && (!overlay || coveredReady.current)) surface.current?.ticket()();
@@ -213,41 +210,83 @@ export function usePreviewBounds(
       return;
     }
     if (covered) {
-      const uncover = async () => {
+      const capture = async () => {
+        const { dataUrl } = await bridge.capturePreview({ tabId: id, display: true });
+        const image = new Image();
+        image.src = dataUrl;
+        await image.decode();
+        return dataUrl;
+      };
+      const el = host.current;
+      let pageSize = el ? `${el.offsetWidth}:${el.offsetHeight}` : "";
+      let frame = 0;
+      let capturing = false;
+      const syncCoveredBounds = () => {
+        const rect = el?.getBoundingClientRect();
+        const chrome = toolbarCoversPage && toolbar?.current?.getBoundingClientRect();
+        if (!rect || !chrome) return hide();
+        const bounds = {
+          x: Math.round(rect.x), y: Math.round(rect.y),
+          width: Math.round(rect.width), height: Math.round(rect.height),
+        };
+        return push(false, bounds, 0, {
+          inset: 0,
+          edge: { x: chrome.x, y: chrome.y, width: chrome.width, height: chrome.height },
+        });
+      };
+      const schedule = () => {
+        if (disposed || !coveredReady.current || frame || !el || !toolbarCoversPage) return;
+        frame = requestAnimationFrame(async () => {
+          frame = 0;
+          const size = `${el.offsetWidth}:${el.offsetHeight}`;
+          await syncCoveredBounds();
+          if (disposed || capturing || pageSize === size) return;
+          pageSize = size;
+          capturing = true;
+          try {
+            const dataUrl = await capture();
+            if (!disposed && size === `${el.offsetWidth}:${el.offsetHeight}`)
+              setFrozen(dataUrl);
+          } catch {
+            // Keep the last decoded frame until the guest can paint again.
+          } finally {
+            capturing = false;
+            schedule();
+          }
+        });
+      };
+      const observer = new ResizeObserver(schedule);
+      if (toolbarCoversPage) {
+        if (el) observer.observe(el);
+        if (layoutRoot.current) observer.observe(layoutRoot.current);
+        if (toolbar?.current) observer.observe(toolbar.current);
+        window.addEventListener("resize", schedule);
+      }
+      const cover = async () => {
         if (disposed) return;
-        const chrome = coveredChrome();
-        // macOS places the native page above the shell. Keep its last frame in place and
-        // continue tracking the toolbar while the native page is temporarily behind the shell.
-        if (chrome) {
-          await push(false, NO_BOUNDS, 0, {
-            inset: 0,
-            edge: { x: chrome.x, y: chrome.y, width: chrome.width, height: chrome.height },
-          });
-        } else {
-          await hide();
-        }
+        await syncCoveredBounds();
         if (!disposed) {
           coveredReady.current = true;
           surface.current?.ticket()();
+          schedule();
         }
       };
-      void bridge
-        .capturePreview({ tabId: id, display: true })
-        .then(async ({ dataUrl }) => {
-          const image = new Image();
-          image.src = dataUrl;
-          await image.decode();
+      // Paint the decoded replacement before removing the native surface above it.
+      void capture()
+        .then((dataUrl) => {
           if (disposed) return;
           setFrozen(dataUrl);
-          // Paint the decoded replacement before removing the native surface above it.
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
-              void uncover();
+              void cover();
             });
           });
         })
-        .catch(() => void uncover());
+        .catch(() => void cover());
       return () => {
+        observer.disconnect();
+        window.removeEventListener("resize", schedule);
+        if (frame) cancelAnimationFrame(frame);
         release();
       };
     }
@@ -339,7 +378,7 @@ export function usePreviewBounds(
       if (settling) cancelAnimationFrame(settling);
       release();
     };
-  }, [bridge, tabId, shown, covered, host, layoutRoot, surface, toolbar]);
+  }, [bridge, tabId, shown, covered, toolbarCoversPage, host, layoutRoot, surface, toolbar]);
   return frozen;
 }
 
