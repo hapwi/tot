@@ -922,6 +922,81 @@ test("a project bot delegates in its project and keeps authority when the native
   );
 });
 
+test("Tot arms a native worker's verified provider reset without a scheduling request", async (t) => {
+  const f = fixture(t);
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", { projects: [{ id: "project", title: "Calendar", workspaceRoot: f.directory }] });
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  const botId = "tot-project-bot:calendar";
+  actAs.bindThread(actAs.recipient("project:project").id, botId);
+  f.store.set(`act-as-thread-project:${botId}`, "project");
+  f.projections.set(botId, nativeProjection({
+    thread: nativeThread(botId, { projectId: "project", creationSource: "server" }),
+    runs: [
+      nativeRun("bot-original", botId, "completed", { userMessageId: "project-message" }),
+      nativeRun("bot-wake", botId, "running", {
+        userMessageId: "wake-message", providerThreadId: "bot-provider", ordinal: 2,
+      }),
+    ],
+    messages: [nativeMessage("wake-message", {
+      delegatedCompletion: { parentRunId: "bot-original", generation: 1, taskIds: ["failed-task"] },
+    })],
+    providerThreads: [{ id: "bot-provider", providerSessionId: "bot-session", providerInstanceId: "fixture-provider" }] as ChatProjection["providerThreads"],
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: botId, messageId: "project-message",
+    projectId: "project", originId: "input", route: "persona", dispatch: "project-message",
+  });
+  const threadId = "limited-worker";
+  const run = nativeRun("limited-run", threadId, "failed", {
+    rootNodeId: "root",
+    completedAt: new Date().toISOString(),
+  });
+  const resetAt = new Date(Date.now() + 60_000).toISOString();
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project", modelSelection: run.modelSelection }),
+    runs: [run],
+    turnItems: [{
+      id: "limit", type: "error", threadId, runId: run.id, nodeId: run.rootNodeId,
+      providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+      ordinal: 1, status: "failed", title: "Usage limit", startedAt: run.startedAt,
+      completedAt: run.completedAt, updatedAt: run.completedAt!,
+      failure: { class: "usage_limit", resetAt, message: "Usage limit", code: null, retryable: null },
+    }],
+  });
+  worker.thread.lineage.parentThreadId = botId;
+  worker.thread.lineage.relationshipToParent = "subagent";
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId: run.id, projectId: "project",
+    originId: "input", route: "child", dispatch: "project-bot-delegate:failed-task",
+  });
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (command.type === "thread.metadata.update" && command.limitRecovery) {
+      worker.thread.limitRecovery = {
+        runId: command.limitRecovery.runId, resetAt: command.limitRecovery.resetAt,
+        autoResume: true,
+      };
+    }
+    return { sequence: commands.length };
+  });
+  const input = { action: "wait-for-reset", threadId, runId: run.id };
+  const first = await f.invoke("tot_worker_control", input, { threadId: botId, runtimeProviderSessionId: "bot-session" });
+  assert.equal(JSON.parse(first.result.content[0].text).status, "waiting-for-reset");
+  assert.equal((await controlProjectWorker(f.chat, input)).status, "waiting-for-reset");
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0]?.type, "thread.metadata.update");
+  assert.deepEqual(worker.thread.limitRecovery, { runId: run.id, resetAt, autoResume: true });
+  worker.thread.limitRecovery.autoResume = false;
+  assert.equal((await controlProjectWorker(f.chat, input)).status, "recovery-disabled");
+  worker.runs.push(nativeRun("held-follow-up", threadId, "queued", { queueHeld: true }));
+  await assert.rejects(controlProjectWorker(f.chat, input), /on hold/);
+  assert.equal(commands.length, 1);
+});
+
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
   const f = fixture(t);
   const threadId = "worker";

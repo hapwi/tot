@@ -7,18 +7,19 @@ import { isRecord } from "../shared/json.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import { coordinatorEvent, nativeModelSelection, type ChatRun, type ChatThread } from "./contracts.ts";
+import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. Use follow-up with mode restart, a message, stable clientRequestId and modelSelection {instanceId, model, options?} when the user asks to change an active worker. For reasoning changes Tot confirms the pause, saves the effort and sends the continuation to the same thread. Provider or model switches use native context handoff. Use auto for ordinary related work, steer to redirect the active turn, and queue for a separate turn. Pass the user's exact words as evidence and check the receipt.",
+    "Read the exact worker thread and run before changing it. When an assigned worker hits a usage limit, use wait-for-reset to continue the same authorized work with the same provider at its verified reset. This needs no scheduling request or new approval. If there is no reset, offer a provider switch and wait for the user to choose. For provider, model, pause or other changes, pass the user's exact words as evidence. Use follow-up with restart for an active worker, or auto for ordinary follow-ups and an approved provider switch after a limit. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { enum: ["list", "read", "pause", "set-model", "resume", "follow-up"] },
+      action: { enum: ["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"] },
       environmentId: { type: "string" },
       projectId: { type: "string" },
       threadId: { type: "string" },
@@ -107,7 +108,7 @@ export async function controlProjectWorker(
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
-  if (!["list", "read", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
+  if (!["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
     throw new Error("Choose a supported worker action.");
   const { store, rpc } = chat;
   const session = chat.requireSession();
@@ -174,15 +175,48 @@ export async function controlProjectWorker(
       held: item.queueHeld === true,
       modelSelection: item.modelSelection,
     }));
+  const failure = run.status === "failed" ? rootProviderFailure(projection, run) : null;
+  const resetAt = failure?.class === "usage_limit" ? failure.resetAt : null;
+  const recovery = thread.limitRecovery?.runId === run.id ? thread.limitRecovery : null;
   const view = {
     ...target,
     runId: run.id,
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
+    ...(failure?.class === "usage_limit" ? { usageLimit: { resetAt, autoResume: recovery?.autoResume === true } } : {}),
     ...(queue.length ? { queue } : {}),
   };
   if (action === "read") return view;
   if (typeof runId !== "string" || !runId) throw new Error("Choose the exact worker run.");
+
+  if (action === "wait-for-reset") {
+    if (
+      run.id !== runId || stop || owner.stopped ||
+      continuationGate(store, owner.originId) ||
+      (owner.taskId && continuationGate(store, owner.taskId)) ||
+      queue.some((item) => item.held) ||
+      projection.runtimeRequests.some((request) => request.status === "pending") ||
+      input.modelSelection !== undefined
+    )
+      throw new Error("The worker changed, is on hold or has a pending decision.");
+    const resetMs = Date.parse(resetAt ?? "");
+    const failedMs = Date.parse(run.completedAt ?? run.requestedAt);
+    if (!resetAt || !Number.isFinite(failedMs) || !(resetMs > failedMs))
+      return { ...view, status: "reset-unavailable" as const };
+    if (recovery?.autoResume === false)
+      return { ...view, status: "recovery-disabled" as const };
+    if (recovery?.resetAt !== resetAt || recovery?.autoResume !== true) {
+      current();
+      await chat.command({
+        type: "thread.metadata.update",
+        commandId: `tot-project-worker-limit:${threadId}:${runId}:${resetMs}`,
+        threadId,
+        limitRecovery: { runId, resetAt, autoResume: true },
+      });
+      chat.notify(["agents", "work"]);
+    }
+    return { ...view, status: "waiting-for-reset" as const, usageLimit: { resetAt, autoResume: true } };
+  }
 
   const commandKey = createHash("sha256")
     .update(JSON.stringify([
