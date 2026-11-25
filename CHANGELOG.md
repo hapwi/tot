@@ -9,7 +9,7 @@
 - Sending from history on iPhone returns to the latest message.
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
 
-- On iPhone, sent text settles into its bubble more quickly. Recipient and attachment details appear with the message instead of ahead of it.
+- On iPhone, the compact composer centers its placeholder. Sent text springs from the editor into the conversation as the glass composer settles, and the keyboard stays open for follow-ups.
 
 - Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 

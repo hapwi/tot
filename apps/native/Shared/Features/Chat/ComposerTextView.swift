@@ -11,7 +11,7 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var focused: Bool
     let editable: Bool
     let voiceActive: Bool
-    let placeholder: String
+    let centersEmptyEditor: Bool
     let maximumLines: CGFloat
     let pasteAttachments: ([NSItemProvider]) -> Void
     /// The caret's UTF-16 offset as the person moves it; programmatic text changes do not report.
@@ -32,13 +32,10 @@ struct ComposerTextView: UIViewRepresentable {
         let container = Container()
         let view = container.editor
         view.delegate = context.coordinator
-        view.placeholderLabel.textColor = .secondaryLabel
-        view.placeholderLabel.isAccessibilityElement = false
-        view.placeholderLabel.isUserInteractionEnabled = false
-        view.addSubview(view.placeholderLabel)
         view.backgroundColor = .clear
-        view.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
-        view.textContainer.lineFragmentPadding = 5
+        let inset = ComposerInputLayout.textTopInset
+        view.textContainerInset = UIEdgeInsets(top: inset, left: 0, bottom: inset, right: 0)
+        view.textContainer.lineFragmentPadding = ComposerInputLayout.textLeadingInset
         view.textContainer.widthTracksTextView = true
         view.textContainer.lineBreakMode = .byWordWrapping
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -66,9 +63,6 @@ struct ComposerTextView: UIViewRepresentable {
             // A clear tint hides the caret, selection and cursor accessories while speech is captured.
             view.tintColor = voiceActive ? .clear : nil
         }
-        if view.placeholderLabel.text != placeholder { view.placeholderLabel.text = placeholder }
-        if view.placeholderLabel.font != font { view.placeholderLabel.font = font }
-        if view.placeholderLabel.isHidden == text.isEmpty { view.placeholderLabel.isHidden = !text.isEmpty }
         let color = UIColor(theme.foreground)
         if view.textColor != color { view.textColor = color }
         view.pasteAttachments = pasteAttachments
@@ -82,6 +76,8 @@ struct ComposerTextView: UIViewRepresentable {
             view.text = text
             view.selectedRange = NSRange(location: min(selection.location, view.text.utf16.count), length: 0)
         }
+        let alignment: NSTextAlignment = centersEmptyEditor && text.isEmpty ? .center : .natural
+        if view.textAlignment != alignment { view.textAlignment = alignment }
         if let caretRequest, context.coordinator.appliedCaret != caretRequest.id {
             context.coordinator.appliedCaret = caretRequest.id
             view.selectedRange = NSRange(location: min(max(0, caretRequest.location), view.text.utf16.count), length: 0)
@@ -142,7 +138,7 @@ struct ComposerTextView: UIViewRepresentable {
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            sizingContainer.lineFragmentPadding = 5
+            sizingContainer.lineFragmentPadding = ComposerInputLayout.textLeadingInset
             sizingContainer.lineBreakMode = .byWordWrapping
             layout.addTextContainer(sizingContainer)
             storage.addLayoutManager(layout)
@@ -183,7 +179,6 @@ struct ComposerTextView: UIViewRepresentable {
     }
 
     final class Editor: UITextView {
-        let placeholderLabel = UILabel()
         var voiceActive = false
         override func caretRect(for position: UITextPosition) -> CGRect {
             voiceActive ? .zero : super.caretRect(for: position)
@@ -245,10 +240,6 @@ struct ComposerTextView: UIViewRepresentable {
         // actually resized, rather than scrolling against its previous collapsed bounds.
         override func layoutSubviews() {
             super.layoutSubviews()
-            let inset = textContainerInset
-            let padding = textContainer.lineFragmentPadding
-            placeholderLabel.frame = CGRect(x: inset.left + padding, y: inset.top,
-                width: max(0, bounds.width - inset.left - inset.right - 2 * padding), height: ceil(font?.lineHeight ?? 20))
             let resized = previousSize != bounds.size
             previousSize = bounds.size
             if !overflows { holdRestingOffset() }
@@ -268,7 +259,9 @@ struct ComposerTextView: UIViewRepresentable {
         var appliedCaret: UUID?
         init(_ parent: ComposerTextView) { self.parent = parent }
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            !parent.voiceActive
+            guard !parent.voiceActive else { return false }
+            if !text.isEmpty && textView.textAlignment == .center { textView.textAlignment = .natural }
+            return true
         }
         func textViewDidChange(_ view: UITextView) {
             parent.text = view.text

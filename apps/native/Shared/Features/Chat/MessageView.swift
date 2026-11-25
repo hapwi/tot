@@ -10,18 +10,21 @@ struct UserMessageView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var layoutDirection
     let message: ChatMessage
+    let sendSpace: Namespace.ID
     @State private var expanded = false
     @State private var launch = false
     private static let leadingClearance: CGFloat = 48
-    // Keep the source through optimistic-to-saved reconciliation, even after claiming the entrance.
-    @State private var editor: CGRect?
+    // Keep the match stable through optimistic-to-saved reconciliation, even after claiming the entrance.
+    @State private var animatesEntrance: Bool
 
-    init(message: ChatMessage, editor: CGRect?) {
+    init(message: ChatMessage, sendSpace: Namespace.ID, animatesEntrance: Bool) {
         self.message = message
-        _editor = State(initialValue: editor)
+        self.sendSpace = sendSpace
+        _animatesEntrance = State(initialValue: animatesEntrance)
     }
+
+    private var animates: Bool { animatesEntrance && !reduceMotion }
 
     var body: some View {
         let presentation = message.userPresentation
@@ -43,32 +46,33 @@ struct UserMessageView: View {
             HStack(spacing: 0) {
                 Spacer(minLength: Self.leadingClearance)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task) }
+                    ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task).modifier(sendContext) }
                     MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
                     if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
                         let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground, fitWidth: true)
-                        if collapsible && !expanded {
-                            bodyText.frame(maxHeight: 176, alignment: .top).clipped()
-                                .mask {
-                                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
-                                                   startPoint: .top, endPoint: .bottom)
-                                }
-                        } else { bodyText }
+                        sentText {
+                            if collapsible && !expanded {
+                                bodyText.frame(maxHeight: 176, alignment: .top).clipped()
+                                    .mask {
+                                        LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
+                                                       startPoint: .top, endPoint: .bottom)
+                                    }
+                            } else { bodyText }
+                        }
                     }
                     if collapsible {
                         Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
                             .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
                             .frame(minHeight: 28)
+                            .modifier(sendContext)
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .modifier(SentBubbleMotion(
-                    fill: theme.muted,
-                    editor: reduceMotion ? nil : editor,
-                    launch: launch,
-                    rightToLeft: layoutDirection == .rightToLeft
-                ))
+                .background {
+                    RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+                        .modifier(sendContext)
+                }
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
             }
             DeliveryNotice(messageId: message.id)
@@ -82,8 +86,18 @@ struct UserMessageView: View {
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
     }
+
+    @ViewBuilder
+    private func sentText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if animates {
+            content().matchedGeometryEffect(id: message.id, in: sendSpace, properties: .position, anchor: .topLeading)
+        } else {
+            content()
+        }
+    }
+
     private var sendContext: SentContextMotion {
-        SentContextMotion(animated: editor != nil && !reduceMotion, launch: launch)
+        SentContextMotion(animated: animates, launch: launch)
     }
 
 }
@@ -102,49 +116,6 @@ private struct SentContextMotion: ViewModifier {
             }
         } else {
             content
-        }
-    }
-}
-
-/// The draft lifts before it drifts toward the trailing edge. Its surface forms in flight.
-private struct SentBubbleMotion: ViewModifier {
-    let fill: Color
-    let editor: CGRect?
-    let launch: Bool
-    let rightToLeft: Bool
-
-    private struct Flight: Sendable {
-        var lift = 0.0
-        var drift = 0.0
-        var surface = 0.0
-    }
-
-    func body(content: Content) -> some View {
-        if let editor {
-            content.keyframeAnimator(initialValue: Flight(), trigger: launch) { message, flight in
-                message
-                    .background(fill.opacity(flight.surface), in: .rect(cornerRadius: 12))
-                    .visualEffect { effect, geometry in
-                        let destination = geometry.frame(in: .global)
-                        // Align the text insets (editor 5/8, bubble 16/12), not the outer borders.
-                        let horizontal = rightToLeft ? editor.maxX + 11 - destination.maxX : editor.minX - 11 - destination.minX
-                        let vertical = editor.minY - 4 - destination.minY
-                        return effect.offset(x: horizontal * (1 - flight.drift), y: vertical * (1 - flight.lift))
-                    }
-            } keyframes: { _ in
-                KeyframeTrack(\.lift) {
-                    CubicKeyframe(1, duration: 0.23, startVelocity: 8.2, endVelocity: 0)
-                }
-                KeyframeTrack(\.drift) {
-                    CubicKeyframe(1, duration: 0.23, startVelocity: 4.2, endVelocity: 0)
-                }
-                KeyframeTrack(\.surface) {
-                    LinearKeyframe(0, duration: 0.02)
-                    CubicKeyframe(1, duration: 0.21, startVelocity: 0, endVelocity: 0)
-                }
-            }
-        } else {
-            content.background(fill, in: .rect(cornerRadius: 12))
         }
     }
 }

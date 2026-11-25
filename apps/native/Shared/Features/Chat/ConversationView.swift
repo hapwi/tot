@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ConversationView: View {
+    @Namespace private var sendSpace
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -202,7 +203,7 @@ struct ConversationView: View {
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            ComposerView(maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
+            ComposerView(sendSpace: sendSpace, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
                          keyboardExpansion: min(1, lift / travel))
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
@@ -249,7 +250,7 @@ struct ConversationView: View {
     }
 
     private func transcriptRow(_ row: ConversationRow) -> some View {
-        TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], dockFocus: $dockFocus)
+        TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], sendSpace: sendSpace, dockFocus: $dockFocus)
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.bottom, 16)
@@ -321,6 +322,7 @@ private struct TranscriptRowContent: View, Equatable {
     @Environment(TotStore.self) private var store
     let row: ConversationRow
     let speaker: Speaker?
+    let sendSpace: Namespace.ID
     @Binding var dockFocus: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -330,7 +332,8 @@ private struct TranscriptRowContent: View, Equatable {
     var body: some View {
         switch row {
         case .day(let date): DayMarker(date: date)
-        case .user(let message): UserMessageView(message: message, editor: store.sendSource(for: message.id))
+        case .user(let message):
+            UserMessageView(message: message, sendSpace: sendSpace, animatesEntrance: store.animatesSendEntrance(message.id))
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })
