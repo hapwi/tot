@@ -369,6 +369,31 @@ try {
           return native?.visible === false && native.toolbar?.inset === 0 && native.toolbar.edge.height > 0;
         });
         await page.getByAltText("Browser page behind the open menu").waitFor();
+        assert.equal(
+          await pane.locator("[data-browser-frame]").evaluate((element) => getComputedStyle(element).overflow),
+          "clip",
+          "the floating toolbar and captured page share a rounded clip",
+        );
+        const assertCoveredLayout = async (expectedExpanded: boolean) => {
+          await page.waitForFunction((value) => {
+            const workbench = document.getElementById("workbench")!;
+            const toolbar = document.getElementById("workbench-browser-chrome")!.getBoundingClientRect();
+            const page = workbench.querySelector('[aria-label="Native page preview"]')!.getBoundingClientRect();
+            const native = (window as any).paneFixture.calls.at(-1);
+            return workbench.hasAttribute("data-overlay") === value && native?.visible === false &&
+              native.bounds.x === Math.round(page.x) && native.bounds.width === Math.round(page.width) &&
+              native.toolbar?.edge.x === toolbar.x && native.toolbar?.edge.width === toolbar.width;
+          }, expectedExpanded);
+        };
+        const hoverPoint = { x: pinnedChrome!.x + pinnedChrome!.width - 5, y: pinnedChrome!.y + 45 };
+        await page.mouse.move(hoverPoint.x, hoverPoint.y);
+        const captures = await page.evaluate(() => (window as any).paneFixture.captures());
+        await page.keyboard.press("Meta+Shift+B");
+        await assertCoveredLayout(!expanded);
+        await page.waitForFunction((count) => (window as any).paneFixture.captures() > count, captures);
+        await page.keyboard.press("Meta+Shift+B");
+        await assertCoveredLayout(expanded);
+        assert.ok(await chrome.isVisible(), "pointer over either layout keeps the whole toolbar open");
       } else {
         assert.notEqual(hoverStyle.background, "rgba(0, 0, 0, 0)");
         assert.notEqual(hoverStyle.background, await pane.evaluate((el) => getComputedStyle(el).backgroundColor));
