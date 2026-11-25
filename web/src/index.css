@@ -1357,11 +1357,6 @@ html[data-tot-overlay-pending]
   max-height: none;
   margin-top: auto;
 }
-/* A compact panel borrows its expanded height only while it contains an interactive popup.
-   The dock stays at the bottom and the native view follows the panel's measured bounds. */
-.tot-mini-chat[data-minimized]:has([data-slot="popover-content"], [role="menu"], [role="listbox"], [role="dialog"]) {
-  height: var(--mini-chat-expanded-height);
-}
 .tot-mini-chat[data-minimized] .tot-composer-main textarea {
   scrollbar-width: none;
 }

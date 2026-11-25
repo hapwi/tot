@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import type { Locator, Page } from "../../backend/apps/server/node_modules/playwright-core";
 import { macWindowChromeCss, windowChrome } from "../../desktop/window-chrome.ts";
 const { chromium } = createRequire(
   process.env.TOT_PLAYWRIGHT_PACKAGE ??
@@ -44,10 +45,13 @@ const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
 const composerStyleOnly = process.argv.includes("--composer-style");
 const miniChatScrollOnly = process.argv.includes("--mini-chat-scroll-behind");
+const miniChatPopoversOnly = process.argv.includes("--mini-chat-popovers");
+const sendButtonOnly = process.argv.includes("--send-button");
 const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
 const emptyWorkAreaOnly = process.argv.includes("--empty-work-area");
-const miniChatOnly = emptyWorkAreaOnly || browserOverlayOnly || composerStyleOnly ||
-  miniChatScrollOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const miniChatOnly =
+  emptyWorkAreaOnly || browserOverlayOnly || composerStyleOnly || miniChatScrollOnly ||
+  miniChatPopoversOnly || sendButtonOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
 const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
@@ -888,6 +892,30 @@ try {
       await page.keyboard.press("Control+m");
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
+    if (sendButtonOnly) {
+      let releaseSend: (() => void) | undefined;
+      await page.route("**/api/message", (route) =>
+        new Promise<void>((resolve) => {
+          releaseSend = () => void route.abort().finally(resolve);
+        }),
+      );
+      const editor = page.locator("[data-tot-composer-editor]");
+      await editor.fill("Send a test message");
+      const send = page.locator('[data-action="send"]');
+      const arrow = await send.locator("svg").innerHTML();
+      const before = (await send.boundingBox())!;
+      await send.hover();
+      await page.mouse.down();
+      assert.equal(await send.evaluate((node) => getComputedStyle(node).translate), "0px");
+      await page.mouse.up();
+      await page.locator('[data-action="send"][aria-busy="true"]:disabled').waitFor();
+      assert.equal(await send.locator("svg").innerHTML(), arrow);
+      assert.deepEqual(await send.boundingBox(), before);
+      releaseSend?.();
+      console.log("PASS: Send keeps its position and arrow during submission");
+      await context.close();
+      break miniChatChecks;
+    }
     if (emptyWorkAreaOnly) {
       const show = page.getByRole("button", { name: "Show work area", exact: true });
       const workArea = page.getByRole("complementary", { name: "Work area" });
@@ -910,7 +938,7 @@ try {
       await context.close();
       break miniChatChecks;
     }
-    if (!browserOverlayOnly && !miniChatScrollOnly)
+    if (!browserOverlayOnly && !miniChatScrollOnly && !miniChatPopoversOnly)
       await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
     const composerStyle = (node: Element) => {
       const style = getComputedStyle(node);
@@ -1049,7 +1077,39 @@ try {
       assert.deepEqual(await mini.boundingBox(), frame, "removing the last file restores the footprint");
     };
 
-    if (miniChatScrollOnly) {
+    const checkCompactPopover = async (target: Page, mini: Locator, name: RegExp, host?: Page) => {
+      await mini.getByRole("button", { name: "Expand mini chat" }).waitFor();
+      const trigger = mini.getByRole("button", { name });
+      await trigger.waitFor();
+      const panel = (await mini.boundingBox())!;
+      const editor = await mini.locator("[data-mini-chat-input] textarea").elementHandle();
+      const anchor = (await trigger.boundingBox())!;
+      await trigger.click();
+      const popup = target.locator('[data-slot="popover-content"]');
+      await popup.waitFor();
+      if (host) await host.waitForFunction((height) =>
+        (window as unknown as { composerOverlayHeight: number }).composerOverlayHeight > height,
+        Math.ceil(panel.height),
+      );
+      assert.ok(await popup.evaluate((node) => !node.closest(".tot-mini-chat")));
+      assert.ok((await popup.boundingBox())!.y < anchor.y, "the popup opens upward from its trigger");
+      assert.deepEqual(await mini.boundingBox(), panel, "opening a popup leaves the card in place");
+      await target.keyboard.press("Escape");
+      await popup.waitFor({ state: "hidden" });
+      if (host) await host.waitForFunction((height) =>
+        (window as unknown as { composerOverlayHeight: number }).composerOverlayHeight === height,
+        Math.ceil(panel.height),
+      );
+      assert.deepEqual(await mini.boundingBox(), panel, "closing a popup leaves the card in place");
+      assert.ok(await editor!.evaluate((node) => node.isConnected));
+    };
+
+    if (miniChatPopoversOnly) {
+      await openFullscreen();
+      await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+      await checkCompactPopover(page, chat, /Model that leads Tot/);
+      console.log("PASS: inline compact PiP keeps its shape while the model picker opens");
+    } else if (miniChatScrollOnly) {
       await openFullscreen();
       await checkPinnedComposer(page, chat);
       await chat.getByRole("button", { name: "Minimize mini chat" }).click();
@@ -1165,8 +1225,9 @@ try {
       };
       const composerPlacements: boolean[] = [];
       const previewActions: string[] = [];
-      Object.assign(window, {
+      const fixtureWindow = Object.assign(window, {
         composerPlacements,
+        composerOverlayHeight: 0,
         previewActions,
         totDesktop: {
           getState: async () => snapshot,
@@ -1232,8 +1293,9 @@ try {
             return { dataUrl: "data:image/png;base64," + image, url: "https://example.test" };
           },
           pickPreview: async () => null,
-          setComposerOverlay: async ({ visible }: { visible: boolean }) => {
+          setComposerOverlay: async ({ visible, bounds }: { visible: boolean; bounds: { height: number } }) => {
             composerPlacements.push(visible);
+            fixtureWindow.composerOverlayHeight = visible ? bounds.height : 0;
           },
         },
       });
@@ -1271,6 +1333,15 @@ try {
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor();
     const guestChat = guest.getByRole("region", { name: "Mini chat" });
+    if (miniChatPopoversOnly) {
+      await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
+      await checkCompactPopover(guest, guestChat, /Model that leads Tot/, native);
+      await guest.goto(`${url}?tot-composer-overlay=1&directFixture=1`);
+      await checkCompactPopover(guest, guestChat, /Saved prompts/, native);
+      console.log("PASS: native-overlay compact PiP keeps its shape while model and saved prompt popovers open");
+      await context.close();
+      break miniChatChecks;
+    }
     if (miniChatScrollOnly) {
       await checkPinnedComposer(guest, guestChat);
       await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();

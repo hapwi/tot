@@ -4,6 +4,10 @@
 
 - In expanded picture-in-picture chat, messages scroll behind the activity row and composer just like in the main chat.
 
+- Model selection, saved prompts, and other popovers open outside the compact picture-in-picture chat without changing its size.
+
+- The Send button fades to its inactive color without flashing a spinner during a brief submission.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
