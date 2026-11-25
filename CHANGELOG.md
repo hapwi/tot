@@ -10,8 +10,7 @@
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
 - The iPhone composer’s plus button stays sharp in both layouts and remains available while older messages load.
 
-- On iPhone, the compact composer centers its placeholder. Sent text springs into the conversation while the focused composer stays expanded and the keyboard stays open for follow-ups.
-- On iPhone, the sent bubble stays aligned to the trailing edge while the text animates into it.
+- On iPhone, the compact composer centers its placeholder. When you send, text lifts from the editor into a steady bubble while the focused composer and keyboard stay open. Stop replaces Send when a response starts.
 
 - Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 
