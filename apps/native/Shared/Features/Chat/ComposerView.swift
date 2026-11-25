@@ -484,20 +484,24 @@ struct ComposerView: View {
 
     /// Web `composer-reply`: the quoted response, which scrolls the transcript to it, and a clear button.
     private func replyPreview(_ reply: ComposerDraft.ReplyReference) -> some View {
-        HStack(spacing: 4) {
+        let message = store.durableMessage(reply.messageId)
+        let sender = (reply.personaID ?? message?.personaReply?.id).map(store.personaName) ?? store.nickname
+        let excerpt = message?.replyExcerpt ?? ChatMessage.replyExcerpt(reply.excerpt)
+        return HStack(spacing: 4) {
             Button { store.jumpTarget = reply.messageId } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "arrowshape.turn.up.left").imageScale(.small)
-                        .foregroundStyle(theme.foreground.opacity(0.7))
-                    Text("Replying to \(store.nickname)").fontWeight(.medium).foregroundStyle(theme.foreground)
-                        .fixedSize()
-                    Text(reply.excerpt).lineLimit(1).foregroundStyle(theme.foreground.opacity(0.8))
+                    ReplyThumbnail(message: message)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Replying to \(sender)").fontWeight(.medium).foregroundStyle(theme.foreground)
+                            .lineLimit(1)
+                        Text(excerpt).lineLimit(1).foregroundStyle(theme.foreground.opacity(0.8))
+                    }
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: 36).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Replying to \(store.nickname): \(reply.excerpt)")
+            .accessibilityLabel("Replying to \(sender): \(excerpt)")
             .accessibilityHint("Shows the replied message")
             clearButton("Cancel reply") { store.clearReply() }
         }

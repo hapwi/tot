@@ -46,35 +46,14 @@ struct PublishedMessageBody: View, Equatable {
                 lines.append(line)
                 guard fence == nil, message.streaming != true else { continue }
                 // Keep the authored label, then show the host image directly below its paragraph.
-                let matches = line.matches(of: /`[^`]*`|(!?)\[([^\]\n]+)\]\(\s*(?:<([^>]+)>|([^\s)]+))\s*\)/)
-                for match in matches {
-                    guard match.1?.isEmpty == true, let link = match.3 ?? match.4, let file = Self.imagePath(String(link)),
-                          previewed.insert(file).inserted else { continue }
+                for image in ChatImageLink.links(in: line) where previewed.insert(image.path).inserted {
                     if !lines.isEmpty { parts.append(.text(lines.joined(separator: "\n"))); lines.removeAll() }
-                    let name = URL(fileURLWithPath: file).lastPathComponent
-                    parts.append(.linkedImage(Photo(id: message.id + ":" + file, type: "image", name: name,
-                                                    mimeType: "image", sizeBytes: 0, url: file)))
+                    parts.append(.linkedImage(image.photo(messageId: message.id)))
                 }
             }
         }
         if !lines.isEmpty { parts.append(.text(lines.joined(separator: "\n"))) }
         return parts
-    }
-
-    private static func imagePath(_ link: String) -> String? {
-        let file: String
-        if link.hasPrefix("file:") {
-            guard let url = URL(string: link), url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else { return nil }
-            file = url.path
-        } else {
-            guard !link.hasPrefix("//"), !link.hasPrefix("#"), !link.hasPrefix("?"),
-                  link.range(of: #"^[a-z][a-z0-9+.-]*:"#, options: .caseInsensitive.union(.regularExpression)) == nil,
-                  let path = link.removingPercentEncoding else { return nil }
-            file = path
-        }
-        guard !file.isEmpty, !file.unicodeScalars.contains(where: { $0.value < 32 }),
-              ["png", "jpg", "jpeg", "webp", "gif", "avif"].contains((file as NSString).pathExtension.lowercased()) else { return nil }
-        return file
     }
 
     var body: some View {

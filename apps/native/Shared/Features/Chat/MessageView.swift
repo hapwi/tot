@@ -69,6 +69,7 @@ struct UserMessageView: View {
                     launch: launch,
                     rightToLeft: layoutDirection == .rightToLeft
                 ))
+                .anchorPreference(key: MessageTimestampAnchor.self, value: .bounds) { $0 }
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
             }
             DeliveryNotice(messageId: message.id)
@@ -423,7 +424,6 @@ private struct TurnErrorRow: View {
     }
 }
 
-/// Web `MessageMeta`: copy with a brief confirmation, then the time.
 /// The response a user message replied to, quoted above its bubble; tapping scrolls to it.
 private struct ReplyQuote: View {
     @Environment(\.conversationTheme) private var theme
@@ -432,11 +432,12 @@ private struct ReplyQuote: View {
 
     var body: some View {
         let quoted = store.durableMessage(messageId)
-        let excerpt = quoted.map { $0.visibleText.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let excerpt = quoted?.replyExcerpt
+        let sender = quoted?.personaReply.map { store.personaName($0.id) } ?? store.nickname
         Button { if quoted != nil { store.jumpTarget = messageId } } label: {
             HStack(spacing: 6) {
-                Image(systemName: "arrowshape.turn.up.left").imageScale(.small)
-                Text(excerpt.map { "\(store.nickname): \($0)" } ?? "Replying to an earlier message").lineLimit(1)
+                ReplyThumbnail(message: quoted)
+                Text(excerpt.map { "\(sender): \($0)" } ?? "Replying to an earlier message").lineLimit(1)
             }
             .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
             .padding(.horizontal, 10).frame(minHeight: 28)
@@ -445,7 +446,26 @@ private struct ReplyQuote: View {
         }
         .buttonStyle(.plain)
         .padding(.leading, 48)
-        .accessibilityLabel("Reply to \(store.nickname)\(excerpt.map { ": \($0)" } ?? "")")
+        .accessibilityLabel("Reply to \(sender)\(excerpt.map { ": \($0)" } ?? "")")
+    }
+}
+
+/// A compact quote preview. It reads the original image without adding an attachment to the reply.
+struct ReplyThumbnail: View {
+    let message: ChatMessage?
+
+    var body: some View {
+        if let image = message?.replyImage {
+            AttachmentImage(photo: image.photo, edge: 96, linkedImage: image.linked, thumbnailOnly: true)
+                .frame(width: 28, height: 28)
+                .clipShape(.rect(cornerRadius: 5))
+                .id(image.photo.id)
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "arrowshape.turn.up.left").imageScale(.small)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
     }
 }
 

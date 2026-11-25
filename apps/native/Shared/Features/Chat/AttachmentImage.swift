@@ -8,6 +8,7 @@ struct AttachmentImage: View {
     let edge: Int
     var allowsZoom = false
     var linkedImage = false
+    var thumbnailOnly = false
     @State private var image: CGImage?
     @State private var error: String?
 
@@ -16,6 +17,11 @@ struct AttachmentImage: View {
             if let image {
                 if allowsZoom { ZoomableAttachment(image: image, label: photo.name) }
                 else { Image(decorative: image, scale: 1).resizable().scaledToFit() }
+            }
+            else if thumbnailOnly {
+                Image(systemName: "photo").font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             else if let error {
                 VStack(spacing: 5) {

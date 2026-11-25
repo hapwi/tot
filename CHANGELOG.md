@@ -5,7 +5,8 @@
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
 - In iPhone chat, swipe left to see timestamps or swipe right on a reply to respond. Press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
-- iPhone chat previews linked images from the Tot host inline.
+- iPhone chat loads linked images in its authorized host session. Replies show the original sender and an image thumbnail instead of a raw Markdown link.
+- Swipe-to-reveal timestamps on iPhone sit beside the message without clipping its left edge.
 
 - On iPhone, sent text settles into its bubble more quickly. Recipient and attachment details appear with the message instead of ahead of it.
 

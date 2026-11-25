@@ -210,20 +210,6 @@ final class BackendClient {
         return data
     }
 
-    /// The same signed asset used by desktop. Do not send pairing credentials with it.
-    func signedImage(_ url: URL) async throws -> Data {
-        let origin = try ConnectionRecord.secureOrigin(record.endpoint)
-        guard url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
-              url.user == nil, url.password == nil, url.fragment == nil,
-              url.standardized.path.hasPrefix("/api/assets/") else { throw TotError.message("Invalid image address.") }
-        let (data, response) = try await session.data(for: URLRequest(url: url))
-        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-              response.mimeType?.hasPrefix("image/") == true, data.count <= 50 * 1024 * 1024 else {
-            throw TotError.message("This image could not be loaded.")
-        }
-        return data
-    }
-
     func media(_ path: String) async throws -> Data {
         guard path.hasPrefix("/api/photo?") || path.hasPrefix("/api/media?") else {
             throw TotError.message("This attachment address is not supported.")

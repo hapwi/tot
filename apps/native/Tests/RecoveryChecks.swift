@@ -36,4 +36,23 @@ extension ProtocolChecks {
         check(ConnectionIssue.describe(TotError.http(401, "expired"), endpoint: nil).title == "Pairing required")
         print("Saved conversation: result restoration without a task list, secret and approval exclusion, and actionable connection errors passed")
     }
+
+    static func imageReply() {
+        let link = "[Download the turkey icon](/tmp/nfl/turkey%20icon.png)"
+        let path = "/tmp/nfl/turkey icon.png"
+        let message = ChatMessage(id: "reply", role: "assistant", text: "[[act-as:nfl-pickem]] " + link,
+                                  work_id: nil, run_id: nil, created_at: "2026-11-25T08:56:00Z")
+        check(message.replyExcerpt == "Download the turkey icon", "Composer quotes must not show a raw host file path.")
+        check(message.replyImage?.photo.url == path && message.replyImage?.linked == true)
+        check(message.personaReply?.id == "nfl-pickem")
+        check(ChatImageLink.first(in: "![Turkey](/tmp/turkey.png)")?.label == "Turkey")
+        check(ChatImageLink.first(in: "`" + link + "`") == nil)
+        check(ChatImageLink.first(in: "[Outside](https://example.com/image.png)") == nil)
+        let photo = Photo(id: "photo", type: "image", name: "photo.png", mimeType: "image/png", sizeBytes: 64, url: "/api/photo?id=photo")
+        let attachment = ChatMessage(id: "attachment", role: "assistant", text: "", work_id: nil,
+                                     run_id: nil, created_at: message.created_at, photos: [photo])
+        check(attachment.replyExcerpt == "Image")
+        check(attachment.replyImage?.photo.id == "photo" && attachment.replyImage?.linked == false)
+        print("Image reply previews: linked images, image attachments, readable labels, and host-only detection passed")
+    }
 }

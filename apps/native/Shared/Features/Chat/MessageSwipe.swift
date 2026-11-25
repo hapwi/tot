@@ -6,6 +6,12 @@ final class TranscriptTimestamps {
     var reveal: CGFloat = 0
 }
 
+/// A sent row can have recipient and quote context above its bubble. Use the bubble's midpoint.
+struct MessageTimestampAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
 struct MessageSwipe: ViewModifier {
     @Environment(TranscriptTimestamps.self) private var times: TranscriptTimestamps?
     @Environment(\.conversationTheme) private var theme
@@ -21,7 +27,9 @@ struct MessageSwipe: ViewModifier {
         let date = NativeTimestampParser.parse(createdAt)
         content
             .contentShape(.rect)
-            .offset(x: replyOffset - gutter * reveal)
+            // Make room on the trailing side, rather than translating full-width text off-screen.
+            .padding(.trailing, gutter * reveal)
+            .offset(x: replyOffset)
             .background(alignment: .leading) {
                 if replyOffset > 0 {
                     Image(systemName: "arrowshape.turn.up.left")
@@ -31,15 +39,22 @@ struct MessageSwipe: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
-            .overlay(alignment: .trailing) {
+            .overlayPreferenceValue(MessageTimestampAnchor.self) { anchor in
                 if reveal > 0, let date {
-                    Text(date, format: .dateTime.hour().minute())
-                        .font(.tot(.caption2)).monospacedDigit()
-                        .foregroundStyle(theme.mutedForeground)
-                        .opacity(reveal)
-                        .offset(x: gutter * (1 - reveal))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    GeometryReader { geometry in
+                        Text(date, format: .dateTime.hour().minute())
+                            .font(.tot(.caption2)).monospacedDigit()
+                            .foregroundStyle(theme.mutedForeground)
+                            .lineLimit(1)
+                            .frame(width: gutter)
+                            .opacity(reveal)
+                            .position(
+                                x: geometry.size.width + gutter * (0.5 - reveal),
+                                y: anchor.map { geometry[$0].midY } ?? geometry.size.height / 2
+                            )
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             .gesture(HorizontalMessagePan(canReply: reply != nil, canRevealTimes: times != nil, update: drag))
