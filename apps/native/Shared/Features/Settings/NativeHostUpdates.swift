@@ -1,11 +1,10 @@
 import SwiftUI
 
 /// Host updates, natively. The hosting computer installs and restarts only after an explicit,
-/// confirmed request from a pairing the host grants full control; this view never installs itself.
+/// version-specific request from a pairing the host grants full control.
 struct NativeHostUpdates: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("Tot.hostUpdateReceipt") private var receiptData: Data?
     @State private var view: UpdateView?
     @State private var offered: String?
@@ -15,41 +14,39 @@ struct NativeHostUpdates: View {
     @State private var policy: Policy?
     @State private var policyError: String?
     @State private var manage = false
-    @State private var busy = false
+    @State private var checkingManually = false
+    @State private var checked = false
+    @State private var startingVersion: String?
     @State private var savingPolicy = false
-    @State private var confirming = false
     @State private var error: String?
     @State private var loadedDevice: String?
     @State private var revision = 0
 
     private var updating: Bool { view?.activeRequest != nil }
+    private var installing: Bool { startingVersion != nil || updating }
     private var waitingForHost: Bool {
         transportInterrupted || (connectionError == nil && store.reconnectingConversation)
+    }
+    private var checkKey: CheckKey {
+        CheckKey(instanceId: view?.instanceId, backend: view?.backendVersion, app: view?.appVersion, updating: updating)
     }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 26) {
+            VStack(spacing: 24) {
+                updateCard
                 if let view {
-                    updateStatus(view)
-                    if !updating && !busy && manage { updateAction(view) }
-                    Divider()
-                    recoveryRow(view)
-                } else if let connectionError {
-                    Text(connectionError)
-                        .font(.tot(.subheadline))
-                        .foregroundStyle(theme.mutedForeground)
-                } else {
-                    updateProgress("Checking host version…")
+                    versions(view)
+                    if manage || policy != nil || policyError != nil {
+                        preferences(view)
+                    }
                 }
             }
-            .frame(maxWidth: 400)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 32)
+            .frame(maxWidth: 440)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
         }
-        .background(theme.background)
-        .navigationTitle("Host updates").navigationBarTitleDisplayMode(.inline)
         .task(id: store.api?.record.deviceId) {
             manage = false
             guard let api = store.api else { return }
@@ -57,156 +54,227 @@ struct NativeHostUpdates: View {
             if store.api === api, !Task.isCancelled { manage = machines?.host.canManageDevices ?? false }
         }
         .task(id: PollKey(deviceId: store.api?.record.deviceId, requestId: view?.activeRequest?.id)) { await poll() }
-        .task(id: CheckKey(instanceId: view?.instanceId, backend: view?.backendVersion, app: view?.appVersion, updating: updating)) { await checkLoop() }
+        .task(id: checkKey) { await checkLoop() }
         .task(id: view?.instanceId) { await loadPolicy() }
-        .refreshable { await load(); await check(); await loadPolicy() }
-        .confirmationDialog("Update the hosting computer to \(offered ?? "the latest version")?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Update and restart Tot") { Task { await requestUpdate() } }
-            Button("Not now", role: .cancel) {}
-        } message: {
-            Text(policy?.enabled == true
-                 ? "Tot on \(hostLabel) downloads the update, installs it and restarts. Eligible work is saved and resumes; stops and pending decisions stay in place."
-                 : "Tot on \(hostLabel) downloads the update, installs it and restarts. Active threads must finish first.")
+        .refreshable {
+            if installing { await load() }
+            else { await refresh() }
+            await loadPolicy()
         }
     }
 
-    private var hostLabel: String { store.connection.flatMap { URL(string: $0.endpoint)?.host() } ?? "the hosting computer" }
+    // MARK: Presentation
 
-    // MARK: Rows
-
-    private func updateStatus(_ view: UpdateView) -> some View {
-        let download = !waitingForHost && connectionError == nil && view.available && view.activeRequest?.phase == "downloading"
-        let progress = download ? view.activeRequest?.progress.flatMap { $0.isFinite ? min(max($0, 0), 100) / 100 : nil } : nil
-        let failure = error != nil || view.failedRequest != nil || (!updating && checkError != nil)
-        return VStack(spacing: 12) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: 28, weight: .regular))
+    private var updateCard: some View {
+        VStack(spacing: 18) {
+            Image(systemName: badgeSymbol)
+                .font(.title)
+                .foregroundStyle(badgeTint)
                 .frame(width: 64, height: 64)
-                .background(theme.card, in: .rect(cornerRadius: 18))
+                .background(badgeTint.opacity(0.12), in: .rect(cornerRadius: 20))
                 .accessibilityHidden(true)
 
-            Text(versionTitle(view))
-                .font(.tot(.title2, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-
-            if updating && (connectionError == nil || transportInterrupted) {
-                updateProgress(status(view) ?? "Updating…", value: progress)
-                    .padding(.top, 6)
-            } else if busy {
-                updateProgress(offered == nil ? "Checking for updates…" : "Starting update…")
-                    .padding(.top, 6)
-            } else if let message = error ?? status(view) {
-                Text(message)
-                    .font(.tot(.subheadline))
-                    .foregroundStyle(failure ? theme.destructive : theme.mutedForeground)
+            VStack(spacing: 6) {
+                Text(headline)
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("tot.host-updates.status")
+                Text(explanation)
+                    .font(.subheadline)
+                    .foregroundStyle(theme.mutedForeground)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if let progress {
+                ProgressView(value: progress) {
+                    Text("Download progress")
+                } currentValueLabel: {
+                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                }
+                .font(.footnote)
+                .progressViewStyle(.linear)
+                .tint(theme.foreground)
+            } else if (installing && (connectionError == nil || transportInterrupted)) || checking {
+                ProgressView()
+                    .controlSize(.regular)
+                    .accessibilityHidden(true)
+            } else if let version = installOffer {
+                Button {
+                    Task { await requestUpdate(version) }
+                } label: {
+                    Label("Install (version)", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(theme.foreground)
+                .foregroundStyle(theme.background)
+                .accessibilityIdentifier("tot.host-updates.install")
+            } else if !installing, store.api != nil {
+                Button {
+                    Task { await refresh() }
+                } label: {
+                    Label("Check for updates", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("tot.host-updates.check")
             }
         }
-        .multilineTextAlignment(.center)
+        .buttonBorderShape(.capsule)
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .background(theme.card, in: .rect(cornerRadius: 24))
     }
 
-    private func updateProgress(_ label: String, value: Double? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(label)
-                Spacer(minLength: 8)
-                if let value {
-                    Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                }
+    private func versions(_ view: UpdateView) -> some View {
+        section("Versions") {
+            versionRow("Installed on host", view.appVersion, symbol: "desktopcomputer")
+            if let target = view.activeRequest?.version ?? startingVersion ?? offered,
+               target != view.appVersion {
+                Divider()
+                versionRow("Update version", target, symbol: "arrow.down.circle")
             }
-            .font(.tot(.footnote, weight: .medium))
-            .foregroundStyle(theme.mutedForeground)
-
-            if let value {
-                ProgressView(value: value)
-                    .progressViewStyle(.linear)
-                    .tint(theme.foreground)
-            } else {
-                GeometryReader { proxy in
-                    let segment = proxy.size.width * 0.25
-                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
-                        let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-                        Capsule()
-                            .fill(theme.foreground)
-                            .frame(width: segment)
-                            .offset(x: reduceMotion ? (proxy.size.width - segment) / 2 : (proxy.size.width + segment) * phase - segment)
-                    }
-                }
-                .frame(height: 4)
-                .background(theme.border)
-                .clipShape(Capsule())
+            if view.appVersion != view.backendVersion {
+                Divider()
+                versionRow("Host service", view.backendVersion, symbol: "server.rack")
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
-        .accessibilityValue(value.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "")
-        .accessibilityIdentifier("tot.host-updates.status")
     }
 
-    private func updateAction(_ view: UpdateView) -> some View {
-        let canInstall = offered != nil && connectionError == nil && view.available
-        return Button {
-            if canInstall { confirming = true }
-            else {
-                Task {
-                    busy = true
-                    error = nil
-                    await load()
-                    await check()
-                    busy = false
-                }
-            }
+    private func versionRow(_ title: String, _ version: String?, symbol: String) -> some View {
+        LabeledContent {
+            Text(version ?? "Unavailable")
+                .monospacedDigit()
+                .foregroundStyle(theme.mutedForeground)
         } label: {
-            Text(canInstall ? "Update now" : "Check for updates")
-                .font(.tot(.body, weight: .semibold))
-                .foregroundStyle(canInstall ? theme.background : theme.foreground)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(canInstall ? theme.foreground : theme.card, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder private func recoveryRow(_ view: UpdateView) -> some View {
-        let detail = VStack(alignment: .leading, spacing: 2) {
-            Text("Resume threads after updates").font(.tot(.body))
-            if let policyError { Text(policyError).font(.tot(.footnote)).foregroundStyle(theme.destructive) }
-        }
-        if manage {
-            PhoneToggle(isOn: Binding(get: { policy?.enabled ?? false }, set: { enabled in Task { await savePolicy(enabled, instanceId: view.instanceId) } })) { detail }
-                .disabled(policy?.available != true || policy?.instanceId != view.instanceId || savingPolicy || updating)
-        } else if let policy {
-            LabeledContent("Resume threads after updates", value: policy.enabled ? "On" : "Off")
-        } else if let policyError {
-            Text(policyError).font(.tot(.footnote)).foregroundStyle(theme.destructive)
+            Label(title, systemImage: symbol)
         }
     }
 
-    // MARK: Status text
-
-    private func versionTitle(_ view: UpdateView) -> String {
-        if let request = view.activeRequest { return "Updating to \(request.version)" }
-        if let offered { return "Tot \(offered) available" }
-        guard let app = view.appVersion else { return "Tot version unavailable" }
-        return app != view.backendVersion ? "Update incomplete" : "Tot \(view.backendVersion)"
+    private func preferences(_ view: UpdateView) -> some View {
+        section("After installation") {
+            if manage {
+                PhoneToggle("Resume threads after updates", isOn: Binding(
+                    get: { policy?.enabled ?? false },
+                    set: { enabled in Task { await savePolicy(enabled, instanceId: view.instanceId) } }
+                ))
+                .disabled(policy?.available != true || policy?.instanceId != view.instanceId || savingPolicy || installing)
+            } else if let policy {
+                LabeledContent("Resume threads after updates", value: policy.enabled ? "On" : "Off")
+            }
+            Text(policyError ?? "Eligible work can pick up where it left off after Tot restarts.")
+                .font(.footnote)
+                .foregroundStyle(policyError == nil ? theme.mutedForeground : theme.destructive)
+        }
     }
 
-    private func status(_ view: UpdateView) -> String? {
-        if waitingForHost && updating { return "Reconnecting…" }
-        if let connectionError { return connectionError }
-        if let request = view.activeRequest {
-            if !view.available { return request.phase == "installing" ? "Restarting Tot…" : "Waiting for the host…" }
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.mutedForeground)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 4)
+            VStack(alignment: .leading, spacing: 12, content: content)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.card, in: .rect(cornerRadius: 18))
+        }
+    }
+
+    private var checking: Bool {
+        store.api != nil && connectionError == nil
+            && (checkingManually || (!installing && !isComplete && !checked && checkError == nil))
+    }
+    private var failure: String? { error ?? view?.failedRequest.map { $0.error ?? "The host could not finish the update." } }
+    private var installOffer: String? {
+        guard manage, view?.available == true, connectionError == nil else { return nil }
+        return offered
+    }
+    private var isComplete: Bool {
+        guard let view, let request = view.request else { return false }
+        return completed(view, id: request.id, instanceId: view.instanceId)
+    }
+    private var progress: Double? {
+        guard !waitingForHost, connectionError == nil, view?.available == true,
+              let request = view?.activeRequest, request.phase == "downloading",
+              let progress = request.progress, progress.isFinite else { return nil }
+        return min(max(progress, 0), 100) / 100
+    }
+
+    private var headline: String {
+        if let request = view?.activeRequest {
+            if transportInterrupted || (waitingForHost && request.phase == "installing") { return "Reconnecting to Tot" }
+            if connectionError != nil { return "Can’t reach the host" }
+            if view?.available != true { return request.phase == "installing" ? "Restarting Tot" : "Waiting for the host" }
             return switch request.phase {
-            case "queued": "Preparing…"
-            case "downloading": "Downloading…"
-            default: "Installing…"
+            case "queued": "Preparing the update"
+            case "downloading": "Downloading update"
+            default: "Installing update"
             }
         }
-        if let failed = view.failedRequest { return failed.error ?? "Update failed." }
+        if startingVersion != nil { return "Starting update" }
+        if connectionError != nil || store.api == nil { return "Host unavailable" }
+        if checking { return "Checking for updates" }
+        if failure != nil { return "Update didn’t complete" }
+        if let offered { return "Tot (offered) is available" }
+        if checkError != nil { return "Couldn’t check for updates" }
+        if isComplete { return "Update installed" }
+        if let view, view.appVersion != view.backendVersion { return "Host version not verified" }
+        return "Tot is up to date"
+    }
+
+    private var explanation: String {
+        if installing {
+            if transportInterrupted || (waitingForHost && view?.activeRequest?.phase == "installing") {
+                return "The host may disconnect briefly while Tot restarts. This screen will reconnect automatically."
+            }
+            if let connectionError { return connectionError }
+            if let request = view?.activeRequest, request.phase == "installing",
+               let detail = request.detail, !detail.isEmpty {
+                return detail
+            }
+            if let version = view?.activeRequest?.version ?? startingVersion {
+                return "Tot (version) is being installed on your hosting computer. You can leave this screen while it finishes."
+            }
+        }
+        if let connectionError { return connectionError }
+        if store.api == nil { return "Connect this iPhone to your Tot host to check for updates." }
+        if checking { return "Looking for the latest Tot release for your hosting computer." }
+        if let failure {
+            if installOffer != nil { return "\(failure) Retrying restarts Tot on your hosting computer." }
+            return failure
+        }
+        if offered != nil {
+            if !manage { return "Chat and control access is required to install updates from this device." }
+            if view?.available != true { return "Open Tot on the hosting computer to install the update." }
+            return policy?.enabled == true
+                ? "Install on your hosting computer and restart Tot. Eligible threads will resume after the restart."
+                : "Install on your hosting computer and restart Tot. Active threads must finish first."
+        }
         if let checkError { return checkError }
-        if !manage { return "Chat and control access required to update." }
-        if !view.available { return "Open Tot on the host to update." }
-        return offered == nil ? nil : "Installed version \(view.backendVersion)"
+        if isComplete, let version = view?.appVersion { return "Tot (version) is running on your hosting computer." }
+        if view?.appVersion != view?.backendVersion { return "Open Tot on the hosting computer to verify the installed version." }
+        return "Your hosting computer has the latest version of Tot."
+    }
+
+    private var badgeSymbol: String {
+        if installing { return "arrow.down.circle" }
+        if connectionError != nil || store.api == nil { return "wifi.slash" }
+        if checking { return "arrow.clockwise" }
+        if failure != nil || (checkError != nil && offered == nil) { return "exclamationmark.triangle" }
+        if offered != nil { return "arrow.down.circle" }
+        if view?.appVersion != view?.backendVersion { return "desktopcomputer" }
+        return "checkmark.circle"
+    }
+
+    private var badgeTint: Color {
+        switch badgeSymbol {
+        case "exclamationmark.triangle", "wifi.slash": theme.destructive
+        case "checkmark.circle": theme.settled
+        default: theme.foreground
+        }
     }
 
     private func completed(_ view: UpdateView, id: String, instanceId: String) -> Bool {
@@ -222,7 +290,14 @@ struct NativeHostUpdates: View {
         guard let api = store.api else { return }
         if loadedDevice != api.record.deviceId {
             loadedDevice = api.record.deviceId
-            offered = nil; policy = nil; error = nil; connectionError = nil; transportInterrupted = false
+            offered = nil
+            checked = false
+            checkError = nil
+            policy = nil
+            policyError = nil
+            error = nil
+            connectionError = nil
+            transportInterrupted = false
             if let receipt = receipt(for: api) {
                 view = receipt.view
             } else {
@@ -245,6 +320,11 @@ struct NativeHostUpdates: View {
             let next: UpdateView = try await api.setting("/api/host-app-update")
             guard store.api === api, reading == revision, !Task.isCancelled else { return }
             let previous = view?.activeRequest
+            if view?.backendVersion != next.backendVersion || view?.appVersion != next.appVersion {
+                offered = nil
+                checked = false
+                checkError = nil
+            }
             view = next
             connectionError = nil
             transportInterrupted = false
@@ -267,38 +347,55 @@ struct NativeHostUpdates: View {
         }
     }
 
+    private func refresh() async {
+        guard !checkingManually, !installing else { return }
+        checkingManually = true
+        defer { checkingManually = false }
+        error = nil
+        await load()
+        if connectionError == nil { await check(refresh: true) }
+    }
+
     private func checkLoop() async {
         guard !updating, view != nil else { return }
         while !Task.isCancelled {
-            await check()
+            if !checkingManually { await check() }
             try? await Task.sleep(for: .seconds(60))
         }
     }
 
-    private func check() async {
-        guard let api = store.api, let view else { return }
+    private func check(refresh: Bool = false) async {
+        guard let api = store.api, let view, !installing else { return }
+        let key = checkKey
         var components = URLComponents()
         components.path = "/api/desktop-updates"
         components.queryItems = [URLQueryItem(name: "current", value: view.backendVersion)]
+        if refresh { components.queryItems?.append(URLQueryItem(name: "refresh", value: "1")) }
         guard let path = components.string else { return }
         do {
             let release: Release = try await api.get(path)
-            guard store.api === api, self.view?.instanceId == view.instanceId else { return }
+            guard store.api === api, checkKey == key, !installing, !Task.isCancelled, refresh || !checkingManually else { return }
             if let version = release.version, release.available || (version == view.backendVersion && view.appVersion != version) {
                 offered = version
             } else { offered = nil }
+            checked = true
             checkError = nil
         } catch {
-            if store.api === api { checkError = error.localizedDescription }
+            guard store.api === api, checkKey == key, !installing, !Task.isCancelled, refresh || !checkingManually else { return }
+            if refresh { offered = nil }
+            checkError = error.localizedDescription
         }
     }
 
-    /// Runs only from the confirmation dialog: the explicit approval to install and restart.
-    private func requestUpdate() async {
-        guard manage, !busy, let api = store.api, let view, view.available, let version = offered else { return }
-        busy = true; defer { busy = false }
+    /// Tapping the versioned Install button is the explicit request to install and restart.
+    private func requestUpdate(_ version: String) async {
+        guard !installing, !checkingManually, installOffer == version,
+              let api = store.api, let view else { return }
+        startingVersion = version
+        error = nil
+        defer { startingVersion = nil }
         do {
-            let next: UpdateView = try await api.postResult("/api/host-app-update", ["version": version, "latest": true, "instanceId": view.instanceId])
+            let next: UpdateView = try await api.postResult("/api/host-app-update", ["version": version, "instanceId": view.instanceId])
             guard store.api === api else { return }
             revision += 1
             self.view = next
@@ -308,7 +405,12 @@ struct NativeHostUpdates: View {
             transportInterrupted = false
             remember(next, for: api)
         } catch {
-            if store.api === api { self.error = error.localizedDescription }
+            guard store.api === api else { return }
+            if case TotError.http(let status, _) = error, status == 409 {
+                // The offer or host may have changed since it was displayed. Recheck before allowing another install.
+                offered = nil
+            }
+            self.error = error.localizedDescription
         }
     }
 
@@ -344,7 +446,7 @@ struct NativeHostUpdates: View {
     }
 
     private func savePolicy(_ enabled: Bool, instanceId: String) async {
-        guard manage, !savingPolicy, !updating, policy?.available == true, let api = store.api else { return }
+        guard manage, !savingPolicy, !installing, policy?.available == true, let api = store.api else { return }
         savingPolicy = true; defer { savingPolicy = false }
         do {
             let next: Policy = try await api.postResult("/api/host-app-update-policy", ["instanceId": instanceId, "enabled": enabled])
@@ -365,6 +467,7 @@ private struct UpdateView: Codable, Equatable, Sendable {
         let version: String
         let phase: String
         let error: String?
+        let detail: String?
         let progress: Double?
     }
     let instanceId: String

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone Host updates now shows installed and available versions, download progress, and restart status in one native screen. Tapping Install starts that version without a second prompt.
+
 - iPhone dictation can use Bluetooth hands-free microphones that iOS makes available. If it can’t access a microphone or hear enough speech, it tells you instead of silently closing.
 
 - Open a project’s Pull requests tab in the work area to browse its open, merged, and closed PRs. Tot’s PR lookups stay within projects you’ve added to Tot.
