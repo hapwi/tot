@@ -11,16 +11,16 @@ struct UserMessageView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
-    let sendSpace: Namespace.ID
+    let sendMotion: MessageSendTransitionCoordinator
     @State private var expanded = false
     @State private var launch = false
     private static let leadingClearance: CGFloat = 48
-    // Keep the match stable through optimistic-to-saved reconciliation, even after claiming the entrance.
+    // Keep the entrance stable through optimistic-to-saved reconciliation.
     @State private var animatesEntrance: Bool
 
-    init(message: ChatMessage, sendSpace: Namespace.ID, animatesEntrance: Bool) {
+    init(message: ChatMessage, sendMotion: MessageSendTransitionCoordinator, animatesEntrance: Bool) {
         self.message = message
-        self.sendSpace = sendSpace
+        self.sendMotion = sendMotion
         _animatesEntrance = State(initialValue: animatesEntrance)
     }
 
@@ -48,16 +48,15 @@ struct UserMessageView: View {
                 MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
                 if !text.isEmpty {
                     // The same synchronous renderer must measure optimistic and saved text.
-                    let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground, fitWidth: true)
-                    sentText {
-                        if collapsible && !expanded {
-                            bodyText.frame(maxHeight: 176, alignment: .top).clipped()
-                                .mask {
-                                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
-                                                   startPoint: .top, endPoint: .bottom)
-                                }
-                        } else { bodyText }
-                    }
+                    let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground,
+                        fitWidth: true, sendDestination: animates ? (sendMotion, message.id) : nil)
+                    if collapsible && !expanded {
+                        bodyText.frame(maxHeight: 176, alignment: .top).clipped()
+                            .mask {
+                                LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
+                                               startPoint: .top, endPoint: .bottom)
+                            }
+                    } else { bodyText }
                 }
                 if collapsible {
                     Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
@@ -76,10 +75,6 @@ struct UserMessageView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             DeliveryNotice(messageId: message.id)
         }
-        // Seat the bubble and its context at their final layout before the text flies in.
-        .transaction { transaction in
-            if transaction.outgoingTextID != nil { transaction.animation = nil }
-        }
         .accessibilityElement(children: .contain)
         .onAppear {
             guard store.claimSendEntrance(message.id) else { return }
@@ -88,18 +83,6 @@ struct UserMessageView: View {
         }
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
-    }
-
-    @ViewBuilder
-    private func sentText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        if animates {
-            content().matchedGeometryEffect(id: message.id, in: sendSpace, properties: .position, anchor: .topLeading)
-                .transaction { transaction in
-                    if transaction.outgoingTextID == message.id { transaction.animation = ComposerMotion.spring }
-                }
-        } else {
-            content()
-        }
     }
 
     private var sendContext: SentContextMotion {
@@ -117,8 +100,8 @@ private struct SentContextMotion: ViewModifier {
             content.keyframeAnimator(initialValue: 0.0, trigger: launch) { detail, opacity in
                 detail.opacity(opacity)
             } keyframes: { _ in
-                LinearKeyframe(0, duration: 0.10)
-                CubicKeyframe(1, duration: 0.13, startVelocity: 0, endVelocity: 0)
+                LinearKeyframe(0, duration: ComposerMotion.sendDuration * 0.22)
+                CubicKeyframe(1, duration: ComposerMotion.sendDuration * 0.68, startVelocity: 0, endVelocity: 0)
             }
         } else {
             content

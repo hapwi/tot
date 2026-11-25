@@ -8,6 +8,7 @@ struct SelectableTranscriptText: UIViewRepresentable {
     var lead = false
     var fitWidth = false
     var paragraphSpacing: CGFloat = 0
+    var sendDestination: (motion: MessageSendTransitionCoordinator, id: String)? = nil
     @ScaledMetric(relativeTo: .body) private var bodyHeight: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var leadHeight: CGFloat = 21
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -47,6 +48,7 @@ struct SelectableTranscriptText: UIViewRepresentable {
             if intent.contains(.strikethrough) { value.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range) }
         }
         if view.attributedText != value { view.attributedText = value }
+        if let sendDestination { sendDestination.motion.bindDestination(view, id: sendDestination.id) }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {

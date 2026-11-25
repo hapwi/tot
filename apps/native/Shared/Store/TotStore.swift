@@ -1472,6 +1472,12 @@ final class TotStore {
         return nil
     }
     var canStop: Bool { stopTarget != nil && connection?.scopes.contains("agents:operate") == true }
+    /// Reserve the primary stop symbol while an accepted chat send acquires its actual run ID.
+    var awaitingStopTarget: Bool {
+        guard connection?.scopes.contains("agents:operate") == true, let id = lastOutgoingMessageId else { return false }
+        return startingTurns.contains(id) || directInFlight.contains(id) ||
+            (draft.pending?.id == id && draft.pending?.personaID == nil)
+    }
     func stop() async {
         guard let api, canStop, let target = stopTarget else { return }
         do { try await api.post("/api/interrupt", ["workId": target.work, "runId": target.run]); try await refresh() }

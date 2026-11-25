@@ -11,7 +11,6 @@ struct ComposerView: View {
     @Environment(TotStore.self) private var store
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var nextSendID = UUID().uuidString
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var choosingPhoto = false
@@ -22,6 +21,7 @@ struct ComposerView: View {
     @State private var dictation = ComposerDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
+    @State private var tucksSentRecipients = false
     /// The caret's UTF-16 offset, for the command list that follows a typed "/".
     @State private var caret = 0
     @State private var projects: [ProjectFolder] = []
@@ -30,7 +30,7 @@ struct ComposerView: View {
     @State private var dismissedSlash: String?
     /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
     @State private var previewVoice = false
-    let sendSpace: Namespace.ID
+    let sendMotion: MessageSendTransitionCoordinator
     var maxEditorLines: CGFloat = 7
     var keyboardExpansion: CGFloat = 0
 
@@ -52,7 +52,8 @@ struct ComposerView: View {
 
     /// A quote can choose the reply route without removing the separately attached recipients.
     private var showsRecipientChips: Bool {
-        (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil
+        (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil &&
+            (!tucksSentRecipients || focused || !emptyInput || store.draft.reply != nil)
     }
 
     private var needsExpandedLayout: Bool {
@@ -92,10 +93,13 @@ struct ComposerView: View {
             UserMessageTextCache.prewarm()
         }
         .onChange(of: scene) { _, phase in
-            if phase == .background { cancelVoice() }
+            if phase == .background { cancelVoice(); sendMotion.cancel() }
         }
         .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
         .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
+        .onChange(of: focused) { _, focused in
+            if focused { tucksSentRecipients = false }
+        }
         .onChange(of: store.draft.text) { _, _ in
             if voiceActive { cancelVoice() }
         }
@@ -153,7 +157,7 @@ struct ComposerView: View {
 
     private var composerSurface: some View {
         GlassEffectContainer(spacing: 0) {
-            composerContents.glassEffect(.regular, in: .rect(cornerRadius: 26))
+            composerContents.glassEffect(.regular, in: .rect(cornerRadius: 26 - 2 * morphProgress))
         }
         .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
         .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
@@ -173,7 +177,7 @@ struct ComposerView: View {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
         // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
-        .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
+        .animation(reduceMotion || keyboardExpansion > 0 ? nil : ComposerMotion.spring, value: needsExpandedLayout)
     }
 
     private var composerContents: some View {
@@ -220,7 +224,7 @@ struct ComposerView: View {
         // Focus can end before the software keyboard reaches its resting position.
         let lineLimit = compactLines + (maxEditorLines - compactLines)
             * (focused ? 1 : ComposerInputLayout.morphProgress(at: keyboardExpansion))
-        return ComposerInputLayout(progress: progress, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
+        return ComposerInputLayout(progress: progress, actionsWidth: !emptyInput ? 88 : 44) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -230,7 +234,7 @@ struct ComposerView: View {
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
                 centersEmptyEditor: progress == 0,
-                maximumLines: lineLimit,
+                maximumLines: lineLimit, sendMotion: sendMotion,
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
                     Task {
@@ -244,18 +248,6 @@ struct ComposerView: View {
                         }
                     }
                 }, caretChanged: { caret = $0 }, caretRequest: caretRequest, removeRecipient: removeLastRecipient)
-                .overlay(alignment: .topLeading) {
-                    if !reduceMotion, !store.draft.text.isEmpty {
-                        // Match text origins, not editor and bubble sizes. The UIKit editor itself stays mounted.
-                        Color.clear.frame(width: 1, height: 1)
-                            .matchedGeometryEffect(id: nextSendID, in: sendSpace, properties: .position, anchor: .topLeading)
-                            .padding(.top, ComposerInputLayout.textTopInset)
-                            .padding(.leading, ComposerInputLayout.textLeadingInset)
-                            .id(nextSendID)
-                            .transition(.identity)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
@@ -271,12 +263,7 @@ struct ComposerView: View {
                 .allowsHitTesting(false)
                 .zIndex(-1)
             ZStack {
-                if showStop {
-                    Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
-                        .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
-                        .accessibilityIdentifier("tot.stop")
-                        .transition(.identity)
-                } else if !emptyInput && !voiceActive {
+                if !emptyInput && !voiceActive {
                     Button(action: beginVoice) {
                         Image(systemName: "waveform")
                             .font(.system(size: 15, weight: .semibold))
@@ -294,7 +281,9 @@ struct ComposerView: View {
                 .font(.tot(.callout)).tracking(-0.15)
                 .foregroundStyle(Color(uiColor: .secondaryLabel))
                 .lineLimit(1)
-                .opacity(store.draft.text.isEmpty ? 1 : 0)
+                .animation(reduceMotion ? nil : ComposerMotion.symbol) { label in
+                    label.opacity(store.draft.text.isEmpty ? 1 : 0)
+                }
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -670,25 +659,28 @@ struct ComposerView: View {
         }
     }
 
-    /// Reserved through dictation so Cancel, Finish and the waveform keep their slots.
-    private var stopSlot: Bool { store.canStop && emptyInput && !store.sending }
-    private var showStop: Bool { stopSlot && !voiceActive }
-
     private var submissionControl: some View {
         let submitting = store.sending || store.draft.pending != nil
-        let voice = voiceActive || (emptyInput && !store.uploading && !submitting)
-        let enabled = voiceActive ? voicePhase == .recording : voice ? canDictate : store.canSend && store.composerNotice == nil
-        let dimIcon = voicePhase == .preparing || !(voiceActive || enabled || submitting)
+        let stop = !voiceActive && emptyInput && (store.canStop || store.awaitingStopTarget)
+        let voice = voiceActive || (!stop && emptyInput && !store.uploading && !submitting)
+        let enabled = stop ? store.canStop : voiceActive ? voicePhase == .recording
+            : voice ? canDictate : store.canSend && store.composerNotice == nil && !store.busy
+        let dimIcon = voicePhase == .preparing || !(stop || voiceActive || enabled || submitting)
         let symbol = switch voicePhase {
-        case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
+        case .idle: stop ? "stop.fill" : voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
         }
         let label = switch voicePhase {
-        case .idle: voice ? "Dictate message" : submitting ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
+        case .idle: stop ? (store.canStop ? "Stop response" : "Starting response")
+            : voice ? "Dictate message" : submitting ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
         case .preparing, .recording: "Finish dictation"
         case .transcribing: "Transcribing dictation"
         }
         return Button {
+            if stop {
+                Task { await store.stop() }
+                return
+            }
             if !voice {
                 sendMessage()
                 return
@@ -708,45 +700,44 @@ struct ComposerView: View {
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color(uiColor: .systemBackground))
-                        .contentTransition(.identity)
+                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                         .opacity(dimIcon ? 0.5 : 1)
                         .transition(.identity)
                 }
             }
+            .animation(reduceMotion ? nil : ComposerMotion.symbol, value: symbol)
         }
         .buttonStyle(ComposerPrimaryButtonStyle())
-        .disabled(!enabled || (!voice && store.busy))
-        .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : voice ? "tot.dictate" : "tot.send")
+        .disabled(!enabled)
+        .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : stop ? "tot.stop" : voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
     }
 
     private func sendMessage() {
-        let id = nextSendID
-        let animateText = !reduceMotion && !store.draft.text.isEmpty
-        // Swap the source anchor for the optimistic row in the same transaction as the draft clears.
-        var transaction = Transaction(animation: animateText ? ComposerMotion.spring : nil)
-        transaction.outgoingTextID = animateText ? id : nil
-        withTransaction(transaction) {
-            store.send(id: id, animateText: animateText)
-            if store.lastOutgoingMessageId == id {
-                nextSendID = UUID().uuidString
-            }
-        }
-        if store.lastOutgoingMessageId == id {
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-        }
+        let id = UUID().uuidString
+        let animateText = !reduceMotion && sendMotion.begin(id: id)
+        store.send(id: id, animateText: animateText)
+        guard store.lastOutgoingMessageId == id else { sendMotion.cancel(); return }
+        // Resign in the send tap. UIKit owns the keyboard timeline and the composer follows its inset.
+        // Keep selected recipients for follow-ups without leaving the empty composer expanded.
+        tucksSentRecipients = true
+        focused = false
+        sendMotion.editor?.resignFirstResponder()
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
     }
 }
 
 private struct ComposerPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.7 : 1)
             .frame(width: 32, height: 32)
             .background(Color(uiColor: .label), in: Circle())
             .frame(width: 44, height: 44).contentShape(.rect)
-            .transaction { $0.animation = nil }
+            .animation(reduceMotion ? nil : ComposerMotion.symbol, value: configuration.isPressed)
     }
 }
 

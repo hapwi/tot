@@ -13,6 +13,7 @@ struct ComposerTextView: UIViewRepresentable {
     let voiceActive: Bool
     let centersEmptyEditor: Bool
     let maximumLines: CGFloat
+    let sendMotion: MessageSendTransitionCoordinator
     let pasteAttachments: ([NSItemProvider]) -> Void
     /// The caret's UTF-16 offset as the person moves it; programmatic text changes do not report.
     var caretChanged: ((Int) -> Void)? = nil
@@ -50,11 +51,13 @@ struct ComposerTextView: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = "Message"
         view.accessibilityIdentifier = "tot.composer"
+        sendMotion.editor = view
         return container
     }
 
     func updateUIView(_ container: Container, context: Context) {
         let view = container.editor
+        sendMotion.editor = view
         context.coordinator.parent = self
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }

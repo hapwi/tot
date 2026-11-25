@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ConversationView: View {
-    @Namespace private var sendSpace
+    @State private var sendMotion = MessageSendTransitionCoordinator()
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -46,6 +46,9 @@ struct ConversationView: View {
                     .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             .background { theme.background.ignoresSafeArea() }
+            .onDisappear { sendMotion.cancel() }
+            .onChange(of: store.connection?.instanceId) { _, _ in sendMotion.cancel() }
+            .onChange(of: reduceMotion) { _, reduced in if reduced { sendMotion.cancel() } }
             .sheet(item: $openWorker) { worker in
                 NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
             }
@@ -123,7 +126,11 @@ struct ConversationView: View {
             .onScrollPhaseChange { _, phase in
                 let wasScrolling = userScrolling
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
-                if phase == .interacting { returning = false; tail.landed = true }
+                if phase == .interacting {
+                    sendMotion.cancel()
+                    returning = false
+                    tail.landed = true
+                }
                 // Tracking starts before the keyboard and composer begin to change the inset.
                 userScrolling = !returning && (phase == .tracking || phase == .interacting || phase == .decelerating)
                 if userScrolling && !tail.atEnd {
@@ -167,11 +174,11 @@ struct ConversationView: View {
                 if !tail.following { proxy.scrollTo(pageAnchor, anchor: .top) }
             }
             .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                // Keep the native size-change anchor for sends already at the end. From history,
-                // use the same physical scroll path as Jump to Latest instead of a stale edge binding.
+                // Follow the keyboard and the added row with the bottom anchor. A send from
+                // history starts only one physical scroll, not another on every keyboard frame.
                 guard pending != nil,
                       !tail.following || !(scroller.atEnd ?? tail.atEnd) || userScrolling || returning else { return }
-                returnToLatest()
+                followSentMessage()
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
@@ -195,6 +202,15 @@ struct ConversationView: View {
         }
     }
 
+    private func followSentMessage() {
+        returning = false
+        userScrolling = false
+        tail.following = true
+        pageAnchor = nil
+        scroller.view?.stopScrollingAndZooming()
+        moveToLatest(animated: !reduceMotion)
+    }
+
     private var composerDock: some View {
         let visibleHeight = dockViewport.visibleHeight
         let restingHeight = dockViewport.restingHeight ?? visibleHeight
@@ -203,7 +219,7 @@ struct ConversationView: View {
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
-            ComposerView(sendSpace: sendSpace, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
+            ComposerView(sendMotion: sendMotion, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
                          keyboardExpansion: min(1, lift / travel))
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
@@ -250,7 +266,7 @@ struct ConversationView: View {
     }
 
     private func transcriptRow(_ row: ConversationRow) -> some View {
-        TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], sendSpace: sendSpace, dockFocus: $dockFocus)
+        TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], sendMotion: sendMotion, dockFocus: $dockFocus)
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.bottom, 16)
@@ -322,7 +338,7 @@ private struct TranscriptRowContent: View, Equatable {
     @Environment(TotStore.self) private var store
     let row: ConversationRow
     let speaker: Speaker?
-    let sendSpace: Namespace.ID
+    let sendMotion: MessageSendTransitionCoordinator
     @Binding var dockFocus: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -333,7 +349,7 @@ private struct TranscriptRowContent: View, Equatable {
         switch row {
         case .day(let date): DayMarker(date: date)
         case .user(let message):
-            UserMessageView(message: message, sendSpace: sendSpace, animatesEntrance: store.animatesSendEntrance(message.id))
+            UserMessageView(message: message, sendMotion: sendMotion, animatesEntrance: store.animatesSendEntrance(message.id))
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })

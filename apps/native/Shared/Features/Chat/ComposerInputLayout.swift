@@ -1,11 +1,9 @@
 import SwiftUI
 
 enum ComposerMotion {
-    static let spring: Animation = .spring(duration: 0.31, bounce: 0.08)
-}
-
-extension Transaction {
-    @Entry var outgoingTextID: String? = nil
+    static let sendDuration = 0.38
+    static let spring: Animation = .spring(duration: sendDuration, bounce: 0)
+    static let symbol: Animation = .easeInOut(duration: 0.17)
 }
 
 /// Keeps the same editor instance when its controls move from the idle pill to the lower row.
