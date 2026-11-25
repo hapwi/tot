@@ -5,8 +5,7 @@ import UIKit
 import AppKit
 #endif
 
-/// A user message: web `UserChatRow` — a muted bubble on the trailing edge, long text folded
-/// behind Show more, and its copy action and time underneath.
+/// A user message in a muted trailing bubble, with long text folded behind Show more.
 struct UserMessageView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
@@ -70,12 +69,10 @@ struct UserMessageView: View {
                     launch: launch,
                     rightToLeft: layoutDirection == .rightToLeft
                 ))
-                .anchorPreference(key: MessageTimestampAnchor.self, value: .bounds) { $0 }
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
             }
             DeliveryNotice(messageId: message.id)
         }
-        .modifier(MessageSwipe(leadingClearance: Self.leadingClearance, createdAt: message.created_at))
         .accessibilityElement(children: .contain)
         .onAppear {
             guard store.claimSendEntrance(message.id) else { return }
@@ -269,7 +266,7 @@ struct ResponseView: View {
                             }
                         }
                     }
-                    .modifier(MessageSwipe(createdAt: message.created_at, reply: replyAction(for: message)))
+                    .modifier(MessageSwipe(reply: replyAction(for: message)))
                     .accessibilityIdentifier("tot.reply.\(message.id)")
                 case .activity(let items): WorkLogView(items: items, settled: settled)
                 }
