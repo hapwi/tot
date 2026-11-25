@@ -8,6 +8,7 @@
 - iPhone chat loads linked images in its authorized host session. Replies show the original sender and an image thumbnail instead of a raw Markdown link.
 - Sending from history on iPhone returns to the latest message.
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
+- The iPhone composer’s plus button stays available while older messages load.
 
 - On iPhone, the compact composer centers its placeholder. Sent text springs from the editor into the conversation as the glass composer settles, and the keyboard stays open for follow-ups.
 
