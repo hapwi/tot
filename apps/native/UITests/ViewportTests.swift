@@ -688,10 +688,12 @@ final class ViewportTests: XCTestCase {
         let state = app.descendants(matching: .any)["tot.composer.state"]
         let keyboard = app.keyboards.firstMatch
         let resting = "offset=0 overflows=false focused=true"
+        let compactWidth = editor.frame.width
         editor.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 0.6)
         let restingFrame = editor.frame
+        XCTAssertGreaterThan(restingFrame.width, compactWidth, "The focused editor uses the expanded layout")
         XCTAssertEqual(state.value as? String, resting)
         // A short drag over an empty editor must neither move the composer, scroll it, nor drop focus.
         let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -730,7 +732,7 @@ final class ViewportTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertEqual(editor.value as? String ?? "", "", "Send clears the draft")
         XCTAssertTrue(keyboard.exists && keyboard.frame.height > 150, "Send keeps the software keyboard")
-        XCTAssertEqual(editor.frame, restingFrame, "Send returns to the resting editor")
+        XCTAssertEqual(editor.frame, restingFrame, "Send clears the editor without collapsing the focused composer")
         XCTAssertEqual(state.value as? String, resting, "Send keeps focus at the resting offset")
         capture("editor-after-send")
     }

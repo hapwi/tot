@@ -12,7 +12,6 @@ struct ComposerView: View {
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var nextSendID = UUID().uuidString
-    @State private var compactAfterSend = false
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var choosingPhoto = false
@@ -64,7 +63,7 @@ struct ComposerView: View {
 
     private var expansion: CGFloat {
         if needsExpandedLayout { return 1 }
-        if compactAfterSend { return 0 }
+        // Clearing a draft doesn't end editing. Let the native keyboard drive the layout.
         return focused && GCKeyboard.coalesced != nil ? 1 : keyboardExpansion
     }
 
@@ -99,10 +98,6 @@ struct ComposerView: View {
         .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
         .onChange(of: store.draft.text) { _, _ in
             if voiceActive { cancelVoice() }
-            if !store.draft.text.isEmpty { compactAfterSend = false }
-        }
-        .onChange(of: focused) { _, focused in
-            if focused { compactAfterSend = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
             if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -730,7 +725,6 @@ struct ComposerView: View {
             store.send(id: id, animateText: animateText)
             if store.lastOutgoingMessageId == id {
                 nextSendID = UUID().uuidString
-                compactAfterSend = true
             }
         }
         if store.lastOutgoingMessageId == id {
