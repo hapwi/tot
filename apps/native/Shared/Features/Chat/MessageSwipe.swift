@@ -16,7 +16,9 @@ struct MessageSwipe: ViewModifier {
     @Environment(TranscriptTimestamps.self) private var times: TranscriptTimestamps?
     @Environment(\.conversationTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 63
+    @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 56
+    /// Sent bubbles already have leading clearance. Full-width replies must stay put.
+    var leadingClearance: CGFloat = 0
     @State private var replyOffset: CGFloat = 0
     @State private var ownsReveal = false
     let createdAt: String
@@ -27,9 +29,8 @@ struct MessageSwipe: ViewModifier {
         let date = NativeTimestampParser.parse(createdAt)
         content
             .contentShape(.rect)
-            // Make room on the trailing side, rather than translating full-width text off-screen.
-            .padding(.trailing, gutter * reveal)
-            .offset(x: replyOffset)
+            // Drawing only: changing the measured width rewraps text and displaces the scroll anchor.
+            .offset(x: replyOffset - min(gutter, leadingClearance) * reveal)
             .background(alignment: .leading) {
                 if replyOffset > 0 {
                     Image(systemName: "arrowshape.turn.up.left")
@@ -46,7 +47,12 @@ struct MessageSwipe: ViewModifier {
                             .font(.tot(.caption2)).monospacedDigit()
                             .foregroundStyle(theme.mutedForeground)
                             .lineLimit(1)
-                            .frame(width: gutter)
+                            .frame(width: gutter).frame(minHeight: 22)
+                            .background {
+                                if leadingClearance < gutter {
+                                    Capsule().fill(theme.background.opacity(0.96))
+                                }
+                            }
                             .opacity(reveal)
                             .position(
                                 x: geometry.size.width + gutter * (0.5 - reveal),
@@ -141,8 +147,11 @@ private struct HorizontalMessagePan: UIGestureRecognizerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            guard let scroll = other.view as? UIScrollView, !(scroll is UITextView) else { return false }
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            // Give the horizontal recognizer first refusal. A vertical pan fails our velocity
+            // check immediately; a timestamp swipe will not also drag the transcript upward.
+            guard let scroll = other.view as? UIScrollView, !(scroll is UITextView),
+                  scroll.alwaysBounceVertical || scroll.contentSize.height > scroll.bounds.height else { return false }
             return other === scroll.panGestureRecognizer
         }
     }

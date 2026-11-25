@@ -33,16 +33,7 @@ struct ConversationView: View {
                 if !anchors.isEmpty {
                     GeometryReader { surface in
                         TranscriptJumpButton(tail: tail) {
-                            // End the history glide so the jump's animation can carry the reader down.
-                            returning = true
-                            userScrolling = false
-                            tail.following = true
-                            if let view = scroller.view {
-                                view.stopScrollingAndZooming()
-                                scroller.moveToBottom(animated: !reduceMotion)
-                            } else {
-                                position.scrollTo(edge: .bottom)
-                            }
+                            returnToLatest()
                         }
                         .position(x: surface.size.width / 2, y: anchors.map { surface[$0].minY }.min()! - 25)
                     }
@@ -92,29 +83,7 @@ struct ConversationView: View {
                         transcriptRow(row)
                             .transition(.identity)
                     }
-                    Color.clear.frame(height: 4)
-                        .accessibilityHidden(true)
-                        .overlay(alignment: .bottom) {
-                            // Observe the last 96 points of actual content. A long transcript’s
-                            // estimated scroll geometry can disagree with the displayed bottom.
-                            Color.clear.frame(height: 96)
-                                .onScrollVisibilityChange(threshold: 0.5) { visible in
-                                    if visible {
-                                        tail.atEnd = true
-                                        // Hide the arrow now. Let a manual glide finish before reattaching
-                                        // the size-change anchor to the newest row.
-                                        if !userScrolling { tail.following = true }
-                                        returning = false
-                                        if !rows.isEmpty { tail.landed = true }
-                                    }
-                                }
-                                .onScrollVisibilityChange(threshold: 0.01) { visible in
-                                    if !visible {
-                                        tail.atEnd = false
-                                        if userScrolling { tail.following = false }
-                                    }
-                                }
-                        }
+                    Color.clear.frame(height: 4).accessibilityHidden(true)
                 }
                 .scrollTargetLayout()
                 .background(TranscriptScrollerLocator(scroller: scroller))
@@ -137,6 +106,21 @@ struct ConversationView: View {
             // Keep the actual bottom visible as the composer resizes and replies gain height.
             // While reading history, leave size changes anchored to the reader instead.
             .defaultScrollAnchor(tail.following && !userScrolling ? .bottom : nil, for: .sizeChanges)
+            .onScrollGeometryChange(for: TranscriptEnd.self) { geometry in
+                TranscriptEnd(geometry)
+            } action: { previous, next in
+                tail.atEnd = next.atEnd
+                if next.atEnd {
+                    if !userScrolling { tail.following = true }
+                    returning = false
+                    if !rows.isEmpty { tail.landed = true }
+                } else if userScrolling {
+                    tail.following = false
+                } else if returning, abs(previous.bottom - next.bottom) > 0.5 {
+                    // The outgoing row or keyboard can change the extent after the return starts.
+                    moveToLatest(animated: !reduceMotion)
+                }
+            }
             .onScrollPhaseChange { _, phase in
                 let wasScrolling = userScrolling
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
@@ -148,8 +132,7 @@ struct ConversationView: View {
                 }
                 if phase == .idle {
                     if returning && !tail.atEnd {
-                        // Rendered text can change the content extent during the glide.
-                        position.scrollTo(edge: .bottom)
+                        moveToLatest(animated: false)
                     } else if wasScrolling {
                         tail.following = tail.atEnd
                         if !tail.following { revealEarlier(above: visibleHistoryAnchor) }
@@ -185,19 +168,31 @@ struct ConversationView: View {
                 if !tail.following { proxy.scrollTo(pageAnchor, anchor: .top) }
             }
             .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                // Sending from history returns to the conversation. At the bottom, the native
-                // size-change anchor keeps it visible without starting another scroll animation.
-                guard pending != nil, !tail.following || userScrolling || returning else { return }
-                scroller.view?.stopScrollingAndZooming()
-                userScrolling = false
-                returning = !tail.atEnd
-                tail.following = true
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                    position.scrollTo(edge: .bottom)
-                }
+                // Keep the native size-change anchor for sends already at the end. From history,
+                // use the same physical scroll path as Jump to Latest instead of a stale edge binding.
+                guard pending != nil,
+                      !tail.following || !(scroller.atEnd ?? tail.atEnd) || userScrolling || returning else { return }
+                returnToLatest()
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .top)
+        }
+    }
+
+    private func returnToLatest() {
+        returning = true
+        userScrolling = false
+        tail.following = true
+        pageAnchor = nil
+        scroller.view?.stopScrollingAndZooming()
+        moveToLatest(animated: !reduceMotion)
+    }
+
+    private func moveToLatest(animated: Bool) {
+        if scroller.view != nil {
+            scroller.moveToBottom(animated: animated)
+        } else {
+            withAnimation(animated ? .easeOut(duration: 0.22) : nil) { position.scrollTo(edge: .bottom) }
         }
     }
 
@@ -348,7 +343,22 @@ private struct TranscriptRowContent: View, Equatable {
     }
 }
 
-// The end marker updates the button independently while a drag is still moving the transcript.
+private struct TranscriptEnd: Equatable {
+    let bottom: CGFloat
+    let atEnd: Bool
+
+    init(_ geometry: ScrollGeometry) {
+        bottom = Self.bottom(height: geometry.contentSize.height, viewport: geometry.containerSize.height,
+                             topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
+        atEnd = geometry.contentOffset.y >= bottom - 2
+    }
+
+    static func bottom(height: CGFloat, viewport: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> CGFloat {
+        max(-topInset, height + bottomInset - viewport)
+    }
+}
+
+// Observe the end independently while a drag is still moving the transcript.
 @MainActor @Observable private final class TranscriptTail {
     var atEnd = true
     var following = true
@@ -379,12 +389,20 @@ private struct TranscriptJumpButton: View {
         return view.isTracking || view.isDragging || view.isDecelerating
     }
 
+    var atEnd: Bool? {
+        view.map { $0.contentOffset.y >= bottomOffset(for: $0) - 2 }
+    }
+
     func moveToBottom(animated: Bool) {
         guard let view else { return }
-        let y = max(-view.adjustedContentInset.top,
-                    view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+        let y = bottomOffset(for: view)
         guard abs(view.contentOffset.y - y) > 0.5 else { return }
         view.setContentOffset(CGPoint(x: view.contentOffset.x, y: y), animated: animated)
+    }
+
+    private func bottomOffset(for view: UIScrollView) -> CGFloat {
+        TranscriptEnd.bottom(height: view.contentSize.height, viewport: view.bounds.height,
+                             topInset: view.adjustedContentInset.top, bottomInset: view.adjustedContentInset.bottom)
     }
 
     /// A history row's rich text renders after the row appears (the Markdown SDK starts every new text
