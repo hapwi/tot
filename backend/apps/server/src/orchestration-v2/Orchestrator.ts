@@ -2789,7 +2789,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         failure?.class !== "usage_limit" ||
         failure.resetAt !== command.limitRecovery.resetAt ||
         resetMs <= DateTime.toEpochMillis(run.completedAt ?? run.requestedAt) ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        (command.limitRecovery.autoResume === true &&
+          (!modelSelectionsEqual(thread.modelSelection, run.modelSelection) ||
+            (yield* stopReachedRun(command, command.threadId, run.id))))
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -4628,6 +4631,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           projection.thread.deletedAt !== null ||
           projection.thread.settledOverride === "settled" ||
           projection.thread.providerInstanceId !== run.providerInstanceId ||
+          !modelSelectionsEqual(projection.thread.modelSelection, run.modelSelection) ||
+          (yield* stopReachedRun(command, command.threadId, run.id)) ||
           projection.runtimeRequests.some((request) => request.status === "pending") ||
           (projection.thread.snoozedUntil != null &&
             DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
@@ -6966,6 +6971,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.createdBy !== "user" && command.senderThreadId !== parentThreadId)
     )
       return;
+    const recoverySourceId = command.usageLimitContinuationOfRunId;
+    const childRuns = recoverySourceId === undefined
+      ? undefined
+      : (yield* projectionStore.getThreadRecords(command.threadId, ["runs"])).runs;
+    const recoverySource = childRuns?.find((row) => row.id === recoverySourceId);
     const run =
       pending
         .flatMap((event) =>
@@ -6975,7 +6985,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : [],
         )
         .at(-1) ??
-      (yield* projectionStore.getThreadRecords(command.threadId, ["runs"])).runs.find(
+      (childRuns ?? (yield* projectionStore.getThreadRecords(command.threadId, ["runs"])).runs).find(
         (row) => row.id === message.runId,
       );
     if (run === undefined || run.delegatedTaskId !== undefined) return;
@@ -6986,7 +6996,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (task) =>
         task.origin === "app_owned" &&
         task.childThreadId === child.id &&
-        task.id === (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined),
+        task.id === (recoverySource?.delegatedTaskId ??
+          (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined)),
     );
     // A project lead can queue another deliverable on the same worker while the
     // original assignment is running. The new child run needs its own result
@@ -6995,11 +7006,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       parentThreadId.startsWith("tot-project-bot:") &&
       command.creationSource === "mcp" &&
       command.senderThreadId === parentThreadId;
-    if (original === undefined || (original.result === null && !projectBotFollowup)) return;
-    const owner =
-      parent.runs.filter(isBlockingRun).toSorted((a, b) => b.ordinal - a.ordinal)[0] ??
-      latestExecutedRun(parent.runs);
+    if (original === undefined || (original.result === null && !projectBotFollowup && !recoverySource)) return;
+    // An automatic retry belongs to the assignment that failed, even if the
+    // lead has handled an unrelated request while waiting for the reset.
+    const owner = recoverySource
+      ? (parent.runs.find((row) => row.id === original.runId) ?? null)
+      : (parent.runs.filter(isBlockingRun).toSorted((a, b) => b.ordinal - a.ordinal)[0] ??
+        latestExecutedRun(parent.runs));
     if (owner === null || owner.rootNodeId === null) return;
+    if (recoverySource && (original.completionDelivery?.state === "disposed" ||
+      (owner.delegatedCompletion !== undefined && owner.delegatedCompletion.disposition !== "open"))) return;
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });

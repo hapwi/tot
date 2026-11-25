@@ -1167,7 +1167,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const work = input && this.work(input.workId);
       if (!work?.run_id || this.store.get(`report-only:${work.id}`))
         throw new Error("No live conversation owns this worker operation.");
-      if (args.action !== "read" && args.action !== "list")
+      if (args.action !== "read" && args.action !== "list" && args.action !== "wait-for-reset")
         workerControlEvidence(input?.kind === "user" ? work.request : undefined, args.evidence);
       const authority = this.source({ workId: work.id, coordinatorRunId: work.run_id });
       await authority.verify(projection);

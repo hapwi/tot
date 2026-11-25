@@ -10,7 +10,7 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Worker completions arrive automatically.",
+    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
 
@@ -45,6 +45,13 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
       activeRunId: thread.activeRunId,
       latestRunId: thread.latestRunId,
       branch: thread.branch,
+      ...(thread.lastErrorClass === "usage_limit" ? {
+        usageLimit: {
+          resetAt: thread.usageLimitResetAt ?? null,
+          autoResume: thread.limitRecovery?.runId === thread.latestRunId &&
+            thread.limitRecovery?.autoResume === true,
+        },
+      } : {}),
       assignments: (pending.length ? pending : assigned.slice(0, 1)).map((task) => ({
         taskId: task.id,
         status: task.status,

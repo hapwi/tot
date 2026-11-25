@@ -5398,6 +5398,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "resume",
     "queued-resume",
     "cancel",
+    "stop",
     "rearm",
     "snooze-race",
     "new-message",
@@ -5766,6 +5767,20 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           commandId: CommandId.make(`recovery:archive:${scenario}`),
           threadId,
         });
+      if (scenario === "stop") {
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("recovery:stop"),
+          threadId,
+        });
+        const rearm = yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("recovery:rearm-after-stop"),
+          threadId,
+          limitRecovery: { runId: run.id, resetAt, autoResume: true },
+        }).pipe(Effect.exit);
+        assert.equal(rearm._tag, "Failure");
+      }
       if (scenario === "new-message")
         yield* orchestrator.dispatch({
           type: "message.dispatch",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can arrange for a rate-limited worker to resume in the same thread and checkout when its provider resets. You can choose another provider if there is no confirmed reset.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.

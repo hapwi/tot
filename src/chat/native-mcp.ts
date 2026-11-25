@@ -721,24 +721,29 @@ export class NativeMcp {
           projection,
           run.id,
         );
-        const messageId = binding?.messageId ?? run.userMessageId;
-        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
-        let userText: string | undefined;
-        if (kind === "user" && sourceWorkId) {
-          userText = this.chat.work(sourceWorkId)?.request;
-          if (userText === undefined) {
-            // Directly addressed messages are recorded in main chat without starting a Tot work row.
-            const mainId = this.chat.requireSession().threadId;
-            const main = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: mainId });
-            assertCurrent();
-            if (main.thread.id === mainId)
-              userText = main.messages.find((message) =>
-                message.id === sourceWorkId && message.threadId === mainId &&
-                message.role === "user" && message.createdBy === "user" && message.creationSource === "server",
-              )?.text;
+        if (args.action === "wait-for-reset") {
+          if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId))
+            throw new Error("The project request is no longer authorized to continue.");
+        } else {
+          const messageId = binding?.messageId ?? run.userMessageId;
+          const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
+          let userText: string | undefined;
+          if (kind === "user" && sourceWorkId) {
+            userText = this.chat.work(sourceWorkId)?.request;
+            if (userText === undefined) {
+              // Directly addressed messages are recorded in main chat without starting a Tot work row.
+              const mainId = this.chat.requireSession().threadId;
+              const main = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: mainId });
+              assertCurrent();
+              if (main.thread.id === mainId)
+                userText = main.messages.find((message) =>
+                  message.id === sourceWorkId && message.threadId === mainId &&
+                  message.role === "user" && message.createdBy === "user" && message.creationSource === "server",
+                )?.text;
+            }
           }
+          workerControlEvidence(userText, args.evidence);
         }
-        workerControlEvidence(userText, args.evidence);
       }
       const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
