@@ -1335,10 +1335,10 @@ it.effect.each(
   ),
 );
 
-it.effect("provisions under t3-<hash> when a plain t3 branch blocks t3/*", () =>
+it.effect("provisions under tot-<hash> when a plain tot branch blocks tot/*", () =>
   Effect.gen(function* () {
     const harness = makeHarness({
-      hasCommit: (input) => Effect.succeed(input.refName === "refs/heads/t3"),
+      hasCommit: (input) => Effect.succeed(input.refName === "refs/heads/tot"),
       createWorktree: (input) =>
         Effect.succeed({
           worktree: { path: "/repo-worktrees/temp", refName: input.newRefName, headSha: "abc" },
@@ -1352,7 +1352,7 @@ it.effect("provisions under t3-<hash> when a plain t3 branch blocks t3/*", () =>
           command: "command:launch:blocked-namespace",
           thread: "thread:launch:blocked-namespace",
           message: "Build the feature",
-          workspace: { type: "worktree", baseRef: "main", branch: "t3/abcd1234" },
+          workspace: { type: "worktree", baseRef: "main", branch: "tot/abcd1234" },
         }),
       );
       yield* waitUntil(() =>
@@ -1360,8 +1360,8 @@ it.effect("provisions under t3-<hash> when a plain t3 branch blocks t3/*", () =>
           .getThreadProjection(launched.threadId)
           .pipe(Effect.map((projection) => projection.thread.branch === "generated-branch")),
       );
-      assert.equal(harness.createWorktree.mock.calls[0]?.[0]?.newRefName, "t3-abcd1234");
-      assert.equal(harness.renameBranch.mock.calls[0]?.[0]?.oldBranch, "t3-abcd1234");
+      assert.equal(harness.createWorktree.mock.calls[0]?.[0]?.newRefName, "tot-abcd1234");
+      assert.equal(harness.renameBranch.mock.calls[0]?.[0]?.oldBranch, "tot-abcd1234");
     }).pipe(Effect.provide(harness.layer));
   }),
 );

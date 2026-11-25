@@ -8,6 +8,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { ProjectChangesView } from "./project-changes";
 import { ProjectFilesView } from "./project-files";
 import { ChangelogSurface } from "./changelog-surface";
+import { ProjectPullRequestsView } from "./project-pull-requests";
+import { SurfaceState } from "./surface-state";
 import { WorkspacePicker } from "./workspace-target";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -15,6 +17,7 @@ const views: { id: ProjectView; label: string }[] = [
   { id: "files", label: "Files" },
   { id: "changes", label: "Changes" },
   { id: "changelog", label: "Changelog" },
+  { id: "pull-requests", label: "Pull requests" },
 ];
 
 function Unavailable({
@@ -72,6 +75,12 @@ export function ProjectSurfaceView({
   const body =
     capabilities.status !== "ready" ? (
       <Unavailable capabilities={capabilities} onRetry={onRetryCapabilities} />
+    ) : surface.view === "pull-requests" ? (
+      capabilities.capabilities.pullRequests ? (
+        <ProjectPullRequestsView key={project.id} projectId={project.id} />
+      ) : (
+        <SurfaceState kind="limited">Update the Tot host to see project pull requests.</SurfaceState>
+      )
     ) : surface.view === "changelog" ? (
       <ChangelogSurface projectId={project.id} target={surface.target} project={project} />
     ) : surface.view === "files" ? (
@@ -125,13 +134,13 @@ export function ProjectSurfaceView({
               </TabsTrigger>
             ))}
           </TabsList>
-          <div className="ml-auto flex max-w-full min-w-0 justify-end">
+          {surface.view !== "pull-requests" && <div className="ml-auto flex max-w-full min-w-0 justify-end">
             <WorkspacePicker
               projectId={project.id}
               target={surface.target}
               onChange={(target) => onNavigate({ target, file: null, path: "" })}
             />
-          </div>
+          </div>}
         </div>
         <TabsContent value={surface.view} className="min-h-0 flex-1">
           {body}

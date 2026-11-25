@@ -68,6 +68,7 @@ import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
+import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases } from "./desktop-releases.ts";
@@ -2644,6 +2645,19 @@ const server = createServer(async (req, res) => {
       };
       if (url.pathname === "/api/workbench/changelogs")
         return json(res, 200, await projectChangelogs(store, projectId, options));
+      if (url.pathname === "/api/workbench/pull-requests") {
+        if (!projectId || t3.connection()?.owner !== "tot")
+          return json(res, 400, { error: "Choose a project already added to Tot." });
+        const continuation = url.searchParams.get("cursors");
+        if (continuation !== null && continuation.length > 8192)
+          return json(res, 400, { error: "Invalid pull request continuation." });
+        return json(res, 200, await readRegisteredProjectPullRequests(chatProvider.rpc, {
+          projectIds: [projectId],
+          state: url.searchParams.get("state") ?? "open",
+          cursors: continuation === null ? undefined : JSON.parse(continuation),
+          limit: 20,
+        }));
+      }
       if (url.pathname === "/api/workbench/targets")
         return json(res, 200, await projectTargets(store, t3, projectId));
       if (url.pathname === "/api/workbench/servers")

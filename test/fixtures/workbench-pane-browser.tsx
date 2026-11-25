@@ -114,6 +114,7 @@ function Fixture() {
                   capabilities: {
                     files: "local-read-only",
                     changes: "local-read-only",
+                    pullRequests: true,
                     terminal: "unavailable",
                     preview: "desktop-only",
                     previewAutomation: "not-exposed-by-external-t3",

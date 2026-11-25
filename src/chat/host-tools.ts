@@ -4,7 +4,7 @@ import type { ChatProjection } from "./contracts.ts";
 import type { FleetRequest } from "../shared/host-links.ts";
 import { fleetChangesState, fleetControlOperations } from "../shared/host-links.ts";
 import { isRecord } from "../shared/json.ts";
-import { projectPullRequestsTool, readProjectPullRequests } from "./project-pull-requests.ts";
+import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
 
 export const hostTools: McpTool[] = [
   projectPullRequestsTool,
@@ -79,10 +79,7 @@ export async function callHostTool(
   };
   assertCurrent();
   if (name === projectPullRequestsTool.name) {
-    const result = await readProjectPullRequests(input, async (request) => {
-      assertCurrent();
-      return chat.rpc.request("pullRequests.list", request);
-    });
+    const result = await readRegisteredProjectPullRequests(chat.rpc, input, assertCurrent);
     assertCurrent();
     return result;
   }

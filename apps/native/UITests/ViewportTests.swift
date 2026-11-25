@@ -103,6 +103,18 @@ final class ViewportTests: XCTestCase {
         XCTAssertFalse(app.buttons["tot.jump-to-latest"].exists)
     }
 
+    func testNewReplyStaysAboveComposerWithoutAnotherScroll() {
+        let app = launch()
+        let composer = app.textViews["tot.composer"]
+        app.buttons["Short"].tap()
+        assertLatest(app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch, above: composer)
+        app.buttons["Cards"].tap()
+        let reply = app.staticTexts["The native result is ready for review."].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        assertLatest(reply, above: composer)
+        XCTAssertFalse(app.buttons["tot.jump-to-latest"].exists)
+    }
+
     func testKeyboardAndActivityAnchoring() {
         let app = launch()
         app.buttons["Short"].tap()

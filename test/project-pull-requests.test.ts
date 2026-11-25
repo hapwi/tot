@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   readProjectPullRequests,
+  readRegisteredProjectPullRequests,
   type ProjectPullRequestListPage,
 } from "../src/chat/project-pull-requests.ts";
 
@@ -29,6 +30,32 @@ const page: ProjectPullRequestListPage = {
   truncated: false,
   nextCursors: {},
 };
+
+test("Tot limits PR reads to current, user-added projects and never falls back to all repositories", async () => {
+  type Client = Parameters<typeof readRegisteredProjectPullRequests>[0];
+  const calls: unknown[] = [];
+  const runtime = { environmentId: "tot", workspace: "/data/private", baseDir: "/data" };
+  const projects = [
+    { id: "web", workspaceRoot: "/projects/web" },
+    { id: "chat", workspaceRoot: "/data/private" },
+    { id: "scratch", workspaceRoot: "/data/scratch" },
+    { id: "gone", workspaceRoot: "/projects/gone", deletedAt: "2026-11-25" },
+  ];
+  const rpc = {
+    runtime: () => runtime,
+    projectSnapshot: async () => projects,
+    request: async (_tag: string, request: { projectIds?: string[] }) => {
+      calls.push(request.projectIds);
+      return page;
+    },
+  } as unknown as Client;
+  assert.deepEqual((await readRegisteredProjectPullRequests(rpc, {})).pullRequests, [pr]);
+  for (const projectId of ["chat", "scratch", "gone", "not-registered"])
+    await assert.rejects(readRegisteredProjectPullRequests(rpc, { projectIds: [projectId] }), /already added to Tot/);
+  projects.shift();
+  assert.deepEqual((await readRegisteredProjectPullRequests(rpc, {})).pullRequests, []);
+  assert.deepEqual(calls, [["web"]]);
+});
 
 test("merge reports read all registered repositories and continue after an empty filtered page", async () => {
   let calls = 0;
