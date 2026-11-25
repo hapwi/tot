@@ -3,14 +3,14 @@
 ## Unreleased
 
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
-- iPhone chat no longer shows message timestamps. Swipe right on a reply to respond, or press and hold text to select a passage with the system selection handles.
+- iPhone chat no longer shows message timestamps. Swipe right across a finished reply to respond, including replies just received in the live thread, or press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
 - iPhone chat loads linked images in its authorized host session. Replies show the original sender and an image thumbnail instead of a raw Markdown link.
 - Sending from history on iPhone returns to the latest message. The jump button stays hidden when the latest message is fully visible.
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
 - The iPhone composer’s plus button stays sharp in both layouts and remains available while older messages load.
 
-- On iPhone, the compact composer centers its placeholder. When you send, text starts lifting from the editor while the thread lays out the new bubble. The composer and keyboard stay open. Stop replaces Send when a response starts.
+- On iPhone, the compact composer centers its placeholder. When you send, text lifts from the editor and finishes moving together with its bubble. The composer and keyboard stay open. Stop replaces Send when a response starts.
 
 - Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 

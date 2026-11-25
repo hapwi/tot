@@ -229,6 +229,7 @@ struct ResponseView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(MessageSwipe(reply: replyAction(for: message)))
                     .accessibilityIdentifier("tot.reply.\(message.id)")
                 case .activity(let items): WorkLogView(items: items, settled: settled)

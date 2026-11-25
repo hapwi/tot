@@ -614,9 +614,10 @@ final class TotStore {
         set { draft.text = newValue; persist() }
     }
 
-    /// A message the host has recorded, from the current window or an earlier loaded page.
+    /// Look in both host feeds. A finished reply can reach the native thread before the chat snapshot.
     func durableMessage(_ id: String) -> ChatMessage? {
         state?.messages.first { $0.id == id } ?? older.first { $0.id == id }
+            ?? threadWindow?.messages.first { $0.id == id && $0.role == "assistant" && $0.streaming != true }
     }
 
     /// Only a recorded Tot response can be a reply target; the host rejects anything else.
