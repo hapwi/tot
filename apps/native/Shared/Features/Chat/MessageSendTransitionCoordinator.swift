@@ -13,6 +13,7 @@ final class MessageSendTransitionCoordinator: NSObject {
         let capturedAt: CFTimeInterval
         var started: CFTimeInterval?
         weak var destination: UITextView?
+        weak var surface: UIView?
         var destinationAnchor = CGPoint.zero
     }
 
@@ -80,11 +81,22 @@ final class MessageSendTransitionCoordinator: NSObject {
         flight = current
     }
 
+    func bindSurface(_ view: UIView, id: String) {
+        guard var current = flight, current.id == id, current.surface !== view else { return }
+        UIView.performWithoutAnimation {
+            current.surface?.alpha = 1
+            view.alpha = 0
+        }
+        current.surface = view
+        flight = current
+    }
+
     func cancel() {
         displayLink?.invalidate()
         displayLink = nil
         UIView.performWithoutAnimation {
             flight?.destination?.alpha = 1
+            flight?.surface?.alpha = 1
             flight?.overlay.removeFromSuperview()
         }
         flight = nil
@@ -115,15 +127,19 @@ final class MessageSendTransitionCoordinator: NSObject {
         let end = CGPoint(x: rect.minX + flight.destinationAnchor.x - flight.sourceTextAnchor.x,
                           y: rect.minY + flight.destinationAnchor.y - flight.sourceTextAnchor.y)
         let progress = spring.value(target: 1.0, initialVelocity: 0, time: time) / endValue
+        let dx = end.x - flight.sourceOrigin.x
+        let dy = end.y - flight.sourceOrigin.y
+        let lift = min(12, abs(dx) * 0.065, max(0, -dy * 0.20))
+        let origin = CGPoint(x: flight.sourceOrigin.x + dx * progress,
+                             y: flight.sourceOrigin.y + dy * progress - lift * 4 * progress * (1 - progress))
         // Crossfade only once the glyphs meet. A time-only fade can show two messages if the
         // destination is still moving with a large scroll or keyboard adjustment.
-        let remaining = hypot(end.x - flight.sourceOrigin.x, end.y - flight.sourceOrigin.y) * (1 - progress)
-        let arrival = ComposerInputLayout.morphProgress(at: (4 - remaining) / 4)
+        let remaining = hypot(end.x - origin.x, end.y - origin.y)
+        let arrival = ComposerInputLayout.morphProgress(at: (3 - remaining) / 3)
         UIView.performWithoutAnimation {
-            flight.overlay.frame.origin = CGPoint(
-                x: flight.sourceOrigin.x + (end.x - flight.sourceOrigin.x) * progress,
-                y: flight.sourceOrigin.y + (end.y - flight.sourceOrigin.y) * progress
-            )
+            flight.overlay.frame.origin = origin
+            // Form the stationary bubble as the text enters it, on the same display tick.
+            flight.surface?.alpha = ComposerInputLayout.morphProgress(at: (progress - 0.58) / 0.36)
             flight.overlay.alpha = 1 - arrival
             target.alpha = arrival
         }
@@ -149,5 +165,26 @@ final class MessageSendTransitionCoordinator: NSObject {
               line.maxY > view.bounds.minY else { return CGPoint(x: fallbackX, y: fallbackY) }
         return CGPoint(x: line.minX - view.bounds.minX,
                        y: line.midY - font.lineHeight / 2 + font.ascender - view.bounds.minY)
+    }
+}
+
+/// Only a newly sent bubble needs a native surface driven by the flight's presentation clock.
+struct SentBubbleSurface: UIViewRepresentable {
+    let fill: Color
+    let motion: MessageSendTransitionCoordinator
+    let messageID: String
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.layer.cornerRadius = 12
+        view.layer.cornerCurve = .continuous
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        view.backgroundColor = UIColor(fill)
+        motion.bindSurface(view, id: messageID)
     }
 }

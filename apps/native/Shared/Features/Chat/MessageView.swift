@@ -67,13 +67,16 @@ struct UserMessageView: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
             .background {
-                RoundedRectangle(cornerRadius: 12).fill(theme.muted)
-                    .modifier(sendContext)
+                if animates {
+                    SentBubbleSurface(fill: theme.muted, motion: sendMotion, messageID: message.id)
+                } else {
+                    RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+                }
             }
             .accessibilityIdentifier("tot.bubble.\(message.id)")
             .padding(.leading, Self.leadingClearance)
             .frame(maxWidth: .infinity, alignment: .trailing)
-            DeliveryNotice(messageId: message.id)
+            DeliveryNotice(messageId: message.id).modifier(sendContext)
         }
         .accessibilityElement(children: .contain)
         .onAppear {

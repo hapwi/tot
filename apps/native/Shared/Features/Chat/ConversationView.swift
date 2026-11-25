@@ -86,7 +86,7 @@ struct ConversationView: View {
                         transcriptRow(row)
                             .transition(.identity)
                     }
-                    Color.clear.frame(height: 4).accessibilityHidden(true)
+                    Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
                 }
                 .scrollTargetLayout()
                 .background(TranscriptScrollerLocator(scroller: scroller))
@@ -260,7 +260,7 @@ struct ConversationView: View {
         TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], sendMotion: sendMotion, dockFocus: $dockFocus)
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
-            .padding(.horizontal, 16).padding(.bottom, 16)
+            .padding(.horizontal, 16).padding(.bottom, TranscriptEnd.rowSpacing)
             .background {
                 GeometryReader { geometry in
                     Color.clear.onChange(of: geometry.size.height) { old, new in
@@ -352,13 +352,20 @@ private struct TranscriptRowContent: View, Equatable {
 }
 
 private struct TranscriptEnd: Equatable {
+    static let rowSpacing: CGFloat = 16
+    static let trailingSpace: CGFloat = 4
     let bottom: CGFloat
     let atEnd: Bool
 
     init(_ geometry: ScrollGeometry) {
         bottom = Self.bottom(height: geometry.contentSize.height, viewport: geometry.containerSize.height,
                              topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
-        atEnd = geometry.contentOffset.y >= bottom - 2
+        atEnd = Self.isAtEnd(offset: geometry.contentOffset.y, bottom: bottom)
+    }
+
+    static func isAtEnd(offset: CGFloat, bottom: CGFloat) -> Bool {
+        // Once the last row is readable, only its padding and the tail spacer remain.
+        offset >= bottom - rowSpacing - trailingSpace - 2
     }
 
     static func bottom(height: CGFloat, viewport: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> CGFloat {
@@ -398,7 +405,7 @@ private struct TranscriptJumpButton: View {
     }
 
     var atEnd: Bool? {
-        view.map { $0.contentOffset.y >= bottomOffset(for: $0) - 2 }
+        view.map { TranscriptEnd.isAtEnd(offset: $0.contentOffset.y, bottom: bottomOffset(for: $0)) }
     }
 
     func moveToBottom(animated: Bool) {
