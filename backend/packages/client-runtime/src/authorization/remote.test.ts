@@ -247,7 +247,7 @@ describe("remote environment authorization", () => {
         deviceType: "desktop",
         os: "unknown",
       });
-      expect(websocketUrl.searchParams.get("clientOs")).toBe("unknown");
+      expect(websocketUrl.searchParams.has("clientOs")).toBe(false);
     }),
   );
 
@@ -454,7 +454,7 @@ describe("remote environment authorization", () => {
     }),
   );
 
-  it.effect("mints a websocket url that targets the rpc route with a short-lived ticket", () =>
+  it.effect("mints a websocket url with a short-lived ticket and only routing metadata", () =>
     Effect.gen(function* () {
       const fetch = recordedFetch(
         Response.json(
@@ -482,7 +482,7 @@ describe("remote environment authorization", () => {
       }).pipe(provideRemoteHttp(fetch.fetchFn));
 
       expect(url).toBe(
-        "wss://remote.example.com/ws?wsTicket=ws-ticket&clientSurface=mobile&clientAppVersion=1.2.3&clientDeviceType=phone&clientOs=Android&clientOsMajorVersion=15&clientDeviceModel=Pixel+9&connectionMethod=relay",
+        "wss://remote.example.com/ws?wsTicket=ws-ticket&clientSurface=mobile&clientAppVersion=1.2.3",
       );
     }),
   );

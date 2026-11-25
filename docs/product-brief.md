@@ -77,6 +77,8 @@ Persist conversation history, project knowledge, decisions, work references, and
 
 ## Architecture direction to validate
 
+Tot does not collect product usage analytics, create analytics identifiers, or send diagnostic logs, metrics, or traces to a collector. Keep troubleshooting diagnostics on the Tot host when adapting upstream code.
+
 - The hosting Tot desktop app owns its bundled backend lifetime and persistent knowledge, goals, assignments and recovery state. The in-app updater coordinates replacement and recovery as one product.
 - Tot Chat's backend owns the ongoing conversation, native provider session and event streaming independently of normal T3 Code. Its current implementation reuses T3's server code; that source lineage does not make it the user's normal T3 instance. A connected T3 supplies supported project and worker operations.
 - Tot's bundled Orchestrator V2 runs coding agents and owns project threads, workspaces and execution. A separate T3 Code installation is not required; its open-source code is a read-only engineering reference.

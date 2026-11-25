@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot removes inherited usage analytics and keeps diagnostic logs and traces on the host.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
