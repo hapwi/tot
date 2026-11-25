@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot, project bots, and workers can inspect the page’s scroll position, wait for scrolling inside embedded panes, and reject clicks based on coordinates outside the current browser viewport.
+
 - Tot reuses its browser tab when checking different sections of the same site. Other destinations stay in the current task tab unless a separate tab is needed, and your tabs stay untouched.
 
 - In expanded picture-in-picture chat, messages scroll behind the activity row and composer just like in the main chat.
