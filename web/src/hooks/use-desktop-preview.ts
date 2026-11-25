@@ -196,6 +196,12 @@ export function usePreviewBounds(
       return pending;
     };
     const hide = () => push(false);
+    // Electron rounds Mac page edges inward after applying native zoom. Keep
+    // fractional CSS coordinates until then so the guest stays inside the clip.
+    const coordinate = /mac/i.test(navigator.platform) ? (value: number) => value : Math.round;
+    const pageBounds = ({ x, y, width, height }: DOMRectReadOnly) => ({
+      x: coordinate(x), y: coordinate(y), width: coordinate(width), height: coordinate(height),
+    });
     const release = () => {
       disposed = true;
       // An overlay transition replaces this effect synchronously. Capture before hiding
@@ -225,11 +231,7 @@ export function usePreviewBounds(
         const rect = el?.getBoundingClientRect();
         const chrome = toolbarCoversPage && toolbar?.current?.getBoundingClientRect();
         if (!rect || !chrome) return hide();
-        const bounds = {
-          x: Math.round(rect.x), y: Math.round(rect.y),
-          width: Math.round(rect.width), height: Math.round(rect.height),
-        };
-        return push(false, bounds, 0, {
+        return push(false, pageBounds(rect), 0, {
           inset: 0,
           edge: { x: chrome.x, y: chrome.y, width: chrome.width, height: chrome.height },
         });
@@ -299,12 +301,7 @@ export function usePreviewBounds(
     const measure = () => {
       const rect = el.getBoundingClientRect();
       const chrome = toolbar?.current?.getBoundingClientRect();
-      const bounds = {
-        x: Math.round(rect.x),
-        y: Math.round(rect.y),
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-      };
+      const bounds = pageBounds(rect);
       if (bounds.width <= 0 || bounds.height <= 0) hide();
       else
         void push(

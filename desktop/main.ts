@@ -59,6 +59,7 @@ import { openBrowserMenu } from "./browser-menu.ts";
 import { BrowserAdBlocker } from "./browser-ad-blocker.ts";
 import { capturePage, cropEmulatedPreviewCapture } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
+import { macToolbarHoverContains } from "./browser-toolbar-geometry.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
 import { createServiceScreen } from "./service-screen.ts";
 import { execFile } from "node:child_process";
@@ -1204,14 +1205,13 @@ function syncMacToolbarHover() {
       ...tab.pageBounds,
       height: tab.toolbarInset,
     };
-    const left = content.x + x;
-    const top = content.y + y;
     publishToolbarEdge(
       tab,
-      pointer.x >= left &&
-        pointer.x < left + width &&
-        pointer.y >= top - 8 &&
-        pointer.y < top + Math.max(18, height),
+      macToolbarHoverContains(
+        pointer,
+        { x: content.x + x, y: content.y + y, width, height },
+        owner.getBounds().y,
+      ),
     );
   }, 50);
 }
@@ -1334,7 +1334,8 @@ async function bounds(input: PreviewBounds) {
     throw new Error("Invalid browser toolbar position.");
   const zoom = window.webContents.getZoomFactor();
   const size = window.getContentSize();
-  const rectangle = previewBounds(input.bounds, size, zoom);
+  const mac = process.platform === "darwin";
+  const rectangle = previewBounds(input.bounds, size, zoom, mac ? "inside" : "nearest");
   if (
     !input.visible ||
     tab.state.id !== activeTabId ||
@@ -1342,7 +1343,7 @@ async function bounds(input: PreviewBounds) {
     rectangle.height < 1
   ) {
     const coveredEdge =
-      process.platform === "darwin" && !input.visible && tab.watchToolbarEdge &&
+      mac && !input.visible && tab.watchToolbarEdge &&
       tab.state.id === activeTabId && input.toolbar?.edge;
     if (coveredEdge) tab.toolbarBounds = previewBounds(coveredEdge, size, zoom);
     hide(tab, Boolean(coveredEdge));
@@ -1361,12 +1362,13 @@ async function bounds(input: PreviewBounds) {
     ? Math.max(
         0,
         Math.min(
-          Math.round(cssRadius * zoom),
+          (mac ? Math.ceil : Math.round)(cssRadius * zoom),
           Math.floor(Math.min(rectangle.width, rectangle.height) / 2),
         ),
       )
     : 0;
   if (tab.cornerRadius !== radius) {
+    if (mac) tab.clip.setBorderRadius(radius);
     tab.view.setBorderRadius(radius);
     tab.cornerRadius = radius;
   }

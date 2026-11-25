@@ -47,6 +47,7 @@ import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
 import { BrowserToolbarContext, SurfaceActiveContext } from "./surface-active";
 import { desktopBridge } from "@/lib/workbench-bridge";
+import { macToolbarHoverContains } from "../../../../desktop/browser-toolbar-geometry.ts";
 import {
   useWorkbenchShortcut,
   workbenchShortcutAria,
@@ -210,16 +211,21 @@ export function WorkbenchPanel({
       element.removeEventListener("focusout", blur);
     };
   }, [autoHide, floatingToolbar, mac, showToolbar]);
+  const trackToolbarPointer = floatingToolbar && (mac || revealed);
   useEffect(() => {
-    if (!floatingToolbar || !revealed) return;
+    if (!trackToolbarPointer) return;
     const track = ({ clientX, clientY }: globalThis.PointerEvent) => {
       const rect = toolbar.current?.getBoundingClientRect();
-      setHovered(Boolean(rect && clientX >= rect.left && clientX < rect.right &&
-        clientY >= rect.top && clientY < rect.bottom));
+      if (!rect) return;
+      const inside = mac
+        ? macToolbarHoverContains({ x: clientX, y: clientY }, rect, 0)
+        : clientX >= rect.left && clientX < rect.right && clientY >= rect.top && clientY < rect.bottom;
+      setHovered(inside);
+      if (mac && inside) showToolbar();
     };
     window.addEventListener("pointermove", track, true);
     return () => window.removeEventListener("pointermove", track, true);
-  }, [floatingToolbar, revealed]);
+  }, [mac, trackToolbarPointer, showToolbar]);
   const overlayOpen = useOverlayOpen(autoHide && revealed);
   useEffect(() => {
     if (!autoHide || !revealed || hovered || keyboardFocused || overlayOpen) return;
@@ -464,7 +470,9 @@ export function WorkbenchPanel({
             id="workbench-browser-chrome"
             hidden={autoHide && !revealed}
             className={cn(
-              floatingToolbar && "rounded-t-(--tot-browser-radius)",
+              // The Mac frame owns the mask. Rounding this opaque fill again would
+              // let the lighter captured page show through the antialiased edge.
+              floatingToolbar && !mac && "rounded-t-(--tot-browser-radius)",
               floatingToolbar && (mac
                 ? "bg-background"
                 : "bg-[color-mix(in_oklab,var(--background),var(--foreground)_7%)] shadow-[inset_0_-1px_0_var(--border)]"),
