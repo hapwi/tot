@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In expanded picture-in-picture chat, messages scroll behind the activity row and composer just like in the main chat.
+
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.

@@ -1315,7 +1315,6 @@ html[data-tot-overlay-pending]
   max-height: var(--radix-popover-content-available-height);
 }
 .tot-mini-chat .tot-composer-dock {
-  position: relative;
   flex: 0 0 auto;
   min-height: 0;
   max-height: calc(100% - clamp(2.5rem, 22cqh, 6rem));
@@ -1354,6 +1353,7 @@ html[data-tot-overlay-pending]
   display: none;
 }
 .tot-mini-chat[data-minimized] .tot-composer-dock {
+  position: relative;
   max-height: none;
   margin-top: auto;
 }
