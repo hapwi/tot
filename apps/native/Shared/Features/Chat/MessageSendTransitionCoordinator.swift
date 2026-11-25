@@ -10,7 +10,8 @@ final class MessageSendTransitionCoordinator: NSObject {
         let overlay: UIView
         let sourceOrigin: CGPoint
         let sourceTextAnchor: CGPoint
-        let started: CFTimeInterval
+        let capturedAt: CFTimeInterval
+        var started: CFTimeInterval?
         weak var destination: UITextView?
         var destinationAnchor = CGPoint.zero
     }
@@ -57,7 +58,7 @@ final class MessageSendTransitionCoordinator: NSObject {
         copy.contentOffset = editor.contentOffset
 
         flight = Flight(id: id, window: window, overlay: overlay, sourceOrigin: frame.origin,
-                        sourceTextAnchor: textAnchor(in: editor), started: CACurrentMediaTime())
+                        sourceTextAnchor: textAnchor(in: editor), capturedAt: CACurrentMediaTime())
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
         let maxRate = Float(window.windowScene?.screen.maximumFramesPerSecond ?? 60)
         link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maxRate), maximum: maxRate, preferred: maxRate)
@@ -90,10 +91,10 @@ final class MessageSendTransitionCoordinator: NSObject {
     }
 
     @objc private func step(_ link: CADisplayLink) {
-        guard let flight else { cancel(); return }
-        let time = max(0, link.targetTimestamp - flight.started)
-        let phase = min(1, time / ComposerMotion.sendDuration)
-        guard phase < 1, flight.window.windowScene?.activationState == .foregroundActive else {
+        guard var flight else { cancel(); return }
+        let now = link.targetTimestamp
+        guard flight.window.windowScene?.activationState == .foregroundActive,
+              now - (flight.started ?? flight.capturedAt) < (flight.started == nil ? 0.26 : ComposerMotion.sendDuration) else {
             cancel()
             return
         }
@@ -102,6 +103,15 @@ final class MessageSendTransitionCoordinator: NSObject {
 
         // Read the presentation frame so scrolling and keyboard movement stay in the same space.
         let rect = renderedRect(target, in: flight.window)
+        guard let started = flight.started else {
+            guard rect.intersects(flight.window.bounds) else { return }
+            // Do not advance the spring while SwiftUI is creating the destination. The first
+            // rendered flight frame should be the captured composer glyphs, not mid-trajectory.
+            flight.started = now
+            self.flight = flight
+            return
+        }
+        let time = max(0, now - started)
         let end = CGPoint(x: rect.minX + flight.destinationAnchor.x - flight.sourceTextAnchor.x,
                           y: rect.minY + flight.destinationAnchor.y - flight.sourceTextAnchor.y)
         let progress = spring.value(target: 1.0, initialVelocity: 0, time: time) / endValue

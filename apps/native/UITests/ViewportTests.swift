@@ -78,13 +78,13 @@ final class ViewportTests: XCTestCase {
         app.buttons["Working"].tap()
         history.swipeDown(velocity: .fast)
         XCTAssertTrue(app.buttons["tot.jump-to-latest"].waitForExistence(timeout: 5))
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         var previousID = ""
         for message in ["Viewport send\nfrom history", "Viewport follow-up"] {
-            editor.tap()
-            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
             editor.typeText(message)
             let send = app.buttons["tot.send"]
-            restoreSoftwareKeyboard(app, field: editor, settling: send)
+            if !keyboard.exists || keyboard.frame.height < 150 { restoreSoftwareKeyboard(app, field: editor, settling: send) }
             send.tap()
             let bubble = app.descendants(matching: .any).matching(NSPredicate(
                 format: "identifier BEGINSWITH 'tot.message.' AND NOT (identifier BEGINSWITH 'tot.message.fixture-') AND identifier != %@", previousID
@@ -97,8 +97,7 @@ final class ViewportTests: XCTestCase {
             // The transcript value reports the store rows and follow state (fixture probe).
             XCTAssertEqual(XCTWaiter.wait(for: [aboveComposer], timeout: 5), .completed,
                            "\(history.value as? String ?? "") \(app.debugDescription)")
-            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
-            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+            XCTAssertTrue(keyboard.exists, "Send keeps the keyboard open for the next message")
             XCTAssertTrue(app.buttons["tot.stop"].exists, "Stop replaces send in the primary slot")
             previousID = bubble.identifier
         }
@@ -346,7 +345,7 @@ final class ViewportTests: XCTestCase {
         capture("draft-restored-after-process-termination")
     }
 
-    /// Tap-to-visible for a send and a refocused follow-up, independent of the text flight.
+    /// Tap-to-visible for a send and follow-up in the same focused editor.
     func testTapToVisibleSendAndFollowUp() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -356,14 +355,15 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(app.buttons["Short"].waitForExistence(timeout: 10))
         let editor = app.textViews["tot.composer"]
         let keyboard = app.keyboards.firstMatch
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         let control = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["tot.send", "tot.dictate", "tot.stop"])).firstMatch
         var report: [String] = []
         for message in ["Tap to visible", "Tap to visible follow-up"] {
-            editor.tap()
-            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
             editor.typeText(message)
             let send = app.buttons["tot.send"]
-            restoreSoftwareKeyboard(app, field: editor, settling: send)
+            if !keyboard.exists || keyboard.frame.height < 150 { restoreSoftwareKeyboard(app, field: editor, settling: send) }
+            let composerOrigin = editor.frame.minY
             send.tap()
             let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'visible='"), object: control)
             XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 5), .completed, "The bubble must reach the screen")
@@ -375,8 +375,12 @@ final class ViewportTests: XCTestCase {
             print("TOT_TAP_TO_VISIBLE \(message): \(value)")
             // Six 60 Hz frames: the send must not wait on the network, disk, a script load or an entrance fade.
             XCTAssertLessThanOrEqual(visible, 100, value)
-            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
-            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
+            XCTAssertTrue(keyboard.exists, "Send keeps the keyboard open")
+            let newest = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH 'tot.bubble.' AND NOT (identifier BEGINSWITH 'tot.bubble.fixture-')"
+            )).allElementsBoundByIndex.last
+            XCTAssertLessThan(newest?.frame.minY ?? .infinity, composerOrigin,
+                              "The sent text lands above the composer it left")
         }
         let attachment = XCTAttachment(string: report.joined(separator: "\n"))
         attachment.name = "tap-to-visible"; attachment.lifetime = .keepAlways; add(attachment)
@@ -736,9 +740,9 @@ final class ViewportTests: XCTestCase {
         send.tap()
         Thread.sleep(forTimeInterval: 0.8)
         XCTAssertEqual(editor.value as? String ?? "", "", "Send clears the draft")
-        XCTAssertFalse(keyboard.exists, "Send dismisses the software keyboard")
-        XCTAssertEqual(editor.frame.width, compactWidth, accuracy: 2, "Send returns the composer to its compact width")
-        XCTAssertEqual(state.value as? String, "offset=0 overflows=false focused=false")
+        XCTAssertTrue(keyboard.exists && keyboard.frame.height > 150, "Send keeps the software keyboard")
+        XCTAssertEqual(editor.frame, restingFrame, "Send keeps the focused composer expanded")
+        XCTAssertEqual(state.value as? String, resting)
         capture("editor-after-send")
     }
 

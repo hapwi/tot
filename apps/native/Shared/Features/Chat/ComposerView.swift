@@ -21,7 +21,6 @@ struct ComposerView: View {
     @State private var dictation = ComposerDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
-    @State private var tucksSentRecipients = false
     /// The caret's UTF-16 offset, for the command list that follows a typed "/".
     @State private var caret = 0
     @State private var projects: [ProjectFolder] = []
@@ -52,8 +51,7 @@ struct ComposerView: View {
 
     /// A quote can choose the reply route without removing the separately attached recipients.
     private var showsRecipientChips: Bool {
-        (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil &&
-            (!tucksSentRecipients || focused || !emptyInput || store.draft.reply != nil)
+        (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil
     }
 
     private var needsExpandedLayout: Bool {
@@ -97,9 +95,6 @@ struct ComposerView: View {
         }
         .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
         .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
-        .onChange(of: focused) { _, focused in
-            if focused { tucksSentRecipients = false }
-        }
         .onChange(of: store.draft.text) { _, _ in
             if voiceActive { cancelVoice() }
         }
@@ -157,7 +152,7 @@ struct ComposerView: View {
 
     private var composerSurface: some View {
         GlassEffectContainer(spacing: 0) {
-            composerContents.glassEffect(.regular, in: .rect(cornerRadius: 26 - 2 * morphProgress))
+            composerContents.glassEffect(.regular, in: .rect(cornerRadius: 26))
         }
         .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
         .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
@@ -177,7 +172,7 @@ struct ComposerView: View {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
         // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
-        .animation(reduceMotion || keyboardExpansion > 0 ? nil : ComposerMotion.spring, value: needsExpandedLayout)
+        .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
     }
 
     private var composerContents: some View {
@@ -281,9 +276,7 @@ struct ComposerView: View {
                 .font(.tot(.callout)).tracking(-0.15)
                 .foregroundStyle(Color(uiColor: .secondaryLabel))
                 .lineLimit(1)
-                .animation(reduceMotion ? nil : ComposerMotion.symbol) { label in
-                    label.opacity(store.draft.text.isEmpty ? 1 : 0)
-                }
+                .opacity(store.draft.text.isEmpty ? 1 : 0)
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -719,11 +712,6 @@ struct ComposerView: View {
         let animateText = !reduceMotion && sendMotion.begin(id: id)
         store.send(id: id, animateText: animateText)
         guard store.lastOutgoingMessageId == id else { sendMotion.cancel(); return }
-        // Resign in the send tap. UIKit owns the keyboard timeline and the composer follows its inset.
-        // Keep selected recipients for follow-ups without leaving the empty composer expanded.
-        tucksSentRecipients = true
-        focused = false
-        sendMotion.editor?.resignFirstResponder()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
     }
 }
