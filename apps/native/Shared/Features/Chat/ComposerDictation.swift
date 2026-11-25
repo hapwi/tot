@@ -52,9 +52,8 @@ final class ComposerDictation {
                 }
                 try Task.checkCancellation()
                 let session = AVAudioSession.sharedInstance()
-                // Let iOS choose an input, including a hands-free Bluetooth microphone. Do not
-                // force the speaker or try to take a car microphone that iOS hasn't routed to Tot.
-                try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .mixWithOthers])
+                // Interrupt media while recording and let iOS route the microphone, including Bluetooth hands-free.
+                try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
                 do {
                     try session.setActive(true)
                 } catch {

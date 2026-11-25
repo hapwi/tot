@@ -110,28 +110,34 @@ final class MessageSendTransitionCoordinator: NSObject {
             cancel()
             return
         }
-        guard let target = flight.destination, target.window === flight.window,
-              target.bounds.width > 0, target.bounds.height > 0 else { return }
-
-        // Read the presentation frame so scrolling and keyboard movement stay in the same space.
-        let rect = renderedRect(target, in: flight.window)
-        guard let started = flight.started else {
-            guard rect.intersects(flight.window.bounds) else { return }
-            // Do not advance the spring while SwiftUI is creating the destination. The first
-            // rendered flight frame should be the captured composer glyphs, not mid-trajectory.
-            flight.started = now
-            self.flight = flight
+        // Start lifting the actual glyphs on the first display tick, even while the list
+        // is still laying out or scrolling the optimistic message into view.
+        let elapsed = max(0, now - flight.capturedAt)
+        let departure = 14 * -expm1(-elapsed * 18)
+        let launchY = flight.sourceOrigin.y - departure
+        let target = flight.destination
+        let rect = target.flatMap { view -> CGRect? in
+            guard view.window === flight.window, !view.bounds.isEmpty else { return nil }
+            return renderedRect(view, in: flight.window)
+        }
+        guard let target, let rect, flight.started != nil || rect.intersects(flight.window.bounds) else {
+            if flight.started == nil { flight.overlay.frame.origin.y = launchY }
             return
+        }
+        let started = flight.started ?? max(flight.capturedAt, link.timestamp)
+        if flight.started == nil {
+            flight.started = started
+            self.flight = flight
         }
         let time = max(0, now - started)
         let end = CGPoint(x: rect.minX + flight.destinationAnchor.x - flight.sourceTextAnchor.x,
                           y: rect.minY + flight.destinationAnchor.y - flight.sourceTextAnchor.y)
         let progress = spring.value(target: 1.0, initialVelocity: 0, time: time) / endValue
         let dx = end.x - flight.sourceOrigin.x
-        let dy = end.y - flight.sourceOrigin.y
+        let dy = end.y - launchY
         let lift = min(12, abs(dx) * 0.065, max(0, -dy * 0.20))
         let origin = CGPoint(x: flight.sourceOrigin.x + dx * progress,
-                             y: flight.sourceOrigin.y + dy * progress - lift * 4 * progress * (1 - progress))
+                             y: launchY + dy * progress - lift * 4 * progress * (1 - progress))
         // Crossfade only once the glyphs meet. A time-only fade can show two messages if the
         // destination is still moving with a large scroll or keyboard adjustment.
         let remaining = hypot(end.x - origin.x, end.y - origin.y)
