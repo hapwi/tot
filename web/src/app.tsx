@@ -283,7 +283,11 @@ function useReplyTarget(showComposer: () => void) {
 // The activity row's height (h-8) plus the dock's gap (gap-2) above the composer.
 const ACTIVITY_RESERVE = 40;
 
-function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>, enabled: boolean) {
+function useComposerInset(
+  composerOverlay: RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+  floating = false,
+) {
   const [composerInset, setComposerInset] = useState(0);
   // T3 ChatView measures the overlay; the timeline and a covering work area reserve its footprint.
   // Committing synchronously keeps both in the same frame as the composer's new geometry. An empty
@@ -298,11 +302,24 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>, ena
         activity && getComputedStyle(activity).display === "none" ? ACTIVITY_RESERVE : 0;
       setComposerInset(Math.ceil(node.getBoundingClientRect().height) + reserve);
     };
-    const observer = new ResizeObserver(() => flushSync(measure));
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (!floating) {
+        flushSync(measure);
+        return;
+      }
+      // The PiP guest also observes the panel. Apply timeline padding outside
+      // that delivery pass so it can't force nested layout.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
     observer.observe(node);
     measure();
-    return () => observer.disconnect();
-  }, [composerOverlay, enabled]);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [composerOverlay, enabled, floating]);
   return composerInset;
 }
 
@@ -827,7 +844,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     setSettingsOpen(true);
   };
   const composerOverlay = useRef<HTMLDivElement>(null);
-  const measuredInset = useComposerInset(composerOverlay, !overlay);
   const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(overlay);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
@@ -842,6 +858,9 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     attachRef,
   );
   const miniChat = overlay && !composerCollapsed && composerHost.domComposer;
+  const miniChatExpanded = miniChat && !composerHost.minimized;
+  const measureDock = !overlay || miniChatExpanded;
+  const measuredInset = useComposerInset(composerOverlay, measureDock, miniChatExpanded);
   const frame = composerHost.frame;
   const reserveNativePage =
     miniChat && nativeBrowser && !composerHost.hostMenuOpen && desktopAvailable();
@@ -1074,14 +1093,14 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               <ShellStage
                 directChat={directChat}
                 covered={overlay && !miniChat}
-                miniChatExpanded={miniChat && !composerHost.minimized}
+                miniChatExpanded={miniChatExpanded}
                 name={name}
                 working={working}
                 scrollToEndRef={scrollToEndRef}
                 reply={reply}
                 retryMessage={retryMessage}
                 showNotice={showNotice}
-                composerInset={miniChat ? 0 : measuredInset}
+                composerInset={measureDock ? measuredInset : 0}
                 suggest={suggest}
                 onOpenWork={openWork}
               />
@@ -1340,7 +1359,7 @@ function ShellStage({
   const store = useTotStore();
   const { showWelcome } = useShellFrame();
   return (
-    // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
+    // The full-height timeline can scroll behind the floating dock.
     <div
       data-mini-chat-stage=""
       className={cn("relative flex min-h-0 flex-1 overflow-hidden", covered && "invisible")}
@@ -1537,6 +1556,8 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
     onInsert: (text, replace) => insertIntoComposer(composerRef.current, text, replace),
     onFocus: () => composerRef.current?.focus({ preventScroll: true }),
   });
+  const miniChatExpanded = overlay.active && !overlay.minimized && overlay.width > 0;
+  const measuredInset = useComposerInset(dock, miniChatExpanded, true);
   if (!overlay.width) return null;
   const minimized = overlay.active && overlay.minimized;
   return (
@@ -1570,7 +1591,7 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
           <ShellStage
             directChat={directChat}
             covered={false}
-            miniChatExpanded={overlay.active && !minimized}
+            miniChatExpanded={miniChatExpanded}
             name={name}
             working={working}
             scrollToEndRef={scrollToEndRef}
@@ -1579,7 +1600,7 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
               void store.retryMessage(id).catch((error) => showNotice(error.message))
             }
             showNotice={showNotice}
-            composerInset={0}
+            composerInset={miniChatExpanded ? measuredInset : 0}
             suggest={(text) => insertIntoComposer(composerRef.current, text)}
             onOpenWork={overlay.navigation.work}
           />

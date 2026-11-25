@@ -43,9 +43,11 @@ await mkdir(output, { recursive: true });
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
 const composerStyleOnly = process.argv.includes("--composer-style");
+const miniChatScrollOnly = process.argv.includes("--mini-chat-scroll-behind");
 const browserOverlayOnly = process.argv.includes("--browser-overlay-stability");
 const emptyWorkAreaOnly = process.argv.includes("--empty-work-area");
-const miniChatOnly = emptyWorkAreaOnly || browserOverlayOnly || composerStyleOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
+const miniChatOnly = emptyWorkAreaOnly || browserOverlayOnly || composerStyleOnly ||
+  miniChatScrollOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
 const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly;
@@ -908,7 +910,7 @@ try {
       await context.close();
       break miniChatChecks;
     }
-    if (!browserOverlayOnly)
+    if (!browserOverlayOnly && !miniChatScrollOnly)
       await page.getByRole("button", { name: "Agent terminals, 2 running" }).waitFor();
     const composerStyle = (node: Element) => {
       const style = getComputedStyle(node);
@@ -935,7 +937,7 @@ try {
       );
     };
     const readHistory = async (target: typeof page, mini: typeof chat) => {
-      await mini.locator("[data-mini-chat-stage]").hover();
+      await mini.locator("[data-mini-chat-stage]").hover({ position: { x: 24, y: 16 } });
       await target.mouse.wheel(0, -650);
       await mini.getByRole("button", { name: /jump to latest/i }).waitFor();
     };
@@ -953,7 +955,15 @@ try {
     };
     const checkPinnedComposer = async (target: typeof page, mini: typeof chat) => {
       const input = mini.locator("[data-mini-chat-input] textarea");
+      const dock = mini.locator(".tot-composer-dock");
+      const stage = mini.locator("[data-mini-chat-stage]");
       await assertComposerStyle(mini);
+      const stageBounds = (await stage.boundingBox())!;
+      const dockBounds = (await dock.boundingBox())!;
+      assert.ok(stageBounds.y + stageBounds.height > dockBounds.y + 48,
+        "the timeline continues behind the activity and composer dock");
+      assert.equal(await dock.evaluate((node) => getComputedStyle(node).backgroundColor),
+        "rgba(0, 0, 0, 0)", "the dock does not paint a full-width background");
       await input.fill("Keep the spacing consistent across the navigation. ".repeat(18));
       await mini.getByLabel("Upload photos or files").setInputFiles({
         name: "expanded.png",
@@ -975,6 +985,12 @@ try {
         0,
         "the dock cannot scroll",
       );
+      const jump = mini.getByRole("button", { name: /jump to latest/i });
+      if (await jump.isVisible()) await jump.click();
+      await atLatest(target);
+      const last = (await mini.getByText("Changes ready to review.").boundingBox())!;
+      assert.ok(last.y + last.height <= (await dock.boundingBox())!.y,
+        "the scroll inset leaves the latest message clear of the dock");
       await readHistory(target, mini);
       assert.deepEqual(
         await send.boundingBox(),
@@ -1033,7 +1049,13 @@ try {
       assert.deepEqual(await mini.boundingBox(), frame, "removing the last file restores the footprint");
     };
 
-    if (!browserOverlayOnly) {
+    if (miniChatScrollOnly) {
+      await openFullscreen();
+      await checkPinnedComposer(page, chat);
+      await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+      await chat.locator("[data-mini-chat-stage]").waitFor({ state: "hidden" });
+      console.log("PASS: inline PiP timeline runs behind the pinned dock and clears it at the end");
+    } else if (!browserOverlayOnly) {
       await openFullscreen();
       await assertComposerStyle(chat);
       if (composerStyleOnly) {
@@ -1249,6 +1271,14 @@ try {
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor();
     const guestChat = guest.getByRole("region", { name: "Mini chat" });
+    if (miniChatScrollOnly) {
+      await checkPinnedComposer(guest, guestChat);
+      await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
+      await stage.waitFor({ state: "hidden" });
+      console.log("PASS: native-overlay PiP keeps the same scroll-behind and compact layout");
+      await context.close();
+      break miniChatChecks;
+    }
     if (browserOverlayOnly) {
       await guestEditor.fill("Draft while using browser controls");
       const draftEditor = await guestEditor.elementHandle();
