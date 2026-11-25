@@ -13,12 +13,7 @@ struct UserMessageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     @State private var expanded = false
-    @State private var arriving: Bool
-
-    init(message: ChatMessage, arriving: Bool) {
-        self.message = message
-        _arriving = State(initialValue: arriving)
-    }
+    @State private var animateArrival = false
 
     var body: some View {
         let presentation = message.userPresentation
@@ -62,6 +57,16 @@ struct UserMessageView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(theme.muted, in: .rect(cornerRadius: 12))
+                // Keep the row at its final height for scroll anchoring. The keyframes supply
+                // their own start so the entrance doesn't depend on a prior rendered frame.
+                .keyframeAnimator(initialValue: 1.0, trigger: animateArrival) { bubble, progress in
+                    bubble
+                        .offset(y: 24 * (1 - progress))
+                        .scaleEffect(0.97 + 0.03 * progress, anchor: .bottomTrailing)
+                } keyframes: { _ in
+                    MoveKeyframe(0.0)
+                    CubicKeyframe(1.0, duration: 0.28, startVelocity: 5, endVelocity: 0)
+                }
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
@@ -69,13 +74,10 @@ struct UserMessageView: View {
             MessageMeta(text: text, createdAt: message.created_at)
         }
         .accessibilityElement(children: .contain)
-        // Lay out the complete row first. Only its drawing offset animates on a local send.
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18)) { content in
-            content.offset(y: arriving && !reduceMotion ? 10 : 0)
-        }
         .onAppear {
-            arriving = false
-            if store.claimSendEntrance(message.id) { store.markSendVisible(message.id) }
+            guard store.claimSendEntrance(message.id) else { return }
+            if !reduceMotion { animateArrival = true }
+            store.markSendVisible(message.id)
         }
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")

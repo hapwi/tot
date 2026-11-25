@@ -57,7 +57,7 @@ final class TotStore {
     /// This host's last known turn order (message IDs). Reset with the host, saved with the snapshot.
     @ObservationIgnored private var knownOrder: [String] = []
     /// Messages tapped Send on this device whose bubble has not yet shown its entrance.
-    @ObservationIgnored private(set) var sendEntrances: Set<String> = []
+    @ObservationIgnored private var sendEntrances: Set<String> = []
     /// When the host last delivered a full state projection; drives the freshness notice.
     private(set) var lastSynced: Date?
     private(set) var restoredSnapshot = false

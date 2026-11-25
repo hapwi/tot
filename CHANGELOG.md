@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sent messages on iPhone glide into the conversation again without moving the transcript or dismissing the keyboard.
+
 - iPhone Host updates now shows installed and available versions, download progress, and restart status in one native screen. Tapping Install starts that version without a second prompt.
 
 - iPhone dictation can use Bluetooth hands-free microphones that iOS makes available. If it can’t access a microphone or hear enough speech, it tells you instead of silently closing.

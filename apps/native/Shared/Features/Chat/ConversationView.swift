@@ -256,9 +256,7 @@ struct ConversationView: View {
     }
 
     private func transcriptRow(_ row: ConversationRow) -> some View {
-        let arriving = if case .user(let message) = row { store.sendEntrances.contains(message.id) } else { false }
-        return TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id],
-                                    arriving: arriving, dockFocus: $dockFocus)
+        TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], dockFocus: $dockFocus)
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.bottom, 16)
@@ -329,17 +327,16 @@ struct ConversationView: View {
 private struct TranscriptRowContent: View, Equatable {
     let row: ConversationRow
     let speaker: Speaker?
-    let arriving: Bool
     @Binding var dockFocus: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row == rhs.row && lhs.speaker == rhs.speaker && lhs.arriving == rhs.arriving
+        lhs.row == rhs.row && lhs.speaker == rhs.speaker
     }
 
     var body: some View {
         switch row {
         case .day(let date): DayMarker(date: date)
-        case .user(let message): UserMessageView(message: message, arriving: arriving)
+        case .user(let message): UserMessageView(message: message)
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })
