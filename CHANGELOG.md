@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Sent messages on iPhone glide into the conversation again without moving the transcript or dismissing the keyboard.
+- Sent messages on iPhone travel from the composer into the conversation without dismissing the keyboard.
+
+- Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 
 - iPhone Host updates now shows installed and available versions, download progress, and restart status in one native screen. Tapping Install starts that version without a second prompt.
 

@@ -11,6 +11,7 @@ struct ComposerView: View {
     @Environment(TotStore.self) private var store
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var editorFrame = CGRect.zero
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var choosingPhoto = false
@@ -222,6 +223,7 @@ struct ComposerView: View {
                         }
                     }
                 }, caretChanged: { caret = $0 }, caretRequest: caretRequest, removeRecipient: removeLastRecipient)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { editorFrame = $0 }
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
@@ -643,7 +645,11 @@ struct ComposerView: View {
         case .transcribing: "Transcribing dictation"
         }
         return Button {
-            if !voice { store.send(); return }
+            if !voice {
+                // Capture the filled editor before send clears it and possibly resizes the dock.
+                store.send(from: reduceMotion || editorFrame.isEmpty ? nil : editorFrame)
+                return
+            }
             switch voicePhase {
             case .idle: beginVoice()
             case .recording where previewVoice: previewVoice = false

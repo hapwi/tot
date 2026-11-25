@@ -11,9 +11,17 @@ struct UserMessageView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     let message: ChatMessage
     @State private var expanded = false
-    @State private var animateArrival = false
+    @State private var launch = false
+    // Keep the source through optimistic-to-saved reconciliation, even after claiming the entrance.
+    @State private var editor: CGRect?
+
+    init(message: ChatMessage, editor: CGRect?) {
+        self.message = message
+        _editor = State(initialValue: editor)
+    }
 
     var body: some View {
         let presentation = message.userPresentation
@@ -57,16 +65,11 @@ struct UserMessageView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(theme.muted, in: .rect(cornerRadius: 12))
-                // Keep the row at its final height for scroll anchoring. The keyframes supply
-                // their own start so the entrance doesn't depend on a prior rendered frame.
-                .keyframeAnimator(initialValue: 1.0, trigger: animateArrival) { bubble, progress in
-                    bubble
-                        .offset(y: 24 * (1 - progress))
-                        .scaleEffect(0.97 + 0.03 * progress, anchor: .bottomTrailing)
-                } keyframes: { _ in
-                    MoveKeyframe(0.0)
-                    CubicKeyframe(1.0, duration: 0.28, startVelocity: 5, endVelocity: 0)
-                }
+                .modifier(SentBubbleMotion(
+                    editor: reduceMotion ? nil : editor,
+                    launch: launch,
+                    rightToLeft: layoutDirection == .rightToLeft
+                ))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
@@ -76,11 +79,36 @@ struct UserMessageView: View {
         .accessibilityElement(children: .contain)
         .onAppear {
             guard store.claimSendEntrance(message.id) else { return }
-            if !reduceMotion { animateArrival = true }
+            launch = true
             store.markSendVisible(message.id)
         }
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
+    }
+}
+
+/// Draw the real bubble from the editor's text origin, then land it in the already laid-out row.
+private struct SentBubbleMotion: ViewModifier {
+    let editor: CGRect?
+    let launch: Bool
+    let rightToLeft: Bool
+
+    func body(content: Content) -> some View {
+        if let editor {
+            content.keyframeAnimator(initialValue: 0.0, trigger: launch) { bubble, progress in
+                bubble.visualEffect { effect, geometry in
+                    let destination = geometry.frame(in: .global)
+                    // Align the text insets (editor 5/8, bubble 16/12), not the outer borders.
+                    let horizontal = rightToLeft ? editor.maxX + 11 - destination.maxX : editor.minX - 11 - destination.minX
+                    let vertical = editor.minY - 4 - destination.minY
+                    return effect.offset(x: horizontal * (1 - progress), y: vertical * (1 - progress))
+                }
+            } keyframes: { _ in
+                CubicKeyframe(1.0, duration: 0.3, startVelocity: 4, endVelocity: 0)
+            }
+        } else {
+            content
+        }
     }
 }
 
