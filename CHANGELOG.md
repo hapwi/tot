@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot reuses its browser tab when checking different sections of the same site. Other destinations stay in the current task tab unless a separate tab is needed, and your tabs stay untouched.
+
 - In expanded picture-in-picture chat, messages scroll behind the activity row and composer just like in the main chat.
 
 - Model selection, saved prompts, and other popovers open outside the compact picture-in-picture chat without changing its size.

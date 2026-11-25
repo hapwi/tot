@@ -1691,7 +1691,8 @@ export class NativeMcp {
             ),
           ),
       );
-    // Changing task focus keeps explicit access to tabs this turn opened. Implicit picks stay task-local.
+    // Changing task focus keeps explicit access to tabs this turn opened. Opens may also match the
+    // original request's site. Other implicit picks stay task-local.
     const tabOwner = (tabId: unknown) =>
       sourceWorkId !== binding.workId &&
       typeof tabId === "string" &&
@@ -1754,6 +1755,7 @@ export class NativeMcp {
               invoke,
               tabOwner(input.tabId),
               route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+              sourceWorkId,
             )
           : await this.browsers!.callHost(
               sessionThread,
@@ -1761,6 +1763,7 @@ export class NativeMcp {
               input,
               invoke,
               tabOwner(input.tabId),
+              sourceWorkId,
             ),
       );
     if (operation === BROWSER_SCREENSHOT)

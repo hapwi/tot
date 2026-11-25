@@ -1413,7 +1413,7 @@ test("independent jobs in Tot's same conversation never borrow or implicitly nav
     nativePreview: true,
     browserClientId: device.clientId,
   });
-  t.mock.method(native, "tools", async () => [{ name: "preview_snapshot" }] as never);
+  t.mock.method(native, "tools", async () => [{ name: "preview_snapshot" }, { name: "preview_open" }] as never);
   t.mock.method(native, "client", () => ({
     rpc: async (_method: string, payload: { name: string; arguments: Record<string, unknown> }) =>
       invoke(payload.name, payload.arguments),
@@ -1431,6 +1431,18 @@ test("independent jobs in Tot's same conversation never borrow or implicitly nav
   };
   assert.equal(await openedTab({ tabId: a.tabId }), a.tabId);
   assert.equal(await openedTab({}), b.tabId);
+  const focusedOpen = async (url: string) => {
+    const response = (await native.call(
+      { workId: "job-b", sourceWorkId: "job-a", coordinatorRunId: "run" },
+      {},
+      "tot_browser_open",
+      { url },
+    )) as { structuredContent: { tabId: string } };
+    return response.structuredContent.tabId;
+  };
+  assert.equal(await focusedOpen("https://example.com/a"), a.tabId);
+  assert.equal(await focusedOpen("https://example.com/c"), b.tabId);
+  assert.equal(browsers.tabs.size, 2);
   const lease = await browsers.pin(device.clientId, "tot", a.tabId, "job-a");
   [...browsers.tabs.values()].find((tab) => tab.tabId === a.tabId)!.ownerId = "job-b";
   await assert.rejects(lease.run("preview_click", {}, invoke), /changed/);
@@ -1524,7 +1536,7 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
         device.clientId,
         thread,
         "preview_open",
-        { url: "https://another.example" },
+        { url: "https://another.example", reuseExistingTab: false },
         invoke,
       )
     ).structuredContent as any;
@@ -1564,7 +1576,10 @@ test("persona and worker steps reuse their own site tab and can open parallel ta
         invoke,
       )
     ).structuredContent as any;
-    assert.equal(reused.tabId, otherSite.tabId);
+    assert.equal(reused.tabId, parallel.tabId, "explicit reuse still prefers a tab on that site");
+    const count = browsers.tabs.size;
+    await browsers.call(device.clientId, thread, "preview_open", { url: "https://third.example" }, invoke);
+    assert.equal(browsers.tabs.size, count, "another destination alone does not open a tab");
   }
 });
 
@@ -1628,9 +1643,33 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
   await browsers.callHost("persona", "preview_open", {}, invoke);
   assert.equal(received.at(-1)!.reuseExistingTab, false);
   assert.equal(received.at(-1)!.tabId, undefined);
+  await browsers.callHost("persona", "preview_open", { reuseExistingTab: true }, invoke);
+  assert.equal(received.at(-1)!.tabId, undefined, "reuse cannot take over an unowned tab");
   await browsers.callHost("persona", "preview_open", { tabId: "existing" }, invoke);
   assert.equal(received.at(-1)!.reuseExistingTab, true);
   assert.equal(received.at(-1)!.tabId, "existing");
+});
+
+test("host browser opens keep the request on its site and only create tabs explicitly", async (t) => {
+  const { browsers, store, sessions } = fixture(t);
+  const thread = "tot";
+  sessions.push(
+    { tabId: "usage", navStatus: { _tag: "Success", url: "https://dashboard.example/usage" } },
+    { tabId: "other", navStatus: { _tag: "Success", url: "https://other.example/" } },
+    { tabId: "personal", navStatus: { _tag: "Success", url: "https://dashboard.example/usage?section=compute" } },
+  );
+  const ownerKey = (tabId: string) => desktopBrowserKey({ threadId: thread, tabId });
+  store.set("browser-host-task-owners", { [ownerKey("usage")]: "request", [ownerKey("other")]: "request" });
+  const host = new DesktopBrowsers(store, browsers.chat);
+  const open = (args: Record<string, unknown>, owner = "request") =>
+    host.callHost(thread, "preview_open", args, async (_name, input) => ({
+      structuredContent: { tabId: input.tabId, url: input.url },
+    }), owner, "request");
+  const usage = "https://dashboard.example/usage?section=compute";
+  assert.equal((await open({ url: usage, reuseExistingTab: true })).structuredContent?.tabId, "usage");
+  assert.equal((await open({ url: usage }, "focused-step")).structuredContent?.tabId, "usage");
+  assert.equal((await open({ url: "https://new.example/" })).structuredContent?.tabId, "other");
+  assert.equal((await open({ url: usage, reuseExistingTab: false })).structuredContent?.tabId, undefined);
 });
 
 test("standalone host closes an agent tab on a later turn and an explicitly requested tab across threads", async (t) => {
