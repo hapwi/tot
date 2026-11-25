@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Mac, the browser’s device toolbar keeps the emulated page inside its fitted preview frame.
+
 - Tot removes inherited usage analytics and keeps diagnostic logs and traces on the host.
 
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.

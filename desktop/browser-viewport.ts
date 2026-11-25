@@ -74,6 +74,7 @@ export function applyBrowserViewport(
   },
   viewport: BrowserViewport | null,
   bounds: { width: number; height: number },
+  platform = process.platform,
 ): Promise<boolean> {
   if (bounds.width < 1 || bounds.height < 1) return Promise.resolve(false);
   const scale = viewport
@@ -100,6 +101,9 @@ export function applyBrowserViewport(
           deviceScaleFactor: 0,
           mobile: false,
           scale,
+          // Keep Chromium from resizing the Mac native surface to the emulated
+          // dimensions. Electron already sizes it to the fitted work-area frame.
+          ...(platform === "darwin" ? { dontSetVisibleSize: true } : {}),
         });
       else await wc.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
       appliedViewports.set(wc, { key, scale });

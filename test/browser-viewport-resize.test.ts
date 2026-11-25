@@ -73,6 +73,27 @@ test("unchanged responsive viewports keep the live page's emulation and scroll s
   assert.equal(calls.length, 3);
 });
 
+test("Mac emulates the requested dimensions without resizing the fitted native view", async () => {
+  const { applyBrowserViewport } = await import("../desktop/browser-viewport.ts");
+  const calls: Record<string, unknown>[] = [];
+  const contents = () => ({
+    debugger: {
+      on() {},
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async (_method: string, params: Record<string, unknown> = {}) => calls.push(params),
+    },
+  });
+  const viewport = { width: 1440, height: 900 };
+  const bounds = { width: 888, height: 555 };
+  await applyBrowserViewport(contents(), viewport, bounds, "darwin");
+  await applyBrowserViewport(contents(), viewport, bounds, "linux");
+  assert.deepEqual(calls[0], { ...calls[1], dontSetVisibleSize: true });
+  assert.equal(calls[0].width, 1440);
+  assert.equal(calls[0].height, 900);
+  assert.equal(calls[0].scale, 555 / 900);
+});
+
 test("agent input is converted from CSS coordinates to the scaled native surface", async () => {
   const { applyBrowserViewport, browserInputParams } =
     await import("../desktop/browser-viewport.ts");
