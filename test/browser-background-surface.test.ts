@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
+import { macToolbarHoverContains } from "../desktop/browser-toolbar-geometry.ts";
 import { captureBrowserSnapshot, cropEmulatedPreviewCapture } from "../desktop/capture.ts";
 import type { PreviewTab } from "../web/src/lib/workbench-bridge.ts";
 import {
@@ -391,7 +392,8 @@ test("Mac toolbar hover follows the chrome above a responsive page", () => {
   const start = source.indexOf("function macToolbarTarget(");
   const functions = source.slice(start, source.indexOf("function syncBrowserShield(", start));
   const content = { x: 200, y: 100 };
-  const pointer = { x: 700, y: 110 };
+  const windowTop = 78;
+  const pointer = { x: 700, y: windowTop };
   const tab = {
     attached: true,
     watchToolbarEdge: true,
@@ -404,16 +406,23 @@ test("Mac toolbar hover follows the chrome above a responsive page", () => {
   const hovered: boolean[] = [];
   const sync = new Function(
     "process", "window", "tabs", "activeTabId", "screen", "setInterval", "publishToolbarEdge",
+    "macToolbarHoverContains",
     `let macToolbarHover; ${functions}; return syncMacToolbarHover`,
   )(
     { platform: "darwin" },
-    { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, getContentBounds: () => content },
+    {
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      getContentBounds: () => content, getBounds: () => ({ y: windowTop }),
+    },
     new Map([["tab", tab]]), "tab", { getCursorScreenPoint: () => pointer },
     (callback: () => void) => { poll = callback; return 1; },
     (_tab: unknown, inside: boolean) => hovered.push(inside),
+    macToolbarHoverContains,
   );
   sync();
   assert.ok(poll);
+  poll();
+  pointer.y = windowTop - 1;
   poll();
   pointer.y = content.y + tab.pageBounds.y;
   poll();
@@ -424,7 +433,7 @@ test("Mac toolbar hover follows the chrome above a responsive page", () => {
   poll();
   pointer.y = 300;
   poll();
-  assert.deepEqual(hovered, [true, false, true, false]);
+  assert.deepEqual(hovered, [true, false, false, true, false]);
 });
 
 test("Mac repaints an attached responsive view after changing its bounds or metrics", async () => {
