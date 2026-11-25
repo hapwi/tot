@@ -725,7 +725,9 @@ struct ComposerView: View {
         let id = nextSendID
         let animateText = !reduceMotion && !store.draft.text.isEmpty
         // Swap the source anchor for the optimistic row in the same transaction as the draft clears.
-        withAnimation(reduceMotion ? nil : ComposerMotion.spring) {
+        var transaction = Transaction(animation: animateText ? ComposerMotion.spring : nil)
+        transaction.outgoingTextID = animateText ? id : nil
+        withTransaction(transaction) {
             store.send(id: id, animateText: animateText)
             if store.lastOutgoingMessageId == id {
                 nextSendID = UUID().uuidString

@@ -27,6 +27,7 @@ final class ViewportTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertEqual(bubble.frame.width, short.width, accuracy: 1, "Acknowledgement must retain the compact bubble")
         XCTAssertEqual(bubble.frame.height, short.height, accuracy: 1)
+        XCTAssertEqual(bubble.frame.maxX, short.maxX, accuracy: 1)
         let composer = app.textViews["tot.composer"]
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -38,10 +39,12 @@ final class ViewportTests: XCTestCase {
         let long = bubble.frame
         XCTAssertGreaterThan(long.height, short.height * 2)
         XCTAssertLessThanOrEqual(long.width, app.frame.width - 64)
+        XCTAssertEqual(long.maxX, short.maxX, accuracy: 1, "Short and long sends share the same trailing edge")
         app.buttons["Ack"].tap()
         Thread.sleep(forTimeInterval: 1)
         XCTAssertEqual(bubble.frame.width, long.width, accuracy: 1)
         XCTAssertEqual(bubble.frame.height, long.height, accuracy: 1)
+        XCTAssertEqual(bubble.frame.maxX, long.maxX, accuracy: 1)
         capture("short-and-long-acknowledged")
     }
 
