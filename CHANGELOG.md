@@ -12,7 +12,9 @@
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
-## 0.60.1 candidate
+## 0.60.1 - 2026-11-24
+
+Published as [`v0.60.1`](https://github.com/hapwi/tot/releases/tag/v0.60.1) from `55ca8d8b266348292bd75423d4484c1b6466c510`. GitHub release `457734188` was marked Latest stable with twelve verified assets.
 
 - On Mac, move the pointer to the top edge of the window above the browser to reveal its toolbar. The toolbar and page stay inside the work area’s rounded corners.
 
