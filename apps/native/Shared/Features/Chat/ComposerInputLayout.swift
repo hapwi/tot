@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum ComposerMotion {
+    static let spring: Animation = .spring(duration: 0.31, bounce: 0.08)
+}
+
 /// Keeps the same editor instance when its controls move from the idle pill to the lower row.
 struct ComposerInputLayout: Layout {
     var progress: CGFloat
@@ -9,6 +13,8 @@ struct ComposerInputLayout: Layout {
     }
 
     let actionsWidth: CGFloat
+    static let textLeadingInset: CGFloat = 5
+    static let textTopInset: CGFloat = 8
 
     // One curve for the glass, intrinsic height and controls. A flat interval near either end
     // would make the controls wait while the keyboard and the rest of the composer are moving.
@@ -59,5 +65,17 @@ struct ComposerInputLayout: Layout {
                           proposal: .init(width: waveformWidth, height: 28 + 8 * progress))
         subviews[5].place(at: CGPoint(x: right - 52, y: rowY), anchor: .trailing,
                           proposal: .init(width: 44, height: 44))
+
+        // Move the mounted label itself, so it stays sharp and doesn't switch alignment mid-flight.
+        let inset = Self.textLeadingInset
+        let textStart = left + editorX + inset
+        let textEnd = left + editorX + editorWidth - inset
+        let centeredWidth = 2 * min(bounds.midX - textStart, textEnd - bounds.midX)
+        let available = max(1, centeredWidth + (textEnd - textStart - centeredWidth) * progress)
+        let labelSize = subviews[6].sizeThatFits(.init(width: available, height: nil))
+        let centeredX = bounds.midX - labelSize.width / 2
+        subviews[6].place(at: CGPoint(x: centeredX + (textStart - centeredX) * progress,
+                                     y: editorY + Self.textTopInset),
+                          anchor: .topLeading, proposal: ProposedViewSize(labelSize))
     }
 }

@@ -57,8 +57,7 @@ final class TotStore {
     /// This host's last known turn order (message IDs). Reset with the host, saved with the snapshot.
     @ObservationIgnored private var knownOrder: [String] = []
     /// Messages tapped Send on this device whose bubble has not yet shown its entrance.
-    private struct SendEntrance { let source: CGRect? }
-    @ObservationIgnored private var sendEntrances: [String: SendEntrance] = [:]
+    @ObservationIgnored private var sendEntrances: [String: Bool] = [:]
     /// When the host last delivered a full state projection; drives the freshness notice.
     private(set) var lastSynced: Date?
     private(set) var restoredSnapshot = false
@@ -1030,7 +1029,7 @@ final class TotStore {
           catch { return error.localizedDescription }
     }
 
-    func send(from editor: CGRect? = nil) {
+    func send(id: String, animateText: Bool) {
         guard canSend else {
             if let reason = sendAvailability.reason { error = reason }
             return
@@ -1079,7 +1078,7 @@ final class TotStore {
         }
         // Files, quoted replies and Act As use the host's existing attachment and recipient bindings.
         let target = recipient == nil && draft.photos.isEmpty && draft.reply == nil ? conversationTarget : nil
-        outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText,
+        outgoingDraft.beginSubmission(id: id, personaID: recipient, personaText: body, wireText: wireText,
                                       conversation: target, steerRunId: target == nil || trimmed.hasPrefix("/") ? nil : activeChatRunId,
                                       participants: participants)
         guard let pending = outgoingDraft.pending else { return }
@@ -1090,7 +1089,7 @@ final class TotStore {
                 followUps[pending.id] = followUps[previous] ?? .message(previous)
             }
         }
-        sendEntrances[pending.id] = SendEntrance(source: editor)
+        sendEntrances[pending.id] = animateText
         publish(pending, newSend: true)
         lastOutgoingMessageId = pending.id
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
@@ -1137,7 +1136,7 @@ final class TotStore {
     }
     /// One entrance per send: acknowledgement, refetch and lazy-row reappearance find it claimed.
     func claimSendEntrance(_ id: String) -> Bool { sendEntrances.removeValue(forKey: id) != nil }
-    func sendSource(for id: String) -> CGRect? { sendEntrances[id]?.source }
+    func animatesSendEntrance(_ id: String) -> Bool { sendEntrances[id] == true }
 
     var activeChatRunId: String? {
         if let threadWindow { return threadCurrent ? threadWindow.steerableRunId : nil }

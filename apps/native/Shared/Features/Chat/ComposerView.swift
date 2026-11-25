@@ -11,7 +11,8 @@ struct ComposerView: View {
     @Environment(TotStore.self) private var store
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var editorFrame = CGRect.zero
+    @State private var nextSendID = UUID().uuidString
+    @State private var compactAfterSend = false
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var choosingPhoto = false
@@ -30,6 +31,7 @@ struct ComposerView: View {
     @State private var dismissedSlash: String?
     /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
     @State private var previewVoice = false
+    let sendSpace: Namespace.ID
     var maxEditorLines: CGFloat = 7
     var keyboardExpansion: CGFloat = 0
 
@@ -54,11 +56,16 @@ struct ComposerView: View {
         (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil
     }
 
+    private var needsExpandedLayout: Bool {
+        !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
+            store.draft.task != nil || !store.draft.extraTasks.isEmpty || store.draft.contextRecords != nil ||
+            showsRecipientChips || dynamicTypeSize.isAccessibilitySize
+    }
+
     private var expansion: CGFloat {
-        if !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
-            store.draft.task != nil || store.draft.pending != nil || showsRecipientChips ||
-            dynamicTypeSize.isAccessibilitySize || (focused && GCKeyboard.coalesced != nil) { return 1 }
-        return keyboardExpansion
+        if needsExpandedLayout { return 1 }
+        if compactAfterSend { return 0 }
+        return focused && GCKeyboard.coalesced != nil ? 1 : keyboardExpansion
     }
 
     private var morphProgress: CGFloat { ComposerInputLayout.morphProgress(at: expansion) }
@@ -77,59 +84,7 @@ struct ComposerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let token = slashToken, !slashOptions(token).isEmpty { slashMenu(token) }
-            if showsRecipientChips { recipientChips }
-            if let reply = store.draft.reply { replyPreview(reply) }
-            if let task = store.draft.task { taskPreview(task) }
-            ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
-            if store.draft.contextRecords != nil {
-                HStack { Label("Saved context", systemImage: "paperclip"); clearButton("Remove saved context") { store.clearSavedContext() } }
-                    .font(.footnote)
-            }
-            if !store.draft.photos.isEmpty { attachments }
-            if let hint = store.suggestedReply, hint.runId != dismissedSuggestion {
-                HStack {
-                    Button { store.composerText = hint.text; focusEditor() } label: {
-                        Label(hint.text, systemImage: "text.bubble").lineLimit(2).multilineTextAlignment(.leading)
-                    }
-                    Spacer(minLength: 0)
-                    Button("Dismiss suggestion", systemImage: "xmark") { dismissedSuggestion = hint.runId }
-                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                }.font(.subheadline).padding(.horizontal, 14)
-            }
-            editorInput
-            if let reason = blocked.flatMap({ store.draft.text.isEmpty ? nil : $0 }) ?? store.composerNotice {
-                Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
-                    .padding(.horizontal, 16).padding(.bottom, 2)
-            }
-        }
-        .task(id: slashToken == nil ? nil : store.connection?.instanceId) {
-            guard slashToken != nil, let api = store.api else { return }
-            projects = api.projectFolders.rows ?? []
-            await api.warmProjectFolders()
-            guard !Task.isCancelled, store.api === api else { return }
-            projects = api.projectFolders.rows ?? []
-        }
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
-        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
-        // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
-        // leaves the composer drawn in place instead of morphing the whole glass into the menu.
-        .overlayPreferenceValue(AttachmentSlot.self) { slot in
-            GeometryReader { proxy in
-                if let slot {
-                    let rect = proxy[slot]
-                    attachmentControl
-                        .animation(voiceAnimation, value: voiceActive)
-                        .frame(width: rect.width, height: rect.height)
-                        .position(x: rect.midX, y: rect.midY)
-                }
-            }
-        }
-        .overlay {
-            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
-        }
+        GlassEffectContainer(spacing: 0) { composerSurface }
         .onDisappear { cancelVoice() }
         .task {
             // After the first frame, never on the send tap.
@@ -144,6 +99,10 @@ struct ComposerView: View {
         .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
         .onChange(of: store.draft.text) { _, _ in
             if voiceActive { cancelVoice() }
+            if !store.draft.text.isEmpty { compactAfterSend = false }
+        }
+        .onChange(of: focused) { _, focused in
+            if focused { compactAfterSend = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
             if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -197,6 +156,64 @@ struct ComposerView: View {
         } isTargeted: { dropTargeted = $0 }
     }
 
+    private var composerSurface: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let token = slashToken, !slashOptions(token).isEmpty { slashMenu(token) }
+            if showsRecipientChips { recipientChips }
+            if let reply = store.draft.reply { replyPreview(reply) }
+            if let task = store.draft.task { taskPreview(task) }
+            ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
+            if store.draft.contextRecords != nil {
+                HStack { Label("Saved context", systemImage: "paperclip"); clearButton("Remove saved context") { store.clearSavedContext() } }
+                    .font(.footnote)
+            }
+            if !store.draft.photos.isEmpty { attachments }
+            if let hint = store.suggestedReply, hint.runId != dismissedSuggestion {
+                HStack {
+                    Button { store.composerText = hint.text; focusEditor() } label: {
+                        Label(hint.text, systemImage: "text.bubble").lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Dismiss suggestion", systemImage: "xmark") { dismissedSuggestion = hint.runId }
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }.font(.subheadline).padding(.horizontal, 14)
+            }
+            editorInput
+            if let reason = blocked.flatMap({ store.draft.text.isEmpty ? nil : $0 }) ?? store.composerNotice {
+                Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    .padding(.horizontal, 16).padding(.bottom, 2)
+            }
+        }
+        .task(id: slashToken == nil ? nil : store.connection?.instanceId) {
+            guard slashToken != nil, let api = store.api else { return }
+            projects = api.projectFolders.rows ?? []
+            await api.warmProjectFolders()
+            guard !Task.isCancelled, store.api === api else { return }
+            projects = api.projectFolders.rows ?? []
+        }
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
+        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
+        // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
+        // leaves the composer drawn in place instead of morphing the whole glass into the menu.
+        .overlayPreferenceValue(AttachmentSlot.self) { slot in
+            GeometryReader { proxy in
+                if let slot {
+                    let rect = proxy[slot]
+                    attachmentControl
+                        .animation(voiceAnimation, value: voiceActive)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
+        .overlay {
+            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
+        }
+        // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
+        .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
+    }
+
     private var editorInput: some View {
         @Bindable var composer = store
         let progress = morphProgress
@@ -213,7 +230,7 @@ struct ComposerView: View {
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
-                placeholder: (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything",
+                centersEmptyEditor: progress == 0,
                 maximumLines: lineLimit,
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
@@ -228,7 +245,18 @@ struct ComposerView: View {
                         }
                     }
                 }, caretChanged: { caret = $0 }, caretRequest: caretRequest, removeRecipient: removeLastRecipient)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { editorFrame = $0 }
+                .overlay(alignment: .topLeading) {
+                    if !reduceMotion, !store.draft.text.isEmpty {
+                        // Match text origins, not editor and bubble sizes. The UIKit editor itself stays mounted.
+                        Color.clear.frame(width: 1, height: 1)
+                            .matchedGeometryEffect(id: nextSendID, in: sendSpace, properties: .position, anchor: .topLeading)
+                            .padding(.top, ComposerInputLayout.textTopInset)
+                            .padding(.leading, ComposerInputLayout.textLeadingInset)
+                            .id(nextSendID)
+                            .transition(.identity)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
@@ -263,6 +291,13 @@ struct ComposerView: View {
                     .transition(.identity)
                 }
             }
+            Text((store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything")
+                .font(.tot(.callout)).tracking(-0.15)
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .lineLimit(1)
+                .opacity(store.draft.text.isEmpty ? 1 : 0)
+                .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
 
@@ -655,8 +690,7 @@ struct ComposerView: View {
         }
         return Button {
             if !voice {
-                // Capture the filled editor before send clears it and possibly resizes the dock.
-                store.send(from: reduceMotion || editorFrame.isEmpty ? nil : editorFrame)
+                sendMessage()
                 return
             }
             switch voicePhase {
@@ -685,6 +719,22 @@ struct ComposerView: View {
         .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
+    }
+
+    private func sendMessage() {
+        let id = nextSendID
+        let animateText = !reduceMotion && !store.draft.text.isEmpty
+        // Swap the source anchor for the optimistic row in the same transaction as the draft clears.
+        withAnimation(reduceMotion ? nil : ComposerMotion.spring) {
+            store.send(id: id, animateText: animateText)
+            if store.lastOutgoingMessageId == id {
+                nextSendID = UUID().uuidString
+                compactAfterSend = true
+            }
+        }
+        if store.lastOutgoingMessageId == id {
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        }
     }
 }
 
