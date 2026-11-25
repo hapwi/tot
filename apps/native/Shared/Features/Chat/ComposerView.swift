@@ -49,9 +49,14 @@ struct ComposerView: View {
     /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
     private static let compactInset: CGFloat = 12
 
+    /// A quote can choose the reply route without removing the separately attached recipients.
+    private var showsRecipientChips: Bool {
+        (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil
+    }
+
     private var expansion: CGFloat {
         if !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
-            store.draft.task != nil || store.draft.pending != nil || store.recipientSelectionApplies ||
+            store.draft.task != nil || store.draft.pending != nil || showsRecipientChips ||
             dynamicTypeSize.isAccessibilitySize || (focused && GCKeyboard.coalesced != nil) { return 1 }
         return keyboardExpansion
     }
@@ -74,7 +79,7 @@ struct ComposerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let token = slashToken, !slashOptions(token).isEmpty { slashMenu(token) }
-            if store.recipientSelectionApplies { recipientChips }
+            if showsRecipientChips { recipientChips }
             if let reply = store.draft.reply { replyPreview(reply) }
             if let task = store.draft.task { taskPreview(task) }
             ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
@@ -451,7 +456,7 @@ struct ComposerView: View {
             }
             .padding(.vertical, 7)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(id == "actas" ? "Creating a persona" : "Sending to \(name)")
+            .accessibilityLabel(id == "actas" ? "Creating a persona" : "Attached persona \(name)")
             .accessibilityIdentifier("tot.persona.selected")
             clearButton(store.selectedPersonas.count == 1 ? "Remove persona" : "Remove \(name)") {
                 store.selectedPersonas.removeAll { $0 == id }
@@ -461,7 +466,7 @@ struct ComposerView: View {
     }
 
     private func removeLastRecipient() -> Bool {
-        guard store.recipientSelectionApplies, store.draft.pending == nil, !store.sending else { return false }
+        guard showsRecipientChips, store.draft.pending == nil, !store.sending else { return false }
         if store.selectedPersonas.isEmpty { store.selectedComposerProject = nil }
         else { store.selectedPersonas.removeLast() }
         return true

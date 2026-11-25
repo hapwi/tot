@@ -15,6 +15,7 @@ struct UserMessageView: View {
     let message: ChatMessage
     @State private var expanded = false
     @State private var launch = false
+    private static let leadingClearance: CGFloat = 48
     // Keep the source through optimistic-to-saved reconciliation, even after claiming the entrance.
     @State private var editor: CGRect?
 
@@ -41,7 +42,7 @@ struct UserMessageView: View {
                 .modifier(sendContext)
             }
             HStack(spacing: 0) {
-                Spacer(minLength: 48)
+                Spacer(minLength: Self.leadingClearance)
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task) }
                     MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
@@ -74,7 +75,7 @@ struct UserMessageView: View {
             }
             DeliveryNotice(messageId: message.id)
         }
-        .modifier(MessageSwipe(createdAt: message.created_at))
+        .modifier(MessageSwipe(leadingClearance: Self.leadingClearance, createdAt: message.created_at))
         .accessibilityElement(children: .contain)
         .onAppear {
             guard store.claimSendEntrance(message.id) else { return }
