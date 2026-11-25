@@ -145,6 +145,13 @@ struct ComposerView: View {
                 dictation.finish()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
+            if let raw = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+               reason == .oldDeviceUnavailable || reason == .noSuitableRouteForCategory {
+                dictation.inputRouteChanged()
+            }
+        }
         .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil }, set: { if !$0 { dictation.notice = nil } })) {
             Button("OK") { dictation.notice = nil }
         } message: { Text(dictation.notice ?? "") }

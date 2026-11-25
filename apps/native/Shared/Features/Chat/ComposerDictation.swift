@@ -52,9 +52,18 @@ final class ComposerDictation {
                 }
                 try Task.checkCancellation()
                 let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.record, mode: .measurement)
-                try session.setActive(true)
+                // Let iOS choose an input, including a hands-free Bluetooth microphone. Do not
+                // force the speaker or try to take a car microphone that iOS hasn't routed to Tot.
+                try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .mixWithOthers])
+                do {
+                    try session.setActive(true)
+                } catch {
+                    throw TotError.message("The microphone is busy or unavailable. Finish any call or Siri request and try again.")
+                }
                 ownsAudioSession = true
+                guard session.isInputAvailable else {
+                    throw TotError.message("iOS hasn’t made a microphone available to Tot. Try the iPhone microphone or a headset that supports calls.")
+                }
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("tot-dictation-" + id.uuidString + ".caf")
                 recordingURL = url
                 let recorder = try AVAudioRecorder(url: url, settings: [
@@ -76,9 +85,23 @@ final class ComposerDictation {
         }
     }
 
-    func finish() {
+    func finish() { finish(emptyMessage: "No speech detected. Check the microphone and try again.") }
+
+    func inputRouteChanged() {
+        guard phase == .recording else { return }
+        let session = AVAudioSession.sharedInstance()
+        // If iOS switched to another usable microphone, leave the recording alone.
+        guard session.currentRoute.inputs.isEmpty || recorder?.isRecording != true else { return }
+        finish(emptyMessage: "Dictation stopped when the microphone became unavailable. Try again with the current audio connection.")
+    }
+
+    private func finish(emptyMessage: String) {
         guard phase == .recording, let url = recordingURL, let module = transcriber, let id = sessionID else { return }
-        guard let recorder, recorder.currentTime >= 0.1 else { cancel(); return }
+        guard let recorder, !recorder.isRecording || recorder.currentTime >= 0.1 else {
+            cancel()
+            notice = emptyMessage
+            return
+        }
         operation?.cancel()
         stopMicrophone()
         phase = .transcribing
@@ -90,9 +113,7 @@ final class ComposerDictation {
                     if !text.isEmpty { insert?(text) }
                     cancel()
                 }
-                if text.isEmpty {
-                    UIAccessibility.post(notification: .announcement, argument: "No speech detected")
-                }
+                if text.isEmpty { notice = emptyMessage }
             } catch {
                 guard sessionID == id, !Task.isCancelled else { return }
                 cancel()

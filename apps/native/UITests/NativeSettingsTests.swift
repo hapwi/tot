@@ -21,6 +21,12 @@ final class NativeSettingsTests: XCTestCase {
             XCTAssertTrue(button.isHittable)
             button.coordinate(withNormalizedOffset: CGVector(dx: action == "cancel" ? 0.2 : 0.8, dy: 0.5)).tap()
             XCTAssertTrue(button.waitForNonExistence(timeout: 30))
+            let notice = app.alerts["Dictation"]
+            if action == "finish", notice.exists {
+                // This control check doesn't speak into the mic. Silence should explain what happened.
+                XCTAssertTrue(notice.staticTexts["No speech detected. Check the microphone and try again."].exists)
+                notice.buttons["OK"].tap()
+            }
             XCTAssertTrue(editor.isHittable)
             if action == "cancel" { XCTAssertEqual(editor.value as? String ?? "", "") }
         }
