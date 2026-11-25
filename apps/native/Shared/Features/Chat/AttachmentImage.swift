@@ -7,6 +7,7 @@ struct AttachmentImage: View {
     let photo: Photo
     let edge: Int
     var allowsZoom = false
+    var linkedImage = false
     @State private var image: CGImage?
     @State private var error: String?
 
@@ -28,10 +29,12 @@ struct AttachmentImage: View {
             }
             else { ProgressView().accessibilityLabel("Loading image") }
         }
-        .task(id: photo.id) {
+        .task(id: [photo.id, String(!linkedImage || store.linkedImagesReady)]) {
             do {
-                guard let api = store.api else { return }
-                let data = try await api.media(photo.url)
+                guard image == nil, let api = store.api, !linkedImage || store.linkedImagesReady else { return }
+                error = nil
+                let data = try await (linkedImage ? store.linkedImage(photo.url) : api.media(photo.url))
+                try Task.checkCancellation()
                 guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                       let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                         kCGImageSourceCreateThumbnailFromImageAlways: true,

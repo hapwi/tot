@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-- On iPhone, sent text lifts out of the composer and settles into its bubble without dismissing the keyboard.
+- iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
+- In iPhone chat, swipe left to see timestamps or swipe right on a reply to respond. Press and hold text to select a passage with the system selection handles.
+- The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
+- iPhone chat previews linked images from the Tot host inline.
+
+- On iPhone, sent text settles into its bubble more quickly. Recipient and attachment details appear with the message instead of ahead of it.
 
 - Checking for host updates on iPhone keeps the screen steady. A host on the latest release shows “Tot is up to date” and its actual version.
 

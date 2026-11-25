@@ -456,19 +456,22 @@ struct PersonaTile: View {
         .frame(width: size, height: size)
         .clipShape(.rect(cornerRadius: size * 0.28))
         .accessibilityHidden(true)
-        .task(id: "\(id):\(icon ?? ""):\(updatedAt)") {
-            guard icon?.hasPrefix("file:") == true, let api = store.api else { image = nil; return }
+        .task(id: [store.connection?.deviceId ?? "", store.connection?.origin ?? "", id, icon ?? "", updatedAt]) {
+            guard projectId == nil, icon?.hasPrefix("file:") == true, let api = store.api else { image = nil; return }
+            let key = "persona:" + id
+            let cache = AvatarImageCache.shared
+            let cached = await cache.read(key, for: api.record)
+            guard !Task.isCancelled, store.api === api else { return }
+            image = cached?.image
+            guard cached?.version != updatedAt else { return }
             var components = URLComponents()
             components.path = "/api/act-as/picture"
             components.queryItems = [URLQueryItem(name: "id", value: id), URLQueryItem(name: "v", value: updatedAt)]
-            guard let path = components.string,
-                  let data = try? await api.getData(path), data.count <= 8 * 1024 * 1024,
-                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }
-            image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 160,
-            ] as CFDictionary)
+            guard let path = components.string, let data = try? await api.getData(path),
+                  !Task.isCancelled, store.api === api,
+                  let thumbnail = await cache.accept(data, key: key, version: updatedAt, record: api.record, size: 160),
+                  !Task.isCancelled, store.api === api else { return }
+            image = thumbnail
         }
     }
 }

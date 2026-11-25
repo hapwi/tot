@@ -13,10 +13,20 @@ extension ProtocolChecks {
             "coordinator": ["pending": [["key": "permission", "status": "pending"]]],
             "devices": [["accessToken": "never-cache-this"]]
         ]
-        try ConversationSnapshot.save(JSONSerialization.data(withJSONObject: source), instance: instance)
+        let device = UUID().uuidString
+        let speaker = ConversationSnapshot.SpeakerIdentity(id: "project-bot", name: "Pick’em", icon: nil,
+                                                          color: "violet", version: "1", projectId: "project")
+        try ConversationSnapshot.save(JSONSerialization.data(withJSONObject: source), instance: instance,
+                                      speakerDevice: device, speakers: [speaker])
         let saved = try ConversationSnapshot.load(instance)!
         let restored = try JSONDecoder().decode(BackendState.self, from: saved.payload)
         check(restored.messages.first?.text == "Your result is ready.")
+        check(saved.speakerDevice == device && saved.speakers?.first?.projectId == "project")
+        check(saved.speakers?.first?.name == "Pick’em")
+        struct Legacy: Encodable { let savedAt: Date; let payload: Data }
+        let legacy = try JSONEncoder().encode(Legacy(savedAt: saved.savedAt, payload: saved.payload))
+        let olderCopy = try JSONDecoder().decode(ConversationSnapshot.self, from: legacy)
+        check(olderCopy.speakers == nil && olderCopy.speakerDevice == nil)
         check(!String(decoding: saved.payload, as: UTF8.self).contains("workSummary"), "The saved copy keeps no task list.")
         check(restored.pendingInputs.isEmpty && restored.coordinator == nil)
         check(!String(decoding: saved.payload, as: UTF8.self).contains("never-cache-this"))

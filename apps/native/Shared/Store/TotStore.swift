@@ -517,6 +517,16 @@ final class TotStore {
               let restored = try? JSONDecoder().decode(BackendState.self, from: saved.payload),
               restored.instanceId == record.instanceId else { return }
         state = restored; lastSynced = saved.savedAt; restoredSnapshot = true; knownOrder = saved.order
+        if saved.speakerDevice == record.deviceId {
+            let profiles = (saved.speakers ?? []).map {
+                PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
+                               color: PersonaColor(rawValue: $0.color) ?? .slate,
+                               updatedAt: $0.version, projectId: $0.projectId)
+            }
+            personaProfiles = Dictionary(profiles.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+            let aliases = profiles.compactMap { profile in profile.projectId.map { ("project:" + $0, profile.name) } }
+            personaNames = Dictionary(profiles.map { ($0.id, $0.name) } + aliases, uniquingKeysWith: { _, new in new })
+        }
         cursor = restored.history?.cursor; rebuildConversation()
     }
 
@@ -587,7 +597,10 @@ final class TotStore {
 
     func disconnect() {
         do {
-            if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
+            if let record = connection {
+                try? ConversationSnapshot.remove(record.instanceId)
+                Task { await AvatarImageCache.shared.clear(record) }
+            }
             limits?.close(forget: true)
             try CredentialVault.remove()
             stopWatchingNetwork()
@@ -622,14 +635,14 @@ final class TotStore {
     }
 
     func usePersona(_ id: String) {
-        guard personaProfiles[id] != nil, draft.reply == nil, draft.pending == nil,
+        guard loadedPersonas, personaProfiles[id] != nil, draft.reply == nil, draft.pending == nil,
               customizeRequest == nil, connection?.canChat == true else { return }
         attachPersona(id)
         composerFocusRequest += 1
     }
 
     func canSelectSpeaker(_ id: String) -> Bool {
-        personaProfiles[id] != nil && draft.pending == nil && !sending && connection?.canChat == true
+        loadedPersonas && personaProfiles[id] != nil && draft.pending == nil && !sending && connection?.canChat == true
     }
 
     func selectSpeaker(_ id: String) {
@@ -903,6 +916,7 @@ final class TotStore {
                 if profiles != personaProfiles {
                     personaProfiles = profiles
                     threadProjection?.receivePersonas(Array(profiles.values))
+                    saveConversationSnapshot()
                 }
                 let images = recipients.flatMap { persona in
                     guard persona.working == true else { return [PersonaImageRow]() }
@@ -945,6 +959,17 @@ final class TotStore {
         let url = try await channel.visualURL(reference)
         guard conversationSocket === channel else { throw CancellationError() }
         return url
+    }
+
+    var linkedImagesReady: Bool { threadCurrent }
+
+    func linkedImage(_ path: String) async throws -> Data {
+        guard let channel = conversationSocket, let api else { throw TotError.message("Reconnect to load this image.") }
+        let url = try await channel.linkedImageURL(path)
+        guard conversationSocket === channel, self.api === api else { throw CancellationError() }
+        let data = try await api.signedImage(url)
+        guard conversationSocket === channel, self.api === api else { throw CancellationError() }
+        return data
     }
 
     private func retireEchoes(in messages: [ChatMessage]) {
@@ -1130,14 +1155,24 @@ final class TotStore {
     }
 
     private func saveConversationSnapshot(immediately: Bool = false) {
-        guard let payload = snapshotPayload, let instance = connection?.instanceId else { return }
+        guard let payload = snapshotPayload, let connection else { return }
+        let instance = connection.instanceId
         let recent = Array(messages.lazy.filter { $0.localEcho != true }.suffix(150))
         let saved = Set(recent.map(\.id))
         let order = knownOrder.filter(saved.contains)
+        let ids = Set(recent.compactMap { $0.personaReply?.id ?? $0.userPresentation.recipient?.id })
+        let speakers = personaProfiles.values.filter { ids.contains($0.id) }.map {
+            ConversationSnapshot.SpeakerIdentity(id: $0.id, name: $0.name, icon: $0.icon,
+                                                 color: $0.color.rawValue, version: $0.updatedAt, projectId: $0.projectId)
+        }
         if immediately {
-            try? ConversationSnapshot.save(payload, instance: instance, messages: recent, order: order)
+            try? ConversationSnapshot.save(payload, instance: instance, messages: recent, order: order,
+                                           speakerDevice: connection.deviceId, speakers: speakers)
         } else {
-            Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent, order: order) }
+            Task {
+                try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent, order: order,
+                                                                 speakerDevice: connection.deviceId, speakers: speakers)
+            }
         }
     }
 

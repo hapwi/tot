@@ -6,6 +6,7 @@ struct AttachmentViewer: View {
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let photo: Photo
+    var linkedImage = false
     @State private var attempt = 0
     @State private var file: URL?
     @State private var error: String?
@@ -15,7 +16,7 @@ struct AttachmentViewer: View {
     var body: some View {
         Group {
             if photo.type != "file" {
-                AttachmentImage(photo: photo, edge: 4000, allowsZoom: true)
+                AttachmentImage(photo: photo, edge: 4000, allowsZoom: true, linkedImage: linkedImage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let file {
                 VStack(spacing: 20) {

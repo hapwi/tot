@@ -200,11 +200,19 @@ final class ConversationSocket {
     }
 
     func visualURL(_ reference: HTMLVisualReference) async throws -> URL {
-        struct Asset: Decodable { let relativeUrl: String }
-        let data = try await read("assets.createUrl", payload: ["resource": [
+        try await assetURL([
             "_tag": "attachment", "attachmentId": reference.attachmentId, "fileName": "visual.html",
             "mimeType": "text/html", "disposition": "inline"
-        ]])
+        ])
+    }
+
+    func linkedImageURL(_ path: String) async throws -> URL {
+        try await assetURL(["_tag": "media-file", "threadId": target.threadId, "path": path])
+    }
+
+    private func assetURL(_ resource: [String: Any]) async throws -> URL {
+        struct Asset: Decodable { let relativeUrl: String }
+        let data = try await read("assets.createUrl", payload: ["resource": resource])
         let path = try JSONDecoder().decode(Asset.self, from: data).relativeUrl
         let origin = try ConnectionRecord.secureOrigin(api.record.endpoint)
         guard path.hasPrefix("/api/assets/"),
@@ -212,7 +220,7 @@ final class ConversationSocket {
               url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
               url.user == nil, url.password == nil, url.fragment == nil,
               url.standardized.path.hasPrefix("/api/assets/") else {
-            throw TotError.message("The visual's attachment address is invalid.")
+            throw TotError.message("The attachment address is invalid.")
         }
         return url
     }
