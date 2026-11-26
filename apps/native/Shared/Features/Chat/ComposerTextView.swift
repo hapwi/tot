@@ -12,6 +12,7 @@ struct ComposerTextView: UIViewRepresentable {
     let editable: Bool
     let voiceActive: Bool
     let keyboardLift: CGFloat
+    let composerExpanded: Bool
     let centersEmptyEditor: Bool
     let maximumLines: CGFloat
     let sendMotion: MessageSendTransitionCoordinator
@@ -63,6 +64,7 @@ struct ComposerTextView: UIViewRepresentable {
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
         view.voiceActive = voiceActive
+        view.composerExpanded = composerExpanded
         view.updateKeyboardLift(keyboardLift)
         let color = UIColor(theme.foreground)
         if view.textColor != color { view.textColor = color }
@@ -181,6 +183,8 @@ struct ComposerTextView: UIViewRepresentable {
 
     final class Editor: UITextView {
         var voiceActive = false { didSet { if voiceActive != oldValue { updateCaretTint() } } }
+        var composerExpanded = false { didSet { if composerExpanded != oldValue { updateCaretTint() } } }
+        private var openingFromCompact = false { didSet { if openingFromCompact != oldValue { updateCaretTint() } } }
         private var dismissingKeyboard = false { didSet { if dismissingKeyboard != oldValue { updateCaretTint() } } }
         private var lastKeyboardLift: CGFloat = 0
         private var liftBeforeDismissal: CGFloat?
@@ -190,11 +194,13 @@ struct ComposerTextView: UIViewRepresentable {
             let center = NotificationCenter.default
             center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
             center.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+            center.addObserver(self, selector: #selector(keyboardDidShow(_:)), name: UIResponder.keyboardDidShowNotification, object: nil)
+            updateCaretTint()
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-        private var hidesCaret: Bool { voiceActive || dismissingKeyboard }
+        private var hidesCaret: Bool { voiceActive || !composerExpanded || openingFromCompact || dismissingKeyboard }
         private func updateCaretTint() {
             // Tint also covers the system-inserted caret while UIKit still owns first responder.
             tintColor = hidesCaret ? .clear : nil
@@ -217,13 +223,21 @@ struct ComposerTextView: UIViewRepresentable {
         }
 
         @objc private func keyboardWillHide(_ notification: Notification) {
-            guard isFirstResponder, notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
-            dismissingKeyboard = true
+            guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+            if isFirstResponder { dismissingKeyboard = true }
+            openingFromCompact = false
         }
 
         @objc private func keyboardWillShow(_ notification: Notification) {
             guard isFirstResponder, notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+            // SwiftUI can commit the final size before UIKit finishes moving the dock on screen.
+            if !composerExpanded { openingFromCompact = true }
             restoreCaret()
+        }
+
+        @objc private func keyboardDidShow(_ notification: Notification) {
+            guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+            openingFromCompact = false
         }
 
         override func resignFirstResponder() -> Bool {
@@ -300,7 +314,7 @@ struct ComposerTextView: UIViewRepresentable {
             else if isFirstResponder && (needsSelectionReveal || resized),
                let selection = selectedTextRange {
                 needsSelectionReveal = false
-                scrollRectToVisible(caretRect(for: selection.end), animated: false)
+                scrollRectToVisible(super.caretRect(for: selection.end), animated: false)
             }
         }
         override func accessibilityPerformEscape() -> Bool { resignFirstResponder() }
