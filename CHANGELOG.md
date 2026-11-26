@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The photo-drop outline on iPhone follows the compact composer’s glass instead of extending into its side margins.
 - On iPhone, the typing cursor disappears as the keyboard starts closing, without losing the draft.
 - iPhone project-bot threads show the original message without internal worker details. Project and worker threads keep their place during refreshes and hide Jump to Latest when the last message is already visible.
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.

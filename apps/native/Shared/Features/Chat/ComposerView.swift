@@ -152,8 +152,16 @@ struct ComposerView: View {
     }
 
     private var composerSurface: some View {
-        GlassEffectContainer(spacing: 0) {
-            composerContents.glassEffect(.regular, in: .rect(cornerRadius: 26))
+        let outline = RoundedRectangle(cornerRadius: 26)
+        return GlassEffectContainer(spacing: 0) {
+            composerContents.glassEffect(.regular, in: outline)
+        }
+        // Draw the drop ring around the glass, not around its compact-mode margins.
+        .overlay {
+            outline.strokeBorder(Color.primary, lineWidth: 2)
+                .opacity(dropTargeted ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
         .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
@@ -168,9 +176,6 @@ struct ComposerView: View {
                         .position(x: rect.midX, y: rect.midY)
                 }
             }
-        }
-        .overlay {
-            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
         // Keyboard geometry already follows the native transition. Spring only discrete draft changes.
         .animation(reduceMotion ? nil : ComposerMotion.spring, value: needsExpandedLayout)
