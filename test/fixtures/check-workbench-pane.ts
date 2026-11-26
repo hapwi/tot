@@ -298,8 +298,28 @@ try {
         assert.deepEqual(await tab.boundingBox(), tabPosition);
         assert.deepEqual(await projectTab.boundingBox(), neighborPosition);
       }
+      await page.setViewportSize({ width: 1896, height: 1024 });
+      const separator = page.getByRole("separator", { name: "Resize work area" });
+      await page.waitForFunction(() =>
+        Number(document.querySelector('[aria-label="Resize work area"]')?.getAttribute("aria-valuemin")) > 500,
+      );
+      const min = Number(await separator.getAttribute("aria-valuemin"));
+      const mouseResize = async (to: number) => {
+        const handle = (await separator.boundingBox())!;
+        await page.mouse.move(handle.x + handle.width / 2, handle.y + 100);
+        await page.mouse.down();
+        await page.mouse.move(to, handle.y + 100);
+        await page.mouse.up();
+      };
+      await mouseResize(1880);
+      assert.equal(await separator.getAttribute("aria-valuenow"), String(min));
+      await separator.press("ArrowRight");
+      assert.equal(await separator.getAttribute("aria-valuenow"), String(min));
+      await mouseResize(16);
+      const conversation = (await page.locator(".tot-conversation-pane").boundingBox())!;
+      assert.ok(Math.abs(conversation.width - min) <= 2, `both panes have the same minimum, got ${conversation.width} and ${min}`);
       assert.deepEqual(errors, []);
-      console.log("PASS: Browser routes and titles update without moving or switching tabs");
+      console.log("PASS: Browser tabs stay steady and both panes have the same minimum width");
       await page.close();
       continue;
     }

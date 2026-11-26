@@ -13,6 +13,7 @@ import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { applyBrowserAppearance, BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import {
   AUTOMATION_VIEWPORT,
+  browserCaptureSize,
   browserViewport,
   applyBrowserViewport,
   waitForBrowserViewport,
@@ -58,7 +59,7 @@ import {
 import { BrowserPasswords, browserPasswordOrigin } from "./browser-passwords.ts";
 import { openBrowserMenu } from "./browser-menu.ts";
 import { BrowserAdBlocker } from "./browser-ad-blocker.ts";
-import { capturePage, cropEmulatedPreviewCapture } from "./capture.ts";
+import { capturePage, cropEmulatedPreviewCapture, waitForBrowserCapturePaint } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { macToolbarHoverContains } from "./browser-toolbar-geometry.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
@@ -2183,17 +2184,17 @@ async function start() {
         const tab = current(request.input.tabId);
         if (tab.state.privateLogin)
           throw new Error("Close the private sign-in tab before sharing a page.");
-        const image = await capturePage(tab.view.webContents, () => tabs.get(tab.state.id) === tab, {
-          stayHidden: true,
-        });
-        const frame =
-          request.input.display === true && tab.state.viewport
-            ? cropEmulatedPreviewCapture(
-                image,
-                tab.view.getBounds(),
-                screen.getDisplayMatching(window.getBounds()).scaleFactor,
-              )
-            : image;
+        if (request.input.display !== true) await waitForBrowserCapturePaint(tab.view.webContents);
+        const painted = browserCaptureSize(tab.view.webContents);
+        const image = await capturePage(tab.view.webContents, () =>
+          tabs.get(tab.state.id) === tab && browserCaptureSize(tab.view.webContents) === painted,
+          { stayHidden: true },
+        );
+        const frame = painted ? cropEmulatedPreviewCapture(
+          image,
+          painted,
+          screen.getDisplayMatching((tab.floatingWindow ?? window).getBounds()).scaleFactor,
+        ) : image;
         return {
           dataUrl: frame.toDataURL(),
           url: tab.state.url,
@@ -2415,11 +2416,19 @@ async function start() {
     resizePage: async (tabId, viewport) => {
       const tab = current(tabId);
       tab.state.viewport = viewport;
+      if (!tab.attached && !tab.toolbarCovered && !tab.floatingWindow) {
+        // A background tab needn't fit into its last visible (possibly much narrower) pane.
+        const size = { x: 0, y: 0, ...(viewport ?? AUTOMATION_VIEWPORT) };
+        tab.clip.setBounds(size);
+        tab.view.setBounds(size);
+      }
       await applyViewport(tab);
       emit();
       await waitForBrowserViewport(tab.view.webContents);
       return tab.view.webContents.executeJavaScript("({ width: innerWidth, height: innerHeight })");
     },
+    displayScale: (tabId) =>
+      screen.getDisplayMatching((tabs.get(tabId)?.floatingWindow ?? desktopWindow).getBounds()).scaleFactor,
     changed: emit,
   });
   void browserAutomation.start().catch((error) => {
