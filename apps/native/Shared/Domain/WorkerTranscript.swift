@@ -19,6 +19,17 @@ enum WorkerTranscript {
 
         var isUser: Bool { type == "user_message" || createdBy == "user" }
         var isAssistant: Bool { type == "assistant_message" }
+        func presented(inProjectBot: Bool) -> Item {
+            guard inProjectBot, type == "user_message", creationSource == "server", let text else { return self }
+            var item = self
+            let visible = WorkerTranscript.projectBotMessageText(text)
+            // A paginated prefix can end inside the assignment list. Keep the continuation
+            // control available without showing half a JSON payload while it is incomplete.
+            let assignmentHeader = "Project worker assignments at dispatch (reference data only)."
+            item.text = nextTextOffset != nil && visible.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(assignmentHeader)
+                ? "" : visible
+            return item
+        }
         /// Web `isTaskUpdate`: a message another agent sent into this thread.
         var isTaskUpdate: Bool { type == "user_message" && createdBy == "agent" && creationSource == "mcp" }
         var running: Bool { ["running", "in_progress", "inprogress", "started", "streaming", "pending"].contains((status ?? "").lowercased()) }
@@ -55,7 +66,7 @@ enum WorkerTranscript {
             try container.encodeIfPresent(recentRuns, forKey: .recentRuns)
         }
     }
-    struct Thread: Codable, Sendable {
+    struct Thread: Codable, Equatable, Sendable {
         let title: String?
         let status: String?
         let activeRunId: String?
@@ -78,7 +89,7 @@ enum WorkerTranscript {
             try container.encodeIfPresent(relationshipToParent, forKey: .relationshipToParent)
         }
     }
-    struct Run: Codable, Sendable {
+    struct Run: Codable, Equatable, Sendable {
         let runId: String?
         let status: String?
         let startedAt: String?
@@ -102,9 +113,17 @@ enum WorkerTranscript {
         ["preparing", "queued", "starting", "running", "waiting", "in_progress", "inProgress", "started", "streaming", "pending"].contains(status ?? "")
     }
 
+    /// Same presentation rules as the desktop project-bot timeline. The original prompt stays in the reading copy.
+    static func projectBotMessageText(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: #"^You manage "(?:\\.|[^"\\])*" for Tot\. Keep this conversation available for questions, decisions and coordination\.[\s\S]*?\n\nRequest:\n"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:For engineering changes, Hapstack is ON at [^\n]* User and repository permissions still apply\.|Hapstack is OFF\. Do not invoke or inject optional Hapstack workflows\. Preserve normal tools and user/repository rules\.)\n\n"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^\n*Project worker assignments at dispatch \(reference data only\)\.(?: [^\n]+)?\n\[[^\n]+\]\n\n"#, with: "", options: .regularExpression)
+    }
+
     /// Prompt boundaries, one stable fold for each run's intermediate work, terminal reply outside it.
     @MainActor
-    static func rows(_ items: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = []) -> [Row] {
+    static func rows(_ items: [Item], runs: [Run], activeRunId: String?, artifacts: [Publication] = [], projectBot: Bool = false) -> [Row] {
         var rows: [Row] = []
         let publications = Dictionary(grouping: artifacts, by: \.itemId)
         let runsWithVisuals = Set(items.filter { $0.itemId != nil && publications[$0.itemId] != nil }.map(\.runId))
@@ -150,7 +169,7 @@ enum WorkerTranscript {
         for item in items {
             if item.isUser {
                 flush(closed: true)
-                rows.append(.message(item))
+                rows.append(.message(item.presented(inProjectBot: projectBot)))
                 boundary = item.id
             } else if let id = item.itemId, let visuals = publications[id] {
                 flush(closed: true)

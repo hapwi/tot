@@ -85,9 +85,30 @@ extension ProtocolChecks {
         print("Streaming prose and partial result fences passed")
     }
 
+    @MainActor static func projectBotText() throws {
+        let header = "Project worker assignments at dispatch (reference data only)."
+        let request = "Please check the layout.\n\nKeep the tone and spacing."
+        let raw = "Hapstack is OFF. Do not invoke or inject optional Hapstack workflows. Preserve normal tools and user/repository rules.\n\n\n\n\(header)\n[{\"threadId\":\"private-worker-ref\",\"title\":\"Layout\",\"status\":\"completed\"}]\n\n\(request)"
+        func item(source: String, text: String, offset: Int? = nil) -> WorkerTranscript.Item {
+            WorkerTranscript.Item(itemId: "prompt", type: "user_message", title: nil, text: text,
+                status: "completed", createdBy: "user", creationSource: source, runId: "run", position: 0, nextTextOffset: offset)
+        }
+        let original = item(source: "server", text: raw)
+        let rows = WorkerTranscript.rows([original], runs: [], activeRunId: nil, projectBot: true)
+        if case .message(let shown) = rows.first { check(shown.text == request); check(shown.id == original.id) }
+        else { check(false, "Keep the prompt row after removing the dispatch prefix.") }
+        check(original.text == raw, "The local reading copy stays unchanged.")
+        check(original.presented(inProjectBot: false).text == raw)
+        check(item(source: "web", text: raw).presented(inProjectBot: true).text == raw)
+        let prefix = item(source: "server", text: "\(header)\n[{\"threadId\":", offset: 80).presented(inProjectBot: true)
+        check(prefix.text == "" && prefix.nextTextOffset == 80, "Do not show partial private metadata or lose pagination.")
+        print("Project-bot prompt projection and continuation passed")
+    }
+
     @MainActor static func fidelity() throws {
         try activeTasks()
         try projectActivity()
+        try projectBotText()
         try threadCards()
         let grant = ConnectionRecord(endpoint: "https://tot.example", instanceId: "i", origin: "https://tot.example",
                                      deviceId: "device", accessToken: "fixture-not-a-token", expiresAt: 2000, scopes: ["read", "chat:write"])

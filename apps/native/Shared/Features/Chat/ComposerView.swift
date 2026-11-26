@@ -32,6 +32,7 @@ struct ComposerView: View {
     let sendMotion: MessageSendTransitionCoordinator
     var maxEditorLines: CGFloat = 7
     var keyboardExpansion: CGFloat = 0
+    var keyboardLift: CGFloat = 0
 
     #if DEBUG
     private static let voicePreviewEnabled = ProcessInfo.processInfo.environment["TOT_UI_VOICE_PREVIEW"] == "1"
@@ -228,6 +229,7 @@ struct ComposerView: View {
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
+                keyboardLift: keyboardLift,
                 centersEmptyEditor: progress == 0,
                 maximumLines: lineLimit, sendMotion: sendMotion,
                 pasteAttachments: { providers in
