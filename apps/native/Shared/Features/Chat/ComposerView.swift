@@ -738,12 +738,15 @@ private struct ComposerPrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            // A send releases the press and clears attachment rows in the same update.
+            // Animate only the feedback, not the button's placement in the resizing composer.
+            .animation(reduceMotion ? nil : ComposerMotion.symbol) {
+                $0.opacity(configuration.isPressed ? 0.7 : 1)
+            }
             .frame(width: 32, height: 32)
             .clipShape(Circle())
             .background(Color(uiColor: .label), in: Circle())
             .frame(width: 44, height: 44).contentShape(.rect)
-            .animation(reduceMotion ? nil : ComposerMotion.symbol, value: configuration.isPressed)
     }
 }
 
