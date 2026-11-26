@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
+import { AUTOMATION_VIEWPORT, applyBrowserViewport, browserCaptureSize } from "../desktop/browser-viewport.ts";
 import { macToolbarHoverContains } from "../desktop/browser-toolbar-geometry.ts";
-import { captureBrowserSnapshot, cropEmulatedPreviewCapture } from "../desktop/capture.ts";
+import { captureBrowserSnapshot, cropEmulatedPreviewCapture, waitForBrowserCapturePaint } from "../desktop/capture.ts";
 import type { PreviewTab } from "../web/src/lib/workbench-bridge.ts";
 import {
   MAX_TABS,
@@ -489,6 +489,38 @@ test("emulated preview capture crops to physical pixels on a Retina display", ()
   assert.equal(cropEmulatedPreviewCapture(image, { width: 195, height: 422 }, 2), cropped);
   assert.deepEqual(crops, [{ x: 0, y: 0, width: 390, height: 844 }]);
   assert.equal(cropEmulatedPreviewCapture(image, { width: 390, height: 844 }, 2), image);
+});
+
+test("a desktop capture in a narrow pane waits for its applied viewport and removes backing pixels", async () => {
+  const order: string[] = [];
+  const wc = {
+    isDestroyed: () => false,
+    debugger: {
+      on() {},
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async () => { order.push("metrics"); },
+    },
+    executeJavaScriptInIsolatedWorld: async () => { order.push("paint"); },
+    capturePage: async () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 1280, height: 800 }),
+      crop: (rect: Electron.Rectangle) => {
+        assert.deepEqual(rect, { x: 0, y: 0, width: 390, height: 243 });
+        return { toPNG: () => Buffer.from("cropped") };
+      },
+    } as unknown as Electron.NativeImage),
+  };
+  const resize = applyBrowserViewport(wc, { width: 1280, height: 800 }, { width: 390, height: 844 });
+  await waitForBrowserCapturePaint(wc);
+  await resize;
+  assert.deepEqual(order, ["metrics", "paint"]);
+  const size = browserCaptureSize(wc);
+  assert.ok(size);
+  const result = await captureBrowserSnapshot(wc, () => true, async () => "fallback", (image) =>
+    cropEmulatedPreviewCapture(image, size, 1),
+  );
+  assert.equal(Buffer.from(result, "base64").toString(), "cropped");
 });
 
 test("repeated menu cover/reveal keeps a scaled page stable without reparenting", async () => {

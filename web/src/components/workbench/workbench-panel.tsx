@@ -31,8 +31,8 @@ import {
   activeSurface,
   mountedSurfaces,
   surfaces,
-  WIDTH,
   workbenchMaxWidth,
+  workbenchMinWidth,
   type Surface,
   type WorkbenchAction,
   type WorkbenchState,
@@ -262,18 +262,24 @@ export function WorkbenchPanel({
       drag.current = null;
     };
   }, [finishResize, state.open, overlay]);
-  // The cap follows the row beside the conversation; the saved width is kept for larger rows.
-  const [maxWidth, setMaxWidth] = useState(() => workbenchMaxWidth(window.innerWidth));
+  // Both panes share the row's minimum; a window resize doesn't overwrite the saved width.
+  const [rowWidth, setRowWidth] = useState(() => window.innerWidth);
   useLayoutEffect(() => {
-    const row = panel.current?.parentElement;
-    if (overlay || !row) return;
-    const measure = () => setMaxWidth(workbenchMaxWidth(row.clientWidth));
+    const work = panel.current;
+    const row = work?.parentElement;
+    if (overlay || !work || !row) return;
+    const measure = () => {
+      const conversation = row.querySelector<HTMLElement>(".tot-conversation-pane");
+      setRowWidth(conversation ? conversation.offsetWidth + work.offsetWidth : row.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(row);
     return () => observer.disconnect();
   }, [overlay, state.open]);
-  const width = Math.min(state.width, maxWidth);
+  const maxWidth = workbenchMaxWidth(rowWidth);
+  const minWidth = workbenchMinWidth(rowWidth);
+  const width = Math.min(maxWidth, Math.max(minWidth, state.width));
   if (!state.open) return null;
 
   function focusTab(id: string) {
@@ -351,7 +357,7 @@ export function WorkbenchPanel({
     }
     const next = Math.min(
       maxWidth,
-      Math.max(WIDTH.min, drag.current.width + drag.current.x - event.clientX),
+      Math.max(minWidth, drag.current.width + drag.current.x - event.clientX),
     );
     panel.current.style.setProperty("--workbench-width", `${next}px`);
   }
@@ -383,7 +389,7 @@ export function WorkbenchPanel({
     }
     if (event.key === "ArrowRight") {
       event.preventDefault();
-      dispatch({ type: "width", value: width - step });
+      dispatch({ type: "width", value: Math.max(minWidth, width - step) });
     }
   }
 
@@ -413,7 +419,7 @@ export function WorkbenchPanel({
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize work area"
-          aria-valuemin={WIDTH.min}
+          aria-valuemin={minWidth}
           aria-valuemax={maxWidth}
           aria-valuenow={width}
           tabIndex={0}

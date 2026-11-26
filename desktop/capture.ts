@@ -1,7 +1,37 @@
 import type { WebContents, NativeImage, Size } from "electron";
 // Adapted from T3 Code PreviewManager.capturePageWithRetry (MIT, T3-LICENSE.txt).
-// Adapted from T3 Code PreviewManager.capturePageWithRetry (MIT, T3-LICENSE.txt).
 import { setTimeout as delay } from "node:timers/promises";
+import { waitForBrowserViewport } from "./browser-viewport.ts";
+
+export async function waitForBrowserCapturePaint(
+  wc: Pick<WebContents, "isDestroyed" | "executeJavaScriptInIsolatedWorld">,
+) {
+  await waitForBrowserViewport(wc);
+  if (wc.isDestroyed()) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      wc.executeJavaScriptInIsolatedWorld(1004, [{ code: `(async () => {
+        if (document.readyState === "loading") {
+          await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
+        }
+        await document.fonts?.ready;
+        const transitions = document.getAnimations().filter(animation =>
+          animation.playState === "running" && animation.effect?.getComputedTiming().endTime <= 500);
+        await Promise.allSettled(transitions.map(animation => animation.finished));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return null;
+      })()` }]),
+      // An occluded renderer can throttle animation frames. Don't stall its screenshot.
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 500); }),
+    ]);
+  } catch {
+    // Navigation may replace the world while waiting. Capture still checks the tab identity.
+  } finally {
+    clearTimeout(timer);
+  }
+  await waitForBrowserViewport(wc);
+}
 export async function capturePage(
   wc: Pick<WebContents, "isDestroyed" | "capturePage">,
   current = () => true,
@@ -41,10 +71,11 @@ export async function captureBrowserSnapshot(
   wc: Pick<WebContents, "isDestroyed" | "capturePage">,
   current: () => boolean,
   surfaceCapture: () => Promise<string>,
+  normalize: (image: NativeImage) => NativeImage = (image) => image,
 ) {
   try {
     const image = await capturePage(wc, current, { stayHidden: true }, 1);
-    return image.toPNG({ scaleFactor: 1 }).toString("base64");
+    return normalize(image).toPNG({ scaleFactor: 1 }).toString("base64");
   } catch (error) {
     if (wc.isDestroyed() || !current()) throw error;
     const data = await surfaceCapture();

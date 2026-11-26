@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Live pages are ready sooner in the browser’s New Tab page. Known pages show while Tot checks for newly started servers.
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
 - iPhone chat no longer shows message timestamps. Swipe right across a finished reply to respond, including replies just received in the live thread, or press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
@@ -30,6 +29,14 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.62.3 candidate
+
+Responsive browser screenshots show the page at the requested layout, and Live pages are ready sooner on New Tab.
+
+- Responsive screenshots wait for the page to paint and show the fitted page without the extra empty space.
+- The desktop work area can’t shrink narrower than the conversation’s minimum width.
+- Live pages are ready sooner in the browser’s New Tab page. Known pages show while Tot checks for newly started servers.
 
 ## 0.62.2 - 2026-11-26
 

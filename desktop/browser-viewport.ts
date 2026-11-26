@@ -59,7 +59,11 @@ export function fitViewport(viewport: BrowserViewport, width: number, height: nu
 // Device metrics belong to the debugger session and survive renderer navigation, unlike
 // Electron's renderer-local device emulation. The logical desktop size stays independent
 // of the scaled native surface. See T3 Code ServerBrowser.applyZoom (MIT, T3-LICENSE.txt).
-const appliedViewports = new WeakMap<object, { key: string; scale: number }>();
+const appliedViewports = new WeakMap<object, {
+  key: string;
+  scale: number;
+  paintedSize?: { width: number; height: number };
+}>();
 const viewportUpdates = new WeakMap<object, Promise<boolean>>();
 const requestedViewports = new WeakMap<object, string>();
 const observedDebuggers = new WeakSet<object>();
@@ -106,7 +110,16 @@ export function applyBrowserViewport(
           ...(platform === "darwin" ? { dontSetVisibleSize: true } : {}),
         });
       else await wc.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
-      appliedViewports.set(wc, { key, scale });
+      appliedViewports.set(wc, {
+        key,
+        scale,
+        ...(viewport && {
+          paintedSize: {
+            width: Math.max(1, Math.floor(viewport.width * scale)),
+            height: Math.max(1, Math.floor(viewport.height * scale)),
+          },
+        }),
+      });
       return true;
     });
   viewportUpdates.set(wc, update);
@@ -121,6 +134,9 @@ export async function waitForBrowserViewport(wc: object) {
     await previous;
   }
 }
+
+/** The page paints at the fitted scale, even when Electron captures a larger backing bitmap. */
+export const browserCaptureSize = (wc: object) => appliedViewports.get(wc)?.paintedSize;
 
 /** Electron dispatches CDP input in the scaled native surface, while locators use page CSS pixels. */
 export function browserInputParams(wc: object, method: string, params: Record<string, unknown>) {

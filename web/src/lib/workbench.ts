@@ -97,6 +97,10 @@ export function workbenchMaxWidth(rowWidth: number) {
     ),
   );
 }
+/** Each side of the desktop split has the same minimum at the current row width. */
+export function workbenchMinWidth(rowWidth: number) {
+  return Math.max(WIDTH.min, Math.floor(rowWidth) - workbenchMaxWidth(rowWidth));
+}
 export const MAX_TABS = 12;
 // Native browser tabs already have a limit in the desktop process. Keep them
 // reachable in the strip until the native tab actually closes.

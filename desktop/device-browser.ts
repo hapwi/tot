@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
 import { automationPageUrl } from "./browser-address.ts";
-import { captureBrowserSnapshot } from "./capture.ts";
+import { captureBrowserSnapshot, cropEmulatedPreviewCapture, waitForBrowserCapturePaint } from "./capture.ts";
 import {
+  browserCaptureSize,
   browserInputParams,
   browserViewport,
   waitForBrowserViewport,
@@ -59,6 +60,7 @@ export class DeviceBrowser {
     id: string,
     viewport: BrowserViewport | null,
   ) => Promise<{ width: number; height: number }>;
+  displayScale?: (id: string) => number;
   changed: () => void;
   painting: (id: string, enabled: boolean) => void;
   clientId?: string;
@@ -84,6 +86,7 @@ export class DeviceBrowser {
     pages: DeviceBrowser["pages"];
     closePage: DeviceBrowser["closePage"];
     resizePage?: DeviceBrowser["resizePage"];
+    displayScale?: DeviceBrowser["displayScale"];
     changed: () => void;
     painting?: (id: string, enabled: boolean) => void;
   }) {
@@ -507,7 +510,8 @@ export class DeviceBrowser {
                 params.format === "png" &&
                 !params.clip
               ) {
-                await waitForBrowserViewport(tab.wc);
+                await waitForBrowserCapturePaint(tab.wc);
+                const painted = browserCaptureSize(tab.wc);
                 const data = await captureBrowserSnapshot(
                   tab.wc,
                   () =>
@@ -515,7 +519,8 @@ export class DeviceBrowser {
                     this.attached.get(tab.id) === tab &&
                     tab.relay === relay &&
                     this.connection === connection &&
-                    !connection?.signal.aborted,
+                    !connection?.signal.aborted &&
+                    browserCaptureSize(tab.wc) === painted,
                   async () => {
                     const screenshot = await tab.wc.debugger.sendCommand("Page.captureScreenshot", {
                       ...params,
@@ -525,6 +530,9 @@ export class DeviceBrowser {
                       throw new Error("The preview has not painted yet.");
                     return screenshot.data;
                   },
+                  (image) => painted
+                    ? cropEmulatedPreviewCapture(image, painted, this.displayScale?.(tab.id) ?? 1)
+                    : image,
                 );
                 return { data };
               }
