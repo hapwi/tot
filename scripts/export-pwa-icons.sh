@@ -11,5 +11,8 @@ for size in 32 180 192 512; do
 done
 magick -size 512x512 xc:'#eef3fc' \( "$source_art" -trim +repage -resize 348x348 \) -gravity center -compose over -composite -alpha off "PNG24:$icons/tot-${version}-maskable-512.png"
 cp "$icons/tot-${version}-512.png" desktop/icon.png
+# Linux docks use the PNG's own alpha channel for the icon outline.
+magick desktop/icon.png \( -size 512x512 xc:black -fill white -draw 'roundrectangle 0,0 511,511 112,112' \) \
+  -alpha off -compose CopyOpacity -composite PNG32:desktop/assets/tot-linux-icon.png
 # T3's project icon resolver also looks for this conventional file in the workspace.
 cp "$icons/tot-${version}-32.png" public/favicon.png

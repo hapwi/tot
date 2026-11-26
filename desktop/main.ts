@@ -18,7 +18,7 @@ import {
   applyBrowserViewport,
   waitForBrowserViewport,
 } from "./browser-viewport.ts";
-import { repairAppImageLauncher } from "./appimage-launcher.ts";
+import { refreshAppImageLauncherIcon, repairAppImageLauncher } from "./appimage-launcher.ts";
 import { prepareAppImageUpdate } from "./appimage-prepare.ts";
 import { homedir } from "node:os";
 import type {
@@ -2650,6 +2650,15 @@ else {
           );
         } catch (error) {
           console.warn("Could not repair the managed Tot launcher", error);
+        }
+        try {
+          refreshAppImageLauncherIcon(
+            process.env.APPIMAGE,
+            join(directory, "icon.png"),
+            process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"),
+          );
+        } catch (error) {
+          console.warn("Could not refresh the managed Tot launcher icon", error);
         }
       }
       const selected = (await savedConnection()) ?? (await chooseConnection());
