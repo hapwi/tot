@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Custom visuals from personas and project bots now appear in the main chat on desktop and iPhone. Simple cards use compact rows with a single label, optional artwork and an aligned value.
+- On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.
 - On iPhone, the composer measures the live draft so it can make room as soon as text wraps to a new line.
@@ -40,6 +40,11 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.63.1 candidate
+
+- Custom visuals from personas and project bots now appear in the main chat instead of staying in their own threads.
+- Simple cards on desktop show one label, optional artwork and an aligned value per row, with a subtle divider.
 
 ## 0.63.0 - 2026-11-26
 
