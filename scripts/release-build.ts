@@ -25,7 +25,7 @@ await build({
     electronVersion: artifact.electron,
     directories: { output, buildResources: join(root, "desktop") },
     artifactName: "Tot-${version}-linux-x64.${ext}",
-    linux: { category: "Development", icon: join(root, "desktop/icon.png") },
+    linux: { category: "Development", icon: join(artifact.path, "resources/app/icon.png") },
     publish: [
       {
         provider: "generic",

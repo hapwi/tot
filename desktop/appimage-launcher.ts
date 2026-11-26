@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { basename, dirname, join, resolve } from "node:path";
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 export function legacyAppImageLauncher(image: string) {
@@ -66,5 +67,40 @@ export function repairAppImageLauncher(launcher: string, image: string, cache: s
   const staged = `${launcher}.next-${suffix}`;
   writeFileSync(staged, appImageLauncher(image, cache), { mode: 0o755 });
   renameSync(staged, launcher);
+  return true;
+}
+
+/** In-place updates replace the AppImage, not the icon copied out by the installer. */
+export function refreshAppImageLauncherIcon(image: string, source: string, dataHome: string) {
+  const installation = dirname(resolve(image));
+  if (
+    basename(image) !== "Tot.AppImage" ||
+    !basename(installation).startsWith("app-") ||
+    dirname(installation) !== resolve(dataHome, "tot-desktop")
+  )
+    return false;
+
+  const entry = join(dataHome, "applications", "tot-desktop.desktop");
+  const icon = join(installation, "resources/app/icon.png");
+  const readIfPresent = (path: string) => {
+    try {
+      return readFileSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  };
+  const lines = readIfPresent(entry)?.toString("utf8").split(/\r?\n/);
+  if (!lines?.includes("X-Tot-Managed=true") || !lines.includes(`Icon=${icon}`)) return false;
+
+  const next = readFileSync(source);
+  if (readIfPresent(icon)?.equals(next)) return false;
+  const staged = `${icon}.next-${randomUUID()}`;
+  try {
+    writeFileSync(staged, next, { mode: 0o644, flag: "wx" });
+    renameSync(staged, icon);
+  } finally {
+    rmSync(staged, { force: true });
+  }
   return true;
 }

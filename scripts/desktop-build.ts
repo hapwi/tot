@@ -95,7 +95,7 @@ await withBuildLock(root, target, async () => {
   const out = resolve(process.env.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
   const artifacts = resolve(process.env.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target));
   await mkdir(artifacts, { recursive: true });
-  let icon = join(root, "desktop/icon.png");
+  let icon = join(root, platform === "linux" ? "desktop/assets/tot-linux-icon.png" : "desktop/icon.png");
   if (platform === "darwin") {
     const png = await readFile(icon);
     if (png.readUInt32BE(16) !== 512 || png.readUInt32BE(20) !== 512)
@@ -165,6 +165,8 @@ await withBuildLock(root, target, async () => {
     `${target}-`,
     async (desktopSource) => {
       await stageDesktopSource(join(root, "desktop"), desktopSource);
+      if (platform === "linux") await cp(icon, join(desktopSource, "icon.png"));
+      await rm(join(desktopSource, "assets/tot-linux-icon.png"));
       if (platform === "darwin") {
         const packagePath = join(desktopSource, "package.json");
         const metadata = JSON.parse(await readFile(packagePath, "utf8"));

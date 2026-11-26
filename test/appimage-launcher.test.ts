@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, rm, readdir, access } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, readdir, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
@@ -10,6 +10,7 @@ import {
   appImageLauncher,
   legacyAppImageLauncher,
   perRunAppImageLauncher,
+  refreshAppImageLauncherIcon,
   repairAppImageLauncher,
 } from "../desktop/appimage-launcher.ts";
 const exec = promisify(execFile);
@@ -87,4 +88,32 @@ test("launcher migration repairs only the exact managed legacy image and leaves 
   assert.equal(await readFile(launcher, "utf8"), appImageLauncher(image, cache));
   await writeFile(launcher, "#!/bin/sh\n# custom launcher\n");
   assert.equal(repairAppImageLauncher(launcher, image, cache), false);
+});
+
+test("an updated AppImage refreshes only the icon referenced by its managed desktop entry", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "tot launcher icon "));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const install = join(data, "tot-desktop/app-fixture");
+  const image = join(install, "Tot.AppImage");
+  const resources = join(install, "resources/app");
+  const icon = join(resources, "icon.png");
+  const source = join(data, "packaged-icon.png");
+  const entry = join(data, "applications/tot-desktop.desktop");
+  await mkdir(resources, { recursive: true });
+  await mkdir(join(data, "applications"));
+  await writeFile(icon, "old icon");
+  await writeFile(source, "new icon");
+  await writeFile(entry, `[Desktop Entry]\nIcon=${icon}\n`);
+  assert.equal(refreshAppImageLauncherIcon(image, source, data), false);
+  await writeFile(entry, "[Desktop Entry]\nIcon=CustomTot\nX-Tot-Managed=true\n");
+  assert.equal(refreshAppImageLauncherIcon(image, source, data), false);
+  assert.equal(await readFile(icon, "utf8"), "old icon");
+
+  const managed = `[Desktop Entry]\nIcon=${icon}\nX-Tot-Managed=true\n`;
+  await writeFile(entry, managed);
+  assert.equal(refreshAppImageLauncherIcon(image, source, data), true);
+  assert.equal(await readFile(icon, "utf8"), "new icon");
+  assert.equal(await readFile(entry, "utf8"), managed);
+  assert.equal(refreshAppImageLauncherIcon(image, source, data), false);
+  assert.deepEqual(await readdir(resources), ["icon.png"]);
 });
