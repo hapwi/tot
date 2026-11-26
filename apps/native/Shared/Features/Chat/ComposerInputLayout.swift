@@ -15,6 +15,8 @@ struct ComposerInputLayout: Layout {
     }
 
     let actionsWidth: CGFloat
+    /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
+    static let compactInset: CGFloat = 12
     static let textLeadingInset: CGFloat = 5
     static let textTopInset: CGFloat = 8
 
@@ -47,8 +49,10 @@ struct ComposerInputLayout: Layout {
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
         let left = bounds.minX
         let right = bounds.maxX
-        let rowY = bounds.maxY - (24 + 2 * progress)
-        let toolbarWidth = max(1, right - left - 72 - actionsWidth)
+        // Cancel out the changing glass inset so only the action glyphs move within the dock.
+        let actionsRight = right - Self.compactInset * progress
+        let rowY = bounds.maxY - 24
+        let toolbarWidth = max(1, actionsRight - left - 72 - actionsWidth)
         let compactTopFromBottom = max(44, editor.height) + 4 - max(2, (48 - editor.height) / 2)
         let expandedTopFromBottom = editor.height + 48
         let editorY = bounds.maxY - (compactTopFromBottom + (expandedTopFromBottom - compactTopFromBottom) * progress)
@@ -60,12 +64,12 @@ struct ComposerInputLayout: Layout {
                           anchor: .topLeading, proposal: .init(width: editorWidth, height: editor.height))
         subviews[2].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: toolbarWidth, height: 44))
-        subviews[3].place(at: CGPoint(x: right - 8, y: rowY), anchor: .trailing, proposal: .init(width: 44, height: 44))
+        subviews[3].place(at: CGPoint(x: actionsRight - 8, y: rowY), anchor: .trailing, proposal: .init(width: 44, height: 44))
         // Dictation always has only one trailing button, even when the editor reserves two slots.
-        let waveformWidth = max(1, right - left - 72 - 44)
+        let waveformWidth = max(1, actionsRight - left - 72 - 44)
         subviews[4].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: waveformWidth, height: 28 + 8 * progress))
-        subviews[5].place(at: CGPoint(x: right - 52, y: rowY), anchor: .trailing,
+        subviews[5].place(at: CGPoint(x: actionsRight - 52, y: rowY), anchor: .trailing,
                           proposal: .init(width: 44, height: 44))
 
         // Move the mounted label itself, so it stays sharp and doesn't switch alignment mid-flight.
