@@ -669,10 +669,13 @@ struct ComposerView: View {
         case .idle: stop ? "stop.fill" : voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
         }
-        // Keep the incoming arrow and outgoing waveform intact throughout the replacement.
         let symbolTransition: ContentTransition = if reduceMotion {
             .identity
-        } else if !voice && !stop {
+        } else if symbol == "waveform" || stop {
+            // Clearing a draft swaps the action in place, even if a chip is also being removed.
+            .opacity
+        } else if !voice {
+            // Keep the incoming arrow and outgoing waveform intact throughout the replacement.
             .symbolEffect(.replace.downUp.wholeSymbol, options: .speed(1.25))
         } else {
             .symbolEffect(.replace)
@@ -737,6 +740,7 @@ private struct ComposerPrimaryButtonStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.7 : 1)
             .frame(width: 32, height: 32)
+            .clipShape(Circle())
             .background(Color(uiColor: .label), in: Circle())
             .frame(width: 44, height: 44).contentShape(.rect)
             .animation(reduceMotion ? nil : ComposerMotion.symbol, value: configuration.isPressed)
