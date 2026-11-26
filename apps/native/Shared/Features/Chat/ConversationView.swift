@@ -29,13 +29,18 @@ struct ConversationView: View {
     var body: some View {
         transcript
             .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
-            .overlayPreferenceValue(DockBounds.self) { anchors in
-                if !anchors.isEmpty {
+            .overlayPreferenceValue(TranscriptBoundsKey.self) { bounds in
+                if let dock = bounds.dock {
                     GeometryReader { surface in
-                        TranscriptJumpButton(tail: tail) {
+                        let cards = bounds.cards.map { surface[$0] }
+                        let cardTop = cards.flatMap { $0.height > 1 ? $0.minY : nil }
+                        let composerTop = bounds.composer.map { surface[$0].minY } ?? surface[dock].minY
+                        let readableBottom = min(cardTop ?? composerTop, composerTop)
+                        let latestBottom = bounds.latest.map { surface[$0].maxY }
+                        TranscriptJumpButton(tail: tail, latestBottom: latestBottom, readableBottom: readableBottom) {
                             returnToLatest()
                         }
-                        .position(x: surface.size.width / 2, y: anchors.map { surface[$0].minY }.min()! - 25)
+                        .position(x: surface.size.width / 2, y: min(cardTop ?? .infinity, surface[dock].minY) - 25)
                     }
                 }
             }
@@ -83,7 +88,7 @@ struct ConversationView: View {
                     // Measure the current page at its real height. Estimated heights in a long
                     // lazy transcript can leave the viewport below its last rendered message.
                     ForEach(rows) { row in
-                        transcriptRow(row)
+                        transcriptRow(row, isLatest: row.id == rows.last?.id)
                             .transition(.identity)
                     }
                     Color.clear.frame(height: TranscriptEnd.trailingSpace).accessibilityHidden(true)
@@ -212,6 +217,7 @@ struct ConversationView: View {
                 .allowsHitTesting(false).accessibilityHidden(true)
             ComposerView(sendMotion: sendMotion, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
                          keyboardExpansion: min(1, lift / travel))
+                .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.composer = $1 }
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in
             GeometryReader { dock in
@@ -223,7 +229,7 @@ struct ConversationView: View {
         .frame(maxWidth: 736).frame(maxWidth: .infinity)
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
         .fixedSize(horizontal: false, vertical: true)
-        .transformAnchorPreference(key: DockBounds.self, value: .bounds) { $0.append($1) }
+        .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.dock = $1 }
     }
 
     /// Error, activity, request and connection cards above the composer. Their bottom sits a card gap above the
@@ -252,15 +258,19 @@ struct ConversationView: View {
         .fixedSize(horizontal: false, vertical: true)
         // Card changes animate locally; nothing outside the cards moves with them.
         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: DockLayout(store: store, requests: docked))
-        .anchorPreference(key: DockBounds.self, value: .bounds) { [$0] }
+        .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.cards = $1 }
         .alignmentGuide(.top) { $0[.bottom] - (cardSlot - Self.cardGap) }
     }
 
-    private func transcriptRow(_ row: ConversationRow) -> some View {
+    private func transcriptRow(_ row: ConversationRow, isLatest: Bool) -> some View {
         TranscriptRowContent(row: row, speaker: store.precedingSpeakers[row.id], sendMotion: sendMotion, dockFocus: $dockFocus)
             .equatable()
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
-            .padding(.horizontal, 16).padding(.bottom, TranscriptEnd.rowSpacing)
+            .padding(.horizontal, 16)
+            .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) {
+                if isLatest { $0.latest = $1 }
+            }
+            .padding(.bottom, TranscriptEnd.rowSpacing)
             .background {
                 GeometryReader { geometry in
                     Color.clear.onChange(of: geometry.size.height) { old, new in
@@ -388,10 +398,15 @@ private struct TranscriptEnd: Equatable {
 
 private struct TranscriptJumpButton: View {
     let tail: TranscriptTail
+    let latestBottom: CGFloat?
+    let readableBottom: CGFloat
     let scroll: () -> Void
 
     var body: some View {
-        JumpToLatestButton(visible: tail.landed && !tail.following && !tail.atEnd, scroll: scroll)
+        // The scroll end includes reserved space that may be empty. The last row and the
+        // actual dock contents tell us whether there's anything left to reveal.
+        let hasContentBelow = latestBottom.map { $0 > readableBottom + 2 } ?? !tail.atEnd
+        JumpToLatestButton(visible: tail.landed && !tail.following && hasContentBelow, scroll: scroll)
     }
 }
 
@@ -474,10 +489,24 @@ private struct DockLayout: Equatable {
     }
 }
 
-/// The composer inset and the floating cards; jump-to-latest sits above whichever is higher.
-private struct DockBounds: PreferenceKey {
-    static let defaultValue: [Anchor<CGRect>] = []
-    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) { value += nextValue() }
+/// Resolve the last row and the dock together so keyboard and scroll changes share a coordinate space.
+private struct TranscriptBoundsKey: PreferenceKey {
+    struct Bounds {
+        var latest: Anchor<CGRect>?
+        var dock: Anchor<CGRect>?
+        var composer: Anchor<CGRect>?
+        var cards: Anchor<CGRect>?
+    }
+
+    static var defaultValue: Bounds { Bounds() }
+
+    static func reduce(value: inout Bounds, nextValue: () -> Bounds) {
+        let next = nextValue()
+        value.latest = next.latest ?? value.latest
+        value.dock = next.dock ?? value.dock
+        value.composer = next.composer ?? value.composer
+        value.cards = next.cards ?? value.cards
+    }
 }
 
 /// Web `Marker` separator: a centered day label between hairlines.

@@ -6,7 +6,7 @@
 - iPhone chat no longer shows message timestamps. Swipe right across a finished reply to respond, including replies just received in the live thread, or press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
 - iPhone chat loads linked images in its authorized host session. Replies show the original sender and an image thumbnail instead of a raw Markdown link.
-- Sending from history on iPhone returns to the latest message. The jump button stays hidden when the latest message is fully visible.
+- Sending from history on iPhone returns to the latest message. The jump button uses the visible edge of the last message or card, so empty space above the composer doesn’t trigger it.
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
 - The iPhone composer’s plus button stays sharp in both layouts and remains available while older messages load.
 - The iPhone composer swaps the dictation waveform for the send arrow more smoothly when you start typing.

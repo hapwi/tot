@@ -219,6 +219,31 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(jump.waitForExistence(timeout: 3), "Reading older messages still offers a jump back")
     }
 
+    func testJumpToLatestStaysHiddenWhenLastReplyFitsAboveComposer() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Cards"].tap()
+        let latest = app.descendants(matching: .any)["tot.reply.fixture-outcome"].firstMatch
+        let transcript = app.scrollViews["tot.transcript"]
+        let composer = app.textViews["tot.composer"]
+        let jump = app.buttons["tot.jump-to-latest"]
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        assertLatest(latest, above: composer)
+
+        let bottomY = latest.frame.maxY
+        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.24))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 44)),
+                    withVelocity: .slow, thenHoldForDuration: 0.35)
+        XCTAssertGreaterThan(latest.frame.maxY - bottomY, 22, "Reproduce a gap larger than the old scroll tolerance")
+        XCTAssertLessThanOrEqual(latest.frame.maxY, composer.frame.minY)
+        XCTAssertFalse(jump.exists, "The latest reply is still fully visible")
+
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 130)),
+                    withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+    }
+
     func testThreadCardsAndWorkingPills() {
         let app = launch()
         app.buttons["Short"].tap()
