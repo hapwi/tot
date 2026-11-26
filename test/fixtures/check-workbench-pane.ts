@@ -304,7 +304,9 @@ try {
       continue;
     }
     if (browserRecentPagesOnly) {
+      const prefetched = page.waitForResponse("**/api/workbench/live-pages");
       await page.goto("http://127.0.0.1:5201/__pane?agent-terminals&live-page-icon");
+      await prefetched;
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       const recent = page.getByRole("region", { name: "Recent pages" });
       const live = page.getByRole("region", { name: "Live pages" });
@@ -380,13 +382,26 @@ try {
       assert.equal(await workbench.getByRole("tab").count(), 0);
       let resumeRefresh!: () => void;
       const heldRefresh = new Promise<void>((resolve) => { resumeRefresh = resolve; });
+      const nextPage = { ...livePage, name: "Newly started preview", url: "http://workstation.example.ts.net:3002/" };
+      let failedOnce = false;
       await page.route("**/api/workbench/live-pages", async (route) => {
         await heldRefresh;
-        await route.fulfill({ json: [livePage] });
+        if (!failedOnce) {
+          failedOnce = true;
+          await route.fulfill({ status: 503, json: { error: "Preview discovery is warming up." } });
+        } else {
+          await route.fulfill({ json: [livePage, nextPage] });
+        }
       });
       await workbench.getByRole("button", { name: "New tab", exact: true }).click();
       await liveRow.waitFor();
+      const warmingUp = page.waitForResponse((response) =>
+        response.url().endsWith("/api/workbench/live-pages") && response.status() === 503,
+      );
       resumeRefresh();
+      await warmingUp;
+      assert.ok(await liveRow.isVisible(), "a failed refresh keeps already verified live pages");
+      await live.getByRole("button", { name: /Newly started preview/ }).waitFor({ timeout: 4_000 });
       await closeTabs.first().click();
       await workbench.getByRole("button", { name: "Open project", exact: true }).click();
       await page.getByRole("option", { name: "Demo project", exact: true }).click();

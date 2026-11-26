@@ -58,6 +58,8 @@ const WINDOWS_LISTENER_TIMEOUT_MS = 5_000;
 const WINDOWS_NETSTAT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const WEB_PROBE_TIMEOUT = Duration.seconds(1);
 const WEB_PROBE_CACHE_TTL_MS = Duration.toMillis(Duration.seconds(15));
+// A listener can bind before its dev server is ready to answer HTTP.
+const WEB_PROBE_FAILURE_TTL_MS = 1500;
 /** Bounds how long a cached Windows image name can outlive its process if Windows reuses the PID. */
 const WINDOWS_PROCESS_NAME_TTL_MS = Duration.toMillis(Duration.seconds(60));
 const WINDOWS_PROCESS_NAME_CONCURRENCY = 4;
@@ -612,7 +614,12 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
       for (const [key, probe, fresh] of probes) {
         nextCache.set(
           key,
-          fresh ? { ...probe, expiresAtMillis: completedAtMillis + WEB_PROBE_CACHE_TTL_MS } : probe,
+          fresh
+            ? {
+                ...probe,
+                expiresAtMillis: completedAtMillis + (probe.isWeb ? WEB_PROBE_CACHE_TTL_MS : WEB_PROBE_FAILURE_TTL_MS),
+              }
+            : probe,
         );
       }
       if (visibleUrl === null) continue;

@@ -494,7 +494,7 @@ effectIt.effect("starts fresh cache entries after the probing batch completes", 
   }),
 );
 
-effectIt.effect("caches a failed web probe until its bounded cache entry expires", () => {
+effectIt.effect("retries a listening dev server quickly after its first HTTP probe fails", () => {
   let responds = false;
   const requests: string[] = [];
   const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
@@ -512,7 +512,7 @@ effectIt.effect("caches a failed web probe until its bounded cache entry expires
     expect(requests).toHaveLength(2);
 
     responds = true;
-    yield* TestClock.adjust(Duration.seconds(15));
+    yield* TestClock.adjust(Duration.millis(1500));
     expect(yield* scanner.scan()).toHaveLength(1);
     expect(requests).toHaveLength(3);
   }).pipe(Effect.provide(layer));
