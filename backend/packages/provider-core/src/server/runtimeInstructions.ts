@@ -1,6 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - instruction files are read, hashed and resolved synchronously while building provider launch settings.
-import { briefingGuidance, workerUiGuidance } from "../../../shared/src/totProjectGuidance.ts";
-import { CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE } from "../../../shared/src/htmlRender.ts";
+import { briefingGuidance, CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE, workerUiGuidance } from "../../../shared/src/totProjectGuidance.ts";
 import { TOT_RESULT_CARD_GUIDANCE } from "../../../shared/src/totResultCard.ts";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
