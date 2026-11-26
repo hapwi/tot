@@ -21,9 +21,7 @@ struct BrowserView: View {
     #endif
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Keep the page below the status bar, including with viewport-fit=cover.
-            Color.clear.frame(height: 1).accessibilityHidden(true)
+        Group {
             if model.started {
                 WebView(model.page)
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
@@ -43,6 +41,8 @@ struct BrowserView: View {
                     }
                     #endif
                     .accessibilityIdentifier("tot.browser-page")
+                    // Give WebKit a scroll inset for the floating controls, not a separate toolbar row.
+                    .safeAreaPadding(.bottom, expandedBarHeight + 4)
             } else {
                 ContentUnavailableView {
                     Label("Browse with Tot", systemImage: "globe")
@@ -52,15 +52,13 @@ struct BrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Adapt T3's mobile BrowserChrome (#38045): keep WebKit's inset constant while the
-        // top controls collapse, so scrolling changes the chrome without moving the page.
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Color.clear.frame(height: expandedBarHeight).allowsHitTesting(false)
-                .overlay(alignment: .top) {
-                    browserControls.environment(\.colorScheme, chromeScheme ?? colorScheme)
-                }
+        // Draw the controls independently of WebKit so their collapse does not resize the page.
+        .overlay(alignment: .bottom) {
+            browserControls
+                .padding(.bottom, 4)
+                .environment(\.colorScheme, chromeScheme ?? colorScheme)
         }
-        // Use the page's color behind the status bar.
+        // Extend the page color, not its layout, into the status bar area.
         .background((model.page.themeColor ?? pageBackground ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
         .preferredColorScheme(chromeScheme)
         .task(id: model.page.isLoading) {
@@ -166,6 +164,13 @@ struct BrowserView: View {
 
     private var controls: some View {
         VStack(spacing: 4) {
+            if let error = model.error {
+                browserError(error)
+                    .accessibilityIdentifier("tot.browser-error")
+            }
+            if model.page.isLoading {
+                ProgressView(value: model.page.estimatedProgress).controlSize(.mini).padding(.horizontal, 14)
+            }
             if toolbarCollapsed {
                 Button { setToolbarCollapsed(false) } label: {
                     HStack(spacing: 6) {
@@ -189,13 +194,6 @@ struct BrowserView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 navigationControls.frame(height: expandedBarHeight)
-            }
-            if let error = model.error {
-                browserError(error)
-                    .accessibilityIdentifier("tot.browser-error")
-            }
-            if model.page.isLoading {
-                ProgressView(value: model.page.estimatedProgress).controlSize(.mini).padding(.horizontal, 14)
             }
         }
     }
