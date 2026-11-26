@@ -24,6 +24,12 @@ export function automationPageUrl(value: unknown) {
   return value as string;
 }
 
+export function browserTabSiteChange(url: string, previousOrigin: string | null) {
+  const page = URL.parse(url);
+  if (!page || page.origin === previousOrigin) return null;
+  return { origin: page.origin, title: page.host || "Preview", favicon: null };
+}
+
 export function resolveBrowserAddress(raw: string) {
   const value = raw.trim();
   if (!value || value.length > 8192) throw new Error("Enter a website or search term.");

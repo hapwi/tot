@@ -54,11 +54,12 @@ const miniChatOnly =
   miniChatPopoversOnly || sendButtonOnly || process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
+const browserTabStabilityOnly = process.argv.includes("--browser-tab-stability");
 const projectPullRequestsOnly = process.argv.includes("--project-pull-requests");
-const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly || projectPullRequestsOnly;
+const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly || browserTabStabilityOnly || projectPullRequestsOnly;
 const livePage = { name: "Thanksgiving preview", url: "http://workstation.example.ts.net:3001/", projectId: "fixture" };
 try {
-  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly || projectPullRequestsOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
+  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly || browserTabStabilityOnly || projectPullRequestsOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -230,6 +231,33 @@ try {
       assert.equal(await row.count(), 0);
       assert.deepEqual(errors, []);
       console.log("PASS: project PR tab scopes requests, renders draft state, paginates, and switches filters");
+      await page.close();
+      continue;
+    }
+    if (browserTabStabilityOnly) {
+      await page.goto("http://127.0.0.1:5201/__pane");
+      const browserTab = page.getByRole("tab", { name: "Fixture page", exact: true });
+      const projectTab = page.getByRole("tab", { name: /Demo project/ });
+      const surfaceId = await browserTab.getAttribute("data-surface-id");
+      const tab = page.locator(`[data-surface-id="${surfaceId}"]`);
+      await tab.click();
+      const tabPosition = await tab.boundingBox();
+      const neighborPosition = await projectTab.boundingBox();
+      assert.ok(tabPosition && neighborPosition);
+      for (const [path, title, loading] of [
+        ["/pool/picks", "Picks", true],
+        ["/pool/standings", "2026 NFL Pick’em Pool – Full season standings and results", false],
+      ]) {
+        await page.evaluate((change) => (window as any).paneFixture.setTab(change), {
+          url: `https://example.test${path}`, title, loading,
+        });
+        await tab.getByText(String(title), { exact: true }).waitFor();
+        assert.equal(await tab.getAttribute("aria-selected"), "true");
+        assert.deepEqual(await tab.boundingBox(), tabPosition);
+        assert.deepEqual(await projectTab.boundingBox(), neighborPosition);
+      }
+      assert.deepEqual(errors, []);
+      console.log("PASS: Browser routes and titles update without moving or switching tabs");
       await page.close();
       continue;
     }

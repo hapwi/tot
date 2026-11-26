@@ -27,6 +27,7 @@ import type {
 } from "../web/src/lib/workbench-bridge.ts";
 import { previewHostIdentity } from "./preview-host.ts";
 import type { CreatePreview, DesktopCommand, DesktopRequest, NativePreview } from "./types.ts";
+import { browserTabSiteChange } from "./browser-address.ts";
 import {
   app,
   BrowserWindow,
@@ -528,7 +529,6 @@ function sync(tab: NativePreview) {
   if (wc.isDestroyed()) return;
   Object.assign(tab.state, {
     url: wc.getURL() || tab.state.url,
-    title: wc.getTitle() || "Preview",
     loading: wc.isLoading(),
     zoomFactor: wc.getZoomFactor(),
     canGoBack: wc.navigationHistory.canGoBack(),
@@ -540,7 +540,6 @@ function sync(tab: NativePreview) {
 async function navigate(tab: NativePreview, value: string, httpReferrer?: Electron.Referrer) {
   const url = browserUrl(value, origin);
   tab.state.error = null;
-  tab.state.favicon = null;
   tab.state.url = url;
   tab.state.loading = true;
   emit();
@@ -683,6 +682,7 @@ async function createTab(
     backgroundAgent,
     attached: false,
     environmentId: binding?.environmentId ?? null,
+    documentOrigin: null,
     state: {
       id,
       projectId: input.projectId ?? null,
@@ -846,18 +846,15 @@ async function createTab(
     tab.state.passwordField = false;
     tab.state.error = null;
     tab.state.url = url;
-    tab.state.favicon = null;
     sync(tab);
   });
   wc.on("page-favicon-updated", (_event, icons) => {
-    tab.state.favicon =
-      icons.find((value) => {
-        try {
-          return ["http:", "https:", "data:"].includes(new URL(value).protocol);
-        } catch {
-          return false;
-        }
-      }) ?? null;
+    const favicon = icons.find((value) => {
+      const protocol = URL.parse(value)?.protocol;
+      return protocol === "http:" || protocol === "https:" || protocol === "data:";
+    });
+    if (!favicon || favicon === tab.state.favicon) return;
+    tab.state.favicon = favicon;
     emit();
   });
   wc.on("did-start-loading", () => sync(tab));
@@ -870,9 +867,24 @@ async function createTab(
       emit();
     });
   });
-  wc.on("did-navigate", () => sync(tab));
-  wc.on("did-navigate-in-page", () => sync(tab));
-  wc.on("page-title-updated", () => sync(tab));
+  wc.on("did-navigate", (_event, url) => {
+    // Keep the tab's identity through same-site loads. Only a committed site change resets it.
+    const site = browserTabSiteChange(url, tab.documentOrigin);
+    if (site) {
+      tab.documentOrigin = site.origin;
+      tab.state.title = site.title;
+      tab.state.favicon = site.favicon;
+    }
+    sync(tab);
+  });
+  wc.on("did-navigate-in-page", (_event, _url, mainFrame) => {
+    if (mainFrame) sync(tab);
+  });
+  wc.on("page-title-updated", (_event, title) => {
+    if (!title.trim() || title === tab.state.title) return;
+    tab.state.title = title;
+    sync(tab);
+  });
   wc.on("will-navigate", (event, target) => {
     try {
       browserUrl(target, origin);
