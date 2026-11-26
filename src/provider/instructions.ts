@@ -143,7 +143,7 @@ Style. Text first, except weather cards. Other visuals only if useful or request
   if (!native) instructions.push(runtimeModel(store));
   const prompt = instructions.join("\n");
   return {
-    version: 68,
+    version: 69,
     guides,
     name,
     workflow,

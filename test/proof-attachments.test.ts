@@ -230,6 +230,18 @@ test("the signature covers the attachments and is unchanged for a message withou
   assert.equal(totFactProof({ ...claim, attachments: [] }, secret), plain);
 });
 
+test("persona visual references are signed identically by the service and native backend", () => {
+  const claim = {
+    threadId: "main",
+    messageId: "visual",
+    text: "[[act-as:reviewer]]",
+    visual: { attachmentId: "source-html", title: "ATS picks", height: 113, heights: [[320, 113]] },
+  };
+  const signed = totFactProof(claim, "secret");
+  assert.equal(signed, backendFactProof(claim, "secret"));
+  assert.notEqual(signed, backendFactProof({ ...claim, visual: { ...claim.visual, height: 210 } }, "secret"));
+});
+
 test("persona reply context is signed identically by the service and native backend", () => {
   const claim = {
     threadId: "main",

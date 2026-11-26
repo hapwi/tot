@@ -88,12 +88,13 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 68);
+  assert.equal(policy.version, 69);
   assert.match(policy.text, /Text first, except weather cards/);
   assert.doesNotMatch(policy.text, /Use native cards for structured answers unless asked for text/);
   assert.match(policy.guides.browser, /one strong focal point/);
   assert.match(policy.guides.format, /Presentation choice\. Text first\./);
   assert.match(policy.guides.format, /weather card for sourced current conditions and forecasts, including a quick temperature check/);
+  assert.match(policy.guides.format, /one label, optional meaningful artwork, and the value only/);
   assert.match(policy.text, /Use tot_project_status for current status and production:true for what shipped/);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);

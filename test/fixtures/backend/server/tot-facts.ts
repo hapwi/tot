@@ -194,6 +194,40 @@ it.layer(layerTest)("Tot facts", (it) => {
     }),
   );
 
+  it.effect("a signed visual reference projects once without copying tool input or starting a run", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("tot-fact-visual");
+      yield* seedThread(threadId, ProjectId.make("tot-fact-visual-project"));
+      const visual = {
+        attachmentId: "tot-persona-source-e306b2a7-39cd-4409-a22a-513ea05589c9-html",
+        title: "ATS picks",
+        height: 113,
+        heights: [[320, 113], [728, 113]],
+      };
+      const claim = { ...fact(threadId, "visual", "[[act-as:reviewer]]"), visual };
+      const signed = { ...claim, proof: totFactProof(claim, secret) };
+      const invalid = yield* orchestrator.dispatch({
+        ...signed,
+        commandId: CommandId.make("command:fact:visual:forged"),
+        visual: { ...visual, title: "Altered" },
+      }).pipe(Effect.result);
+      assert.strictEqual(invalid._tag, "Failure");
+      yield* orchestrator.dispatch(signed);
+      yield* orchestrator.dispatch({ ...signed, commandId: CommandId.make("command:fact:visual:retry") });
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.strictEqual(projection.messages.length, 0);
+      assert.strictEqual(projection.runs.length, 0);
+      assert.strictEqual(projection.visibleTurnItems.length, 1);
+      const item = projection.visibleTurnItems[0]!.item;
+      assert.strictEqual(item.type, "dynamic_tool");
+      if (item.type !== "dynamic_tool") return;
+      assert.strictEqual(item.toolName, "html_render");
+      assert.strictEqual(item.input, null);
+      assert.deepStrictEqual(item.output, { htmlRender: visual });
+    }),
+  );
+
   it.effect("a signed fact becomes one visible assistant message without starting a run", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

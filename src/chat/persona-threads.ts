@@ -24,6 +24,8 @@ const PROJECT_RELAY_START = "project-bot-relay-started-at";
 import { personaConsultationResults, personaHasConsultation } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
+import { isHtmlRenderTool } from "../shared/visual-tool.ts";
+import { publishedHtmlReference } from "../shared/published-visual.ts";
 import {
   effectiveWorkflow,
   privateWorkflowGuidance,
@@ -79,6 +81,8 @@ type Item = {
   streaming?: boolean;
   text?: unknown;
   toolName?: unknown;
+  output?: unknown;
+  outputOmitted?: boolean;
   status?: unknown;
 };
 type Run = {
@@ -819,6 +823,49 @@ export class PersonaThreads {
     );
   }
 
+  /** Publish exactly the owned run's completed visual references, once per tool item. */
+  private async relayVisuals(id: string, threadId: string, items: Item[]) {
+    let published = false;
+    // Persona and project-bot IDs have one colon after their namespace.
+    const segment = threadId.replace(":", "-");
+    for (const item of items) {
+      if (
+        item.type !== "dynamic_tool" ||
+        item.status !== "completed" ||
+        !item.id ||
+        typeof item.toolName !== "string" ||
+        !isHtmlRenderTool(item.toolName)
+      )
+        continue;
+      const messageId = personaMessageId("visual", `${threadId}:${item.id}`);
+      const key = `act-as-visual:${messageId}`;
+      if (this.main.store.get<boolean>(key)) {
+        published = true;
+        continue;
+      }
+      let output = item.output;
+      if (output == null && item.outputOmitted) {
+        const full = await this.main.rpc
+          .request("orchestration.getTurnItem", { threadId, itemId: item.id })
+          .catch(() => null);
+        if (!full) return { published, ready: false };
+        if (full.item?.type === "dynamic_tool") output = full.item.output;
+      }
+      const visual = publishedHtmlReference(output);
+      const owner = visual?.attachmentId.match(
+        /^([a-z0-9_-]+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-html$/i,
+      )?.[1];
+      if (!visual || owner !== segment) continue;
+      const recorded = await this.main
+        .recordFact({ messageId, text: `[[act-as:${id}]]`, attempt: 1, visual })
+        .catch(() => null);
+      if (!recorded) return { published, ready: false };
+      this.main.store.set(key, true);
+      published = true;
+    }
+    return { published, ready: true };
+  }
+
   private hasBoundThreads() {
     return [...this.actAs.projectBots(), ...this.actAs.list()]
       .some((persona) => this.actAs.threadIdsOf(persona.id).length > 0);
@@ -1134,6 +1181,7 @@ export class PersonaThreads {
               [...relayRuns, run.id].slice(-8),
             );
           const observedRunId = run.id;
+          const observedRolledBack = run.status === "rolled_back";
           if (pending.threadId.startsWith("tot-project-bot:")) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             const family = new Set(projectBotRuns(projection, originId).map((member) => member.id));
@@ -1287,8 +1335,17 @@ export class PersonaThreads {
                 ),
               );
             }
+            await this.relayVisuals(id, pending.threadId, items);
             continue;
           }
+          const visuals = run.status === "rolled_back"
+            ? { published: false, ready: true }
+            : await this.relayVisuals(
+                id,
+                pending.threadId,
+                run.id !== observedRunId && !observedRolledBack ? [...items, ...outcomeItems] : outcomeItems,
+              );
+          if (!visuals.ready) continue;
           // Earlier commentary is progress, not part of the completed outcome.
           const finalReply = replies.at(-1);
           const reply = String(finalReply?.text ?? "").trim();
@@ -1311,7 +1368,7 @@ export class PersonaThreads {
           const workerUpdateDelivered = this.workerUpdateDelivered(run.id);
           const raw =
             run.status === "completed"
-              ? reply || (publicImages.size ? "" : `${name} finished without a reply.`)
+              ? reply || (publicImages.size || visuals.published ? "" : `${name} finished without a reply.`)
               : run.status === "rolled_back"
                 ? `${name}’s run was rolled back.`
                 : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
@@ -1335,7 +1392,7 @@ export class PersonaThreads {
               : await this.main
                   .recordFact({
                     messageId: result.messageId,
-                    text: `[[act-as:${id}]]\n\n${alreadyPublished ? "" : text}`,
+                    text: alreadyPublished || !text ? `[[act-as:${id}]]` : `[[act-as:${id}]]\n\n${text}`,
                     attempt: 1,
                     ...(attachments.length ? { attachments } : {}),
                   })
@@ -1377,7 +1434,7 @@ export class PersonaThreads {
             });
             this.main.store.set(
               `act-as-outcome:${pending.messageId}`,
-              run.status === "completed" && !reply && !publicImages.size
+              run.status === "completed" && !reply && !publicImages.size && !visuals.published
                 ? "empty-reply"
                 : run.status,
             );

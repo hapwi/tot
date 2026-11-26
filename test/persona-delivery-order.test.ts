@@ -37,11 +37,12 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   }[] = [];
   const projection: {
     runs: { id: string; userMessageId: string; status: string }[];
-    turnItems: { id: string; type: string; runId: string; text?: string; status?: string }[];
+    turnItems: { id: string; type: string; runId: string; text?: string; status?: string; toolName?: string; output?: unknown }[];
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
   const recorded: string[] = [];
+  const visuals = new Map<string, unknown>();
   const followThroughs: { runId: string; sourceWorkId?: string }[] = [];
   let loseAcceptance = false;
   let leadModel = "main-chat-model";
@@ -98,9 +99,10 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
         };
       },
     },
-    recordFact: async (fact: { messageId: string; text: string }) => {
+    recordFact: async (fact: { messageId: string; text: string; visual?: unknown }) => {
       recorded.push(fact.messageId);
-      replies.set(fact.messageId, fact.text);
+      if (fact.visual) visuals.set(fact.messageId, fact.visual);
+      else replies.set(fact.messageId, fact.text);
       return fact;
     },
     command: async (command: {
@@ -155,6 +157,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     projection,
     replies,
     recorded,
+    visuals,
     followThroughs,
     childResults,
     shellWorkers,
@@ -1055,6 +1058,46 @@ test("a changed final persona answer remains visible after an earlier progress d
     f.store.get<{ messageId: string }>(`act-as-result:${sent.messageId}`)?.messageId,
     "act-as-reply:active",
   );
+});
+
+test("a persona publishes the owned run's custom visual once, even before its final reply", async (t) => {
+  const f = fixture(t);
+  const sent = await f.threads.send("reviewer", "Show the picks card", "source");
+  const run = { id: "picks", userMessageId: sent.messageId!, status: "running" };
+  f.projection.runs.push(run);
+  f.projection.messages.push({ id: sent.messageId, role: "user", runId: run.id });
+  const reference = {
+    attachmentId: `${sent.threadId!.replace(":", "-")}-e306b2a7-39cd-4409-a22a-513ea05589c9-html`,
+    title: "ATS picks",
+    height: 113,
+    heights: [[320, 113], [728, 113]],
+  };
+  const publication = {
+    id: "published",
+    type: "dynamic_tool",
+    runId: run.id,
+    status: "completed",
+    toolName: "tot.html_render",
+    output: { htmlRender: reference, internal: "do not relay" },
+  };
+  f.projection.turnItems.push(
+    { ...publication, id: "preview", toolName: "tot.html_preview" },
+    { ...publication, id: "failed", output: { ...publication.output, isError: true } },
+    { ...publication, id: "other-run", runId: "not-requested" },
+    { ...publication, id: "other-thread", output: { htmlRender: { ...reference, attachmentId: `foreign-${reference.attachmentId}` } } },
+    publication,
+  );
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.deepEqual([...f.visuals.values()], [reference]);
+  assert.equal(f.recorded.length, 1);
+  f.restart();
+  run.status = "completed";
+  await check();
+  assert.deepEqual([...f.visuals.values()], [reference]);
+  assert.equal(f.recorded.length, 2, "a retry records the final receipt, not the visual again");
+  assert.deepEqual([...f.replies.values()], ["[[act-as:reviewer]]"]);
+  assert.equal(f.store.get(`act-as-outcome:${sent.messageId}`), "completed");
 });
 
 test("a rolled-back persona run settles its pending send without relaying discarded output", async (t) => {

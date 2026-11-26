@@ -79,6 +79,7 @@ export function ResultFrame({
   date,
   details,
   wide = false,
+  compact = false,
   children,
 }: {
   title: string;
@@ -89,6 +90,7 @@ export function ResultFrame({
   source: ResultSource;
   date?: string;
   wide?: boolean;
+  compact?: boolean;
   details?: TotResultCard["details"];
   children: ReactNode;
 }) {
@@ -99,13 +101,13 @@ export function ResultFrame({
       data-result-source={source.label}
       className={cn("@container/result my-2 w-full min-w-0", wide ? "max-w-3xl" : "max-w-xl")}
     >
-      <Card className="tot-card ring-0">
+      <Card size={compact ? "sm" : "default"} className="tot-card ring-0">
         <CardHeader className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
           <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-3">
             {leading}
             {brand && <ResultLogo src={brand.logoUrl} name={brand.name} />}
             <div className="min-w-0 [overflow-wrap:anywhere]">
-              <CardTitle className="text-base">{title}</CardTitle>
+              <CardTitle className={compact ? "text-sm" : "text-base"}>{title}</CardTitle>
               {description && (
                 <CardDescription className="mt-1 text-ui">{description}</CardDescription>
               )}
@@ -141,6 +143,34 @@ export function ResultFrame({
     </section>
   );
 }
+
+export function ResultValueRows({
+  rows,
+  valueLabel,
+}: {
+  rows: (ResultField & { logoUrl?: string; fallbackLogoUrl?: string })[];
+  valueLabel?: string;
+}) {
+  return (
+    <dl className="divide-y divide-border">
+      {keyedEntries(rows).map(({ value: row, key }) => (
+        <div key={key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 first:pt-0 last:pb-0">
+          <dt className="flex min-w-0 flex-auto items-center gap-2 text-sm font-medium">
+            {(row.logoUrl || row.fallbackLogoUrl) && (
+              <ResultLogo src={row.logoUrl} fallbackSrc={row.fallbackLogoUrl} name={row.label} size={6} />
+            )}
+            <span className="min-w-0">{row.label}</span>
+          </dt>
+          <dd className="ml-auto min-w-0 max-w-full text-right text-sm font-medium tabular-nums">
+            {valueLabel && <span className="sr-only">{valueLabel}: </span>}
+            {row.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function ResultFields({ fields }: { fields: (ResultField & { logoUrl?: string })[] }) {
   return (
     <dl className="divide-y divide-border">

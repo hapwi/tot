@@ -3,7 +3,7 @@ import { getJson } from "@/lib/api";
 import { keyedEntries } from "@/lib/keyed-entries";
 import { Badge } from "@/components/ui/badge";
 import { CalendarResultCard } from "./result-card-calendar";
-import { ResultFields, ResultFrame as Frame, ResultLogo as Logo } from "./result-card-frame";
+import { ResultFields, ResultFrame as Frame, ResultLogo as Logo, ResultValueRows } from "./result-card-frame";
 import { DomainResultCard } from "./result-card-layouts";
 import { cn } from "@/lib/utils";
 import {
@@ -93,14 +93,16 @@ export function ResultCard({ card }: { card: TotResultCard }) {
   if (card.type === "score") return <ScoreResult card={card} />;
   if (card.type === "event" || card.type === "agenda") return <CalendarResultCard card={card} />;
   if (card.type !== "facts") return <DomainResultCard card={card} />;
+  const compact = card.rows.every(({ value }) => value.length <= 24 && !value.includes("\n"));
   return (
     <Frame
       title={card.title}
       source={card.source}
       details={card.details}
       description={card.detail}
+      compact={compact}
     >
-      <ResultFields fields={card.rows} />
+      {compact ? <ResultValueRows rows={card.rows} /> : <ResultFields fields={card.rows} />}
     </Frame>
   );
 }

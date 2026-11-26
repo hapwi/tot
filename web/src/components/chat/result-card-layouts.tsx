@@ -22,6 +22,7 @@ import {
   ResultFields,
   ResultFrame as Frame,
   ResultLogo as Logo,
+  ResultValueRows,
 } from "./result-card-frame";
 import {
   leagueTeamLogo,
@@ -242,6 +243,21 @@ export function DomainResultCard({ card }: { card: DomainCard }) {
 }
 
 function TableResult({ card }: { card: Extract<TotResultCard, { type: "table" }> }) {
+  if (card.columns.length === 1) {
+    return (
+      <Frame title={card.title} source={card.source} details={card.details} compact>
+        <ResultValueRows
+          valueLabel={card.columns[0]}
+          rows={card.rows.map((row) => ({
+            label: row.label,
+            value: row.values[0] ?? "",
+            logoUrl: row.logoUrl,
+            fallbackLogoUrl: leagueTeamLogo(row.abbreviation, card.league || ""),
+          }))}
+        />
+      </Frame>
+    );
+  }
   return (
     <Frame
       title={card.title}

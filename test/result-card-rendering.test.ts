@@ -61,6 +61,21 @@ test("chat renders fractional scores and keeps malformed result payloads out of 
     }));
     assert.match(facts, /League summary/);
     assert.doesNotMatch(facts, /Checked|<time\b/);
+    const picks = render(JSON.stringify({
+      type: "table", title: "ATS picks", columns: ["Spread"], league: "NFL",
+      rows: [
+        { label: "Eagles", abbreviation: "PHI", values: ["+8.5"] },
+        { label: "Chiefs", abbreviation: "KC", values: ["+3"] },
+      ],
+      source: card.source,
+    }));
+    assert.match(picks, /data-size="sm"/);
+    assert.match(picks, /divide-y/);
+    assert.match(picks, /<dl\b/);
+    assert.match(picks, /phi\.png/);
+    assert.match(picks, /Eagles<\/span><\/dt><dd[^>]+>.*?\+8\.5<\/dd>/);
+    assert.equal(picks.match(/Eagles/g)?.length, 1);
+    assert.doesNotMatch(picks, /<table\b|overflow-x-auto/);
     const matchups = [
       card,
       {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Custom visuals from personas and project bots now appear in the main chat on desktop and iPhone. Simple cards use compact rows with a single label, optional artwork and an aligned value.
+
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.
 - On iPhone, the composer measures the live draft so it can make room as soon as text wraps to a new line.
 - The iPhone composer’s plus menu now shows only Photo library and Choose file.
