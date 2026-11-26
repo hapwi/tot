@@ -20,6 +20,7 @@
 - iPhone dictation interrupts music playing from the phone while recording, including over Bluetooth or CarPlay. It can use hands-free microphones that iOS makes available. If it can’t access a microphone or hear enough speech, it tells you instead of silently closing.
 
 - On iPhone, new messages and replies stay in view without a separate scroll when you’re already at the bottom. Reading older messages keeps your place.
+- On iPhone, opening the keyboard keeps the latest message in view even after you scroll back down by hand.
 
 - On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
 

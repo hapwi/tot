@@ -171,6 +171,33 @@ final class ViewportTests: XCTestCase {
         assertLatest(latest, above: composer)
     }
 
+    func testKeyboardFollowsLatestAfterManualScroll() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let transcript = app.scrollViews["tot.transcript"]
+        let jump = app.buttons["tot.jump-to-latest"]
+        assertLatest(latest, above: composer)
+        let restingY = latest.frame.maxY
+
+        transcript.swipeDown(velocity: .slow)
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        for _ in 0..<4 {
+            transcript.swipeUp(velocity: .slow)
+            if !jump.exists && abs(latest.frame.maxY - restingY) < 2 { break }
+        }
+        XCTAssertEqual(latest.frame.maxY, restingY, accuracy: 2, "Return to the end without tapping Jump to Latest")
+        XCTAssertFalse(jump.exists)
+
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        assertLatest(latest, above: composer)
+        XCTAssertLessThan(latest.frame.maxY, restingY - 100, "The last message should rise with the keyboard")
+        XCTAssertFalse(jump.exists)
+    }
+
     func testFirstDragAwayFromLatestKeepsItsMovement() {
         continueAfterFailure = false
         let app = launch()

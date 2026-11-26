@@ -38,8 +38,12 @@ struct ConversationView: View {
                         let composerTop = bounds.composer.map { surface[$0].minY } ?? surface[dock].minY
                         let readableBottom = min(cardTop ?? composerTop, composerTop)
                         let latestBottom = bounds.latest.map { surface[$0].maxY }
-                        TranscriptJumpButton(tail: tail, latestBottom: latestBottom, readableBottom: readableBottom) {
+                        let latestIsReadable = latestBottom.map { $0 <= readableBottom + 2 }
+                        TranscriptJumpButton(tail: tail, latestIsReadable: latestIsReadable) {
                             returnToLatest()
+                        }
+                        .onChange(of: latestIsReadable, initial: true) { _, readable in
+                            tail.latestIsReadable = readable == true
                         }
                         .position(x: surface.size.width / 2, y: min(cardTop ?? .infinity, surface[dock].minY) - 25)
                     }
@@ -129,6 +133,11 @@ struct ConversationView: View {
                 } else if returning, abs(previous.bottom - next.bottom) > 0.5 {
                     // The outgoing row or keyboard can change the extent after the return starts.
                     moveToLatest(animated: !reduceMotion)
+                } else if tail.landed && tail.following && !userScrolling,
+                          abs(next.viewportHeight - previous.viewportHeight) > 0.5 {
+                    // A user-positioned scroll view can keep its old offset when the keyboard
+                    // resizes the viewport. Correct it in this layout, without a second animation.
+                    moveToLatest(animated: false)
                 }
             }
             .onScrollPhaseChange { _, phase, context in
@@ -149,7 +158,16 @@ struct ConversationView: View {
                     if returning && !tail.atEnd {
                         moveToLatest(animated: false)
                     } else if wasScrolling {
-                        if tail.atEnd { tail.following = true }
+                        let settled = TranscriptEnd(context.geometry)
+                        tail.atEnd = settled.atEnd
+                        if settled.atEnd || tail.latestIsReadable {
+                            tail.following = true
+                            // Restore the semantic bottom edge after a manual scroll. Do this
+                            // only at the physical end so a small drag never snaps back.
+                            if settled.bottom - settled.offset <= 1, position.edge != .bottom {
+                                position.scrollTo(edge: .bottom)
+                            }
+                        }
                         if !tail.following { revealEarlier(above: visibleHistoryAnchor) }
                     }
                 }
@@ -371,11 +389,13 @@ private struct TranscriptEnd: Equatable {
     static let trailingSpace: CGFloat = 4
     let bottom: CGFloat
     let offset: CGFloat
+    let viewportHeight: CGFloat
     let atEnd: Bool
 
     init(_ geometry: ScrollGeometry) {
         bottom = Self.bottom(height: geometry.contentSize.height, viewport: geometry.containerSize.height,
                              topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
+        viewportHeight = geometry.containerSize.height - geometry.contentInsets.bottom
         // Overscroll past the end is bounce, not movement into older messages.
         offset = min(geometry.contentOffset.y, bottom)
         atEnd = Self.isAtEnd(offset: offset, bottom: bottom)
@@ -396,6 +416,7 @@ private struct TranscriptEnd: Equatable {
     var atEnd = true
     var following = true
     var landed = false
+    var latestIsReadable = false
 }
 
 /// These measurements shape the dock. SwiftUI's safe area positions it above the keyboard.
@@ -406,14 +427,13 @@ private struct TranscriptEnd: Equatable {
 
 private struct TranscriptJumpButton: View {
     let tail: TranscriptTail
-    let latestBottom: CGFloat?
-    let readableBottom: CGFloat
+    let latestIsReadable: Bool?
     let scroll: () -> Void
 
     var body: some View {
         // The scroll end includes reserved space that may be empty. The last row and the
         // actual dock contents tell us whether there's anything left to reveal.
-        let hasContentBelow = latestBottom.map { $0 > readableBottom + 2 } ?? !tail.atEnd
+        let hasContentBelow = !(latestIsReadable ?? tail.atEnd)
         JumpToLatestButton(visible: tail.landed && !tail.following && hasContentBelow, scroll: scroll)
     }
 }
