@@ -30,6 +30,7 @@ session.thread.start();
 const shell = new TotStore();
 const enabled = new URLSearchParams(location.search).get("enabled") !== "0";
 const runId = new URLSearchParams(location.search).get("run") ?? "run-1";
+const text = new URLSearchParams(location.search).get("text") ?? "Go ahead and implement it.";
 Object.assign(shell.getState(), {
   loaded: true,
   meta: {
@@ -37,7 +38,7 @@ Object.assign(shell.getState(), {
       backend: "tot-t3",
       selection: { modelId: "fixture" },
       composerCatalog: { providers: [], projects: [] },
-      promptSuggestion: { threadId: "thread", runId, text: "Go ahead and implement it." },
+      promptSuggestion: { threadId: "thread", runId, text },
     },
     selection: null,
   },

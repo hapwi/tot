@@ -301,6 +301,31 @@ export const HTML_RENDER_LAYOUT_GUIDE = [
   "Let content set the page's height. Avoid viewport-based heights such as 100vh or height:100% on html or body; the frame grows to fit the page, so they can make it grow again and again.",
 ].join(" ");
 
+/**
+ * When a reply should be prose, a native result card or an inline visual.
+ * Shared by every Tot provider surface so desktop and iPhone answers follow one rule.
+ */
+export const CHAT_PRESENTATION_GUIDE = [
+  "Presentation choice. Text first.",
+  "Answer simple lookups, confirmations, conversational replies and single facts in prose.",
+  "Use a native result card or an inline html_render visual only when comparison, a pattern, dense data or the user's request makes the answer clearer; an explicit request for a chart, card or visual always gets one.",
+  "For a custom presentation, design an inline visual with html_preview and html_render even if a native layout exists; there is no preset category to pick or register. Use native tot-result layouts when their structured presentation is useful, such as an agenda or a matchup score.",
+  "Say each thing once: when a card or visual carries the data, prose adds only the takeaway, caveat or next step, never a restatement.",
+  "Cards and visuals are read-only presentation. They grant no actions or approvals; built-in operational controls and receipts stay authoritative.",
+].join(" ");
+
+/** The open-ended design contract for inline html_render visuals. */
+export const HTML_RENDER_DESIGN_GUIDE = [
+  "Design. Choose the arrangement that fits this answer; different answers may look completely different.",
+  "Give the page one strong focal point (the value, state or comparison the user asked about) at the largest size and weight, and set supporting details smaller in --muted-foreground.",
+  "Keep chrome quiet: no outer card, banner title, decorative badges, meaningless icons, nested boxes or repeated summaries. Group related values by proximity and alignment rather than borders.",
+  "Use color for meaning and sparingly: one restrained accent from the theme tokens for the focal element or a real state (--success, --warning, --destructive), never decoration.",
+  "Keep text at least 12px in token colors so contrast holds in dark and light.",
+  "Reflow down to 320px: use flex-wrap or auto-fit grids, no fixed widths or horizontal scrolling, and check html_preview at width 390.",
+  "Use meaningful structure (headings, lists, tables, figure and figcaption) and give charts and glyphs an accessible name or text equivalent.",
+  "For example, a weather answer could pair 58°F with a cloud glyph and Cloudy as one focal row, with Phoenix and the high and low small and quiet beneath.",
+].join(" ");
+
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
 const OPEN_LINK_METHOD = "ui/open-link";
 const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";

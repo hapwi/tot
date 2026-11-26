@@ -336,6 +336,13 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 .tot-composer-main textarea {
   font-size: 0.9375rem;
 }
+/* The desktop suggestion overlay draws where the empty textarea's caret and text would be, so it
+   shares the textarea's padding, size and height limit. */
+.tot-composer-main [data-slot="composer-suggestion"] {
+  padding: 12px;
+  font-size: 0.9375rem;
+  max-height: min(12rem, calc(var(--tot-viewport-height, 100dvh) * 0.32));
+}
 .tot-composer-models [aria-label="Run settings"] {
   height: 1.75rem;
   width: auto;
@@ -1330,7 +1337,8 @@ html[data-tot-overlay-pending]
 .tot-mini-chat:not([data-minimized]) {
   container-type: size;
 }
-.tot-mini-chat:not([data-minimized]) .tot-composer-main textarea {
+.tot-mini-chat:not([data-minimized]) .tot-composer-main textarea,
+.tot-mini-chat:not([data-minimized]) .tot-composer-main [data-slot="composer-suggestion"] {
   max-height: min(8rem, 24cqh);
 }
 .tot-mini-chat .tot-composer-previews {
