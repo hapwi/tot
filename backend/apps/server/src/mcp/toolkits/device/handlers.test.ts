@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { agentDeviceQuickStart, agentDeviceTargetArgs, pngDimensions } from "./handlers.ts";
+import { DeviceId, ThreadId, type DeviceSession } from "@t3tools/contracts";
+import { agentDeviceQuickStart, agentDeviceTargetArgs, pngDimensions, sharedIosSimulators } from "./handlers.ts";
 
 const device = {
   hostId: "local",
@@ -13,6 +14,21 @@ const device = {
 };
 
 describe("device tool helpers", () => {
+  it("shares the already-open iPhone across threads but respects the selected Mac", () => {
+    const session: DeviceSession = {
+      threadId: ThreadId.make("user-thread"),
+      hostId: "mac",
+      deviceId: DeviceId.make("user-iphone"),
+      platform: "ios",
+      openedAt: "2026-11-26T20:00:00Z",
+      openedBy: "user",
+    };
+    const rows = [session, { ...session, platform: "android" as const }];
+    expect(sharedIosSimulators(rows, "mac")).toEqual([
+      { hostId: "mac", deviceId: "user-iphone", openedBy: "user" },
+    ]);
+    expect(sharedIosSimulators(rows, "another-mac")).toEqual([]);
+  });
   it("pins agent-device commands to the device by platform-specific flag", () => {
     expect(agentDeviceTargetArgs(device)).toEqual(["--platform", "ios", "--udid", "ABCD-1234"]);
     expect(agentDeviceTargetArgs({ ...device, platform: "android", id: "emulator-5554" })).toEqual([

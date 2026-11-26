@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open an iPhone simulator beside chat on a Mac or through SSH. Tot, project bots, and workers can test on it while you watch, and you can attach a screenshot straight from the live screen.
+
 - Tot on Linux uses the new rounded icon and refreshes the dock icon after AppImage updates.
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.
 - On iPhone, the composer measures the live draft so it can make room as soon as text wraps to a new line.

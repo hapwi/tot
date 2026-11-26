@@ -137,6 +137,10 @@ test("private-child and project routing preserve input contracts and ownership r
     assert.equal(classify("read_pull_request_guide"), true);
     assert.equal(classify("write_pull_request_guides"), false);
   }
+  for (const deviceTool of ["device_open", "device_screenshot", "device_close"]) {
+    assert.equal(nativeToolAllowed(deviceTool), true);
+    assert.equal(projectToolAllowed(deviceTool), false);
+  }
   const launch = projectTool({ ...tool, name: "t3_thread_launch" });
   assert.match(launch.description!, /normally get an isolated worktree/);
   const followup = projectTool({ ...tool, name: "t3_thread_send" });

@@ -28,7 +28,7 @@ const DeviceToolFailure = Schema.Union([DeviceToolError, OrchestratorMcpFailure]
 
 const DeviceListTool = Tool.make("device_list", {
   description:
-    "List iOS Simulators and Android Emulators here, what each host can run, and what is open in this thread's Device panel. Call before `device_open` when you do not know a device id.",
+    "List devices, what each host can run, sessions open in your thread, and shared iOS simulators already open in the work area. When asked to test on the open simulator, reuse its exact hostId and deviceId with device_open. Use a separate simulator for concurrent tests that would interfere.",
   // An empty struct serializes as `anyOf [object, array]`, which some
   // providers reject and then drop every tool on the server with it.
   parameters: Schema.Struct({

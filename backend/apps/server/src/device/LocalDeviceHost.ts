@@ -40,6 +40,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as DeviceHost from "./DeviceHost.ts";
+import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import {
   agentDeviceStateDir,
   type DeviceToolPaths,
@@ -248,6 +249,19 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
+    if (reason === null && platform === "ios") {
+      const ready = yield* runner.run({
+        command: "xcrun",
+        args: ["simctl", "help"],
+        timeout: Duration.seconds(5),
+        timeoutBehavior: "timedOutResult",
+      }).pipe(Effect.map((result) => Number(result.code) === 0), Effect.orElseSucceed(() => false));
+      if (!ready) return {
+        platform,
+        available: false,
+        reason: "Install Xcode on this Mac, open it once to finish setup, and select it in Xcode’s Locations settings.",
+      };
+    }
     return reason === null ? { platform, available: true } : { platform, available: false, reason };
   });
 
@@ -780,6 +794,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     nodePath: running.hub.nodePath,
     run,
     helpers: running.helpers,
+    ...(running.agentDevice && { releaseAgentSession: releaseAgentDeviceSession(httpClient, running.agentDevice) }),
   });
 
   const current: DeviceHost.DeviceHost["Service"]["current"] = Ref.get(runningRef).pipe(

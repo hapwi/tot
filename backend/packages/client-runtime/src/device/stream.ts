@@ -7,11 +7,9 @@ import {
   type DuoControlState,
   type DuoPose,
 } from "./duoControl.ts";
-import * as Schema from "effect/Schema";
-import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
-import type { DevicePlatform } from "@t3tools/contracts";
+type DevicePlatform = "ios" | "android";
 
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
 
@@ -28,35 +26,34 @@ export interface DeviceScreenSize {
   readonly tableModeAvailable?: boolean;
 }
 
-const screenConfigSchema = Schema.Struct({
-  width: Schema.Finite.check(Schema.isGreaterThan(0)),
-  height: Schema.Finite.check(Schema.isGreaterThan(0)),
-  orientation: Schema.Literals([
-    "portrait",
-    "portrait_upside_down",
-    "landscape_left",
-    "landscape_right",
-  ]),
-  inputUnavailable: Schema.optionalKey(Schema.Boolean),
-  screenId: Schema.optionalKey(Schema.Number),
-  supportsHingeAngle: Schema.optionalKey(Schema.Boolean),
-  supportsPhysicalOrientation: Schema.optionalKey(Schema.Boolean),
-  hingeAngle: Schema.optionalKey(
-    Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 180 })),
-  ),
-  hingePose: Schema.optionalKey(
-    Schema.NullOr(Schema.Literals(["closed", "book", "open", "laptop", "tent"])),
-  ),
-  tableMode: Schema.optionalKey(Schema.Boolean),
-  tableModeAvailable: Schema.optionalKey(Schema.Boolean),
-});
-const controlReplySchema = Schema.Struct({
-  requestId: Schema.Int,
-  ok: Schema.Boolean,
-  error: Schema.optionalKey(Schema.String),
-});
-const decodeScreenConfig = Schema.decodeUnknownOption(screenConfigSchema);
-const decodeControlReply = Schema.decodeUnknownOption(controlReplySchema);
+type ScreenConfig = DeviceScreenSize & { inputUnavailable?: boolean };
+type ControlReply = { requestId: number; ok: boolean; error?: string };
+
+const packet = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const finite = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+function decodeScreenConfig(value: unknown): ScreenConfig | null {
+  if (!packet(value) || !finite(value.width) || value.width <= 0 ||
+      !finite(value.height) || value.height <= 0 ||
+      !IOS_ORIENTATIONS.some((orientation) => orientation === value.orientation)) return null;
+  for (const key of ["inputUnavailable", "supportsHingeAngle", "supportsPhysicalOrientation", "tableMode", "tableModeAvailable"]) {
+    if (value[key] !== undefined && typeof value[key] !== "boolean") return null;
+  }
+  if (value.screenId !== undefined && !finite(value.screenId)) return null;
+  if (value.hingeAngle !== undefined &&
+      (!finite(value.hingeAngle) || value.hingeAngle < 0 || value.hingeAngle > 180)) return null;
+  if (value.hingePose != null &&
+      !["closed", "book", "open", "laptop", "tent"].some((pose) => pose === value.hingePose)) return null;
+  return value as unknown as ScreenConfig;
+}
+
+function decodeControlReply(value: unknown): ControlReply | null {
+  if (!packet(value) || !Number.isInteger(value.requestId) || typeof value.ok !== "boolean" ||
+      (value.error !== undefined && typeof value.error !== "string")) return null;
+  return value as ControlReply;
+}
 
 export interface DuoPanelSinks {
   readonly cover: DeviceFrameSink;
@@ -800,17 +797,17 @@ export function createDeviceStreamClient(
         const payload: unknown = JSON.parse(decoder.decode(bytes.subarray(1)));
         if (bytes[0] === 0x90) {
           const reply = decodeControlReply(payload);
-          if (Option.isSome(reply)) duoControl.receive(reply.value);
+          if (reply) duoControl.receive(reply);
         } else if (bytes[0] === IOS_TAG_SCREEN_CONFIG) {
           const config = decodeScreenConfig(payload);
-          if (Option.isSome(config)) {
-            iosInputUnavailable = config.value.inputUnavailable === true;
+          if (config) {
+            iosInputUnavailable = config.inputUnavailable === true;
             events.onInputConnected(
               iosInputAdmitted && !iosInputUnavailable,
               iosInputUnavailable ? "Simulator input is unavailable" : undefined,
             );
             const previous = screen;
-            screen = config.value;
+            screen = config;
             if (screen.hingePose && screen.hingePose !== previous?.hingePose)
               rotationCursor = screen.hingePose === "laptop" ? "landscape_left" : "portrait";
             else if (screen.orientation !== previous?.orientation)

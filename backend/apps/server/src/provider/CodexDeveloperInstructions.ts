@@ -31,7 +31,7 @@ const toolInstructions = (availability: boolean | T3CodeToolAvailability): strin
   const tools = normalizeAvailability(availability);
   return [
     tools.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "",
-    tools.device ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS : "",
+    tools.device && !process.env.TOT_CHAT_GATEWAY_URL ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS : "",
   ]
     .filter(Boolean)
     .join("\n\n");

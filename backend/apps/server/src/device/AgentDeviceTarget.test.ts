@@ -7,16 +7,34 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { ensureAgentDeviceShim } from "./AgentDeviceShim.ts";
 import {
   agentDeviceConfigPath,
   agentDeviceSession,
+  releaseAgentDeviceSession,
   writeAgentDeviceConfig,
 } from "./AgentDeviceTarget.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 
 describe("host-bound agent commands", () => {
+  it.effect("closes just the named automation session on its running host", () =>
+    Effect.gen(function* () {
+      const requests: unknown[] = [];
+      const adapter = HttpClient.make((request) => {
+        requests.push(request.body);
+        expect(request.url).toBe("http://fixture-mac/rpc");
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({
+          result: { ok: true },
+        })));
+      });
+      yield* releaseAgentDeviceSession(adapter, {
+        baseUrl: "http://fixture-mac", token: "fixture", entryPath: "/fixture/agent",
+      })("session-to-close");
+      expect(requests).toHaveLength(1);
+    }),
+  );
   it.effect("runs two hosts concurrently and only updates the reconnected host", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

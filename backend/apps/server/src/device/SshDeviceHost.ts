@@ -6,6 +6,7 @@ import {
   type SshDeviceHostConfig,
 } from "@t3tools/contracts";
 import { runSshCommand, baseSshArgs, resolveSshCommand } from "@t3tools/ssh/command";
+import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as NetService from "@t3tools/shared/Net";
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
 import * as Crypto from "effect/Crypto";
@@ -436,7 +437,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         }),
       ),
     ),
-    current: Effect.sync(() => ready),
+    current: Effect.sync(() => ready?.agentDevice
+      ? { ...ready, releaseAgentSession: releaseAgentDeviceSession(http, ready.agentDevice) }
+      : ready),
     ensureReady,
     ensureAgentReady: (onPhase) =>
       ensureReady(onPhase).pipe(

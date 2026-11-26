@@ -83,6 +83,7 @@ const fixture = Effect.fn("fixture")(function* (
     | DeviceHost.AgentDeviceStartError,
   inspectError = false,
   installTool?: Parameters<typeof DeviceService.makeWithHosts>[3],
+  run: DeviceHost.DeviceHostReady["run"] = () => Effect.succeed({ code: 0, stdout: "Pixel_API_35\n", stderr: "" }),
 ) {
   const settings = yield* Ref.make(DEFAULT_SERVER_SETTINGS);
   const starts: string[] = [];
@@ -95,7 +96,7 @@ const fixture = Effect.fn("fixture")(function* (
     nodePath: process.execPath,
     hub: { origin: "http://device.test" },
     helpers: { serveSimAxSettings: null, serveSimCli: null },
-    run: () => Effect.succeed({ code: 0, stdout: "Pixel_API_35\n", stderr: "" }),
+    run,
   };
   const host: DeviceHost.DeviceHost["Service"] = {
     ...(inspectError
@@ -232,6 +233,32 @@ const fixture = Effect.fn("fixture")(function* (
 });
 
 describe("device setup consent", () => {
+  it.effect("installs the iOS runtime only on explicit request and verifies it once", () =>
+    Effect.gen(function* () {
+      let installed = false;
+      const downloads: string[][] = [];
+      const { service } = yield* fixture(undefined, undefined, false, undefined, false, undefined, (command, args) =>
+        Effect.sync(() => {
+          if (command === "xcodebuild") {
+            downloads.push([...args]);
+            installed = true;
+          }
+          return {
+            code: 0, stderr: "",
+            stdout: JSON.stringify({ runtimes: installed ? [{
+              identifier: "com.apple.CoreSimulator.SimRuntime.iOS-26-6", isAvailable: true,
+            }] : [] }),
+          };
+        }),
+      );
+      expect(Exit.isFailure(yield* Effect.exit(service.installIosRuntime(LOCAL_DEVICE_HOST_ID)))).toBe(true);
+      expect(downloads).toEqual([]);
+      yield* service.configure({ enabled: true });
+      yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID);
+      yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID);
+      expect(downloads).toEqual([["-downloadPlatform", "iOS"]]);
+    }),
+  );
   it.effect("exposes daemon startup diagnostics through agent readiness and host status", () =>
     Effect.gen(function* () {
       const startupError = new DeviceHost.AgentDeviceStartError({

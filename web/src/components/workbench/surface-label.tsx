@@ -7,6 +7,7 @@ import {
   PlusIcon,
   ListChecksIcon,
   MessageCircleIcon,
+  SmartphoneIcon,
 } from "@/components/icons";
 
 import { hasLiveExecution, isAgentExecuting } from "../../../../src/work-execution";
@@ -140,6 +141,8 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
   const tab = useDesktopTab(surface.kind === "browser" ? surface.tabId : "");
   const owner = useBrowserAgent(tab?.agentThreadId);
   switch (surface.kind) {
+    case "simulator":
+      return { label: "Simulator", icon: <SmartphoneIcon /> };
     case "browser": {
       const shared = browserState.tabs.find((tab) => browsers?.key(tab) === surface.tabId);
       if (shared)

@@ -249,7 +249,7 @@ export class ChatRpc {
   private start<K extends Method>(
     tag: K,
     payload: ChatMethods[K]["input"],
-    options: { item?: (value: ChatMethods[K]["event"]) => void; mutation?: boolean } = {},
+    options: { item?: (value: ChatMethods[K]["event"]) => void; mutation?: boolean; timeoutMs?: number } = {},
   ) {
     let cancelled = false;
     let cancelPending: (() => void) | undefined;
@@ -292,7 +292,7 @@ export class ChatRpc {
                 : new Error("Conversation request timed out."),
             );
             interrupt();
-          }, this.options.timeoutMs ?? 30000);
+          }, options.timeoutMs ?? this.options.timeoutMs ?? 30000);
         try {
           socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
           sent = true;
@@ -313,7 +313,7 @@ export class ChatRpc {
   request<K extends Method>(
     tag: K,
     payload: ChatMethods[K]["input"],
-    options: { mutation?: boolean } = {},
+    options: { mutation?: boolean; timeoutMs?: number } = {},
   ) {
     return this.start(tag, payload, options).done;
   }
