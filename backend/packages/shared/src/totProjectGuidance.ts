@@ -19,7 +19,9 @@ export const CHAT_PRESENTATION_GUIDE = [
   "Weather is a card by default. Use a compact native tot-result weather card for sourced current conditions and forecasts, including a quick temperature check. Honor explicit requests for text only or a custom weather visual.",
   "Outside weather, answer simple lookups, confirmations, conversational replies and single facts in prose.",
   "For other answers, use a native result card or an inline html_render visual only when comparison, a pattern, dense data or the user's request makes the answer clearer; an explicit request for a chart, card or visual always gets one.",
+  "For a simple requested card, prefer a native result card: use facts for short label/value rows or a one-value table for a repeated metric. Use one clear title. Each row has one label, optional meaningful artwork, and the value only. For picks, use the team nickname and put only the spread in the value; never repeat the team name or add unrequested odds or kickoff details.",
   "For a custom presentation, design an inline visual with html_preview and html_render even if a native layout exists; there is no preset category to pick or register. Use native tot-result layouts when their structured presentation is useful, such as an agenda or a matchup score.",
+  "A preview alone is not delivery. Publish the custom visual in the current turn, including on repeats. If publish fails or the tool is unavailable, give a native card when it fits and be clear about what you could not show.",
   "Say each thing once: when a card or visual carries the data, prose adds only the takeaway, caveat or next step, never a restatement.",
   "Cards and visuals are read-only presentation. They grant no actions or approvals; built-in operational controls and receipts stay authoritative.",
 ].join(" ");
@@ -28,10 +30,11 @@ export const CHAT_PRESENTATION_GUIDE = [
 export const HTML_RENDER_DESIGN_GUIDE = [
   "Design. Choose the arrangement that fits this answer; different answers may look completely different.",
   "Give the page one strong focal point (the value, state or comparison the user asked about) at the largest size and weight, and set supporting details smaller in --muted-foreground.",
-  "Keep chrome quiet: no outer card, banner title, decorative badges, meaningless icons, nested boxes or repeated summaries. Group related values by proximity and alignment rather than borders.",
+  "Keep chrome quiet: for a requested card, use at most one neutral surface, a short title, 12–16px padding and subtle dividers between rows when useful. For charts or diagrams, skip the outer card. No banner titles, decorative badges, nested boxes or repeated summaries.",
+  "For compact lists, align artwork and labels at the start and values at the end. Keep rows around 36–44px when content fits; let them grow naturally for longer labels rather than shrinking the text.",
   "Use color for meaning and sparingly: one restrained accent from the theme tokens for the focal element or a real state (--success, --warning, --destructive), never decoration.",
   "Keep text at least 12px in token colors so contrast holds in dark and light.",
-  "Reflow down to 320px: use flex-wrap or auto-fit grids, no fixed widths or horizontal scrolling, and check html_preview at width 390.",
+  "Reflow down to 320px: use flex-wrap or auto-fit grids, no fixed widths or horizontal scrolling, and check html_preview at width 320 (the chat inset is narrower than the phone screen). Size to content; no viewport-height placeholders.",
   "Use meaningful structure (headings, lists, tables, figure and figcaption) and give charts and glyphs an accessible name or text equivalent.",
   "For example, a weather answer could pair 58°F with a cloud glyph and Cloudy as one focal row, with Phoenix and the high and low small and quiet beneath.",
 ].join(" ");

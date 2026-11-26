@@ -83,6 +83,7 @@ import { automationPaused, observeAutomationControl } from "./automation-pause.t
 import { adoptRestartedRun, pendingUpdateRun } from "./restart-ownership.ts";
 import { factEnvelope } from "../personal-memory.ts";
 import { rememberMedia } from "../artifacts.ts";
+import type { HtmlRenderReference } from "../shared/published-visual.ts";
 import {
   observeRequest,
   requests,
@@ -3323,6 +3324,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       text: string;
       attempt: number;
       attachments?: FactAttachment[];
+      visual?: HtmlRenderReference;
       /** "user" records the user's message to an Act As persona; no run starts. */
       role?: "user";
       context?: NonNullable<ChatMessage["context"]>;
@@ -3344,6 +3346,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
         ...(fact.role ? { role: fact.role } : {}),
         ...(fact.context ? { context: fact.context } : {}),
+        ...(fact.visual ? { visual: fact.visual } : {}),
         proof: totFactProof(
           {
             threadId: session.threadId,
@@ -3352,6 +3355,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(fact.attachments ? { attachments: fact.attachments } : {}),
             ...(fact.role ? { role: fact.role } : {}),
             ...(fact.context ? { context: fact.context } : {}),
+            ...(fact.visual ? { visual: fact.visual } : {}),
           },
           secret,
         ),

@@ -1,5 +1,6 @@
 import { idleThreadDeletionAllowed } from "./IdleThreadDeletion.ts";
 import { verifyTotFactProof } from "../totFact.ts";
+import { HTML_RENDER_TOOL_NAME, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { threadHasQueuedTurnStart } from "./ThreadSettlementService.ts";
 import type {
   OrchestrationV2SearchThreadInput,
@@ -10696,6 +10697,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(command.attachments === undefined ? {} : { attachments: command.attachments }),
           ...(command.role === "user" ? { role: "user" as const } : {}),
           ...(command.context === undefined ? {} : { context: command.context }),
+          ...(command.visual === undefined ? {} : { visual: command.visual }),
         },
         command.proof,
       ),
@@ -10708,6 +10710,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+    if (command.visual !== undefined) {
+      const reference = readHtmlRenderReference(command.visual);
+      if (
+        !reference ||
+        command.role === "user" ||
+        !/^[a-z0-9_-]{1,120}-html$/i.test(reference.attachmentId)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Choose a published HTML visual.",
+        });
+      }
+      // Record only the public reference. Never expose the persona's inputs or tool transcript.
+      const id = idAllocator.derive.userTurnItem({ messageId: command.messageId });
+      if (projection.turnItems.some((item) => item.id === id)) return;
+      const now = yield* DateTime.now;
+      yield* emit(events, command)({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: {
+          type: "dynamic_tool",
+          id,
+          threadId: command.threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal(projection),
+          status: "completed",
+          title: reference.title,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          toolName: HTML_RENDER_TOOL_NAME,
+          input: null,
+          output: { htmlRender: reference },
+        },
+      });
+      return;
+    }
     if (projection.messages.some((message) => message.id === command.messageId)) {
       return;
     }

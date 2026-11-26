@@ -2822,6 +2822,8 @@ export const OrchestrationV2Command = Schema.Union([
     // A user-role fact records the user's message to an Act As persona without starting a run.
     role: Schema.optional(Schema.Literals(["assistant", "user"])),
     attachments: Schema.optional(Schema.Array(ChatAttachment).check(Schema.isMaxLength(4))),
+    // A completed published-visual reference, validated after checking the fact signature.
+    visual: Schema.optional(Schema.Unknown),
     proof: TrimmedNonEmptyString,
   }),
   Schema.Struct({

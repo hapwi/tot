@@ -28,8 +28,16 @@ struct ResultCardView: View {
     @Environment(\.conversationTheme) private var theme
     let card: TotResultCard
 
+    private var compact: Bool {
+        switch card.body {
+        case .facts(_, _, let rows): rows.allSatisfy { $0.value.count <= 24 && !$0.value.contains("\n") }
+        case .table(_, _, let columns, _): columns.count == 1
+        default: false
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: compact ? 8 : 12) {
             content
             if let details = card.details {
                 DisclosureGroup {
@@ -43,9 +51,9 @@ struct ResultCardView: View {
         .font(.tot(.subheadline))
         .foregroundStyle(theme.foreground)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(theme.card, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
+        .padding(compact ? 12 : 16)
+        .background(theme.card, in: .rect(cornerRadius: compact ? 12 : 16))
+        .overlay { RoundedRectangle(cornerRadius: compact ? 12 : 16).strokeBorder(theme.border) }
         .textSelection(.enabled)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.title)
@@ -63,10 +71,18 @@ struct ResultCardView: View {
             AgendaBody(events: events, zone: zone)
         case .facts(let title, let detail, let rows):
             ResultHeader(title: title, subtitle: detail)
-            ResultFields(rows: rows)
+            if compact { ResultValueRows(rows: rows) }
+            else { ResultFields(rows: rows) }
         case .table(let title, let league, let columns, let rows):
             ResultHeader(title: title, subtitle: nil)
-            TableBody(league: league, columns: columns, rows: rows)
+            if compact {
+                ResultValueRows(rows: rows.map { row in
+                    .init(label: row.label, value: row.values.first ?? "",
+                          logoURL: row.logoURL ?? league.flatMap { TotResultCard.leagueTeamLogo(row.abbreviation, league: $0) })
+                }, valueLabel: columns.first)
+            } else {
+                TableBody(league: league, columns: columns, rows: rows)
+            }
         case .weather(let weather): WeatherBody(weather: weather)
         case .flight(let flight): FlightBody(flight: flight)
         case .delivery(let delivery): DeliveryBody(delivery: delivery)
@@ -76,6 +92,49 @@ struct ResultCardView: View {
         case .quote(let quote): QuoteBody(quote: quote)
         case .work(let work): WorkBody(work: work)
         }
+    }
+}
+
+private struct ResultValueRows: View {
+    @Environment(\.conversationTheme) private var theme
+    let rows: [TotResultCard.FactRow]
+    var valueLabel: String? = nil
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                if index > 0 {
+                    Rectangle().fill(theme.border).frame(height: 1).accessibilityHidden(true)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        name(row).fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        value(row).fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        name(row)
+                        value(row).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: [row.label, valueLabel, row.value].compactMap { $0 }.joined(separator: ", ")))
+            }
+        }
+        .font(.tot(.subheadline, weight: .medium))
+    }
+
+    private func name(_ row: TotResultCard.FactRow) -> some View {
+        HStack(spacing: 8) {
+            if let logo = row.logoURL { ResultLogo(url: logo, name: row.label, size: 24) }
+            Text(row.label)
+        }
+    }
+
+    private func value(_ row: TotResultCard.FactRow) -> some View {
+        Text(row.value).monospacedDigit()
     }
 }
 
