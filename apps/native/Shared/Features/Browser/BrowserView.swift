@@ -6,7 +6,9 @@ struct BrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @ScaledMetric(relativeTo: .callout) private var expandedBarHeight: CGFloat = 56
     @Bindable var model: BrowserModel
     @FocusState private var addressFocused: Bool
     @State private var toolbarCollapsed = false
@@ -36,7 +38,7 @@ struct BrowserView: View {
                     }
                     .onGeometryChange(for: String.self) { bounds in
                         let frame = bounds.frame(in: .global)
-                        return " nativeSafeBottom=\(bounds.safeAreaInsets.bottom) nativeLayoutTop=\(frame.minY) nativeLayoutHeight=\(frame.height + bounds.safeAreaInsets.bottom)"
+                        return " nativeSafeTop=\(bounds.safeAreaInsets.top) nativeSafeBottom=\(bounds.safeAreaInsets.bottom) nativeLayoutTop=\(frame.minY) nativeLayoutHeight=\(frame.height + bounds.safeAreaInsets.bottom)"
                     } action: { value in
                         layoutDiagnostic = value
                     }
@@ -51,10 +53,13 @@ struct BrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // WebView passes this inset to WebKit and draws its backing surface through the inset.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            browserControls
-                .environment(\.colorScheme, chromeScheme ?? colorScheme)
+        // Adapt T3's mobile BrowserChrome (#38045): keep WebKit's inset constant while the
+        // top controls collapse, so scrolling changes the chrome without moving the page.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Color.clear.frame(height: expandedBarHeight).allowsHitTesting(false)
+                .overlay(alignment: .top) {
+                    browserControls.environment(\.colorScheme, chromeScheme ?? colorScheme)
+                }
         }
         // Use the page's color behind the status bar.
         .background((model.page.themeColor ?? pageBackground ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
@@ -91,6 +96,9 @@ struct BrowserView: View {
                     Button("Add test overflow") {
                         Task { _ = try? await model.page.callJavaScript("document.body.style.minWidth = '200vw';") }
                     }.accessibilityIdentifier("tot.browser-test-overflow")
+                    Button("Add test scroll room") {
+                        Task { _ = try? await model.page.callJavaScript("document.body.style.minHeight = '300vh';") }
+                    }.accessibilityIdentifier("tot.browser-test-scroll-room")
                     Button("Refresh viewport diagnostics") {
                         Task { await refreshDiagnostics() }
                     }.accessibilityIdentifier("tot.browser-refresh-diagnostics")
@@ -106,6 +114,9 @@ struct BrowserView: View {
         }
         .onChange(of: model.page.isLoading) { _, loading in
             if loading { setToolbarCollapsed(false) }
+        }
+        .onChange(of: model.error) { _, error in
+            if error != nil { setToolbarCollapsed(false) }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.stop(); Task { await model.page.pauseAllMediaPlayback() } }
@@ -150,44 +161,45 @@ struct BrowserView: View {
         GlassEffectContainer(spacing: 6) {
             controls
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
         .foregroundStyle(chrome.foreground)
         .tint(chrome.foreground)
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if toolbarCollapsed {
-                HStack(spacing: 8) {
+        VStack(spacing: 4) {
+            Group {
+                if toolbarCollapsed {
                     Button { setToolbarCollapsed(false) } label: {
-                        Label(model.page.url?.host ?? "Address", systemImage: "chevron.up")
-                            .font(.tot(.footnote, weight: .medium))
-                            .foregroundStyle(chrome.foreground)
+                        Text(model.page.url?.host ?? "Address")
+                            .font(.tot(.caption, weight: .medium))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
+                            .padding(.horizontal, 12)
                             .frame(minHeight: 44)
-                            .contentShape(.capsule)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
                     .accessibilityLabel("Show address bar")
                     .accessibilityValue(model.page.url?.host ?? "")
-                    closeButton
-                        .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
-                        .layoutPriority(1)
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(chrome.separator).frame(height: 0.5).allowsHitTesting(false)
+                    }
+                } else {
+                    navigationControls
+                        .frame(height: expandedBarHeight)
                 }
-                .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
-                .frame(maxWidth: .infinity)
-                .transition(.opacity)
-            } else {
-                VStack(spacing: 4) {
-                    addressBar
-                    if !addressFocused { navigationControls }
+            }
+            .background {
+                if reduceTransparency {
+                    chrome.background
+                } else {
+                    Rectangle().fill(.regularMaterial)
+                        .overlay((model.page.themeColor ?? pageBackground ?? chrome.background).opacity(0.82))
                 }
-                .transition(.opacity)
             }
             if let url = model.page.url, BrowserAddress.isLoopback(url) {
                 browserNotice("Localhost is this iPhone", color: .orange)
@@ -217,12 +229,7 @@ struct BrowserView: View {
     private var addressBar: some View {
         let host = addressFocused ? nil : model.page.url?.host
         return HStack(spacing: 0) {
-            Image(systemName: host == nil ? "magnifyingglass" : "globe")
-                .font(.body)
-                .foregroundStyle(chrome.secondary)
-                .padding(.horizontal, 12)
-                .accessibilityHidden(true)
-            ZStack(alignment: .leading) {
+            ZStack {
                 TextField("Search or enter address", text: $model.address,
                           prompt: Text("Search or enter address").foregroundStyle(chrome.secondary))
                     .addressEntry()
@@ -230,6 +237,7 @@ struct BrowserView: View {
                     .focused($addressFocused)
                     .submitLabel(.go)
                     .onSubmit(openAddress)
+                    .multilineTextAlignment(addressFocused ? .leading : .center)
                     .foregroundStyle(host == nil ? chrome.foreground : Color.clear)
                     .accessibilityIdentifier("tot.browser-address")
                 if let host {
@@ -242,7 +250,8 @@ struct BrowserView: View {
                 }
             }
             .font(.tot(.callout))
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .padding(.leading, addressFocused ? 14 : 44)
+            .frame(maxWidth: .infinity, minHeight: 44)
             if addressFocused && !model.address.isEmpty {
                 Button("Clear address", systemImage: "xmark.circle.fill") { model.address = "" }
                     .accessibilityIdentifier("tot.browser-clear")
@@ -261,31 +270,26 @@ struct BrowserView: View {
     }
 
     private var navigationControls: some View {
-        HStack {
-            HStack(spacing: 0) {
-                Button("Back", systemImage: "chevron.left") {
-                    if let item = model.page.backForwardList.backList.last { model.go(item) }
-                }
-                .disabled(model.page.backForwardList.backList.isEmpty)
-                .accessibilityIdentifier("tot.browser-back")
-                Button("Forward", systemImage: "chevron.right") {
-                    if let item = model.page.backForwardList.forwardList.first { model.go(item) }
-                }
-                .disabled(model.page.backForwardList.forwardList.isEmpty)
-                .accessibilityIdentifier("tot.browser-forward")
+        HStack(spacing: 8) {
+            closeButton
+                .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
+            if !addressFocused, let item = model.page.backForwardList.backList.last {
+                Button("Back", systemImage: "chevron.left") { model.go(item) }
+                    .accessibilityIdentifier("tot.browser-back")
+                    .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
             }
-            .modifier(BrowserGlassSurface(palette: chrome, interactive: false))
-            Spacer()
-            HStack(spacing: 0) {
-                if model.started {
-                    Button("Hide address bar", systemImage: "chevron.down") { setToolbarCollapsed(true) }
-                }
-                closeButton
+            addressBar
+            if !addressFocused, let item = model.page.backForwardList.forwardList.first {
+                Button("Forward", systemImage: "chevron.right") { model.go(item) }
+                    .accessibilityIdentifier("tot.browser-forward")
+                    .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
             }
-            .modifier(BrowserGlassSurface(palette: chrome, interactive: false))
         }
         .labelStyle(.iconOnly)
         .buttonStyle(FloatingBrowserControlStyle(foreground: chrome.foreground))
+        .padding(.horizontal, 12)
+        .frame(maxWidth: 800)
+        .frame(maxWidth: .infinity)
     }
 
     private func openAddress() {
@@ -294,7 +298,7 @@ struct BrowserView: View {
     }
 
     private func pageDidScroll(from old: BrowserScrollSample, to new: BrowserScrollSample) {
-        guard !addressFocused, !model.page.isLoading, !voiceOverEnabled else {
+        guard !addressFocused, !model.page.isLoading, model.error == nil, !voiceOverEnabled else {
             toolbarScroll.reset()
             return
         }

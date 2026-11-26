@@ -55,9 +55,9 @@ final class BrowserOverlayTests: XCTestCase {
             let diagnostics = app.staticTexts["tot.browser-diagnostics"]
             let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", URL(string: url)!.host!), object: diagnostics)
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 40), .completed)
-            var expandedSafeBottom: Double?
+            var expandedSafeTop: Double?
             for fullScreen in [false, true] {
-                if fullScreen { app.buttons["Hide address bar"].tap() }
+                if fullScreen { scrollToCompactBar(app) }
                 let mode = fullScreen ? "full-screen" : "normal"
                 let resized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "nativeFullScreen=\(fullScreen)"), object: diagnostics)
                 XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 10), .completed)
@@ -79,12 +79,12 @@ final class BrowserOverlayTests: XCTestCase {
                 XCTAssertEqual(metrics["innerWidth"] as? Double, metrics["screenWidth"] as? Double)
                 XCTAssertEqual(metrics["scale"] as? Double, 1)
                 print("TOT_BROWSER_FRESH_METRICS \(value)")
-                let safeBottom = Double(value.components(separatedBy: " nativeSafeBottom=").last?.components(separatedBy: " ").first ?? "") ?? 0
-                XCTAssertGreaterThan(safeBottom, 44, "WebKit must receive room for the bottom controls.")
-                if let expandedSafeBottom {
-                    XCTAssertLessThan(safeBottom, expandedSafeBottom, "Compacting must give space back to the page.")
+                let safeTop = Double(value.components(separatedBy: " nativeSafeTop=").last?.components(separatedBy: " ").first ?? "") ?? 0
+                XCTAssertGreaterThan(safeTop, 44, "WebKit must receive room for the top controls.")
+                if let expandedSafeTop {
+                    XCTAssertEqual(safeTop, expandedSafeTop, accuracy: 1, "Compacting must preserve the page inset.")
                 } else {
-                    expandedSafeBottom = safeBottom
+                    expandedSafeTop = safeTop
                 }
                 let layoutTop = Double(value.components(separatedBy: " nativeLayoutTop=").last?.components(separatedBy: " ").first ?? "") ?? -1
                 let layoutHeight = Double(value.components(separatedBy: " nativeLayoutHeight=").last ?? "") ?? -1
@@ -114,6 +114,7 @@ final class BrowserOverlayTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["TOT_UI_BROWSER_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_BROWSER_DIAGNOSTICS"] = "1"
         app.launchEnvironment["TOT_UI_APPEARANCE"] = "light"
         app.launch()
         let address = app.textFields["tot.browser-address"]
@@ -123,30 +124,27 @@ final class BrowserOverlayTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(address.frame.maxY, app.keyboards.firstMatch.frame.minY)
         XCTAssertFalse(app.buttons["tot.browser-back"].exists)
-        capture("bottom-browser-controls-above-keyboard")
+        capture("top-browser-controls-above-keyboard")
         address.typeText("https://example.com\n")
         let page = app.webViews.firstMatch
         XCTAssertTrue(page.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Example Domain")).firstMatch.waitForExistence(timeout: 30))
         capture("normal-safe-area-before-assertion")
         print("TOT_BROWSER_FRAME normal=\(page.frame) app=\(app.frame)")
 
-        XCTAssertGreaterThan(page.frame.maxY, address.frame.maxY, "The page must extend behind the address bar.")
-        XCTAssertGreaterThan(address.frame.minY, page.frame.minY)
-        XCTAssertGreaterThan(address.frame.minY, app.frame.midY)
-        XCTAssertLessThan(address.frame.maxY, app.buttons["tot.browser-forward"].frame.midY)
-        XCTAssertGreaterThan(app.buttons["Hide address bar"].frame.minY, app.frame.midY)
+        XCTAssertLessThan(address.frame.maxY, app.frame.midY)
+        let close = app.buttons["tot.browser-close"]
+        XCTAssertLessThan(close.frame.maxX, address.frame.minX)
+        XCTAssertEqual(close.frame.midY, address.frame.midY, accuracy: 1)
         capture("light-website-floating-controls")
         let frame = page.frame
-        app.buttons["Hide address bar"].tap()
+        scrollToCompactBar(app)
         XCTAssertFalse(address.exists)
         XCTAssertGreaterThan(page.frame.minY, app.frame.minY)
-        XCTAssertGreaterThan(page.frame.maxY, app.buttons["tot.browser-close"].frame.maxY)
         XCTAssertEqual(page.frame.height, frame.height, accuracy: 1, "Compacting the toolbar must preserve the page viewport.")
 
         XCTAssertEqual(page.frame.width, frame.width)
         XCTAssertTrue(app.buttons["Show address bar"].isHittable)
-        XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
-        capture("light-website-full-screen-floating-exit")
+        capture("light-website-compact-host-pill")
         app.buttons["Show address bar"].tap()
         XCTAssertEqual(page.frame, frame)
         address.tap(); app.buttons["tot.browser-clear"].tap()
@@ -162,6 +160,12 @@ final class BrowserOverlayTests: XCTestCase {
         reload.tap()
         app.buttons["tot.browser-close"].tap()
         XCTAssertTrue(app.staticTexts["Browser closed"].waitForExistence(timeout: 5))
+    }
+
+    private func scrollToCompactBar(_ app: XCUIApplication) {
+        app.buttons["tot.browser-test-scroll-room"].tap()
+        app.webViews.firstMatch.swipeUp()
+        XCTAssertTrue(app.buttons["Show address bar"].waitForExistence(timeout: 5))
     }
 
     private func capture(_ name: String) {
