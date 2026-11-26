@@ -33,6 +33,7 @@ struct ComposerTextView: UIViewRepresentable {
     func makeUIView(context: Context) -> Container {
         let container = Container()
         let view = container.editor
+        context.coordinator.container = container
         view.delegate = context.coordinator
         view.backgroundColor = .clear
         let inset = ComposerInputLayout.textTopInset
@@ -103,7 +104,7 @@ struct ComposerTextView: UIViewRepresentable {
         let font = view.font ?? TotTypography.uiFont(.callout, size: 16)
         let minimum = ceil(font.lineHeight) + 16
         let cap = ceil(font.lineHeight) * maximumLines + 16
-        let measured = container.measuredHeight(for: text, width: width, font: font)
+        let measured = container.measuredHeight(at: width, font: font)
         let overflow = measured > cap + 1
         // Text has a scroll range, bounce and indicator only when it genuinely exceeds the height cap.
         if !view.isScrollEnabled { view.isScrollEnabled = true }
@@ -113,37 +114,32 @@ struct ComposerTextView: UIViewRepresentable {
 
     final class Container: UIView {
         let editor = Editor()
-        private let storage = NSTextStorage()
-        private let layout = NSLayoutManager()
-        private let sizingContainer = NSTextContainer(size: .zero)
-        private var measuredText: String?
-        private var measuredFont: UIFont?
-        private var measuredHeight: CGFloat = 0
+        private var measurement: (text: String, width: CGFloat, font: UIFont, height: CGFloat)?
 
-        func measuredHeight(for text: String, width: CGFloat, font: UIFont) -> CGFloat {
-            guard !text.isEmpty else { return ceil(font.lineHeight) + 16 }
-            let size = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
-            let textChanged = measuredText != text || measuredFont != font
-            if !textChanged && sizingContainer.size == size { return measuredHeight }
-            if textChanged {
-                // The final empty line needs a glyph to measure its line fragment.
-                let sizingText = text.last?.isNewline == true ? text + " " : text
-                storage.setAttributedString(NSAttributedString(string: sizingText, attributes: [.font: font, .kern: -0.15]))
-                measuredText = text
-                measuredFont = font
+        // Like T3ComposerEditorView, fit the same text view that draws the draft, independently
+        // of its previous viewport height. A shadow text container can wrap a character later.
+        func measuredHeight(at width: CGFloat, font: UIFont) -> CGFloat {
+            let text = editor.text ?? ""
+            if let measurement, measurement.text == text, measurement.width == width, measurement.font == font {
+                return measurement.height
             }
-            if sizingContainer.size != size { sizingContainer.size = size }
-            layout.ensureLayout(for: sizingContainer)
-            measuredHeight = ceil(layout.usedRect(for: sizingContainer).height) + 16
-            return measuredHeight
+            let height = ceil(editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+            measurement = (text, width, font, height)
+            return height
+        }
+
+        func editorDidChange() {
+            measurement = nil
+            // Measure on the UIKit edit before publishing the text back to SwiftUI.
+            if bounds.width > 0, let font = editor.font { _ = measuredHeight(at: bounds.width, font: font) }
+            invalidateIntrinsicContentSize()
+            editor.invalidateIntrinsicContentSize()
+            editor.needsSelectionReveal = true
+            editor.setNeedsLayout()
         }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            sizingContainer.lineFragmentPadding = ComposerInputLayout.textLeadingInset
-            sizingContainer.lineBreakMode = .byWordWrapping
-            layout.addTextContainer(sizingContainer)
-            storage.addLayoutManager(layout)
             editor.contentInsetAdjustmentBehavior = .never
             addSubview(editor)
             if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
@@ -328,6 +324,7 @@ struct ComposerTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
+        weak var container: Container?
         var requestedFocus = false
         var updating = false
         var appliedCaret: UUID?
@@ -338,10 +335,8 @@ struct ComposerTextView: UIViewRepresentable {
             return true
         }
         func textViewDidChange(_ view: UITextView) {
+            container?.editorDidChange()
             parent.text = view.text
-            view.invalidateIntrinsicContentSize()
-            (view as? Editor)?.needsSelectionReveal = true
-            view.setNeedsLayout()
         }
         func textViewDidChangeSelection(_ view: UITextView) {
             guard !updating else { return }

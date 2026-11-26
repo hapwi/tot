@@ -795,10 +795,13 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(state.value as? String, resting, "A drag over fitting text holds the resting offset")
         // typeText hides the software keyboard on a device, so heights are compared while typing and
         // positions only after the software keyboard is back.
-        editor.typeText("One\nTwo")
-        Thread.sleep(forTimeInterval: 0.3)
+        editor.typeText("One\n")
         let twoLines = editor.frame
-        XCTAssertGreaterThan(twoLines.height, restingFrame.height)
+        XCTAssertGreaterThan(twoLines.height, restingFrame.height, "Return makes room for the empty line")
+        editor.typeText("Two")
+        XCTAssertEqual(editor.frame.height, twoLines.height, "Filling the already-measured line does not resize the editor")
+        editor.typeText(String(repeating: " wrapping", count: 12))
+        XCTAssertGreaterThan(editor.frame.height, twoLines.height, "Soft wrapping makes room without an explicit Return")
         XCTAssertEqual(state.value as? String, resting, "Text that fits holds the resting offset")
         editor.typeText((3...14).map { "\nLine \($0)" }.joined())
         Thread.sleep(forTimeInterval: 0.3)

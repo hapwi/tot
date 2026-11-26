@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On iPhone, the composer measures the live draft so it can make room as soon as text wraps to a new line.
 - The iPhone composer’s plus menu now shows only Photo library and Choose file.
 - Sent photos stay visible in iPhone chat after the host confirms the message and appear above the text bubble.
 - On iPhone, the Send button stays aligned with the composer controls while a sent message and its attachments leave the composer.
