@@ -7,6 +7,8 @@ struct Photo: Codable, Identifiable, Equatable, Sendable {
     let mimeType: String
     let sizeBytes: Int
     let url: String
+    /// Native thread images are fetched through a signed asset URL rather than a legacy photo URL.
+    var threadAttachment: Bool? = nil
 
     var isFile: Bool { type == "file" }
 }

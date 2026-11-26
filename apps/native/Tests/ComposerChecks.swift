@@ -2,6 +2,27 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension ProtocolChecks {
+    static func sentPhotoProjection() throws {
+        let uploaded = Photo(id: "upload", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=upload")
+        let stored = Photo(id: "native-image", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "", threadAttachment: true)
+        let echo = ChatMessage(id: "message", role: "user", text: "Look", work_id: nil, run_id: nil,
+                               created_at: "2026-11-26T10:00:00Z", photos: [uploaded], localEcho: true)
+        var saved = echo
+        saved.photos = []; saved.localEcho = nil
+        func project(_ local: [String: ChatMessage], _ recent: [ChatMessage], _ thread: [ChatMessage]) -> [ChatMessage] {
+            ConversationInput(optimistic: local, older: [], recent: recent, replies: [], thread: thread, activity: [:]).project().messages
+        }
+        check(project([echo.id: echo], [saved], [saved]).first?.photos == [uploaded], "A text-only update must not erase the upload preview.")
+        var live = saved
+        live.photos = [stored]
+        let confirmed = project([:], [saved], [live])
+        check(confirmed.count == 1 && confirmed.first?.photos == [stored] && confirmed.first?.localEcho != true)
+        live.text = ""
+        check(project([:], [], [live]).first?.photos == [stored], "An image-only native row survives reopening history.")
+        check(try JSONDecoder().decode(Photo.self, from: JSONEncoder().encode(stored)) == stored)
+        print("Sent photos survive text-only updates, native acknowledgement and image-only history")
+    }
+
     @MainActor static func directSteeringReceipts() throws {
         let target = ConversationTarget(environmentId: "paired-host", threadId: "main-chat")
         let editor = ComposerState()

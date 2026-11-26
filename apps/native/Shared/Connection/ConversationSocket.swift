@@ -208,6 +208,18 @@ final class ConversationSocket {
 
     func linkedImage(_ path: String) async throws -> Data {
         let url = try await assetURL(["_tag": "media-file", "threadId": target.threadId, "path": path])
+        return try await readImage(url)
+    }
+
+    func threadImage(_ photo: Photo) async throws -> Data {
+        let url = try await assetURL([
+            "_tag": "attachment", "attachmentId": photo.id, "fileName": photo.name,
+            "mimeType": photo.mimeType, "disposition": "inline"
+        ])
+        return try await readImage(url)
+    }
+
+    private func readImage(_ url: URL) async throws -> Data {
         // The gateway also requires the browser cookie issued during this socket's bootstrap.
         // A signed URL on its own is not enough, and the API client's session disables cookies.
         let (data, response) = try await session.data(for: URLRequest(url: url))
