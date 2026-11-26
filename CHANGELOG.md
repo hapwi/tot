@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Desktop browser tabs stay in place as you switch pages, and keep their icon while another page on the same site loads.
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
 - iPhone chat no longer shows message timestamps. Swipe right across a finished reply to respond, including replies just received in the live thread, or press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
@@ -30,6 +29,13 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.62.2 candidate
+
+Desktop browser tabs stay steady during navigation, and browser errors no longer get stuck on screen.
+
+- You can dismiss desktop browser errors, and temporary warnings clear on their own. Reload stays disabled while a worker controls the tab.
+- Desktop browser tabs stay in place as you switch pages, and keep their icon while another page on the same site loads.
 
 ## 0.62.1 - 2026-11-26
 
