@@ -39,7 +39,9 @@
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
-## 0.63.0 candidate
+## 0.63.0 - 2026-11-26
+
+Published as [`v0.63.0`](https://github.com/hapwi/tot/releases/tag/v0.63.0) from `4f5fdd942fe69d0b1f6161f5b48fc635716d125c`. GitHub release `459888160` was marked Latest stable with twelve verified assets.
 
 Open an iPhone simulator beside chat and watch Tot test an app without installing it on your phone.
 
