@@ -8,7 +8,7 @@ import { botName } from "../bot-name.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { previewGuidance } from "../chat/preview-guidance.ts";
-import { CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE } from "../../backend/packages/shared/src/htmlRender.ts";
+import { CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE } from "../../backend/packages/shared/src/totProjectGuidance.ts";
 
 const line = (value: unknown, max = 120) =>
   typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
