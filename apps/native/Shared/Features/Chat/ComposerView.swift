@@ -47,9 +47,6 @@ struct ComposerView: View {
         return store.sendAvailability.reason
     }
 
-    /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
-    private static let compactInset: CGFloat = 12
-
     /// A quote can choose the reply route without removing the separately attached recipients.
     private var showsRecipientChips: Bool {
         (!store.selectedPersonas.isEmpty || store.selectedComposerProject != nil) && store.customizeRequest == nil
@@ -164,7 +161,7 @@ struct ComposerView: View {
                 .accessibilityHidden(true)
         }
         .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
-        .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
+        .padding(.horizontal, (1 - morphProgress) * ComposerInputLayout.compactInset)
         // Keep the UIKit button above the glass container so it stays sharp and its menu lifts only the plus.
         .overlayPreferenceValue(AttachmentSlot.self) { slot in
             GeometryReader { proxy in
@@ -712,6 +709,7 @@ struct ComposerView: View {
                         .transition(.identity)
                 }
             }
+            .frame(width: 32, height: 32)
             .animation(reduceMotion ? nil : ComposerMotion.symbol, value: symbol)
         }
         .buttonStyle(ComposerPrimaryButtonStyle())
@@ -735,11 +733,11 @@ private struct ComposerPrimaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .frame(width: 32, height: 32)
+            .animation(reduceMotion ? nil : ComposerMotion.symbol) {
+                $0.opacity(configuration.isPressed ? 0.7 : 1)
+            }
             .background(Color(uiColor: .label), in: Circle())
             .frame(width: 44, height: 44).contentShape(.rect)
-            .animation(reduceMotion ? nil : ComposerMotion.symbol, value: configuration.isPressed)
     }
 }
 
