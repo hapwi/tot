@@ -9,6 +9,7 @@
 - Sending from history on iPhone returns to the latest message. The jump button stays hidden when the latest message is fully visible.
 - Quoting a message on iPhone keeps the attached project and persona chips visible.
 - The iPhone composer’s plus button stays sharp in both layouts and remains available while older messages load.
+- The iPhone composer swaps the dictation waveform for the send arrow more smoothly when you start typing.
 
 - On iPhone, the compact composer centers its placeholder. When you send, text lifts from the editor and finishes moving together with its bubble. The composer and keyboard stay open. Stop replaces Send when a response starts.
 

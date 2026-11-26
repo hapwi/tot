@@ -663,6 +663,14 @@ struct ComposerView: View {
         case .idle: stop ? "stop.fill" : voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
         }
+        // Keep the incoming arrow and outgoing waveform intact throughout the replacement.
+        let symbolTransition: ContentTransition = if reduceMotion {
+            .identity
+        } else if !voice && !stop {
+            .symbolEffect(.replace.downUp.wholeSymbol, options: .speed(1.25))
+        } else {
+            .symbolEffect(.replace)
+        }
         let label = switch voicePhase {
         case .idle: stop ? (store.canStop ? "Stop response" : "Starting response")
             : voice ? "Dictate message" : submitting ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
@@ -693,7 +701,7 @@ struct ComposerView: View {
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color(uiColor: .systemBackground))
-                        .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        .contentTransition(symbolTransition)
                         .opacity(dimIcon ? 0.5 : 1)
                         .transition(.identity)
                 }
