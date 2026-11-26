@@ -55,11 +55,13 @@ const miniChatOnly =
 const browserToolbarOnly = process.argv.includes("--browser-toolbar");
 const browserRecentPagesOnly = process.argv.includes("--browser-recent-pages");
 const browserTabStabilityOnly = process.argv.includes("--browser-tab-stability");
+const browserErrorsOnly = process.argv.includes("--browser-errors");
 const projectPullRequestsOnly = process.argv.includes("--project-pull-requests");
-const focusedWorkbench = browserToolbarOnly || browserRecentPagesOnly || browserTabStabilityOnly || projectPullRequestsOnly;
+const singleWorkbenchMode = browserRecentPagesOnly || browserTabStabilityOnly || browserErrorsOnly || projectPullRequestsOnly;
+const focusedWorkbench = browserToolbarOnly || singleWorkbenchMode;
 const livePage = { name: "Thanksgiving preview", url: "http://workstation.example.ts.net:3001/", projectId: "fixture" };
 try {
-  for (const mode of miniChatOnly ? [] : browserRecentPagesOnly || browserTabStabilityOnly || projectPullRequestsOnly ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
+  for (const mode of miniChatOnly ? [] : singleWorkbenchMode ? ["linux"] : browserToolbarOnly ? ["linux", "linux-light", "mac", "mac-expanded"] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -84,7 +86,7 @@ try {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(
-      ({ mac, png, browserToolbarOnly, recentPages }) => {
+      ({ mac, png, browserToolbarOnly, browserErrorsOnly, recentPages }) => {
         Object.defineProperty(navigator, "platform", { value: mac ? "MacIntel" : "Linux x86_64" });
         if (recentPages)
           localStorage.setItem("tot:preview-recent:v1", JSON.stringify({ __all__: recentPages }));
@@ -93,7 +95,7 @@ try {
           revision: 1,
           platform: mac ? "darwin" : "linux",
           nativePreview: true,
-          capabilities: recentPages ? ["totControl"] : browserToolbarOnly ? ["annotate", "capture"] : [],
+          capabilities: recentPages || browserErrorsOnly ? ["totControl"] : browserToolbarOnly ? ["annotate", "capture"] : [],
           tabs: [
             {
               id: "fixture-browser",
@@ -140,6 +142,10 @@ try {
               return () => listeners.delete(listener);
             },
             command: async (input: { type: string }) => {
+              if (browserErrorsOnly && input.type === "reload") {
+                calls.push(input);
+                throw new Error("Error invoking remote method 'tot:desktop': Error: Tot is using this tab. Take over to use it, or open your own tab.");
+              }
               if (recentPages && input.type === "navigate") calls.push(input);
               return snapshot;
             },
@@ -168,7 +174,7 @@ try {
         });
       },
       {
-        mac, png, browserToolbarOnly,
+        mac, png, browserToolbarOnly, browserErrorsOnly,
         recentPages: browserRecentPagesOnly
           ? ["https://preview.example.test/admin", `https://search.example.test/search?q=${"a".repeat(512)}`]
           : null,
@@ -231,6 +237,42 @@ try {
       assert.equal(await row.count(), 0);
       assert.deepEqual(errors, []);
       console.log("PASS: project PR tab scopes requests, renders draft state, paginates, and switches filters");
+      await page.close();
+      continue;
+    }
+    if (browserErrorsOnly) {
+      await page.clock.install();
+      await page.goto("http://127.0.0.1:5201/__pane");
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      const reload = page.getByRole("button", { name: "Reload page" });
+      const dismiss = page.getByRole("button", { name: "Dismiss browser error" });
+      const commandError = page.getByRole("alert").getByText(
+        "Tot is using this tab. Take over to use it, or open your own tab.", { exact: true },
+      );
+      await reload.click();
+      await commandError.waitFor();
+      await dismiss.click();
+      await commandError.waitFor({ state: "hidden" });
+      await reload.click();
+      await commandError.waitFor();
+      await page.clock.fastForward(8000);
+      await commandError.waitFor({ state: "hidden" });
+      await page.evaluate(() => (window as any).paneFixture.setTab({
+        error: "ERR_CONNECTION_REFUSED", origin: "tot", controlledBy: "tot",
+      }));
+      const failure = page.getByRole("alert").getByText("ERR_CONNECTION_REFUSED");
+      await failure.waitFor();
+      assert.ok(await reload.isDisabled());
+      assert.equal(await page.getByRole("button", { name: "Retry", exact: true }).count(), 0);
+      await page.evaluate(() => (window as any).paneFixture.setTab({ controlledBy: "you" }));
+      await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
+      await dismiss.click();
+      await failure.waitFor({ state: "hidden" });
+      await page.evaluate(() => (window as any).paneFixture.setTab({ error: null }));
+      await page.evaluate(() => (window as any).paneFixture.setTab({ error: "ERR_CONNECTION_REFUSED" }));
+      await failure.waitFor();
+      assert.deepEqual(errors, []);
+      console.log("PASS: Desktop browser warnings dismiss and expire, and worker-owned tabs cannot reload");
       await page.close();
       continue;
     }

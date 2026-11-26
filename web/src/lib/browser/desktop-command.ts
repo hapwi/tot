@@ -33,7 +33,9 @@ export async function desktopCommand(
   } catch (reason) {
     if (!context.isCurrent()) return;
     const message =
-      reason instanceof Error && reason.message ? reason.message : "The preview action failed.";
+      (reason instanceof Error &&
+        reason.message.replace(/^Error invoking remote method 'tot:desktop': (?:Error: )?/, "")) ||
+      "The preview action failed.";
     if (message.includes("This preview tab has closed.")) {
       // Confirm closure from the native inventory; a failed read never hides the error.
       let fresh: DesktopSnapshot;

@@ -42,7 +42,7 @@ import {
   type PreviewCommand,
   type PreviewTab,
 } from "@/lib/workbench-bridge";
-import { useDesktop, useDesktopTab, type DesktopRun } from "@/state/desktop-store";
+import { clearDesktopError, useDesktop, useDesktopTab, type DesktopRun } from "@/state/desktop-store";
 import { usePreviewBounds } from "@/hooks/use-desktop-preview";
 import { Button } from "@/components/ui/button";
 import {
@@ -107,6 +107,7 @@ export function Address({
   large = false,
   favorite,
   startPage = false,
+  readOnly = false,
 }: {
   loading?: boolean;
   initial: string;
@@ -116,6 +117,7 @@ export function Address({
   /** The open page, which the star in the address bar adds to or edits in favorites. */
   favorite?: Favorite;
   startPage?: boolean;
+  readOnly?: boolean;
 }) {
   const [text, setText] = useState(initial === "about:blank" ? "" : initial);
   const [error, setError] = useState<string | null>(null);
@@ -150,6 +152,7 @@ export function Address({
   }, [initial]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (readOnly) return;
     try {
       const url = resolveBrowserAddress(text);
       setError(null);
@@ -181,6 +184,7 @@ export function Address({
           aria-label={label}
           aria-invalid={Boolean(error)}
           value={text}
+          readOnly={readOnly}
           placeholder={label}
           spellCheck={false}
           autoCapitalize="off"
@@ -205,7 +209,7 @@ export function Address({
             type="submit"
             size={startPage ? "icon-sm" : "icon-xs"}
             aria-label="Go"
-            disabled={!text.trim()}
+            disabled={readOnly || !text.trim()}
           >
             <ArrowUpRightIcon />
           </InputGroupButton>
@@ -871,6 +875,7 @@ function BrowserToolbar({
   const unavailable = (capability: BridgeCapability) => !hasCapability(snapshot, capability);
   const web = /^https?:\/\//i.test(tab.url);
   const stopUnavailable = tab.loading && unavailable("stop");
+  const locked = tab.controlledBy === "tot";
   const canAnnotate = web && !tab.privateLogin && !tab.floatingPage && !unavailable("annotate");
   const active = useSurfaceActive();
   const toggleAnnotation = () => {
@@ -926,11 +931,11 @@ function BrowserToolbar({
   return (
     <BrowserChrome
       navigation={{
-        canGoBack: tab.canGoBack,
-        canGoForward: tab.canGoForward,
+        canGoBack: tab.canGoBack && !locked,
+        canGoForward: tab.canGoForward && !locked,
         loading: tab.loading,
-        reloadDisabled: stopUnavailable,
-        reloadTitle: stopUnavailable ? unadvertised : undefined,
+        reloadDisabled: locked || stopUnavailable,
+        reloadTitle: locked ? "Take over to reload this page" : stopUnavailable ? unadvertised : undefined,
         onBack: () => command({ type: "back", tabId: tab.id }),
         onForward: () => command({ type: "forward", tabId: tab.id }),
         onReload: () => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id }),
@@ -940,9 +945,11 @@ function BrowserToolbar({
         loading={tab.loading}
         initial={tab.url}
         onOpen={onOpen}
+        readOnly={locked}
         favorite={{ url: tab.url, title: tab.title, favicon: tab.favicon ?? undefined }}
       />
       {!unavailable("browserPasswords") &&
+        !locked &&
         /^https:/i.test(tab.url) &&
         (tab.passwordField || tab.privateLogin) && (
           <Button
@@ -1347,6 +1354,14 @@ export function BrowserControlBar({
   );
 }
 
+function PageLoadError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <SurfaceState kind="error" message={message} onRetry={onRetry} onDismiss={() => setDismissed(true)} />
+  );
+}
+
 function OpenBrowser({
   tab,
   snapshot,
@@ -1365,6 +1380,7 @@ function OpenBrowser({
   const active = useSurfaceActive();
   const { target: toolbarTarget, overlay: toolbarOverlay, coversPage } = useContext(BrowserToolbarContext);
   const floating = Boolean(tab.floatingVideo || tab.floatingPage);
+  const locked = tab.controlledBy === "tot";
   const host = useRef<HTMLDivElement>(null);
   const viewportArea = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState({ width: 1280, height: 800 });
@@ -1452,6 +1468,7 @@ function OpenBrowser({
       {tab.viewport && (
         <DeviceToolbar
           viewport={viewport!}
+          disabled={locked}
           onChange={changeViewport}
           locked={aspectLocked}
           onLockChange={setAspectLocked}
@@ -1462,12 +1479,12 @@ function OpenBrowser({
   return (
     <section className="flex h-full min-h-0 flex-col">
       {toolbarTarget ? createPortal(toolbar, toolbarTarget) : toolbar}
-      {error && <SurfaceState kind="error" message={error} />}
+      {error && <SurfaceState kind="error" message={error} onDismiss={clearDesktopError} />}
       {tab.error && (
-        <SurfaceState
-          kind="error"
+        <PageLoadError
+          key={`${tab.url}\n${tab.error}`}
           message={tab.error}
-          onRetry={() => command({ type: "reload", tabId: tab.id })}
+          onRetry={locked ? undefined : () => command({ type: "reload", tabId: tab.id })}
         />
       )}
       {floating ? (
@@ -1492,7 +1509,7 @@ function OpenBrowser({
         >
           <div className={layout ? "relative shrink-0" : "flex min-h-0 flex-1"}>
             <OpenBrowserDetails sectionState={{ host, layout, blank, navigate, frozen }} />
-            {layout && tab.viewport && (
+            {layout && tab.viewport && !locked && (
               <ViewportResizeHandles
                 viewport={tab.viewport}
                 scale={layout.scale}

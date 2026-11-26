@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { RefreshCwIcon } from "@/components/icons";
+import { RefreshCwIcon, XIcon } from "@/components/icons";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 type SurfaceStateProps =
   | { kind: "loading"; label?: string }
   | { kind: "empty"; title: string; description?: ReactNode }
-  | { kind: "error"; message: string; onRetry?: () => void }
+  | { kind: "error"; message: string; onRetry?: () => void; onDismiss?: () => void }
   /** A plain note about what this view cannot show. Not an error. */
   | { kind: "limited"; children: ReactNode };
 
@@ -45,6 +45,17 @@ export function SurfaceState(props: SurfaceStateProps) {
                 <Button variant="outline" size="xs" onClick={props.onRetry}>
                   <RefreshCwIcon data-icon="inline-start" />
                   Retry
+                </Button>
+              )}
+              {props.onDismiss && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Dismiss browser error"
+                  title="Dismiss"
+                  onClick={props.onDismiss}
+                >
+                  <XIcon />
                 </Button>
               )}
             </AlertDescription>

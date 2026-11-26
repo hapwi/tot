@@ -15,10 +15,12 @@ const listeners = new Set<() => void>();
 let unsubscribe: (() => void) | null = null;
 let commandRevision = 0;
 let errorTabId: string | null = null;
+let errorTimeout: ReturnType<typeof setTimeout> | undefined;
 
 const getBridge = () => (bridge === undefined ? (bridge = desktopBridge()) : bridge);
 
 function set(next: Partial<DesktopState>) {
+  if ("error" in next) clearTimeout(errorTimeout);
   state = { ...state, ...next };
   for (const listener of Array.from(listeners)) listener();
 }
@@ -86,6 +88,7 @@ async function run(
   if (error !== undefined) {
     errorTabId = error ? tabId : null;
     set({ error });
+    if (error) errorTimeout = setTimeout(clearDesktopError, 8000);
   }
 }
 
@@ -116,6 +119,7 @@ export function useDesktopTab(tabId: string) {
 }
 
 export const desktopAvailable = () => getBridge() !== null;
-export const clearDesktopError = () => {
+export function clearDesktopError() {
+  errorTabId = null;
   if (state.error) set({ error: null });
-};
+}
