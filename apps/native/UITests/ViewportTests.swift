@@ -231,8 +231,13 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         assertLatest(latest, above: composer)
 
-        let bottomY = latest.frame.maxY
         let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.24))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -85)),
+                    withVelocity: .slow, thenHoldForDuration: 0.35)
+        assertLatest(latest, above: composer)
+        XCTAssertFalse(jump.exists, "Scrolling farther down at the end should never offer a jump")
+
+        let bottomY = latest.frame.maxY
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 44)),
                     withVelocity: .slow, thenHoldForDuration: 0.35)
         XCTAssertGreaterThan(latest.frame.maxY - bottomY, 22, "Reproduce a gap larger than the old scroll tolerance")

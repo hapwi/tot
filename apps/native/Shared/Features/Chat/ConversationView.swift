@@ -10,6 +10,7 @@ struct ConversationView: View {
     @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
     private static let cardGap: CGFloat = 6
     @State private var userScrolling = false
+    @State private var dragStartOffset: CGFloat?
     @State private var tail = TranscriptTail()
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
     @State private var returning = false
@@ -121,15 +122,20 @@ struct ConversationView: View {
                     if !userScrolling { tail.following = true }
                     returning = false
                     if !rows.isEmpty { tail.landed = true }
-                } else if userScrolling {
+                } else if userScrolling, let dragStartOffset, next.offset < dragStartOffset - 2 {
+                    // Increasing the offset moves toward the latest message. Only a drag
+                    // in the other direction should leave live follow and offer a jump back.
                     tail.following = false
                 } else if returning, abs(previous.bottom - next.bottom) > 0.5 {
                     // The outgoing row or keyboard can change the extent after the return starts.
                     moveToLatest(animated: !reduceMotion)
                 }
             }
-            .onScrollPhaseChange { _, phase in
+            .onScrollPhaseChange { _, phase, context in
                 let wasScrolling = userScrolling
+                if phase == .tracking || (phase == .interacting && dragStartOffset == nil) {
+                    dragStartOffset = TranscriptEnd(context.geometry).offset
+                }
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
                 if phase == .interacting {
                     sendMotion.cancel()
@@ -138,14 +144,12 @@ struct ConversationView: View {
                 }
                 // Tracking starts before the keyboard and composer begin to change the inset.
                 userScrolling = !returning && (phase == .tracking || phase == .interacting || phase == .decelerating)
-                if userScrolling && !tail.atEnd {
-                    tail.following = false
-                }
                 if phase == .idle {
+                    dragStartOffset = nil
                     if returning && !tail.atEnd {
                         moveToLatest(animated: false)
                     } else if wasScrolling {
-                        tail.following = tail.atEnd
+                        if tail.atEnd { tail.following = true }
                         if !tail.following { revealEarlier(above: visibleHistoryAnchor) }
                     }
                 }
@@ -193,6 +197,7 @@ struct ConversationView: View {
     private func returnToLatest() {
         returning = true
         userScrolling = false
+        dragStartOffset = nil
         tail.following = true
         pageAnchor = nil
         scroller.view?.stopScrollingAndZooming()
@@ -365,12 +370,15 @@ private struct TranscriptEnd: Equatable {
     static let rowSpacing: CGFloat = 16
     static let trailingSpace: CGFloat = 4
     let bottom: CGFloat
+    let offset: CGFloat
     let atEnd: Bool
 
     init(_ geometry: ScrollGeometry) {
         bottom = Self.bottom(height: geometry.contentSize.height, viewport: geometry.containerSize.height,
                              topInset: geometry.contentInsets.top, bottomInset: geometry.contentInsets.bottom)
-        atEnd = Self.isAtEnd(offset: geometry.contentOffset.y, bottom: bottom)
+        // Overscroll past the end is bounce, not movement into older messages.
+        offset = min(geometry.contentOffset.y, bottom)
+        atEnd = Self.isAtEnd(offset: offset, bottom: bottom)
     }
 
     static func isAtEnd(offset: CGFloat, bottom: CGFloat) -> Bool {
