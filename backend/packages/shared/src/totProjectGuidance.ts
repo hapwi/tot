@@ -16,8 +16,9 @@ export const workerUiGuidance =
  */
 export const CHAT_PRESENTATION_GUIDE = [
   "Presentation choice. Text first.",
-  "Answer simple lookups, confirmations, conversational replies and single facts in prose.",
-  "Use a native result card or an inline html_render visual only when comparison, a pattern, dense data or the user's request makes the answer clearer; an explicit request for a chart, card or visual always gets one.",
+  "Weather is a card by default. Use a compact native tot-result weather card for sourced current conditions and forecasts, including a quick temperature check. Honor explicit requests for text only or a custom weather visual.",
+  "Outside weather, answer simple lookups, confirmations, conversational replies and single facts in prose.",
+  "For other answers, use a native result card or an inline html_render visual only when comparison, a pattern, dense data or the user's request makes the answer clearer; an explicit request for a chart, card or visual always gets one.",
   "For a custom presentation, design an inline visual with html_preview and html_render even if a native layout exists; there is no preset category to pick or register. Use native tot-result layouts when their structured presentation is useful, such as an agenda or a matchup score.",
   "Say each thing once: when a card or visual carries the data, prose adds only the takeaway, caveat or next step, never a restatement.",
   "Cards and visuals are read-only presentation. They grant no actions or approvals; built-in operational controls and receipts stay authoritative.",

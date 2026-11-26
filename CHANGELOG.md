@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot shows current weather and forecasts in a compact card, even when you only ask for the temperature. Other quick answers stay in plain text.
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
 - iPhone chat no longer shows message timestamps. Swipe right across a finished reply to respond, including replies just received in the live thread, or press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
