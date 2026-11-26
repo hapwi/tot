@@ -21,3 +21,22 @@ The presentation uses quiet chrome, clear type roles, consistent spacing and sou
 Incomplete calendar data still has a native calendar layout. Set `allDay:null` when the connector does not establish all-day or timed semantics, omit unavailable start/end, and preserve valid reported local datetime values without assigning an offset. These entries appear under **Time unconfirmed**, separate from **All day** and the confirmed **Schedule**. The requested agenda date still supplies the date tile. Never hide returned events or label the calendar empty because time metadata is missing. Google Calendar search summaries can return blank times; use `search_events` with explicit bounds and `timezone_str`, read full event details where needed, and retain any remaining uncertainty.
 
 Image generation activity comes from actual native image-tool lifecycle items, rather than a `tot-result` block or assistant prose. The same item updates from preparation through creation and its terminal status. A soft placeholder sweep respects the animation preference and reduced motion, and no estimated percentage is invented. Personas publish only minimal active-generation metadata to the main conversation; their owned public image attachments follow the existing signed fact transport.
+
+## Prose, cards and custom visuals
+
+Replies are text first. `CHAT_PRESENTATION_GUIDE` in `backend/packages/shared/src/htmlRender.ts` sets when a reply uses prose, a `tot-result` card or an inline `html_render` visual. Simple lookups, confirmations, conversation and single facts stay prose. A card or visual appears when comparison, a pattern, dense data or the user's request makes it clearer, and the prose around it adds only a takeaway, caveat or next step.
+
+For a custom presentation, the model can design its own inline HTML even when a native layout exists, using the existing `html_render` transport, which desktop (`web/src/components/chat/visual.tsx`) and iPhone (`InlineHTMLVisual.swift`) already render in the published sandbox with Tot's theme tokens. There is no preset category to register. `HTML_RENDER_DESIGN_GUIDE` is part of the `html_render` tool description and of the Tot coordinator and Codex browser guidance: one strong focal point, quiet chrome, a restrained semantic accent, reflow down to 320px, token colors for contrast and meaningful structure. The model chooses each arrangement, so answers can look different; existing card layouts and built-in operational UI keep rendering as before.
+
+A weather answer in that style, for checking the open-ended path with `html_preview` at widths 390 and 728:
+
+```html
+<figure style="margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px" aria-label="Phoenix weather: 58°F and cloudy, high 75°, low 53°">
+  <div style="display:flex;align-items:center;gap:10px">
+    <span style="font-size:44px;font-weight:600;line-height:1;color:var(--foreground)">58°F</span>
+    <svg width="34" height="24" viewBox="0 0 34 24" aria-hidden="true"><path d="M9 22a7 7 0 1 1 2-13.7A9 9 0 0 1 28 11a5.5 5.5 0 0 1-1 11Z" fill="none" stroke="var(--muted-foreground)" stroke-width="2"/></svg>
+    <span style="font-size:17px;color:var(--foreground)">Cloudy</span>
+  </div>
+  <figcaption style="flex-basis:100%;font-size:13px;color:var(--muted-foreground)">Phoenix · H 75° · L 53°</figcaption>
+</figure>
+```

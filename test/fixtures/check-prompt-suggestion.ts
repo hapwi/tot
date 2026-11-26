@@ -86,6 +86,53 @@ try {
   await editor.waitFor();
   assert.equal(await page.getByRole("button", { name: "Use suggestion" }).count(), 0);
 
+  // Shift+Tab moves focus on without taking the suggestion.
+  await editor.focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await editor.inputValue(), "");
+  assert.notEqual(await page.evaluate(() => document.activeElement?.id), "composer");
+
+  // A long suggestion in a narrow desktop composer clamps its text and keeps
+  // the key hint whole, on the first line and inside the editor.
+  const long = "Thanks, now go ahead and implement the remaining composer changes, update the changelog and run only the focused browser check before reporting back with the exact files you edited";
+  const narrow = await browser.newPage({ viewport: { width: 320, height: 600 } });
+  narrow.on("pageerror", (error) => errors.push(error.message));
+  await narrow.goto(`http://127.0.0.1:5199/__prompt-suggestion?text=${encodeURIComponent(long)}`);
+  const hint = narrow.locator('[data-slot="composer-suggestion"]');
+  await hint.waitFor();
+  const layout = await hint.evaluate((overlay) => {
+    const editor = document.querySelector<HTMLTextAreaElement>("#composer")!;
+    const text = overlay.querySelector("span")!.getBoundingClientRect();
+    const key = overlay.querySelector("kbd")!.getBoundingClientRect();
+    const box = editor.getBoundingClientRect();
+    const style = getComputedStyle(editor);
+    const line = parseFloat(getComputedStyle(overlay).lineHeight);
+    return {
+      key: { left: key.left, right: key.right, top: key.top, bottom: key.bottom, width: key.width },
+      text: { left: text.left, right: text.right, top: text.top, height: text.height },
+      box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
+      caret: { left: box.left + parseFloat(style.paddingLeft), top: box.top + parseFloat(style.paddingTop) },
+      line,
+      keyText: overlay.querySelector("kbd")!.textContent,
+      fonts: [style.fontSize, getComputedStyle(overlay).fontSize, style.lineHeight, getComputedStyle(overlay).lineHeight],
+    };
+  });
+  assert.equal(layout.keyText, "Tab");
+  assert.ok(Math.abs(layout.text.left - layout.caret.left) < 1, "suggestion starts at the caret");
+  assert.ok(Math.abs(layout.text.top - layout.caret.top) < 1, "suggestion shares the caret's first line");
+  assert.ok(layout.text.height <= layout.line * 3 + 1, `clamped to three lines: ${layout.text.height}`);
+  assert.ok(layout.key.left >= layout.text.right, "key hint never overlaps the text");
+  assert.ok(layout.key.right <= layout.box.right && layout.key.bottom <= layout.box.bottom, "key hint stays inside the editor");
+  assert.equal(layout.fonts[0], layout.fonts[1], "suggestion uses the editor's text size");
+  assert.equal(layout.fonts[2], layout.fonts[3], "suggestion uses the editor's line height");
+  const keyMiddle = (layout.key.top + layout.key.bottom) / 2;
+  assert.ok(Math.abs(keyMiddle - (layout.caret.top + layout.line / 2)) < 1.5, "key hint is centered on the first line");
+  assert.ok(layout.key.width > 20, "key hint is not squeezed");
+  await narrow.locator("#composer").focus();
+  await narrow.keyboard.press("Tab");
+  assert.equal(await narrow.locator("#composer").inputValue(), long);
+  await narrow.close();
+
   // Phones have no Tab key: a tap target fills the suggestion in.
   const phone = await browser.newPage({
     viewport: { width: 390, height: 700 },

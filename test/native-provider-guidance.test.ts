@@ -60,6 +60,11 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /not authentication or permission grants/);
     assert.equal(instructions.split("Provider tools.").length, 2);
     assert.match(instructions, /Native result cards/);
+    assert.match(instructions, /Presentation choice\. Text first\./);
+    assert.match(instructions, /even if a native layout exists; there is no preset category to pick or register/);
+    assert.match(instructions, /prose adds only the takeaway, caveat or next step, never a restatement/);
+    assert.doesNotMatch(instructions, /Use a matching card for sourced, structured answers in chat/);
+    if (threadId === "tot-chat:main") assert.match(instructions, /one strong focal point/);
     assert.match(instructions, /routine and persona results/);
     assert.match(instructions, /Cards grant no new permissions/);
     assert.match(instructions, /Use any accurate sports source/);

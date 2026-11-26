@@ -2130,14 +2130,21 @@ function ComposerEditor({
           onPaste={handlePaste}
         />
         {suggestion && !mobile && (
+          // The hint is its own flex item so a long suggestion or a narrow composer
+          // clamps the text instead of wrapping, clipping or orphaning the key.
           <div
             aria-hidden
-            className="pointer-events-none relative col-start-1 row-start-1 max-h-[min(12rem,32dvh)] overflow-hidden px-4 pt-3.5 pb-2 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground select-none [overflow-wrap:anywhere]"
+            data-slot="composer-suggestion"
+            className="pointer-events-none relative col-start-1 row-start-1 flex max-h-[min(12rem,32dvh)] min-w-0 items-start gap-2 overflow-hidden px-4 pt-3.5 pb-2 text-sm leading-relaxed text-muted-foreground select-none"
           >
-            {suggestion}
-            <Kbd className="ms-1.5 border border-foreground/30 bg-foreground/10 px-1.5 align-middle text-foreground">
-              Tab
-            </Kbd>
+            <span className="line-clamp-3 min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {suggestion}
+            </span>
+            <span className="flex h-[1lh] shrink-0 items-center">
+              <Kbd className="h-[1.125rem] rounded-[0.3125rem] border border-foreground/15 bg-foreground/[0.04] px-1.5 text-[0.6875rem] leading-none text-muted-foreground">
+                Tab
+              </Kbd>
+            </span>
           </div>
         )}
       </div>
