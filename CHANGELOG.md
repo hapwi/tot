@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- Open an iPhone simulator beside chat on a Mac or through SSH. Tot, project bots, and workers can test on it while you watch, and you can attach a screenshot straight from the live screen.
-
-- Tot on Linux uses the new rounded icon and refreshes the dock icon after AppImage updates.
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.
 - On iPhone, the composer measures the live draft so it can make room as soon as text wraps to a new line.
 - The iPhone composer’s plus menu now shows only Photo library and Choose file.
@@ -41,6 +38,16 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.63.0 candidate
+
+Open an iPhone simulator beside chat and watch Tot test an app without installing it on your phone.
+
+- Choose **Work area → + → Simulator** to connect to Xcode on this Mac or a Mac over SSH. Tot, project bots, and workers can use a simulator you already opened.
+
+- Tap, type, rotate, or attach a screenshot from the Simulator tab. Closing the tab ends the selected session.
+
+- Tot on Linux uses the new rounded icon and refreshes the dock icon after AppImage updates.
 
 ## 0.62.3 - 2026-11-26
 
