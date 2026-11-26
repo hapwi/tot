@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The iPhone browser’s top controls float without a solid strip, and HTTP pages show a small orange warning inside the address bar.
 - The iPhone browser uses a compact top address bar with round controls that shrinks as you scroll without resizing the page.
 - On iPhone, the composer measures the live draft so it can make room as soon as text wraps to a new line.
 - The iPhone composer’s plus menu now shows only Photo library and Choose file.
