@@ -70,6 +70,7 @@ export type NativePreview = {
   >;
   floatingWindow?: ReturnType<typeof import("./floating-video.ts").createFloatingBrowser>;
   environmentId: string | null;
+  documentOrigin: string | null;
   state: PreviewTab;
 };
 export type DesktopVerification = {

@@ -783,6 +783,7 @@ function WorkbenchTab({
     <div
       className={cn(
         "tot-tab group/tab relative flex h-8 max-w-[min(15rem,100%)] shrink-0 items-center rounded-[min(var(--radius-md),12px)]",
+        surface.kind === "browser" && "w-52",
         selected && "tot-tab-active",
       )}
     >
@@ -801,7 +802,10 @@ function WorkbenchTab({
         draggable
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
-        className="flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2.5 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        className={cn(
+          "flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2.5 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
+          surface.kind === "browser" && "w-full",
+        )}
       >
         <span
           aria-hidden

@@ -1,9 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { automationPageUrl, resolveBrowserAddress } from "../desktop/browser-address.ts";
+import { automationPageUrl, browserTabSiteChange, resolveBrowserAddress } from "../desktop/browser-address.ts";
 import { browserUrl } from "../desktop/guards.ts";
 import { browserPermission, mainWindowPermission } from "../desktop/browser-permissions.ts";
 import { isDirectAdd, runDirect } from "../web/src/lib/workbench.ts";
+
+test("browser tabs keep their identity for same-origin navigation and reset on a new origin", () => {
+  const origin = "http://preview.example.test:3002";
+  for (const route of ["/pool/picks", "/pool/leaderboard", "/pool/account?tab=profile#name"])
+    assert.equal(browserTabSiteChange(`${origin}${route}`, origin), null);
+  assert.deepEqual(browserTabSiteChange("https://preview.example.test/pool/picks", origin), {
+    origin: "https://preview.example.test",
+    title: "preview.example.test",
+    favicon: null,
+  });
+  assert.deepEqual(browserTabSiteChange(`${origin}/pool/picks`, null), {
+    origin,
+    title: "preview.example.test:3002",
+    favicon: null,
+  });
+});
 
 test("Browser opens directly without selecting or inheriting a project", () => {
   const opened: unknown[] = [];

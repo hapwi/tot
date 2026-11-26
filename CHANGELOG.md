@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Desktop browser tabs stay in place as you switch pages, and keep their icon while another page on the same site loads.
 - iPhone chat restores saved speaker names and icons, and keeps header heights steady as it reconnects.
 - iPhone chat no longer shows message timestamps. Swipe right across a finished reply to respond, including replies just received in the live thread, or press and hold text to select a passage with the system selection handles.
 - The iPhone project activity sheet uses clearer rows, project icons, and compact work status indicators.
