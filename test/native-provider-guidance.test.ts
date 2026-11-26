@@ -61,6 +61,9 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.equal(instructions.split("Provider tools.").length, 2);
     assert.match(instructions, /Native result cards/);
     assert.match(instructions, /Presentation choice\. Text first\./);
+    assert.match(instructions, /weather card for sourced current conditions and forecasts, including a quick temperature check/);
+    assert.match(instructions, /Keep quick weather cards brief and omit unavailable fields/);
+    assert.doesNotMatch(instructions, /whether it will rain today, can stay one sentence/);
     assert.match(instructions, /even if a native layout exists; there is no preset category to pick or register/);
     assert.match(instructions, /prose adds only the takeaway, caveat or next step, never a restatement/);
     assert.doesNotMatch(instructions, /Use a matching card for sourced, structured answers in chat/);
