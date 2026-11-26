@@ -17,7 +17,7 @@ swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Domain/ComposerConfiguration.swift \
   Shared/Domain/Agent.swift Shared/Domain/ProjectFolders.swift Shared/Domain/ProjectActivity.swift Shared/Domain/PersonaActivity.swift Shared/Domain/Lossy.swift Shared/Domain/Photo.swift Shared/Domain/ChatMessage.swift \
   Shared/Domain/WorkerResult.swift Shared/Domain/TotResultCard.swift Shared/Domain/ConversationVisual.swift Shared/Domain/ConversationRow.swift Shared/Domain/ConversationHistory.swift Shared/Domain/ConversationSnapshot.swift Shared/Domain/ConnectionIssue.swift \
-  Shared/Domain/LiveThread.swift Shared/Domain/PendingRequest.swift Shared/Domain/WorkerReference.swift \
+  Shared/Domain/LiveThread.swift Shared/Domain/PendingRequest.swift Shared/Domain/WorkerReference.swift Shared/Domain/WorkerTranscript.swift \
   Shared/Upstream/NativeTimestampParser.swift Shared/Domain/TaskSummary.swift Shared/Domain/BackendState.swift \
   Shared/Domain/CompanionAppearance.swift Shared/Domain/CompanionAccent.swift \
   "${checks[@]}"

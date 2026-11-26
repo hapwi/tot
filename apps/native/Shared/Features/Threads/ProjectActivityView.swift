@@ -8,13 +8,17 @@ struct ProjectActivityView: View {
     @State private var action: Agent?
 
     private var current: ProjectActivity? { store.projectActivity.first { $0.id == group.id } }
+    private var botReference: WorkerReference? {
+        guard let bot = store.projectBot(for: group), let thread = bot.mainProjectThread,
+              let environment = store.personaEnvironment else { return nil }
+        return thread.reference(title: thread.title ?? bot.name, environment: environment)
+    }
 
     var body: some View {
         List {
-            if let bot = store.projectBot(for: group), let thread = bot.mainProjectThread,
-               let environment = store.personaEnvironment {
+            if let reference = botReference, let thread = store.projectBot(for: group)?.mainProjectThread {
                 Section {
-                    NavigationLink(value: thread.reference(title: thread.title ?? bot.name, environment: environment)) {
+                    NavigationLink(value: reference) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Project bot").font(.tot(.subheadline, weight: .medium))
                             Text(thread.statusLabel).font(.tot(.caption)).foregroundStyle(.secondary)
@@ -44,8 +48,9 @@ struct ProjectActivityView: View {
             }
         }.phoneListSurface()
         // Listed threads are the likely next open; read their recent window ahead of the tap.
-        .task {
+        .task(id: botReference?.id) {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
+            if let botReference { WorkerThreadCache.warm(botReference, instance: instance, api: api) }
             for agent in (current?.agents ?? group.agents).prefix(4) { WorkerThreadCache.warm(agent.reference, instance: instance, api: api) }
         }
         .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()

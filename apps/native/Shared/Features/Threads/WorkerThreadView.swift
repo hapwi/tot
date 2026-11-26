@@ -7,12 +7,12 @@ struct WorkerThreadView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     let worker: WorkerReference
     var requestKey: String? = nil
     @State private var dockFocus: String?
     @State private var viewportHeight: CGFloat = 640
     @State private var items: [WorkerTranscript.Item] = []
+    @State private var rows: [WorkerTranscript.Row] = []
     @State private var page: WorkerTranscript.Page?
     @State private var before: Int?
     @State private var after: Int?
@@ -25,11 +25,11 @@ struct WorkerThreadView: View {
     @State private var following = true
     @State private var userScrolling = false
     @State private var atEnd = true
-    @State private var showJump = false
+    @State private var latestReadable = false
+    @State private var dragStart: CGFloat?
     @State private var initialBottomApplied = false
     /// Saved history paints at once; run state comes from the store until this open has read the host.
     @State private var fresh = false
-    private let latestAnchor = "tot-worker-latest"
 
     /// Web `threadDisclosures` and the worker conversation cache: reopening keeps what was read and opened.
     private var cacheKey: String { WorkerThreadCache.key(instance: store.connection?.instanceId ?? "", worker: worker) }
@@ -51,71 +51,65 @@ struct WorkerThreadView: View {
     private var title: String { page?.thread?.title ?? agent?.title ?? worker.title }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
-                                             artifacts: page?.artifacts ?? [])
-            ScrollView {
-                VStack(spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        historyHeader
-                        ForEach(rows) { row in rowView(row).id(row.id) }
-                        ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
-                            InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
-                        }
+        ScrollView {
+            VStack(spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    historyHeader
+                    ForEach(rows) { row in rowView(row).id(row.id) }
+                    ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
+                        InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                     }
-                    .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
-                    Color.clear.frame(height: 16).id(latestAnchor)
                 }
+                .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
+                // The trailing space isn't unread content. Observe the end of the displayed
+                // rows separately from the lazy stack's estimated scroll extent.
+                Color.clear.frame(height: 1).accessibilityHidden(true)
+                    .onScrollVisibilityChange(threshold: 0.5) { latestReadable = $0 }
+                Color.clear.frame(height: 15).accessibilityHidden(true)
             }
-            .scrollIndicators(.hidden)
-            .scrollPosition($position)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height + geometry.contentInsets.bottom
-                    - (geometry.contentOffset.y + geometry.containerSize.height) <= 40
-            } action: { _, end in
-                atEnd = end
-                if end {
-                    showJump = false
-                    if !userScrolling { following = true }
-                } else if userScrolling {
-                    following = false
-                    showJump = true
-                }
-            }
-            .onScrollPhaseChange { _, phase in
-                let wasScrolling = userScrolling
-                userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                if userScrolling && !atEnd {
-                    following = false
-                    showJump = true
-                } else if phase == .idle && wasScrolling {
-                    following = atEnd
-                    showJump = !atEnd
-                }
-            }
-            .task(id: rows.isEmpty) {
-                guard !rows.isEmpty, !initialBottomApplied else { return }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                initialBottomApplied = true
-                if following && !userScrolling { position.scrollTo(edge: .bottom) }
-            }
-            // The opened question shows expanded in the dock; the transcript keeps its own place.
-            .onAppear { if let requestKey { dockFocus = requestKey } }
-            .overlay(alignment: .bottom) {
-                JumpToLatestButton(visible: initialBottomApplied && showJump && !atEnd) {
-                    following = true
-                    position.scrollTo(edge: .bottom)
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
-            // A question arrives and leaves together with the transcript inset.
-            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
-            // Measured outside the inset, so the dock's own height never feeds back into its limit.
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+            .scrollTargetLayout()
         }
+        .scrollIndicators(.hidden)
+        .scrollPosition($position, anchor: .bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
+        .onScrollGeometryChange(for: WorkerScrollEnd.self, of: WorkerScrollEnd.init) { _, next in
+            if atEnd != next.atEnd { atEnd = next.atEnd }
+            if next.atEnd && !userScrolling { following = true }
+            else if !next.atEnd, userScrolling, let dragStart, next.offset < dragStart - 2 {
+                following = false
+            }
+        }
+        .onScrollPhaseChange { _, phase, context in
+            let wasScrolling = userScrolling
+            let end = WorkerScrollEnd(context.geometry)
+            if phase == .tracking || (phase == .interacting && dragStart == nil) { dragStart = end.offset }
+            userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+            if phase == .idle {
+                dragStart = nil
+                if wasScrolling && (end.atEnd || latestReadable) { following = true }
+            }
+        }
+        .task(id: rows.isEmpty) {
+            guard !rows.isEmpty, !initialBottomApplied else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            initialBottomApplied = true
+            if following && !userScrolling { position.scrollTo(edge: .bottom) }
+        }
+        // The opened question shows expanded in the dock; the transcript keeps its own place.
+        .onAppear { if let requestKey { dockFocus = requestKey } }
+        .overlay(alignment: .bottom) {
+            JumpToLatestButton(visible: initialBottomApplied && !following && !atEnd && !latestReadable) {
+                following = true
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { position.scrollTo(edge: .bottom) }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        // A question arrives and leaves together with the transcript inset.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
+        // Measured outside the inset, so the dock's own height never feeds back into its limit.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         .overlay {
             if !loaded {
                 HStack(spacing: 8) {
@@ -145,6 +139,7 @@ struct WorkerThreadView: View {
             }
         }
         .refreshable { await read() }
+        .onChange(of: activeRunId) { _, _ in rebuildRows() }
         .onAppear { if !loaded { restore() } }
         // Web agent-thread: the first read never waits; the repeating refresh pauses in the background.
         .task(id: scenePhase) {
@@ -262,7 +257,7 @@ struct WorkerThreadView: View {
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if item.isUser {
+        if item.isUser, !text.isEmpty || item.nextTextOffset != nil {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
             VStack(alignment: .trailing, spacing: 4) {
                 if item.isTaskUpdate {
@@ -281,7 +276,7 @@ struct WorkerThreadView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(item.isTaskUpdate ? theme.muted : Color.primary.opacity(colorScheme == .dark ? 0.26 : 0.12),
+                    .background(theme.muted,
                                 in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18))
                 }
             }
@@ -290,7 +285,7 @@ struct WorkerThreadView: View {
                 ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9))
                 moreText(item)
             }
-        } else {
+        } else if !item.isUser {
             activityView(item, text: text)
         }
     }
@@ -345,7 +340,7 @@ struct WorkerThreadView: View {
 
     private func toggle(_ key: String) {
         // Opening a fold must not pull the reader to the end.
-        following = false
+        if !atEnd && !latestReadable { following = false }
         if expanded.contains(key) { expanded.remove(key) } else { expanded.insert(key) }
         WorkerThreadCache.store(cacheEntry, key: cacheKey, persist: false)
     }
@@ -354,6 +349,7 @@ struct WorkerThreadView: View {
         guard let cached = WorkerThreadCache.entry(cacheKey) else { return }
         items = cached.items; page = cached.page; before = cached.before; after = cached.after
         expanded = cached.expanded; loaded = true
+        rebuildRows()
     }
 
     private var threadQuery: String { WorkerThreadCache.query(worker) }
@@ -368,14 +364,19 @@ struct WorkerThreadView: View {
         do {
             let suffix = older ? "&beforePosition=\(before ?? 0)" : after.map { "&afterPosition=\($0)" } ?? "&window=recent"
             let next: WorkerTranscript.Page = try await api.get("/api/agent?threadId=\(threadQuery)\(suffix)")
-            merge(next.items)
+            let updated = merge(next.items)
             if older || after == nil { before = next.historyBefore }
             if !older, let last = next.items.last?.position { after = max(0, last - 1) }
-            if !older || page == nil { page = next }
+            let pageChanged = page == nil || (!older && (page?.thread != next.thread ||
+                page?.recentRuns != next.recentRuns || page?.artifacts != next.artifacts))
+            if pageChanged { page = next }
             loaded = true
             fresh = true
             error = nil
-            WorkerThreadCache.store(cacheEntry, key: cacheKey)
+            if updated || pageChanged {
+                rebuildRows()
+                WorkerThreadCache.store(cacheEntry, key: cacheKey)
+            }
         } catch is CancellationError {
         } catch {
             loaded = true
@@ -383,7 +384,13 @@ struct WorkerThreadView: View {
         }
     }
 
-    private func merge(_ incoming: [WorkerTranscript.Item]) {
+    private func rebuildRows() {
+        rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId,
+            artifacts: page?.artifacts ?? [], projectBot: worker.threadId.hasPrefix("tot-project-bot:"))
+    }
+
+    private func merge(_ incoming: [WorkerTranscript.Item]) -> Bool {
+        guard !incoming.isEmpty else { return false }
         var byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, next in next })
         for var item in incoming {
             if let existing = byID[item.id], let kept = existing.text, let fresh = item.text,
@@ -393,7 +400,10 @@ struct WorkerThreadView: View {
             }
             byID[item.id] = item
         }
-        items = byID.values.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
+        let next = byID.values.sorted { ($0.position ?? 0) < ($1.position ?? 0) }
+        guard items != next else { return false }
+        items = next
+        return true
     }
 
     private func expandText(_ item: WorkerTranscript.Item) async {
@@ -408,8 +418,21 @@ struct WorkerThreadView: View {
             if let index = items.firstIndex(where: { $0.id == item.id }) {
                 items[index].text = (items[index].text ?? "") + (continuation.text ?? "")
                 items[index].nextTextOffset = continuation.nextTextOffset
+                rebuildRows()
                 WorkerThreadCache.store(cacheEntry, key: cacheKey, persist: false)
             }
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct WorkerScrollEnd: Equatable {
+    let offset: CGFloat
+    let atEnd: Bool
+
+    init(_ geometry: ScrollGeometry) {
+        let bottom = max(-geometry.contentInsets.top,
+            geometry.contentSize.height + geometry.contentInsets.bottom - geometry.containerSize.height)
+        offset = min(geometry.contentOffset.y, bottom)
+        atEnd = offset >= bottom - 18 // 16 points after the last row, plus rounding.
     }
 }

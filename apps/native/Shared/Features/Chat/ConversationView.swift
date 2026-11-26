@@ -239,7 +239,7 @@ struct ConversationView: View {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
             ComposerView(sendMotion: sendMotion, maxEditorLines: max(1, min(8, min(208, visibleHeight * 0.32) / editorLineHeight)),
-                         keyboardExpansion: min(1, lift / travel))
+                         keyboardExpansion: min(1, lift / travel), keyboardLift: lift)
                 .transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.composer = $1 }
         }
         .overlayPreferenceValue(ComposerGlassBounds.self) { glass in

@@ -11,6 +11,7 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var focused: Bool
     let editable: Bool
     let voiceActive: Bool
+    let keyboardLift: CGFloat
     let centersEmptyEditor: Bool
     let maximumLines: CGFloat
     let sendMotion: MessageSendTransitionCoordinator
@@ -61,11 +62,8 @@ struct ComposerTextView: UIViewRepresentable {
         context.coordinator.parent = self
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
-        if view.voiceActive != voiceActive {
-            view.voiceActive = voiceActive
-            // A clear tint hides the caret, selection and cursor accessories while speech is captured.
-            view.tintColor = voiceActive ? .clear : nil
-        }
+        view.voiceActive = voiceActive
+        view.updateKeyboardLift(keyboardLift)
         let color = UIColor(theme.foreground)
         if view.textColor != color { view.textColor = color }
         view.pasteAttachments = pasteAttachments
@@ -182,9 +180,62 @@ struct ComposerTextView: UIViewRepresentable {
     }
 
     final class Editor: UITextView {
-        var voiceActive = false
+        var voiceActive = false { didSet { if voiceActive != oldValue { updateCaretTint() } } }
+        private var dismissingKeyboard = false { didSet { if dismissingKeyboard != oldValue { updateCaretTint() } } }
+        private var lastKeyboardLift: CGFloat = 0
+        private var liftBeforeDismissal: CGFloat?
+
+        override init(frame: CGRect, textContainer: NSTextContainer?) {
+            super.init(frame: frame, textContainer: textContainer)
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(keyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
+            center.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        private var hidesCaret: Bool { voiceActive || dismissingKeyboard }
+        private func updateCaretTint() {
+            // Tint also covers the system-inserted caret while UIKit still owns first responder.
+            tintColor = hidesCaret ? .clear : nil
+        }
+
+        func updateKeyboardLift(_ lift: CGFloat) {
+            defer { lastKeyboardLift = lift }
+            guard isFirstResponder else { return }
+            if lift < lastKeyboardLift - 0.5, lastKeyboardLift > 1, liftBeforeDismissal == nil {
+                liftBeforeDismissal = lastKeyboardLift
+                dismissingKeyboard = true
+            } else if let start = liftBeforeDismissal, lift >= start - 0.5, lift > lastKeyboardLift {
+                restoreCaret() // The reader reversed an interactive dismissal.
+            }
+        }
+
+        func restoreCaret() {
+            liftBeforeDismissal = nil
+            dismissingKeyboard = false
+        }
+
+        @objc private func keyboardWillHide(_ notification: Notification) {
+            guard isFirstResponder, notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+            dismissingKeyboard = true
+        }
+
+        @objc private func keyboardWillShow(_ notification: Notification) {
+            guard isFirstResponder, notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+            restoreCaret()
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let wasDismissing = dismissingKeyboard
+            if isFirstResponder { dismissingKeyboard = true }
+            let resigned = super.resignFirstResponder()
+            if !resigned { dismissingKeyboard = wasDismissing }
+            return resigned
+        }
+
         override func caretRect(for position: UITextPosition) -> CGRect {
-            voiceActive ? .zero : super.caretRect(for: position)
+            hidesCaret ? .zero : super.caretRect(for: position)
         }
 
         var pasteAttachments: (([NSItemProvider]) -> Void)?
@@ -276,7 +327,10 @@ struct ComposerTextView: UIViewRepresentable {
             guard !updating else { return }
             parent.caretChanged?(view.selectedRange.location + view.selectedRange.length)
         }
-        func textViewDidBeginEditing(_ textView: UITextView) { if !parent.focused { parent.focused = true } }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            (textView as? Editor)?.restoreCaret()
+            if !parent.focused { parent.focused = true }
+        }
         func textViewDidEndEditing(_ textView: UITextView) { if parent.focused { parent.focused = false } }
     }
 }
