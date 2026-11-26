@@ -12,8 +12,7 @@ struct ComposerTextView: UIViewRepresentable {
     let editable: Bool
     let voiceActive: Bool
     let keyboardLift: CGFloat
-    let composerExpanded: Bool
-    let centersEmptyEditor: Bool
+    let composerCompact: Bool
     let maximumLines: CGFloat
     let sendMotion: MessageSendTransitionCoordinator
     let pasteAttachments: ([NSItemProvider]) -> Void
@@ -64,7 +63,7 @@ struct ComposerTextView: UIViewRepresentable {
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
         view.voiceActive = voiceActive
-        view.composerExpanded = composerExpanded
+        view.composerCompact = composerCompact
         view.updateKeyboardLift(keyboardLift)
         let color = UIColor(theme.foreground)
         if view.textColor != color { view.textColor = color }
@@ -79,7 +78,7 @@ struct ComposerTextView: UIViewRepresentable {
             view.text = text
             view.selectedRange = NSRange(location: min(selection.location, view.text.utf16.count), length: 0)
         }
-        let alignment: NSTextAlignment = centersEmptyEditor && text.isEmpty ? .center : .natural
+        let alignment: NSTextAlignment = composerCompact && text.isEmpty ? .center : .natural
         if view.textAlignment != alignment { view.textAlignment = alignment }
         if let caretRequest, context.coordinator.appliedCaret != caretRequest.id {
             context.coordinator.appliedCaret = caretRequest.id
@@ -182,9 +181,12 @@ struct ComposerTextView: UIViewRepresentable {
     }
 
     final class Editor: UITextView {
+        private enum KeyboardPresentation { case hidden, openingFromCompact, shown }
         var voiceActive = false { didSet { if voiceActive != oldValue { updateCaretTint() } } }
-        var composerExpanded = false { didSet { if composerExpanded != oldValue { updateCaretTint() } } }
-        private var openingFromCompact = false { didSet { if openingFromCompact != oldValue { updateCaretTint() } } }
+        var composerCompact = true { didSet { if composerCompact != oldValue { updateCaretTint() } } }
+        private var keyboardPresentation = KeyboardPresentation.hidden {
+            didSet { if keyboardPresentation != oldValue { updateCaretTint() } }
+        }
         private var dismissingKeyboard = false { didSet { if dismissingKeyboard != oldValue { updateCaretTint() } } }
         private var lastKeyboardLift: CGFloat = 0
         private var liftBeforeDismissal: CGFloat?
@@ -200,7 +202,10 @@ struct ComposerTextView: UIViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-        private var hidesCaret: Bool { voiceActive || !composerExpanded || openingFromCompact || dismissingKeyboard }
+        private var hidesCaret: Bool {
+            voiceActive || dismissingKeyboard || keyboardPresentation == .openingFromCompact ||
+                (composerCompact && keyboardPresentation == .hidden)
+        }
         private func updateCaretTint() {
             // Tint also covers the system-inserted caret while UIKit still owns first responder.
             tintColor = hidesCaret ? .clear : nil
@@ -225,19 +230,20 @@ struct ComposerTextView: UIViewRepresentable {
         @objc private func keyboardWillHide(_ notification: Notification) {
             guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
             if isFirstResponder { dismissingKeyboard = true }
-            openingFromCompact = false
+            keyboardPresentation = .hidden
         }
 
         @objc private func keyboardWillShow(_ notification: Notification) {
-            guard isFirstResponder, notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
+            guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
             // SwiftUI can commit the final size before UIKit finishes moving the dock on screen.
-            if !composerExpanded { openingFromCompact = true }
-            restoreCaret()
+            if composerCompact { keyboardPresentation = .openingFromCompact }
+            if isFirstResponder { restoreCaret() }
         }
 
         @objc private func keyboardDidShow(_ notification: Notification) {
             guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
-            openingFromCompact = false
+            // Short or floating keyboards can settle without reaching the full expansion distance.
+            keyboardPresentation = .shown
         }
 
         override func resignFirstResponder() -> Bool {

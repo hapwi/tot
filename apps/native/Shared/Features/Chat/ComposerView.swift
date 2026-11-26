@@ -234,8 +234,7 @@ struct ComposerView: View {
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
-                keyboardLift: keyboardLift, composerExpanded: progress >= 1,
-                centersEmptyEditor: progress == 0,
+                keyboardLift: keyboardLift, composerCompact: progress == 0,
                 maximumLines: lineLimit, sendMotion: sendMotion,
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
