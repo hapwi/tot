@@ -628,15 +628,11 @@ struct ComposerView: View {
     private var attachmentControl: some View {
         let cancelAction: (() -> Void)? = voiceActive ? { cancelVoice() } : nil
         // Loading older messages doesn't prevent editing or attaching to the current draft.
-        return AttachmentMenuButton(personas: store.personaSummaries.map { ($0.id, $0.name) },
-                             enabled: editable && !store.uploading && store.draft.pending == nil,
-                             uploading: store.uploading, cancel: cancelAction) { action in
+        return AttachmentMenuButton(enabled: editable && !store.uploading && store.draft.pending == nil,
+                                    uploading: store.uploading, cancel: cancelAction) { action in
             switch action {
             case .photos: choosingPhoto = true
             case .file: files = true
-            case .persona(let id):
-                store.attachPersona(id)
-                focusEditor()
             }
         }
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
@@ -771,12 +767,11 @@ private struct ComposerControlSlots: PreferenceKey {
     }
 }
 
-private enum ComposerAttachmentAction { case photos, file, persona(String) }
+private enum ComposerAttachmentAction { case photos, file }
 
 /// Only the plus is the menu's source view. UIKit can lift it independently of the glass
 /// enclosing the editor, including when the keyboard occupies the bottom of the window.
 private struct AttachmentMenuButton: UIViewRepresentable {
-    let personas: [(id: String, name: String)]
     let enabled: Bool
     let uploading: Bool
     let cancel: (() -> Void)?
@@ -785,31 +780,12 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     @MainActor final class Coordinator {
         var cancel: (() -> Void)?
         var showsActivity: Bool?
-        var personas: [(id: String, name: String)] = []
         var select: ((ComposerAttachmentAction) -> Void)?
 
-        func options(for button: UIButton) -> UIMenu {
+        func options() -> UIMenu {
             UIMenu(children: [
                 UIAction(title: "Photo library", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in self?.select?(.photos) },
                 UIAction(title: "Choose file", image: UIImage(systemName: "folder")) { [weak self] _ in self?.select?(.file) },
-                UIAction(title: "Personas", image: UIImage(systemName: "theatermasks"),
-                         attributes: .keepsMenuPresented) { [weak self, weak button] _ in
-                    guard let self, let button else { return }
-                    let back = UIAction(title: "Back", image: UIImage(systemName: "chevron.left"),
-                                        attributes: .keepsMenuPresented) { [weak self, weak button] _ in
-                        guard let self, let button else { return }
-                        button.contextMenuInteraction?.updateVisibleMenu { _ in self.options(for: button) }
-                    }
-                    let create = UIAction(title: "Create a persona", image: UIImage(systemName: "plus")) { [weak self] _ in
-                        self?.select?(.persona("actas"))
-                    }
-                    let choices = self.personas.map { persona in
-                        UIAction(title: persona.name, subtitle: "/" + persona.id) { [weak self] _ in
-                            self?.select?(.persona(persona.id))
-                        }
-                    }
-                    button.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(children: [back, create] + choices) }
-                },
             ])
         }
     }
@@ -825,7 +801,6 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         let coordinator = context.coordinator
-        coordinator.personas = personas
         coordinator.select = select
         let showsActivity = uploading && cancel == nil
         if coordinator.showsActivity != showsActivity {
@@ -855,7 +830,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
         // Geometry updates can move the plus every frame. Its menu can read current actions
         // from the coordinator when tapped, so it only needs to be installed once.
         if cancel == nil {
-            if button.menu == nil { button.menu = coordinator.options(for: button) }
+            if button.menu == nil { button.menu = coordinator.options() }
         } else if button.menu != nil {
             button.menu = nil
         }
