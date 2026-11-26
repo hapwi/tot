@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sent photos stay visible in iPhone chat after the host confirms the message and appear above the text bubble.
 - On iPhone, the Send button no longer animates its position independently when sending attachments.
 - On iPhone, the composer’s voice and stop icons fade in at the center of the button when a draft is cleared or sent.
 - The photo-drop outline on iPhone follows the compact composer’s glass instead of extending into its side margins.

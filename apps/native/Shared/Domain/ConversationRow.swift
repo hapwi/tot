@@ -180,15 +180,23 @@ struct ConversationInput: Sendable {
 
     func project() -> Projection {
         var items = optimistic
-        for message in older + recent + replies {
+        for var message in older + recent + replies {
             if message.role == "user" && items[message.id] != nil && !message.hasContent { continue }
+            if message.role == "user", message.photos?.isEmpty != false {
+                message.photos = items[message.id]?.photos
+            }
             items[message.id] = message
         }
         for var message in thread {
             let saved = items[message.id]
             message.artifacts = saved?.artifacts
             message.reply_to_message_id = saved?.reply_to_message_id
-            message.photos = saved?.photos
+            if let savedPhotos = saved?.photos, !savedPhotos.isEmpty {
+                // Prefer already-loaded upload previews, but keep native images if the saved row only has files.
+                if let nativePhotos = message.photos, savedPhotos.allSatisfy(\.isFile) {
+                    message.photos = nativePhotos + savedPhotos
+                } else { message.photos = savedPhotos }
+            }
             if message.role == "user" && saved != nil && !message.hasContent { continue }
             items[message.id] = message
         }

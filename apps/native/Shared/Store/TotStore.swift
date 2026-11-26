@@ -970,9 +970,20 @@ final class TotStore {
         return data
     }
 
+    func threadImage(_ photo: Photo) async throws -> Data {
+        guard let channel = conversationSocket else { throw TotError.message("Reconnect to load this image.") }
+        let data = try await channel.threadImage(photo)
+        guard conversationSocket === channel else { throw CancellationError() }
+        return data
+    }
+
     private func retireEchoes(in messages: [ChatMessage]) {
         guard !optimistic.isEmpty else { return }
-        for message in messages where optimistic[message.id] != nil && message.hasContent {
+        for message in messages where message.hasContent {
+            guard let echo = optimistic[message.id] else { continue }
+            // A text-only state receipt can arrive before the native thread publishes the images.
+            if echo.photos?.contains(where: { !$0.isFile }) == true,
+               message.photos?.contains(where: { !$0.isFile }) != true { continue }
             optimistic.removeValue(forKey: message.id)
         }
     }

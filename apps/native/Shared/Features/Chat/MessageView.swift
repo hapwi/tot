@@ -31,6 +31,8 @@ struct UserMessageView: View {
         let content = store.userText.content(for: presentation.text)
         let text = content.source
         let collapsible = content.collapsible
+        let images = message.photos?.filter { !$0.isFile } ?? []
+        let files = message.photos?.filter(\.isFile) ?? []
         VStack(alignment: .trailing, spacing: 6) {
             if let id = message.reply_to_message_id { ReplyQuote(messageId: id).modifier(sendContext) }
             if let recipient = presentation.recipient {
@@ -43,39 +45,47 @@ struct UserMessageView: View {
                 }
                 .modifier(sendContext)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task).modifier(sendContext) }
-                MessageAttachments(photos: message.photos ?? []).modifier(sendContext)
-                if !text.isEmpty {
-                    // The same synchronous renderer must measure optimistic and saved text.
-                    let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground,
-                        fitWidth: true, sendDestination: animates ? (sendMotion, message.id) : nil)
-                    if collapsible && !expanded {
-                        bodyText.frame(maxHeight: 176, alignment: .top).clipped()
-                            .mask {
-                                LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
-                                               startPoint: .top, endPoint: .bottom)
-                            }
-                    } else { bodyText }
-                }
-                if collapsible {
-                    Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
-                        .frame(minHeight: 28)
-                        .modifier(sendContext)
-                }
+            if !images.isEmpty {
+                MessageAttachments(photos: images, trailingImages: true)
+                    .frame(maxWidth: images.count == 1 ? 210 : 320, alignment: .trailing)
+                    .padding(.leading, Self.leadingClearance)
+                    .modifier(sendContext)
             }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .background {
-                if animates {
-                    SentBubbleSurface(fill: theme.muted, motion: sendMotion, messageID: message.id)
-                } else {
-                    RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+            if !text.isEmpty || !content.references.isEmpty || !files.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task).modifier(sendContext) }
+                    MessageAttachments(photos: files).modifier(sendContext)
+                    if !text.isEmpty {
+                        // The same synchronous renderer must measure optimistic and saved text.
+                        let bodyText = SelectableTranscriptText(text: content.attributed, color: theme.foreground,
+                            fitWidth: true, sendDestination: animates ? (sendMotion, message.id) : nil)
+                        if collapsible && !expanded {
+                            bodyText.frame(maxHeight: 176, alignment: .top).clipped()
+                                .mask {
+                                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                }
+                        } else { bodyText }
+                    }
+                    if collapsible {
+                        Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
+                            .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
+                            .frame(minHeight: 28)
+                            .modifier(sendContext)
+                    }
                 }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background {
+                    if animates {
+                        SentBubbleSurface(fill: theme.muted, motion: sendMotion, messageID: message.id)
+                    } else {
+                        RoundedRectangle(cornerRadius: 12).fill(theme.muted)
+                    }
+                }
+                .accessibilityIdentifier("tot.bubble.\(message.id)")
+                .padding(.leading, Self.leadingClearance)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .accessibilityIdentifier("tot.bubble.\(message.id)")
-            .padding(.leading, Self.leadingClearance)
-            .frame(maxWidth: .infinity, alignment: .trailing)
             DeliveryNotice(messageId: message.id).modifier(sendContext)
         }
         .accessibilityElement(children: .contain)
@@ -449,11 +459,14 @@ struct MessageAttachments: View {
     let photos: [Photo]
     var published = false
     var linkedImage = false
+    var trailingImages = false
     @State private var preview: Photo?
 
     var body: some View {
         if !photos.isEmpty {
-            LazyVGrid(columns: [GridItem(published ? .flexible() : .adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 8) {
+            let columns = published || (trailingImages && photos.count == 1)
+                ? GridItem.Size.flexible() : .adaptive(minimum: 120)
+            LazyVGrid(columns: [GridItem(columns, spacing: 8)], alignment: trailingImages ? .trailing : .leading, spacing: 8) {
                 ForEach(photos) { photo in
                     Button { preview = photo } label: {
                         if photo.type == "file" {
@@ -463,8 +476,9 @@ struct MessageAttachments: View {
                                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
                         } else {
                             AttachmentImage(photo: photo, edge: published ? 1200 : 400, linkedImage: linkedImage)
-                                .frame(height: published ? 240 : 140).frame(maxWidth: .infinity)
+                                .frame(height: published ? 240 : trailingImages && photos.count == 1 ? 200 : 140)
                                 .clipShape(.rect(cornerRadius: 12))
+                                .frame(maxWidth: .infinity, alignment: trailingImages ? .trailing : .center)
                         }
                     }
                     .buttonStyle(.plain).accessibilityLabel("Open \(photo.name)")

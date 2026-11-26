@@ -12,6 +12,8 @@ struct AttachmentImage: View {
     @State private var image: CGImage?
     @State private var error: String?
 
+    private var ready: Bool { (!linkedImage && photo.threadAttachment != true) || store.linkedImagesReady }
+
     var body: some View {
         Group {
             if let image {
@@ -35,11 +37,14 @@ struct AttachmentImage: View {
             }
             else { ProgressView().accessibilityLabel("Loading image") }
         }
-        .task(id: [photo.id, String(!linkedImage || store.linkedImagesReady)]) {
+        .task(id: [photo.id, String(ready)]) {
             do {
-                guard image == nil, let api = store.api, !linkedImage || store.linkedImagesReady else { return }
+                guard image == nil, let api = store.api, ready else { return }
                 error = nil
-                let data = try await (linkedImage ? store.linkedImage(photo.url) : api.media(photo.url))
+                let data: Data
+                if photo.threadAttachment == true { data = try await store.threadImage(photo) }
+                else if linkedImage { data = try await store.linkedImage(photo.url) }
+                else { data = try await api.media(photo.url) }
                 try Task.checkCancellation()
                 guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                       let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [

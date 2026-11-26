@@ -147,6 +147,13 @@ function window(environment: string): string | null {
     const user = item.type === "user_message";
     const source = sources.get(item.messageId);
     const flow = setup.get(item.id);
+    const photos = user
+      ? (source?.attachments?.length ? source.attachments : item.attachments ?? [])
+          .filter((attachment) => attachment.type === "image")
+          .map(({ id, type, name, mimeType, sizeBytes }) => ({
+            id, type, name, mimeType, sizeBytes, url: "", threadAttachment: true,
+          }))
+      : undefined;
     return [
       {
         id: user ? item.messageId : `tot-chat-message:${environment}:${item.messageId}`,
@@ -155,6 +162,7 @@ function window(environment: string): string | null {
         work_id: user ? item.messageId : item.runId ? runs.get(item.runId)?.userMessageId : null,
         run_id: item.runId,
         created_at: source?.createdAt ?? item.startedAt ?? item.updatedAt,
+        photos,
         streaming: item.type === "assistant_message" && item.streaming,
         personaSetup: flow?.contentId === item.id
           ? { phase: flow.phase, id: flow.id, name: flow.name, requestId: flow.requestId, updating: flow.updating }
