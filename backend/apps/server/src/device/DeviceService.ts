@@ -116,6 +116,7 @@ export class DeviceService extends Context.Service<
     readonly updateTool: (tool: "hub" | "agent") => Effect.Effect<DeviceServiceState, DeviceError>;
     readonly inspect: Effect.Effect<DeviceServiceState>;
     readonly retryHost: (hostId: DeviceHostId) => Effect.Effect<DeviceServiceState, DeviceError>;
+    readonly installIosRuntime: (hostId: DeviceHostId) => Effect.Effect<void, DeviceError>;
     readonly open: (input: DeviceOpenInput) => Effect.Effect<DeviceSession, DeviceError>;
     readonly close: (input: DeviceCloseInput) => Effect.Effect<void, DeviceError>;
     readonly shutdown: (input: DeviceShutdownInput) => Effect.Effect<void, DeviceError>;
@@ -688,6 +689,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       deviceId: device.id,
       platform: device.platform,
       openedAt,
+      openedBy: input.openedBy ?? "user",
     };
     yield* lifecycleLock.withPermit(
       Effect.gen(function* () {
@@ -780,18 +782,37 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const close: DeviceService["Service"]["close"] = Effect.fn("DeviceService.close")(
     function* (input) {
-      const { state } = yield* SynchronizedRef.get(stateRef);
-      const closing = state.sessions.filter(
-        (session) =>
-          session.threadId === input.threadId &&
-          (input.hostId === undefined || session.hostId === input.hostId) &&
-          (input.deviceId === undefined || session.deviceId === input.deviceId),
-      );
-      if (closing.length === 0) return;
-      const closingSessions = new Set(closing);
-      yield* publish((current) => ({
-        ...current,
-        sessions: current.sessions.filter((session) => !closingSessions.has(session)),
+      const closing = yield* lifecycleLock.withPermit(Effect.gen(function* () {
+        const { state } = yield* SynchronizedRef.get(stateRef);
+        const matches = state.sessions.filter(
+          (session) =>
+            session.threadId === input.threadId &&
+            (input.hostId === undefined || session.hostId === input.hostId) &&
+            (input.deviceId === undefined || session.deviceId === input.deviceId) &&
+            (input.openedAt === undefined || session.openedAt === input.openedAt),
+        );
+        for (const session of matches) {
+          if (session.openedBy !== "agent") continue;
+          const host = yield* resolveHost(session.hostId);
+          const ready = yield* host.current;
+          if (!ready && (yield* host.summary).kind === "ssh")
+            return yield* new DeviceHostUnavailableError({
+              hostId: session.hostId,
+              reason: "The Mac is reconnecting. Try closing the simulator again when it reconnects.",
+            });
+          if (!ready?.releaseAgentSession) continue;
+          const name = yield* agentDeviceSession(session.threadId, session.hostId, session.deviceId)
+            .pipe(Effect.provideService(Crypto.Crypto, crypto));
+          yield* ready.releaseAgentSession(name);
+        }
+        if (matches.length) {
+          const closingSessions = new Set(matches);
+          yield* publish((current) => ({
+            ...current,
+            sessions: current.sessions.filter((session) => !closingSessions.has(session)),
+          }));
+        }
+        return matches;
       }));
       if (input.shutdown) {
         yield* Effect.forEach(
@@ -874,6 +895,45 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     },
   );
 
+  const runtimeInstalls = new Set<DeviceHostId>();
+  const installIosRuntime: DeviceService["Service"]["installIosRuntime"] = Effect.fn("DeviceService.installIosRuntime")(
+    function* (hostId) {
+      const host = yield* resolveHost(hostId);
+      const ios = yield* host.platformAvailability("ios");
+      const unavailable = (reason: string) => new DeviceHostUnavailableError({ hostId, reason });
+      if (!ios.available) return yield* unavailable(ios.reason ?? "This host cannot run Xcode’s iOS Simulator.");
+      const ready = yield* readiness(hostId);
+      yield* Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          if (runtimeInstalls.has(hostId))
+            return Effect.fail(unavailable("An iOS runtime download is already running on this Mac."));
+          runtimeInstalls.add(hostId);
+          return Effect.void;
+        }),
+        () => Effect.gen(function* () {
+          const installed = () => ready.run("xcrun", ["simctl", "list", "runtimes", "-j"]).pipe(
+            Effect.flatMap(({ code, stdout }) => {
+              try {
+                if (code !== 0) throw new Error("Cannot list runtimes.");
+                const result: { runtimes?: Array<{ identifier?: string; isAvailable?: boolean }> } = JSON.parse(stdout);
+                if (!Array.isArray(result.runtimes)) throw new Error("Runtime list is unavailable.");
+                return Effect.succeed(result.runtimes.some((runtime) => runtime.isAvailable === true &&
+                  runtime.identifier?.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-")));
+              } catch {
+                return Effect.fail(unavailable("Xcode could not list simulator runtimes. Open Xcode on the Mac and finish its first-launch setup."));
+              }
+            }),
+          );
+          if (yield* installed()) return;
+          const result = yield* ready.run("xcodebuild", ["-downloadPlatform", "iOS"], { timeoutMs: 1_800_000 });
+          if (result.code !== 0 || !(yield* installed().pipe(Effect.orElseSucceed(() => false))))
+            return yield* unavailable("Xcode did not confirm an installed iOS runtime. Finish the download in Xcode → Settings → Components on the Mac, then check again.");
+        }),
+        () => Effect.sync(() => { runtimeInstalls.delete(hostId); }),
+      );
+    },
+  );
+
   const sessionsForThread: DeviceService["Service"]["sessionsForThread"] = (threadId) =>
     SynchronizedRef.get(stateRef).pipe(
       Effect.map(({ state }) => state.sessions.filter((session) => session.threadId === threadId)),
@@ -882,6 +942,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   return {
     ...DeviceService.of({
       testHost,
+      installIosRuntime,
       updateTool: (tool) =>
         lifecycleLock.withPermit(
           Effect.gen(function* () {

@@ -215,6 +215,7 @@ export default defineConfig({
     proxy: {
       "/api/desktop-browser/socket": { ...toBackend, ws: true },
       "/api/preview-stream": { ...toBackend, ws: true },
+      "/api/device-hub": { ...toBackend, ws: true },
       "/api": toBackend,
       "/auth": toBackend,
       "/theme-init.js": toBackend,

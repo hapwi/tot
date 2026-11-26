@@ -7,6 +7,7 @@ import {
   FolderIcon,
   GlobeIcon,
   PlusIcon,
+  SmartphoneIcon,
 } from "@/components/icons";
 
 import type { Project } from "@/lib/api";
@@ -86,6 +87,13 @@ export function useAddActions(context: AddContext): AddAction[] {
       icon: <GlobeIcon />,
       shortcut: "B",
       reason: context.desktop ? null : "Only in the Tot desktop app.",
+    },
+    {
+      key: "simulator",
+      label: "Simulator",
+      icon: <SmartphoneIcon />,
+      shortcut: "S",
+      reason: context.connected ? null : "Connect to Tot to use a simulator.",
     },
     {
       key: "routines",

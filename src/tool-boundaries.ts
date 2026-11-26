@@ -28,11 +28,12 @@ const projectTools = new Set([
   "watch_pull_request",
   "unwatch_pull_request",
 ]);
+const nativeDeviceTools = new Set(["device_list", "device_open", "device_screenshot", "device_close"]);
 
 /** Native setup can register folders; project execution retains its contract/lifecycle boundaries. */
 export const nativeToolAllowed = (name: string) =>
   !isIssueTool(name) &&
-  (isReadTool(name) || isPullRequestWatchTool(name) || parentTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name));
+  (isReadTool(name) || isPullRequestWatchTool(name) || parentTools.has(name) || nativeDeviceTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name));
 export const projectToolAllowed = (name: string) =>
   !isIssueTool(name) && (isReadTool(name) || projectTools.has(name));
 export const toolBoundaryMessage =

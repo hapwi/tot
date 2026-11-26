@@ -6,7 +6,8 @@ import { useTaskDetail } from "@/components/work-summary";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
-import { DirectChatProvider } from "@/components/chat/chat-context";
+import { DirectChatProvider, useDirectChat } from "@/components/chat/chat-context";
+import { closeSimulatorSession, simulatorSessionKey, useSimulatorState } from "@/hooks/use-simulator-state";
 import {
   useSharedBrowsers,
   useSharedBrowserState,
@@ -119,6 +120,11 @@ const BrowserSurfaceView = lazy(() =>
 const FileSurfaceView = lazy(() =>
   import("@/components/workbench/project-files").then((module) => ({
     default: module.FileSurfaceView,
+  })),
+);
+const SimulatorSurfaceView = lazy(() =>
+  import("@/components/workbench/simulator-surface").then((module) => ({
+    default: module.SimulatorSurfaceView,
   })),
 );
 
@@ -487,6 +493,8 @@ function useProjectContext(current: Surface | null, projects: Project[]) {
 }
 
 type ShellSurfaceContext = {
+  simulator: ReturnType<typeof useSimulatorState>;
+  simulatorVisible: boolean;
   projects: Project[];
   add: AddContext;
   dispatch: Dispatch<WorkbenchAction>;
@@ -542,6 +550,17 @@ function ShellSurface({ surface, context }: { surface: Surface; context: ShellSu
           onClose={() => closeSurface(surface)}
           onCapture={(file) => attachRef.current?.([file])}
           onOpenTab={open}
+        />
+      );
+    case "simulator":
+      return (
+        <SimulatorSurfaceView
+          state={context.simulator?.state}
+          error={context.simulator?.error}
+          sessionKey={surface.sessionKey}
+          visible={context.simulatorVisible}
+          onSelectSession={(key) => dispatch({ type: "rebind", id: surface.id, surface: surfaces.simulator(key) })}
+          onCapture={(file) => attachRef.current?.([file])}
         />
       );
     case "file":
@@ -728,10 +747,15 @@ function useWorkbenchTabActions(
   bench: WorkbenchState,
   open: ShellSurfaceContext["open"],
   dispatch: Dispatch<WorkbenchAction>,
+  closeSimulator: (surface: Extract<Surface, { kind: "simulator" }>) => void,
 ) {
   const browsers = useSharedBrowsers();
   const closeSurface = useCallback(
     (surface: Surface) => {
+      if (surface.kind === "simulator") {
+        closeSimulator(surface);
+        return;
+      }
       // Closing a browser tab closes the native tab it shows; a new-tab page owns nothing yet.
       if (surface.kind === "browser" && !surface.pending) {
         if (surface.tabId.startsWith("t3:") && browsers) {
@@ -762,7 +786,7 @@ function useWorkbenchTabActions(
       }
       dispatch({ type: "close", id: surface.id });
     },
-    [dispatch, browsers],
+    [dispatch, browsers, closeSimulator],
   );
   const newBrowser = useCallback(
     (projectId: string | null) => {
@@ -822,6 +846,26 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const { prefs, animate } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
   const { bench, savedBench, dispatch, overlay, current, mobile } = useWorkbenchFrame(narrow);
+  const chat = useDirectChat();
+  const simulator = useSimulatorState(chat?.thread.rpc ?? null);
+  const simulatorVisible = bench.open && current?.kind === "simulator";
+  const revealedSimulators = useRef<{ rpc: NonNullable<typeof simulator>["rpc"]; keys: Set<string> }>(null);
+  useEffect(() => {
+    if (!simulator?.state || !chat) return;
+    const sessions = simulator.state.sessions.filter((session) => session.platform === "ios");
+    if (revealedSimulators.current?.rpc !== simulator.rpc) {
+      revealedSimulators.current = {
+        rpc: simulator.rpc,
+        keys: new Set(sessions.map(simulatorSessionKey)),
+      };
+      if (sessions.length) dispatch({ type: "register", surface: surfaces.simulator() });
+      return;
+    }
+    const keys = new Set(sessions.map(simulatorSessionKey));
+    const opened = sessions.findLast((session) => !revealedSimulators.current!.keys.has(simulatorSessionKey(session)));
+    revealedSimulators.current.keys = keys;
+    if (opened) dispatch({ type: "open", surface: surfaces.simulator(simulatorSessionKey(opened)) });
+  }, [chat, simulator, dispatch]);
   const browsers = useSharedBrowsers();
   const sharedBrowserState = useSharedBrowserState();
   const revealedBrowsers = useRef(new Set<string>());
@@ -945,7 +989,12 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     (id: string) => void store.retryMessage(id).catch((error) => showNotice(error.message)),
     [store, showNotice],
   );
-  const { closeSurface, newBrowser } = useWorkbenchTabActions(savedBench, open, dispatch);
+  const closeSimulator = useStableCallback((surface: Extract<Surface, { kind: "simulator" }>) => {
+    void closeSimulatorSession(chat?.thread.rpc, simulator?.state, surface.sessionKey)
+      .then(() => dispatch({ type: "close", id: surface.id, expected: surface }))
+      .catch((error: Error) => showNotice(error.message));
+  });
+  const { closeSurface, newBrowser } = useWorkbenchTabActions(savedBench, open, dispatch, closeSimulator);
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(animate), [animate]);
 
   const add = useShellAddContext(current, projects, capabilities, open, newBrowser, connected);
@@ -1000,6 +1049,8 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const surfaceDispatch = dispatch;
   const surfaceContext = useMemo(
     () => ({
+      simulator,
+      simulatorVisible,
       projects,
       add,
       dispatch: surfaceDispatch,
@@ -1016,6 +1067,8 @@ function ShellContent({ directChat }: { directChat: boolean }) {
       onReference,
     }),
     [
+      simulator,
+      simulatorVisible,
       projects,
       add,
       surfaceDispatch,

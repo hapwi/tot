@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createServer } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+
+const { chromium } = createRequire(
+  process.env.TOT_PLAYWRIGHT_PACKAGE ??
+    new URL("../../backend/apps/server/package.json", import.meta.url),
+)("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
+const scratch = await mkdtemp(join(tmpdir(), "tot-simulator-fixture-"));
+const vite = await createServer({
+  configFile: false,
+  root: process.cwd(),
+  cacheDir: join(scratch, "vite"),
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "simulator-fixture",
+      configureServer(server) {
+        server.middlewares.use("/__simulator", (_req, res, next) => {
+          res.setHeader("content-type", "text/html");
+          const html =
+            '<!doctype html><html><body><div id="root"></div><script type="module" src="/test/fixtures/simulator-browser.tsx"></script></body></html>';
+          void server
+            .transformIndexHtml("/__simulator", html)
+            .then((content) => res.end(content), next);
+        });
+      },
+    },
+  ],
+  resolve: { alias: { "@": resolve("web/src") } },
+  server: { host: "127.0.0.1", port: 0, watch: null },
+});
+await vite.listen();
+const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
+try {
+  const origin = vite.resolvedUrls?.local[0];
+  assert.ok(origin);
+  const page = await browser.newPage({ viewport: { width: 900, height: 675 } });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(() => Reflect.deleteProperty(window, "VideoDecoder"));
+  await page.route(/\/stream\.mjpeg\?hostId=ssh-mac$/, (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="393" height="852">
+      <rect width="393" height="852" fill="#f0f0f5"/><text x="32" y="40" font-family="sans-serif" font-size="16">9:41</text>
+      <rect x="138" y="14" width="118" height="34" rx="17" fill="#141418"/>
+      <text x="25" y="113" font-family="sans-serif" font-weight="700" font-size="34">Settings</text>
+      <rect x="20" y="143" width="353" height="55" rx="14" fill="#fff"/>
+      <rect x="20" y="218" width="353" height="212" rx="14" fill="#fff"/>
+      <path d="M76 270h297M76 322h297M76 374h297" fill="none" stroke="#e5e5ed"/>
+      <g font-family="sans-serif" font-size="20" fill="#191921">
+        <text x="46" y="177">Apple Account</text><text x="76" y="252">Airplane Mode</text>
+        <text x="76" y="304">Wi-Fi</text><text x="76" y="356">Bluetooth</text><text x="76" y="408">Cellular</text>
+      </g>
+      <rect x="132" y="835" width="128" height="6" rx="3" fill="#141418"/>
+    </svg>`,
+    }),
+  );
+  const outbound: number[] = [];
+  await page.routeWebSocket(/\/helper\/ws\?device=sim-17&hostId=ssh-mac$/, (socket) => {
+    const screen = (orientation: string) =>
+      socket.send(
+        Buffer.concat([
+          Buffer.from([0x82]),
+          Buffer.from(JSON.stringify({ width: 393, height: 852, orientation })),
+        ]),
+      );
+    socket.send(Buffer.from([0x83]));
+    screen("portrait");
+    socket.onMessage((message) => {
+      if (typeof message === "string") return;
+      outbound.push(message[0]!);
+      if (message[0] === 0x07) screen("landscape_left");
+    });
+  });
+  await page.goto(new URL("/__simulator", origin).href);
+  await page.getByRole("button", { name: "Add to work area" }).click();
+  const simulatorOption = page.getByRole("menuitem", { name: /Simulator/ });
+  await simulatorOption.locator("svg").waitFor();
+  await simulatorOption.click();
+  await page.setViewportSize({ width: 360, height: 675 });
+  const mac = page.getByRole("textbox", { name: "Connect a Mac over SSH" });
+  await mac.fill("offline");
+  await page.getByRole("button", { name: "Test & connect" }).click();
+  await page.getByRole("alert").filter({ hasText: "Could not connect" }).waitFor();
+  await mac.fill("mac");
+  await page.getByRole("button", { name: "Test & connect" }).click();
+  await page.getByRole("button", { name: "Install iOS runtime" }).click();
+  await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page
+    .waitForFunction(
+      () =>
+        [...document.querySelectorAll("button")].some(
+          (button) => button.textContent?.trim() === "Rotate" && !button.disabled,
+        ),
+      undefined,
+      { timeout: 8000 },
+    )
+    .catch(async (error: Error) => {
+      await page.screenshot({ path: join(scratch, "failure.png") });
+      throw new Error(
+        `${error.message}\n${await page.locator("body").innerText()}\nFixture in ${scratch}`,
+      );
+    });
+  const display = page.getByRole("group", { name: "iPhone 17 Pro simulator screen" });
+  const portrait = await display.boundingBox();
+  assert.ok(
+    portrait &&
+      portrait.width < portrait.height &&
+      portrait.x >= 0 &&
+      portrait.x + portrait.width <= 360,
+  );
+  await display.click();
+  await page.keyboard.press("A");
+  await page.getByRole("button", { name: "Attach screenshot to chat" }).click();
+  await page.waitForFunction(() => Number(document.body.dataset.captureSize) > 0);
+  await page.screenshot({ path: join(scratch, "narrow.png") });
+  await page.setViewportSize({ width: 1120, height: 790 });
+  await page.getByRole("button", { name: "Rotate" }).click();
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('[aria-label="iPhone 17 Pro simulator screen"]');
+    const rect = frame?.getBoundingClientRect();
+    return rect && rect.width > rect.height;
+  });
+  assert.ok(outbound.includes(0x03) && outbound.includes(0x06) && outbound.includes(0x07));
+  await page.screenshot({ path: join(scratch, "wide.png") });
+  assert.equal(await page.getByText("Live · control ready", { exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Close session", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Close Simulator", exact: true }).click();
+  await page.waitForFunction(() => document.body.dataset.sessionClosed === "true");
+  await page.getByRole("tab", { name: "Simulator", exact: true }).waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+  console.log(
+    `Simulator setup, screen, keyboard, touch, rotate, capture and close passed. Fixtures in ${scratch}`,
+  );
+} finally {
+  await browser.close();
+  await vite.close();
+}

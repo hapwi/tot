@@ -17,6 +17,7 @@ export type ChangeScope = "branch" | "working-tree";
 
 export type Surface =
   | { id: `coordinator:${string}`; kind: "coordinator"; workId: string }
+  | { id: "simulator"; kind: "simulator"; sessionKey?: string }
   | { id: "routines"; kind: "routines" }
   | { id: "launcher"; kind: "launcher" }
   /** `pending` is the new-tab page: no native tab exists until an address is opened; `projectId` is the project it will bind to. */
@@ -73,7 +74,7 @@ export type WorkbenchAction =
       id: Surface["id"];
       patch: Partial<Pick<ProjectSurface, "view" | "path" | "file" | "target" | "scope">>;
     }
-  | { type: "close"; id: Surface["id"] }
+  | { type: "close"; id: Surface["id"]; expected?: Surface }
   /** Swaps one surface for another in place, keeping its tab position and active state. */
   | { type: "rebind"; id: Surface["id"]; surface: Surface }
   | { type: "reset" }
@@ -122,6 +123,7 @@ export const surfaces = {
     workId,
   }),
   routines: (): Surface => ({ id: "routines", kind: "routines" }),
+  simulator: (sessionKey?: string): Surface => ({ id: "simulator", kind: "simulator", sessionKey }),
   launcher: (): Surface => ({ id: "launcher", kind: "launcher" }),
   browser: (tabId: string, pending = false, projectId: string | null = null): Surface => ({
     id: `browser:${tabId}`,
@@ -276,6 +278,8 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
         ),
       };
     case "close": {
+      if (action.expected && state.surfaces.find((surface) => surface.id === action.id) !== action.expected)
+        return state;
       const index = state.surfaces.findIndex((surface) => surface.id === action.id);
       if (index < 0) return state;
       const list = state.surfaces.filter((surface) => surface.id !== action.id);
@@ -356,7 +360,7 @@ export type AddContext = {
   filesReason: string | null;
 };
 
-export type AddKey = "project" | "browser" | "routines";
+export type AddKey = "project" | "browser" | "simulator" | "routines";
 export const mobileWorkbenchQuery = "(max-width: 767px), (pointer: coarse)";
 
 /** UI placement only; saved browser tabs and routine data keep their own lifecycle. */
@@ -381,9 +385,10 @@ export function visibleWorkbench(state: WorkbenchState, mobile: boolean): Workbe
 }
 
 /** Browser is independent of projects; project tools keep their own picker. */
-export const isDirectAdd = (key: AddKey) => key === "routines" || key === "browser";
+export const isDirectAdd = (key: AddKey) => key !== "project";
 
 export function runDirect(key: AddKey, context: AddContext) {
   if (key === "routines") context.open(surfaces.routines());
   if (key === "browser") context.newBrowser(null);
+  if (key === "simulator") context.open(surfaces.simulator());
 }

@@ -30,7 +30,7 @@ export const isNativeRequest = (path: string) =>
     "/api/projects/clean-storage",
   ].includes(path) &&
   (path === "/ws" ||
-    /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(
+    /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|device-hub|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(
       path,
     ));
 
@@ -274,6 +274,7 @@ export class NativeWebClient {
       res.end();
     });
     req.on("aborted", () => upstream.destroy());
+    res.on("close", () => upstream.destroy());
     req.pipe(upstream);
   }
   upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {

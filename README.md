@@ -49,6 +49,8 @@ Ask what changed, inspect Files, Changes or Changelog, and open a worker's resul
 
 Desktop provides project browser previews alongside chat. Tot also exposes browser and HTML tools in its own conversation. Local file and Git views depend on an authorized workspace available to the Tot host.
 
+Open **Work area → + → Simulator** to preview an iPhone app without installing it on a phone. Use Xcode on the Tot host if it’s a Mac, or connect a Mac over SSH. If the iOS runtime is missing, choose **Install iOS runtime** in the tab. Tot, project bots, and workers can discover and drive an already-open simulator when agent access is enabled. Closing the Simulator tab ends the selected session without shutting down the Mac’s simulator.
+
 ![Tot's Changes view showing an empty-state component diff](docs/images/tot-changes.png)
 
 Reviewing a change does not authorize a release. Keep it local, request a correction, or explicitly authorize the next delivery step. Repository policy, T3 permissions, stops and action-specific approval gates still apply.

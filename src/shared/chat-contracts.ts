@@ -1,5 +1,5 @@
 // Generated from owned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.
-// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 fa3e13971a397b75f8541d50372363d697f98d8f8ada55914b4ae95f26333cda.
+// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 ed2c9907b34c36a5936bf907f3122214cde71c947eb467e3926303360838d7b1.
 import type { JsonValue } from "./json.ts";
 type ChatRecord0 = {
   [key: string]: unknown;
@@ -5987,6 +5987,110 @@ type ChatRecord361 = {
   interaction?: unknown;
   credentialOwner?: unknown;
 };
+type ChatRecord362 = {
+  [key: string]: unknown;
+  platform: "ios" | "android";
+  available: boolean;
+  reason?: string | null;
+};
+type ChatRecord363 = {
+  [key: string]: unknown;
+  requiredVersion: string;
+  installedVersions: Array<string>;
+  runningVersion: string | null;
+};
+type ChatRecord364 = {
+  [key: string]: unknown;
+  id: string;
+  kind: "local" | "ssh";
+  label: string;
+  platforms: Array<ChatRecord362>;
+  tools?: { [key: string]: unknown; hub: ChatRecord363; agent: ChatRecord363 } | null;
+  toolInspectionError?: string | null;
+  hubInstalled: boolean;
+  agentDeviceInstalled: boolean;
+};
+type ChatRecord365 = {
+  [key: string]: unknown;
+  enabled?: boolean | null;
+  agentAccessEnabled?: boolean | null;
+  onboardingCompleted?: boolean | null;
+};
+type ChatRecord366 = {
+  [key: string]: unknown;
+  status: "disabled" | "idle" | "installing" | "starting" | "ready" | "failed";
+  detail?: string | null;
+};
+type ChatRecord367 = {
+  [key: string]: unknown;
+  hostId: string;
+  id: string;
+  platform: "ios" | "android";
+  name: string;
+  version: string;
+  booted: boolean;
+  physical: boolean;
+};
+type ChatRecord368 = {
+  [key: string]: unknown;
+  threadId: string;
+  hostId: string;
+  deviceId: string;
+  platform: "ios" | "android";
+  openedAt: string;
+  openedBy?: ("user" | "agent") | null;
+};
+type ChatRecord369 = {
+  [key: string]: unknown;
+  hostId: string;
+  id: string;
+  platform: "ios" | "android";
+  name: string;
+  version: string;
+  booted: boolean;
+  physical: boolean;
+  threadId: string;
+};
+type ChatRecord370 = {
+  [key: string]: unknown;
+  supportsHostRetry?: boolean | null;
+  supportsToolUpdate?: boolean | null;
+  supportsToolInspection?: boolean | null;
+  hosts: Array<ChatRecord364>;
+  hostStatus: "disabled" | "idle" | "installing" | "starting" | "ready" | "failed";
+  hostStatusDetail?: string | null;
+  hostStatuses: { [key: string]: ChatRecord366 };
+  devices: Array<ChatRecord367>;
+  sessions: Array<ChatRecord368>;
+  bootingDevices?: Array<ChatRecord369> | null;
+  onboardingCompleted: boolean;
+  agentAccessEnabled: boolean;
+  hubBasePath: string;
+  revision: number;
+};
+type ChatRecord371 = {
+  [key: string]: unknown;
+  updateTool?: "hub" | "agent" | null;
+  inspectOnly?: boolean | null;
+  retryHostId?: string | null;
+};
+type ChatRecord372 = {
+  [key: string]: unknown;
+  threadId: string;
+  hostId?: string | null;
+  deviceId: string;
+  platform: "ios" | "android";
+  boot?: boolean | null;
+  openedBy?: ("user" | "agent") | null;
+};
+type ChatRecord373 = {
+  [key: string]: unknown;
+  hostId?: string | null;
+  threadId: string;
+  deviceId?: string | null;
+  openedAt?: string | null;
+  shutdown?: boolean | null;
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -6217,6 +6321,20 @@ export type ChatInput39 = { [key: string]: unknown; instanceId: string; flowId: 
 export type ChatOutput39 = ChatRecord361;
 export type ChatInput40 = { [key: string]: unknown; instanceId: string };
 export type ChatEvent40 = ChatRecord361;
+export type ChatInput41 = Exclude<JsonValue, null>;
+export type ChatOutput41 = ChatRecord42;
+export type ChatInput42 = ChatRecord34;
+export type ChatOutput42 = ChatRecord364;
+export type ChatInput43 = ChatRecord365;
+export type ChatOutput43 = ChatRecord370;
+export type ChatInput44 = ChatRecord371;
+export type ChatOutput44 = ChatRecord370;
+export type ChatInput45 = ChatRecord372;
+export type ChatOutput45 = ChatRecord368;
+export type ChatInput46 = ChatRecord373;
+export type ChatOutput46 = null;
+export type ChatInput47 = Exclude<JsonValue, null>;
+export type ChatEvent47 = ChatRecord370;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -6259,4 +6377,12 @@ export type ChatMethods = {
   "provider.auth.complete": { input: ChatInput38; output: ChatOutput38; event: never };
   "provider.auth.cancel": { input: ChatInput39; output: ChatOutput39; event: never };
   "provider.auth.subscribe": { input: ChatInput40; output: void; event: ChatEvent40 };
+  "server.getSettings": { input: ChatInput41; output: ChatOutput41; event: never };
+  "device.testHost": { input: ChatInput42; output: ChatOutput42; event: never };
+  "device.configure": { input: ChatInput43; output: ChatOutput43; event: never };
+  "device.list": { input: ChatInput44; output: ChatOutput44; event: never };
+  "device.open": { input: ChatInput45; output: ChatOutput45; event: never };
+  "device.close": { input: ChatInput46; output: ChatOutput46; event: never };
+  subscribeDeviceState: { input: ChatInput47; output: void; event: ChatEvent47 };
+  "device.installIosRuntime": { input: { hostId: string }; output: null; event: never };
 };

@@ -1,6 +1,7 @@
 import type {
   DeviceHostId,
   DeviceHostSummary,
+  DeviceOperationError,
   DevicePlatform,
   DevicePlatformAvailability,
 } from "@t3tools/contracts";
@@ -72,6 +73,7 @@ export interface AgentDeviceEndpoint {
 }
 
 export interface DeviceHostReady {
+  readonly releaseAgentSession?: (session: string) => Effect.Effect<void, DeviceOperationError>;
   readonly nodePath: string;
   readonly hub: DeviceHubEndpoint;
   readonly run: (

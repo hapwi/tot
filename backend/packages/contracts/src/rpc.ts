@@ -283,6 +283,7 @@ import {
   DeviceError,
   DeviceListInput,
   SshDeviceHostConfig,
+  DeviceHostId,
   DeviceHostSummary,
   DeviceOpenInput,
   DeviceServiceState,
@@ -461,6 +462,7 @@ export const WS_METHODS = {
   deviceConfigure: "device.configure",
   deviceList: "device.list",
   deviceTestHost: "device.testHost",
+  deviceInstallIosRuntime: "device.installIosRuntime",
   deviceOpen: "device.open",
   deviceClose: "device.close",
   deviceShutdown: "device.shutdown",
@@ -1585,6 +1587,11 @@ const WsDeviceConfigureRpc = Rpc.make(WS_METHODS.deviceConfigure, {
   error: Schema.Union([DeviceError, EnvironmentAuthorizationError]),
 });
 
+const WsDeviceInstallIosRuntimeRpc = Rpc.make(WS_METHODS.deviceInstallIosRuntime, {
+  payload: Schema.Struct({ hostId: DeviceHostId }),
+  error: Schema.Union([DeviceError, EnvironmentAuthorizationError]),
+});
+
 const WsDeviceOpenRpc = Rpc.make(WS_METHODS.deviceOpen, {
   payload: DeviceOpenInput,
   success: DeviceSession,
@@ -2065,6 +2072,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceConfigureRpc,
   WsDeviceListRpc,
   WsDeviceTestHostRpc,
+  WsDeviceInstallIosRuntimeRpc,
   WsDeviceOpenRpc,
   WsDeviceCloseRpc,
   WsDeviceShutdownRpc,

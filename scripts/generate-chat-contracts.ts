@@ -58,6 +58,14 @@ const methods = [
   "provider.auth.complete",
   "provider.auth.cancel",
   "provider.auth.subscribe",
+  "server.getSettings",
+  "device.testHost",
+  "device.configure",
+  "device.list",
+  "device.open",
+  "device.close",
+  "subscribeDeviceState",
+  "device.installIosRuntime",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

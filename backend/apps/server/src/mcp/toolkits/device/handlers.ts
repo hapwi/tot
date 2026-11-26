@@ -3,6 +3,7 @@ import {
   type DeviceHostId,
   type DeviceId,
   type DevicePlatform,
+  type DeviceSession,
   type DeviceSummary,
   DeviceToolUnavailableError,
   LOCAL_DEVICE_HOST_ID,
@@ -25,6 +26,12 @@ export function agentDeviceTargetArgs(device: DeviceSummary): ReadonlyArray<stri
     : ["--platform", "android", "--serial", device.id];
 }
 
+export function sharedIosSimulators(sessions: ReadonlyArray<DeviceSession>, host?: string) {
+  return sessions
+    .filter((session) => session.platform === "ios" && (!host || session.hostId === host))
+    .map(({ hostId, deviceId, openedBy }) => ({ hostId, deviceId, openedBy: openedBy ?? "user" }));
+}
+
 export function agentDeviceQuickStart(
   device: DeviceSummary,
   targetArgs = agentDeviceTargetArgs(device),
@@ -42,8 +49,10 @@ export function agentDeviceQuickStart(
     device.platform === "ios"
       ? "First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
       : "The Android snapshot helper installs itself on first use.";
+  const app = process.env.TOT_CHAT_GATEWAY_URL ? "Tot" : "T3";
+  const panel = app === "Tot" ? "Simulator tab" : "Device panel";
   return [
-    `The user is watching ${device.name} (${device.version}) in the Device panel.`,
+    `${device.name} (${device.version}) is open in the ${panel}.`,
     `Drive it with ${executable}. Use this exact executable path; login shells may reset PATH. Always pass ${target}.`,
     "Typical loop:",
     `  ${executable} open <bundle-or-package-id> ${target}     # or: open <app> <deep-link-url>`,
@@ -54,7 +63,7 @@ export function agentDeviceQuickStart(
     `  ${executable} install <app> <path-to-.app-or-.apk> ${target}`,
     `Prefer snapshot refs over coordinates. Run ${executable} help for workflow guides and ${executable} <command> --help for flags.`,
     "Prefer agent-device for driving this device. simctl, adb, and xcrun remain available for anything it does not cover.",
-    "For remote hosts, arrange builds, app installation, and any Metro reverse forwarding yourself. T3 provides discovery, streaming, and control only.",
+    `For remote hosts, arrange builds, app installation, and any Metro reverse forwarding yourself. ${app} provides discovery, streaming, and control only.`,
     "Keep the returned --config and --session flags on every command. Other hosts can be used concurrently; opening one does not switch these commands.",
     platformNotes,
   ].join("\n");
@@ -137,6 +146,7 @@ const handlers = {
           ? state.devices.filter((device) => device.hostId === hostId)
           : state.devices,
         open,
+        sharedSimulators: sharedIosSimulators(state.sessions, hostId),
       };
     }).pipe(Effect.mapError(toolError)),
   ),
@@ -163,6 +173,7 @@ const handlers = {
         hostId: target.hostId,
         deviceId: target.id,
         platform: target.platform,
+        openedBy: "agent",
       });
       const after = yield* devices.state;
       const device =

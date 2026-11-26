@@ -67,7 +67,8 @@ type Invocation = {
 export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
 // Covers the app's own link retries (about 3.5 s of backoff) after a slow first attempt.
 const INPUT_LINK_WAIT_MS = 6_000;
-const nativeTimeout = (args: Record<string, unknown>) =>
+const nativeTimeout = (args: Record<string, unknown>, tool?: string) =>
+  tool === "device_open" || tool === "device_list" ? 240_000 :
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
     : 60000;
@@ -929,7 +930,7 @@ export class NativeMcp {
       const result = await this.client(claims).rpc(
         "tools/call",
         { name: operation, arguments: forwarded },
-        nativeTimeout(forwarded),
+        nativeTimeout(forwarded, operation),
       );
       if (bot && !result.isError && isRecord(result.structuredContent)) {
         const value = result.structuredContent;
@@ -1675,7 +1676,7 @@ export class NativeMcp {
     const sessionThread = this.chat.requireSession().threadId;
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
     const invoke = (tool: string, input: Record<string, unknown>) =>
-      this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+      this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input, tool));
     if (name === CATALOG_TOOL)
       return this.catalogs.read(
         `native:${isRecord(claims) ? `${claims.environmentId}:${claims.mcpCredentialId}` : ""}`,

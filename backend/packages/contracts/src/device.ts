@@ -92,6 +92,7 @@ export const DeviceSession = Schema.Struct({
   deviceId: DeviceId,
   platform: DevicePlatform,
   openedAt: Schema.String,
+  openedBy: Schema.optional(Schema.Literals(["user", "agent"])),
 });
 export type DeviceSession = typeof DeviceSession.Type;
 
@@ -142,6 +143,7 @@ export const DeviceOpenInput = Schema.Struct({
   platform: DevicePlatform,
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
+  openedBy: Schema.optional(Schema.Literals(["user", "agent"])),
 });
 export type DeviceOpenInput = typeof DeviceOpenInput.Type;
 
@@ -150,6 +152,8 @@ export const DeviceCloseInput = Schema.Struct({
   threadId: ThreadId,
   /** Omit to close every device session for the thread. */
   deviceId: Schema.optional(DeviceId),
+  /** Do not close a replacement session opened after the viewer selected this one. */
+  openedAt: Schema.optional(Schema.String),
   /** Also shut the simulator or emulator down. Defaults to false. */
   shutdown: Schema.optional(Schema.Boolean),
 });
@@ -424,6 +428,11 @@ export const DeviceToolListResult = Schema.Struct({
   hosts: Schema.Array(DeviceHostSummary),
   devices: Schema.Array(DeviceSummary),
   open: Schema.Array(Schema.Struct({ hostId: DeviceHostId, deviceId: DeviceId })),
+  sharedSimulators: Schema.Array(Schema.Struct({
+    hostId: DeviceHostId,
+    deviceId: DeviceId,
+    openedBy: Schema.Literals(["user", "agent"]),
+  })),
 });
 export type DeviceToolListResult = typeof DeviceToolListResult.Type;
 

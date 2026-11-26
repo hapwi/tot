@@ -88,12 +88,14 @@ const actionClass = cn(
 const actionDetails: Record<AddKey, string> = {
   project: "Open project files and tools",
   browser: "Search and open websites",
+  simulator: "Run and test an iPhone app",
   routines: "View scheduled work",
 };
 
 const launcherLabels: Record<AddKey, string> = {
   project: "Open project",
   browser: "New tab",
+  simulator: "Simulator",
   routines: "Routines",
 };
 
