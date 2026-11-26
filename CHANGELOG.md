@@ -30,7 +30,9 @@
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
-## 0.62.3 candidate
+## 0.62.3 - 2026-11-26
+
+Published as [`v0.62.3`](https://github.com/hapwi/tot/releases/tag/v0.62.3) from `a1d6133e4a840d3cde029bc796a7629333b5258e`. GitHub release `459153587` was marked Latest stable with twelve verified assets.
 
 Responsive browser screenshots show the page at the requested layout, and Live pages are ready sooner on New Tab.
 
