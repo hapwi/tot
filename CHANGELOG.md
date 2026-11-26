@@ -41,7 +41,9 @@
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
-## 0.63.1 candidate
+## 0.63.1 - 2026-11-26
+
+Published as [`v0.63.1`](https://github.com/hapwi/tot/releases/tag/v0.63.1) from `f884d1f1f724355e89d5ec3e6da03e0b432100db`. GitHub release `459955587` was marked Latest stable with twelve verified assets.
 
 - Custom visuals from personas and project bots now appear in the main chat instead of staying in their own threads.
 - Simple cards on desktop show one label, optional artwork and an aligned value per row, with a subtle divider.
