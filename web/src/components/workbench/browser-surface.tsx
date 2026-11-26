@@ -9,7 +9,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
   type FormEvent,
   type ReactNode,
 } from "react";
@@ -27,8 +26,8 @@ import {
   RotateCwIcon,
   SquareIcon,
 } from "@/components/icons";
-import { apiFetch, machineEpoch, machineStorageKey, subscribeMachines } from "@/lib/machines";
-import type { LivePage } from "../../../../src/shared/live-page";
+import { apiFetch, machineStorageKey } from "@/lib/machines";
+import { useLivePages } from "@/hooks/use-live-pages";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";
 import {
@@ -394,43 +393,10 @@ function pageLabel(url: string) {
 }
 /** The new-tab page shows only the latest few pages; the stored history stays intact. */
 const RECENT_SHOWN = 3;
-let livePageCache: { host: number; pages: LivePage[]; expires: number } | undefined;
 
 function LivePages({ onOpen }: { onOpen: (url: string) => void }) {
-  const active = useSurfaceActive();
-  const host = useSyncExternalStore(subscribeMachines, machineEpoch);
-  const terminals = useStoreSelector((state) => state.terminals);
   const projects = useDiscoveryProjects();
-  const cached = livePageCache?.host === host && livePageCache.expires > Date.now() ? livePageCache : undefined;
-  const [result, setResult] = useState(cached);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    let refresh: ReturnType<typeof setTimeout>;
-    const publish = (pages: LivePage[]) => {
-      if (controller.signal.aborted) return;
-      livePageCache = { host, pages, expires: Date.now() + 15_000 };
-      setResult(livePageCache);
-    };
-    const load = async () => {
-      try {
-        if (document.visibilityState !== "visible") return;
-        const response = await apiFetch("/api/workbench/live-pages", { signal: controller.signal });
-        const pages: LivePage[] = response.ok ? await response.json() : [];
-        publish(pages);
-      } catch {
-        publish([]);
-      } finally {
-        if (!controller.signal.aborted) refresh = setTimeout(() => void load(), 6_000);
-      }
-    };
-    void load();
-    return () => {
-      controller.abort();
-      clearTimeout(refresh);
-    };
-  }, [active, host, terminals]);
-  const pages = cached?.pages ?? (result?.host === host && result.expires > Date.now() ? result.pages : []);
+  const pages = useLivePages();
   if (!pages.length) return null;
   return (
     <section aria-label="Live pages" className="flex min-w-0 flex-col gap-2">

@@ -41,6 +41,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useOverlayOpen } from "@/hooks/use-desktop-preview";
+import { useLivePageRefresh } from "@/hooks/use-live-pages";
 import { useDesktopTab } from "@/state/desktop-store";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
@@ -127,6 +128,11 @@ export function WorkbenchPanel({
     !current.tabId.startsWith("t3:");
   const browserTabId = current?.kind === "browser" ? current.tabId : null;
   const browserTab = useDesktopTab(browserTabId ?? "");
+  useLivePageRefresh(
+    state.open && (add.desktop || current?.kind === "browser"),
+    current?.kind === "browser" &&
+      (current.pending || browserTab?.url === "" || browserTab?.url === "about:blank"),
+  );
   const canHideToolbar =
     nativeBrowser && browserTab && browserTab.origin !== "tot" && browserTab.controlledBy !== "tot" &&
     // A private sign-in page must never be captured to show hovering chrome.
