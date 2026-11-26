@@ -859,6 +859,7 @@ final class ViewportTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5)
             capture("attachment-menu-\(open ? "expanded" : "compact")")
             XCTAssertTrue(app.buttons["Choose file"].exists)
+            XCTAssertFalse(app.buttons["Personas"].exists, "The plus menu is for attachments only")
             XCTAssertLessThanOrEqual(library.frame.maxY, attachFrame.minY + 1, "The menu must not cover the plus row")
             XCTAssertEqual(editor.frame, editorFrame, "The composer stays in place under the menu")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
