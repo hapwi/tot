@@ -30,7 +30,9 @@
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
-## 0.62.1 candidate
+## 0.62.1 - 2026-11-26
+
+Published as [`v0.62.1`](https://github.com/hapwi/tot/releases/tag/v0.62.1) from `cc21dcb9ada461c1d1d81738c11494919ff6741a`. GitHub release `459057169` was marked Latest stable with twelve verified assets.
 
 - Tot shows current weather and forecasts in a compact card, even when you only ask for the temperature. Other quick answers stay in plain text.
 
