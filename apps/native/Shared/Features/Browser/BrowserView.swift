@@ -6,7 +6,6 @@ struct BrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @ScaledMetric(relativeTo: .callout) private var expandedBarHeight: CGFloat = 56
     @Bindable var model: BrowserModel
@@ -167,47 +166,32 @@ struct BrowserView: View {
 
     private var controls: some View {
         VStack(spacing: 4) {
-            Group {
-                if toolbarCollapsed {
-                    Button { setToolbarCollapsed(false) } label: {
+            if toolbarCollapsed {
+                Button { setToolbarCollapsed(false) } label: {
+                    HStack(spacing: 6) {
+                        if connectionWarning != nil { connectionWarningIcon }
                         Text(model.page.url?.host ?? "Address")
                             .font(.tot(.caption, weight: .medium))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .contentShape(.rect)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Show address bar")
-                    .accessibilityValue(model.page.url?.host ?? "")
-                    .frame(maxWidth: .infinity)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(chrome.separator).frame(height: 0.5).allowsHitTesting(false)
-                    }
-                } else {
-                    navigationControls
-                        .frame(height: expandedBarHeight)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .modifier(BrowserGlassSurface(palette: chrome, interactive: true))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
                 }
-            }
-            .background {
-                if reduceTransparency {
-                    chrome.background
-                } else {
-                    Rectangle().fill(.regularMaterial)
-                        .overlay((model.page.themeColor ?? pageBackground ?? chrome.background).opacity(0.82))
-                }
-            }
-            if let url = model.page.url, BrowserAddress.isLoopback(url) {
-                browserNotice("Localhost is this iPhone", color: .orange)
-            } else if model.page.url?.scheme == "http" {
-                browserNotice("HTTP · Not encrypted", color: .orange)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show address bar")
+                .accessibilityValue(model.page.url?.host ?? "")
+                .accessibilityHint(connectionWarning ?? "")
+                .frame(maxWidth: .infinity)
+            } else {
+                navigationControls.frame(height: expandedBarHeight)
             }
             if let error = model.error {
-                browserNotice(error, color: .red)
+                browserError(error)
                     .accessibilityIdentifier("tot.browser-error")
             }
             if model.page.isLoading {
@@ -216,10 +200,25 @@ struct BrowserView: View {
         }
     }
 
-    private func browserNotice(_ text: String, color: Color) -> some View {
+    private var connectionWarning: String? {
+        guard let url = model.page.url else { return nil }
+        if BrowserAddress.isLoopback(url) {
+            return url.scheme == "http" ? "Unencrypted HTTP. Localhost refers to this iPhone." : "Localhost refers to this iPhone."
+        }
+        return url.scheme == "http" ? "Unencrypted HTTP connection." : nil
+    }
+
+    private var connectionWarningIcon: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+    }
+
+    private func browserError(_ text: String) -> some View {
         Text(text)
             .font(.tot(.caption))
-            .foregroundStyle(color)
+            .foregroundStyle(.red)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
@@ -228,7 +227,11 @@ struct BrowserView: View {
 
     private var addressBar: some View {
         let host = addressFocused ? nil : model.page.url?.host
+        let warning = connectionWarning
         return HStack(spacing: 0) {
+            if warning != nil {
+                connectionWarningIcon.frame(width: addressFocused ? 32 : 44)
+            }
             ZStack {
                 TextField("Search or enter address", text: $model.address,
                           prompt: Text("Search or enter address").foregroundStyle(chrome.secondary))
@@ -240,6 +243,7 @@ struct BrowserView: View {
                     .multilineTextAlignment(addressFocused ? .leading : .center)
                     .foregroundStyle(host == nil ? chrome.foreground : Color.clear)
                     .accessibilityIdentifier("tot.browser-address")
+                    .accessibilityHint(warning ?? "")
                 if let host {
                     Text(host)
                         .foregroundStyle(chrome.foreground)
@@ -250,7 +254,7 @@ struct BrowserView: View {
                 }
             }
             .font(.tot(.callout))
-            .padding(.leading, addressFocused ? 14 : 44)
+            .padding(.leading, warning == nil ? (addressFocused ? 14 : 44) : 0)
             .frame(maxWidth: .infinity, minHeight: 44)
             if addressFocused && !model.address.isEmpty {
                 Button("Clear address", systemImage: "xmark.circle.fill") { model.address = "" }
