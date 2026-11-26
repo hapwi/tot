@@ -165,13 +165,19 @@ struct ComposerView: View {
         }
         .anchorPreference(key: ComposerGlassBounds.self, value: .bounds) { $0 }
         .padding(.horizontal, (1 - morphProgress) * Self.compactInset)
-        // Keep the UIKit button above the glass container so it stays sharp and its menu lifts only the plus.
-        .overlayPreferenceValue(AttachmentSlot.self) { slot in
+        // Mount both edge controls on their layout slots, outside the glass content that shrinks after a send.
+        .overlayPreferenceValue(ComposerControlSlots.self) { slots in
             GeometryReader { proxy in
-                if let slot {
+                if let slot = slots.attachment {
                     let rect = proxy[slot]
                     attachmentControl
                         .animation(voiceAnimation, value: voiceActive)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                }
+                if let slot = slots.submission {
+                    let rect = proxy[slot]
+                    submissionControl
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                 }
@@ -229,7 +235,7 @@ struct ComposerView: View {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
-                .anchorPreference(key: AttachmentSlot.self, value: .bounds) { $0 }
+                .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(attachment: $0) }
                 .accessibilityHidden(true)
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
@@ -256,7 +262,10 @@ struct ComposerView: View {
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(progress > 0.9 && !voiceActive)
                 .accessibilityHidden(progress <= 0.9 || voiceActive)
-            submissionControl
+            Color.clear.frame(width: 44, height: 44)
+                .anchorPreference(key: ComposerControlSlots.self, value: .bounds) { .init(submission: $0) }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
                 previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
             })
@@ -750,9 +759,16 @@ private struct ComposerPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-private struct AttachmentSlot: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+private struct ComposerControlSlots: PreferenceKey {
+    var attachment: Anchor<CGRect>?
+    var submission: Anchor<CGRect>?
+
+    static var defaultValue: Self { .init() }
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        value.attachment = value.attachment ?? next.attachment
+        value.submission = value.submission ?? next.submission
+    }
 }
 
 private enum ComposerAttachmentAction { case photos, file, persona(String) }
