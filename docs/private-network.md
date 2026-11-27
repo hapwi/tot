@@ -14,6 +14,14 @@ Create a Tot pairing link after the private address is ready. Tailnet connectivi
 
 The settings show starting, sign-in required, device approval required, HTTPS setup required, connecting, ready or failure. Tot retries transient certificate failures and up to three unexpected helper exits. A persistent error can be retried by turning the connection off and on. Tailscale handles underlying network reconnection. Provider API disconnects remain a separate connection path.
 
+## Share a Mac as an iOS simulator host
+
+In **Simulator → Setup**, enter the Mac's Tailscale hostname and macOS short username. This does not require an SSH alias. If an alias already works on the hosting computer, choose the alias option instead.
+
+The machine running Tot's host service makes the outgoing connection. It needs a working route to the Mac and non-interactive SSH access to the Mac user. On macOS, set up Xcode and enable Remote Login for that user. For ordinary SSH over the tailnet, trust the Mac's host key and authorize the Tot host's SSH public key on the Mac. Use a trusted terminal on the host to verify the connection once. Tot does not ask clients for private keys or bypass SSH authentication. A Tot desktop pairing alone does not configure macOS Remote Login.
+
+Once **Test & connect** succeeds, the simulator host is saved in Tot and is reusable from clients connected to that same Tot host. If needed, choose **Install iOS runtime** once. Tot shows the setup phase reported by the host, but does not estimate Xcode's download percentage. The Mac must be awake and reachable when using its simulator.
+
 ## Implementation and checks
 
 `network/tailnet` is a small Go helper using pinned Tailscale `tsnet`. The host starts it only after explicit enablement, or restores a previously enabled configuration. Its stdin lifetime is bound to Tot. It serves HTTPS only inside the tailnet and forwards HTTP, streaming responses and duplex upgrades to Tot's loopback listener. The proxy discards spoofed forwarding/identity headers and records the real incoming address so remote requests cannot become local host-management requests.

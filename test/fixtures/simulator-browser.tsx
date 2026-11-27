@@ -75,11 +75,17 @@ const rpc = {
       case "device.testHost":
         if (payload.target === "offline")
           throw new Error("Could not connect to this Mac over SSH.");
+        if (payload.target !== "mac-user@example-mac.example.ts.net")
+          throw new Error("Expected the Mac username and Tailscale hostname together.");
         return host;
       case "device.configure":
         return publish({ hostStatus: "ready", agentAccessEnabled: true });
       case "device.installIosRuntime":
-        return publish({ devices: [device] });
+        publish({ iosRuntimeSetup: { [host.id]: "installing" } });
+        await new Promise<void>((finish) => {
+          window.addEventListener("fixture-runtime-installed", () => finish(), { once: true });
+        });
+        return publish({ devices: [device], iosRuntimeSetup: { [host.id]: "ready" } });
       case "device.list":
         return state;
       case "device.open": {

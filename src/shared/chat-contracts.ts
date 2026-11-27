@@ -6060,6 +6060,7 @@ type ChatRecord370 = {
   hosts: Array<ChatRecord364>;
   hostStatus: "disabled" | "idle" | "installing" | "starting" | "ready" | "failed";
   hostStatusDetail?: string | null;
+  iosRuntimeSetup?: { [key: string]: "checking" | "installing" | "verifying" | "ready" } | null;
   hostStatuses: { [key: string]: ChatRecord366 };
   devices: Array<ChatRecord367>;
   sessions: Array<ChatRecord368>;

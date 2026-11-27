@@ -770,6 +770,9 @@ test("a project bot delegates in its project and keeps authority when the native
     archivedThreads: [],
   }));
   const inventory = await f.invoke("tot_project_workers", {}, claims);
+  const shipSkill = await f.invoke("tot_skills", { action: "read", id: "hapstack:ship" }, claims);
+  assert.equal(shipSkill.result.structuredContent?.id, "hapstack:ship");
+  assert.match(shipSkill.result.content[1]?.text, /Resolve the delivery remote/);
   assert.deepEqual(inventory.result.structuredContent.workers, [{
     threadId: "prior-thread", title: "Calendar layout", status: "running",
     activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker",
@@ -839,6 +842,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
   assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
+  assert.match((f.nativeCalls.at(-1)?.arguments as { message: string }).message, /Hapstack is ON.*hap-mode\/SKILL\.md/);
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
     actingFor(f.store, {

@@ -1,0 +1,85 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { callSharedSkill, installSharedSkill } from "../src/shared-skills.ts";
+import { Store } from "../src/store.ts";
+
+test("shared skills keep versioned instructions, references and runnable files in one package", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "tot-shared-skills-"));
+  const source = join(root, "fixture-skill");
+  const store = new Store(join(root, "data"));
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(join(source, "references"), { recursive: true });
+  mkdirSync(join(source, "scripts"));
+  writeFileSync(
+    join(source, "SKILL.md"),
+    "---\nname: fixture-skill\ndescription: >-\n  Read the project fixture.\n  Use its helper.\n---\nRead references/check.md and run scripts/check.mjs.\n",
+  );
+  writeFileSync(join(source, "references/check.md"), "original rules");
+  writeFileSync(
+    join(source, "scripts/check.mjs"),
+    "import { readFileSync } from 'node:fs';\nconsole.log(readFileSync(new URL('../references/check.md', import.meta.url), 'utf8'), process.argv[2]);\n",
+  );
+  const first = installSharedSkill(store.directory, source);
+  const search = (request: string, query: string) =>
+    JSON.parse(
+      callSharedSkill(store, request, {
+        action: "search",
+        query,
+      }).content[0]!.text,
+    ).skills;
+  const read = (request: string, file?: string, id = first.id) =>
+    callSharedSkill(store, request, { action: "read", id, file });
+  assert.equal(search("request", "fixture helper")[0].revision, first.revision);
+  assert.equal(search("request", "shadcn")[0].id, "builtin:shadcn");
+  assert.match(read("request", undefined, "builtin:shadcn").content[1]!.text, /shadcn/i);
+  assert.match(
+    read("request", "../hap-mode/references/runtime.md", "hapstack:ship").content[1]!.text,
+    /runtime/i,
+  );
+  assert.throws(() => read("request", "../../../SOURCE.json", "hapstack:ship"));
+  assert.throws(() => read("request", "../SKILL.md"));
+  assert.equal(read("request", "references/check.md").content[1]!.text, "original rules");
+  const script = read("request", "scripts/check.mjs");
+  assert.equal(script.structuredContent?.revision, first.revision);
+  const cli = fileURLToPath(new URL("../src/shared-skills-cli.ts", import.meta.url));
+  const args = [cli, "run", first.revision, "scripts/check.mjs", "--", "argument with spaces"];
+  const options = {
+    encoding: "utf8" as const,
+    cwd: root,
+    env: { ...process.env, TOT_DATA_DIR: store.directory },
+  };
+  assert.equal(
+    execFileSync(process.execPath, args, options).trim(),
+    "original rules argument with spaces",
+  );
+
+  writeFileSync(join(source, "references/check.md"), "new rules");
+  const next = installSharedSkill(store.directory, source);
+  assert.notEqual(next.revision, first.revision);
+  assert.equal(read("request", "references/check.md").content[1]!.text, "original rules");
+  assert.equal(read("next", "references/check.md").content[1]!.text, "new rules");
+  writeFileSync(join(first.directory, "references/check.md"), "tampered");
+  assert.throws(() => read("request", "references/check.md"), /approved revision/);
+  assert.equal(spawnSync(process.execPath, args, options).status, 1);
+  assert.match(
+    callSharedSkill(store, "request", { action: "check" }).content[0]!.text,
+    /no longer matches/,
+  );
+  assert.deepEqual(callSharedSkill(store, "next", { action: "check" }).structuredContent, {
+    checked: 1,
+    findings: [],
+  });
+
+  symlinkSync(join(root, "data"), join(source, "external"));
+  assert.throws(() => installSharedSkill(store.directory, source), /links and special files/);
+  store.set("preferences", { hapstack: false });
+  assert.deepEqual(search("next", "hapstack:"), []);
+});

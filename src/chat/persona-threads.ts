@@ -687,11 +687,13 @@ export class PersonaThreads {
       const workflowKey = `act-as-thread-workflow:${threadId}`;
       const workflowChanged = this.main.store.get(workflowKey) !== workflowVersion;
       const brief =
-        skillVersion === undefined || briefed === skillVersion
+        skillVersion === undefined || (briefed === skillVersion && !options.jobKey)
           ? ""
-          : briefed
-            ? this.actAs.briefUpdate(persona)
-            : this.actAs.brief(persona);
+          : options.jobKey
+            ? this.actAs.briefRoutine(persona)
+            : briefed
+              ? this.actAs.briefUpdate(persona)
+              : this.actAs.brief(persona);
       const peers = options.participants?.length
         ? `\n\nThe user attached these personas to this request: ${JSON.stringify(options.participants.map(({ id, name, description }) => ({ id, name, description })))}. Use tot_personas to bring them into the work while keeping this project's result in your thread.`
         : "";
@@ -707,7 +709,7 @@ export class PersonaThreads {
           threadId,
           text:
             brief +
-            (workflowChanged ? `${privateWorkflowGuidance(workflow)}\n\n` : "") +
+            (workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "") +
             workerContext +
             text +
             peers,

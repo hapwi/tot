@@ -103,6 +103,10 @@ export const DeviceServiceState = Schema.Struct({
   hosts: Schema.Array(DeviceHostSummary),
   hostStatus: DeviceHostStatus,
   hostStatusDetail: Schema.optional(Schema.String),
+  iosRuntimeSetup: Schema.optional(Schema.Record(
+    DeviceHostId,
+    Schema.Literals(["checking", "installing", "verifying", "ready"]),
+  )),
   hostStatuses: Schema.Record(
     DeviceHostId,
     Schema.Struct({

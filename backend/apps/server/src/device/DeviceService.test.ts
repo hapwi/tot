@@ -237,10 +237,14 @@ describe("device setup consent", () => {
     Effect.gen(function* () {
       let installed = false;
       const downloads: string[][] = [];
+      const started = yield* Deferred.make<void>();
+      const finishDownload = yield* Deferred.make<void>();
       const { service } = yield* fixture(undefined, undefined, false, undefined, false, undefined, (command, args) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (command === "xcodebuild") {
             downloads.push([...args]);
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(finishDownload);
             installed = true;
           }
           return {
@@ -254,7 +258,12 @@ describe("device setup consent", () => {
       expect(Exit.isFailure(yield* Effect.exit(service.installIosRuntime(LOCAL_DEVICE_HOST_ID)))).toBe(true);
       expect(downloads).toEqual([]);
       yield* service.configure({ enabled: true });
-      yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID);
+      const install = yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      expect((yield* service.state).iosRuntimeSetup?.[LOCAL_DEVICE_HOST_ID]).toBe("installing");
+      yield* Deferred.succeed(finishDownload, undefined);
+      yield* Fiber.join(install);
+      expect((yield* service.state).iosRuntimeSetup?.[LOCAL_DEVICE_HOST_ID]).toBe("ready");
       yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID);
       expect(downloads).toEqual([["-downloadPlatform", "iOS"]]);
     }),

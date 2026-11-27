@@ -13,6 +13,8 @@ import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
+import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
+import { actingFor } from "../acting-for.ts";
 import { resultPreviewView } from "./result-previews.ts";
 import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
@@ -4061,6 +4063,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         result = {
           tools: [
             ...(!child || registeredPersona() ? [usageTool] : []),
+            sharedSkillTool,
             ...(!consultation ? [terminalTool, ...shadcnTools] : []),
             ...appTools,
             ...(child
@@ -4107,6 +4110,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           (params.arguments != null && !isRecord(params.arguments))
         )
           throw new Error("Invalid Tot Chat tool request.");
+        if (params.name === sharedSkillTool.name) {
+          const provider = childProjection?.providerThreads.find((thread) =>
+            thread.providerInstanceId === claims.providerInstanceId &&
+            thread.providerSessionId === claims.runtimeProviderSessionId);
+          const run = provider && childProjection?.runs.findLast((item) =>
+            item.providerThreadId === provider.id && !terminalRunStatuses.has(item.status) &&
+            item.status !== "queued");
+          const target = { environmentId: session.environmentId, threadId: claims.threadId };
+          const owner = run && (actingFor(this.store, { ...target, runId: run.id }) ??
+            (run.userMessageId && actingFor(this.store, { ...target, messageId: run.userMessageId })));
+          if (owner && owner.stopped) throw new Error("This request has been stopped.");
+          const requestId = child
+            ? consultation?.sourceWorkId || (owner && owner.originId) || run?.userMessageId || run?.id
+            : invocationInput?.workId ?? session.activeInputId;
+          if (!requestId) throw new Error("Shared skills need an active Tot request.");
+          assertInvocation();
+          result = callSharedSkill(this.store, requestId, params.arguments ?? {});
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         if (isShadcnTool(params.name) && !consultation) {
           result = await callShadcnTool(
             params.name,

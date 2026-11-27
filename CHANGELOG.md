@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tot, personas, project bots and workers can use the same pinned skill library across providers, including the official shadcn skill and Hapstack. Imported folders keep their references and scripts. Recurring persona jobs reload their skill and shared rules, and worker follow-ups retain the applicable Hapstack instructions.
+- Simulator setup accepts a Mac’s Tailscale hostname and username without an SSH alias. Connected clients see when Xcode is checking, installing or verifying the iOS runtime.
+
 - On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.

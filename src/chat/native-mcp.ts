@@ -914,7 +914,7 @@ export class NativeMcp {
         isolation = (await hasCommittedSource(root)) ? "worktree" : "shared";
       }
       assertCurrent();
-      const workflow = delegate && bot?.sourceWorkId
+      const workflow = (delegate || followup) && bot?.sourceWorkId
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
       const { timeoutMs: _wait, ...asyncArgs } = args;
@@ -926,7 +926,9 @@ export class NativeMcp {
               ...(isolation !== undefined ? { isolation } : {}),
               task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. If you need an answer or have an important interim update, use this session’s native t3_thread_send to project bot thread ${projection.thread.id}. Your final reply is delivered there automatically. Keep it short and include the outcome, what you checked, the relevant commit or worktree, and any remaining step or blocker. The project bot owns integration and the reply the user sees.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
-          : args;
+          : followup && workflow && typeof args.message === "string"
+            ? { ...args, message: `${args.message}\n\n${workflow}` }
+            : args;
       const result = await this.client(claims).rpc(
         "tools/call",
         { name: operation, arguments: forwarded },
@@ -1667,6 +1669,8 @@ export class NativeMcp {
     applySpecialist(this.chat.store, name, forwarded);
     if (name === "delegate_task" && typeof forwarded.task === "string")
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
+    if (name === "t3_thread_send" && typeof forwarded.message === "string")
+      forwarded.message += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
