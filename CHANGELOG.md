@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, swiping left on a routine shows a red Delete control with a trash icon. Tap Delete to open the confirmation prompt.
+
 - On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.

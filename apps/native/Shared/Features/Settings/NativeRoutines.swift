@@ -93,9 +93,14 @@ struct NativeRoutines: View {
             Section {
                 ForEach(data.routines) { routine in
                     NavigationLink { RoutineDetail(id: routine.id).environment(model) } label: { RoutineRow(routine: routine) }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if model.canWrite(store) {
-                                Button("Delete", systemImage: "trash", role: .destructive) { model.deleting = routine }
+                                Button {
+                                    model.deleting = routine
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .tint(.red)
                             }
                         }
                         .swipeActions(edge: .leading) {
