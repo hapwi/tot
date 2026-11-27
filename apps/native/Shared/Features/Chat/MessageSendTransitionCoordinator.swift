@@ -165,11 +165,17 @@ final class MessageSendTransitionCoordinator: NSObject {
                 surface.alpha = formation
             }
             if progress < 0.70 {
-                let scale = 1 + (flight.fontRatio - 1) * ComposerInputLayout.morphProgress(at: progress / 0.70)
                 let overlay = flight.overlay
+                let viewport = flight.window.bounds.inset(by: flight.window.safeAreaInsets)
+                let fontScale = 1 + (flight.fontRatio - 1) * ComposerInputLayout.morphProgress(at: progress / 0.70)
+                let scale = min(fontScale, viewport.width / overlay.bounds.width)
                 let anchor = flight.sourceTextAnchor
+                // The composer copy is wider than the bubble it heads toward.
+                let halfWidth = overlay.bounds.width * scale / 2
+                let proposedX = origin.x + anchor.x + (overlay.bounds.midX - anchor.x) * scale
+                let centerX = min(max(proposedX, viewport.minX + halfWidth), viewport.maxX - halfWidth)
                 overlay.transform = CGAffineTransform(scaleX: scale, y: scale)
-                overlay.center = CGPoint(x: origin.x + anchor.x + (overlay.bounds.midX - anchor.x) * scale,
+                overlay.center = CGPoint(x: centerX,
                                          y: origin.y + anchor.y + (overlay.bounds.midY - anchor.y) * scale)
             } else {
                 // Switch glyphs in one transaction. The final text and surface travel the
