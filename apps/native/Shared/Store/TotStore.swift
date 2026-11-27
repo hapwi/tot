@@ -298,27 +298,29 @@ final class TotStore {
     var personaEnvironment: String? { state?.coordinator?.session?.environmentId }
     func projectBot(for group: ProjectActivity) -> PersonaActivity? {
         guard phase == "Connected", let projectId = group.projectId, let environment = personaEnvironment,
-              let agent = group.agents.first, (agent.environmentId ?? environment) == environment else { return nil }
+              group.environmentId == environment else { return nil }
         return projectBotActivities[projectId]
     }
     var projectActivity: [ProjectActivity] {
         let agents = agents
-        guard !personaActivity.isEmpty, let environment = personaEnvironment else { return ProjectActivity.groups(agents) }
+        guard phase == "Connected", let environment = personaEnvironment else { return ProjectActivity.groups(agents) }
         let personaThreads = Set(personaActivity.flatMap { persona in
             persona.threads.map(\.id) + persona.workers.map(\.id) +
                 persona.children(in: agents, environment: environment).map(\.threadId)
         })
-        return ProjectActivity.groups(agents.filter { $0.environmentId != environment || !personaThreads.contains($0.threadId) })
+        let projectAgents = agents.filter { $0.environmentId != environment || !personaThreads.contains($0.threadId) }
+        return ProjectActivity.groups(projectAgents, bots: projectBotActivities, botEnvironment: environment)
     }
     var coordinatorActivityLabel: String? {
-        if !delegatedChildren.isEmpty { return "\(nickname) is working" }
+        let label = "\(nickname) Chat"
+        if !delegatedChildren.isEmpty { return label }
         if conversationTarget != nil {
             guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
         } else {
             // A non-blocking question leaves the current run working.
             guard phase == "Connected", coordinatorRequests.allSatisfy({ $0.blocking == false }), live.coordinatorWorking else { return nil }
         }
-        return "\(nickname) is working"
+        return label
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }
@@ -892,12 +894,12 @@ final class TotStore {
             if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
                 if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
                 let recipients = catalog.personas + (catalog.projectBots ?? [])
-                activePersonas = recipients.map(\.activity).filter { $0.isWorking || $0.needsInput }
+                activePersonas = catalog.personas.map(\.activity).filter { $0.isWorking || $0.needsInput }
                 projectBotActivities = Dictionary((catalog.projectBots ?? []).compactMap { bot in
                     bot.projectId.map { ($0, bot.activity) }
                 }, uniquingKeysWith: { _, new in new })
-                personaWaiting = activePersonas.contains(where: \.needsInput)
-                personaWorking = activePersonas.contains(where: \.isWorking) ||
+                personaWaiting = activePersonas.contains(where: \.needsInput) || projectBotActivities.values.contains(where: \.needsInput)
+                personaWorking = activePersonas.contains(where: \.isWorking) || projectBotActivities.values.contains(where: \.isWorking) ||
                     recipients.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
                 personaRevision = next.personasRevision
                 loadedPersonas = true
