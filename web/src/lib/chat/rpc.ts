@@ -2,6 +2,7 @@ import type { ChatMethods } from "../../../../src/shared/chat-contracts.ts";
 
 type Method = keyof ChatMethods;
 type Pending = {
+  tag: Method;
   finish: (error?: Error, value?: unknown) => void;
   item?: (value: unknown) => void;
   mutation: boolean;
@@ -239,7 +240,18 @@ export class ChatRpc {
         socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
       } else if (frame._tag === "Exit") {
         if (frame.exit?._tag === "Success") pending.finish(undefined, frame.exit.value);
-        else pending.finish(new Error("Tot rejected the conversation request."));
+        else {
+          const failure = Array.isArray(frame.exit?.cause)
+            ? frame.exit.cause.find((reason: { _tag: string }) => reason._tag === "Fail")?.error
+            : undefined;
+          const reason =
+            pending.tag === "device.installIosRuntime" &&
+            failure?._tag === "DeviceHostUnavailableError" &&
+            typeof failure.reason === "string"
+              ? failure.reason.split(/\r?\n/, 1)[0]?.slice(0, 300)
+              : undefined;
+          pending.finish(new Error(reason || "Tot rejected the conversation request."));
+        }
       }
     } catch {
       socket.close();
@@ -278,6 +290,7 @@ export class ChatRpc {
           interrupt();
         };
         this.pending.set(id, {
+          tag,
           finish,
           item: options.item
             ? (value) => options.item!(value as ChatMethods[K]["event"])

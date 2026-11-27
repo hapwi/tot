@@ -937,8 +937,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           if (!(yield* installed())) {
             yield* publishRuntimeSetup(hostId, "installing");
             const result = yield* ready.run("xcodebuild", ["-downloadPlatform", "iOS"], { timeoutMs: 1_800_000 });
+            if (result.code !== 0) {
+              const output = `${result.stderr}\n${result.stdout}`;
+              if (/insufficient (?:disk )?space|no space left on device|not enough (?:free |disk )?space/i.test(output)) {
+                const required = /requires\s+(\d+(?:\.\d+)?\s*(?:GB|GiB|MB|MiB))\b/i.exec(output)?.[1];
+                return yield* unavailable(
+                  required
+                    ? `Not enough space on the Mac. Xcode says this iOS runtime requires ${required}. Free space on that Mac and retry.`
+                    : "Not enough space on the Mac to install the iOS runtime. Free space on that Mac and retry.",
+                );
+              }
+              return yield* unavailable("Xcode could not install the iOS runtime. Check Xcode → Settings → Components on the Mac, then retry.");
+            }
             yield* publishRuntimeSetup(hostId, "verifying");
-            if (result.code !== 0 || !(yield* installed().pipe(Effect.orElseSucceed(() => false))))
+            if (!(yield* installed().pipe(Effect.orElseSucceed(() => false))))
               return yield* unavailable("Xcode did not confirm an installed iOS runtime. Finish the download in Xcode → Settings → Components on the Mac, then check again.");
           }
           yield* publishRuntimeSetup(hostId, "ready");
