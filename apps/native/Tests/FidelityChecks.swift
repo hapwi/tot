@@ -66,7 +66,38 @@ extension ProtocolChecks {
         """.utf8))
         check(idleProject.children(in: [activeWorker], environment: "host").map(\.threadId) == ["worker"])
         check(idleProject.children(in: [activeWorker], environment: "other-host").isEmpty)
-        print("Project activity keeps the main bot, hides idle side conversations, and scopes workers to their host.")
+
+        func liveAgent(_ thread: String, host: String, projectId: String = "project") throws -> Agent {
+            try decoder.decode(Agent.self, from: Data("""
+            {"threadId":"\(thread)","parentThreadId":"bot","title":"Current work","status":"running",
+             "environmentId":"\(host)","projectId":"\(projectId)","projectTitle":"Tot","runId":"run","ownedByTot":true}
+            """.utf8))
+        }
+        let bot = PersonaActivity(id: "project", name: "Tot", mainProjectThreadId: "bot", threads: threads, workers: workers)
+        let ownWorker = try liveAgent("worker", host: "host")
+        let ownBotAgent = try liveAgent("bot", host: "host")
+        let merged = ProjectActivity.groups([ownBotAgent, ownWorker], bots: ["project": bot], botEnvironment: "host")
+        check(merged.count == 1 && merged[0].agents.map(\.threadId) == ["worker"] && merged[0].bot == bot)
+        check(merged[0].label(connected: true, coordinatorName: "Tot") == "Tot Project")
+        let botOnly = ProjectActivity.groups([], bots: ["project": bot], botEnvironment: "host")
+        check(botOnly.count == 1 && botOnly[0].agents.isEmpty && botOnly[0].id == merged[0].id)
+        check(ProjectActivity.groups([], bots: ["project": idleProject], botEnvironment: "host").isEmpty)
+
+        let approvalThread = PersonaActivity.Thread(threadId: "bot", title: nil, working: false, attention: "approval")
+        let needsApproval = PersonaActivity(id: "project", name: "Tot", mainProjectThreadId: "bot", threads: [approvalThread])
+        let waiting = ProjectActivity.groups([], bots: ["project": needsApproval], botEnvironment: "host")
+        check(waiting.count == 1 && waiting[0].label(connected: true, coordinatorName: "Tot") == "Tot Project · Needs approval")
+
+        let remoteWorker = try liveAgent("worker", host: "other-host")
+        let separate = ProjectActivity.groups([ownWorker, remoteWorker], bots: ["project": bot], botEnvironment: "host")
+        check(separate.count == 2 && separate[0].bot == bot && separate[1].bot == nil)
+        let linkedWorker = try decoder.decode(Agent.self, from: Data("""
+        {"threadId":"worker","parentThreadId":"bot","title":"Current work","status":"running",
+         "environmentId":"host","runId":"run","ownedByTot":true}
+        """.utf8))
+        let linked = ProjectActivity.groups([linkedWorker], bots: ["project": bot], botEnvironment: "host")
+        check(linked.count == 1 && linked[0].id == merged[0].id && linked[0].agents.map(\.threadId) == ["worker"])
+        print("Project activity shows one pill for the project bot and workers, keeps bot attention, and scopes workers to their host.")
     }
 
     static func replyStreaming() {

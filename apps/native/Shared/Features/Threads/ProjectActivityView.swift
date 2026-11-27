@@ -8,28 +8,35 @@ struct ProjectActivityView: View {
     @State private var action: Agent?
 
     private var current: ProjectActivity? { store.projectActivity.first { $0.id == group.id } }
-    private var botReference: WorkerReference? {
-        guard let bot = store.projectBot(for: group), let thread = bot.mainProjectThread,
-              let environment = store.personaEnvironment else { return nil }
-        return thread.reference(title: thread.title ?? bot.name, environment: environment)
-    }
-
     var body: some View {
+        let shown = current ?? group
+        let agents = shown.agents
+        let bot = store.projectBot(for: group) ?? shown.bot
+        let threads = bot?.visibleThreads ?? []
+        let knownThreads = Set(threads.map(\.id) + agents.map(\.threadId))
+        let retainedWorkers = bot?.workers.filter { !knownThreads.contains($0.id) } ?? []
+        let botReferences = group.environmentId.map { environment in
+            threads.map { $0.reference(title: $0.title ?? bot?.name ?? "Project bot", environment: environment) }
+        } ?? []
+        let references = botReferences + agents.map(\.reference)
         List {
-            if let reference = botReference, let thread = store.projectBot(for: group)?.mainProjectThread {
+            if let bot, let environment = group.environmentId, !threads.isEmpty {
                 Section {
-                    NavigationLink(value: reference) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Project bot").font(.tot(.subheadline, weight: .medium))
-                            Text(thread.statusLabel).font(.tot(.caption)).foregroundStyle(.secondary)
-                        }.padding(.vertical, 4)
+                    ForEach(threads) { thread in
+                        NavigationLink(value: thread.reference(title: thread.title ?? bot.name, environment: environment)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(thread.id == bot.mainProjectThreadId ? "Project bot" : thread.title ?? bot.name)
+                                    .font(.tot(.subheadline, weight: .medium))
+                                Text(thread.statusLabel).font(.tot(.caption)).foregroundStyle(.secondary)
+                            }.padding(.vertical, 4)
+                        }
                     }
                 }.listRowBackground(theme.card)
             }
             if current == nil {
                 Text("This work is no longer in the activity dock. Its conversation is retained.").foregroundStyle(.secondary)
             }
-            ForEach(current?.agents ?? group.agents) { agent in
+            ForEach(agents) { agent in
                 Section {
                     NavigationLink(value: agent.reference) {
                         VStack(alignment: .leading, spacing: 5) {
@@ -46,12 +53,23 @@ struct ProjectActivityView: View {
                     }
                 }.listRowBackground(theme.card)
             }
+            if let environment = group.environmentId, !retainedWorkers.isEmpty {
+                Section("Workers") {
+                    ForEach(retainedWorkers) { worker in
+                        NavigationLink(value: WorkerReference(threadId: worker.id, environmentId: environment, title: worker.title, status: worker.status)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(worker.title).font(.tot(.headline))
+                                Text(worker.status.capitalized).font(.tot(.caption)).foregroundStyle(.secondary)
+                            }.padding(.vertical, 4)
+                        }
+                    }
+                }.listRowBackground(theme.card)
+            }
         }.phoneListSurface()
         // Listed threads are the likely next open; read their recent window ahead of the tap.
-        .task(id: botReference?.id) {
+        .task(id: references.map(\.id)) {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
-            if let botReference { WorkerThreadCache.warm(botReference, instance: instance, api: api) }
-            for agent in (current?.agents ?? group.agents).prefix(4) { WorkerThreadCache.warm(agent.reference, instance: instance, api: api) }
+            for reference in references.prefix(5) { WorkerThreadCache.warm(reference, instance: instance, api: api) }
         }
         .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }

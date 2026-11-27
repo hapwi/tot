@@ -32,6 +32,7 @@ struct AgentsBar: View {
                             .padding(.horizontal, 12).frame(minHeight: pillHeight)
                             .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
+                            .accessibilityValue("Working")
                             .accessibilityIdentifier("tot.coordinator-working")
                             .transition(transition)
                         }
@@ -40,11 +41,12 @@ struct AgentsBar: View {
                                 .transition(transition)
                         }
                         ForEach(groups) { group in
+                            let label = group.label(connected: store.phase == "Connected", coordinatorName: store.nickname)
                             HStack(spacing: 0) {
                                 Button { selected = group } label: {
                                     HStack(spacing: 8) {
                                         ProjectIconView(projectId: group.projectId)
-                                        Text(group.label(connected: store.phase == "Connected"))
+                                        Text(label)
                                             .font(.tot(.footnote, weight: .medium)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                             .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 200 : nil)
                                         if group.agents.count > 1 {
@@ -58,7 +60,7 @@ struct AgentsBar: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("tot.project-activity.\(group.id)")
-                                .accessibilityLabel(group.label(connected: store.phase == "Connected") + (group.agents.count > 1 ? ", \(group.agents.count) threads" : ""))
+                                .accessibilityLabel(label + (group.agents.count > 1 ? ", \(group.agents.count) threads" : ""))
                                 .accessibilityHint("Shows project threads and work controls")
                                 if group.agents.count == 1, let agent = group.agents.first {
                                     Divider().frame(height: 16)
