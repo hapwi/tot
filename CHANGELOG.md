@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- Tot, personas, project bots and workers can use the same pinned skill library across providers, including the official shadcn skill and Hapstack. Imported folders keep their references and scripts. Recurring persona jobs reload their skill and shared rules, and worker follow-ups retain the applicable Hapstack instructions.
-- Simulator setup accepts a Mac’s Tailscale hostname and username without an SSH alias. Connected clients see when Xcode is checking, installing or verifying the iOS runtime, and get a specific error when the Mac runs out of space.
-
 - On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.
@@ -43,6 +40,14 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.64.0 candidate
+
+Tot shares the same skills across providers and makes it easier to connect a Mac and see what the simulator needs.
+
+- Tot, personas, project bots and workers can share one skill library, whether they use Codex or Claude. Import a whole skill folder to keep its instructions, references and scripts together.
+- Scheduled persona jobs reload their saved skill and shared rules. Workers keep the pinned Hapstack instructions when you follow up.
+- Connect a Mac for iOS testing with its Tailscale hostname and Mac username. Tot shows when Xcode is setting up the runtime and tells you when the Mac needs more disk space.
 
 ## 0.63.1 - 2026-11-26
 
