@@ -60,7 +60,7 @@ export function agentDeviceQuickStart(
     `  ${executable} click @e3 ${target}`,
     `  ${executable} fill @e5 "text" ${target}`,
     `  ${executable} screenshot /tmp/shot.png ${target}        # or call device_screenshot`,
-    `  ${executable} install <app> <path-to-.app-or-.apk> ${target}`,
+    `  ${executable} install <path-to-.app-or-.apk> ${target}`,
     `Prefer snapshot refs over coordinates. Run ${executable} help for workflow guides and ${executable} <command> --help for flags.`,
     "Prefer agent-device for driving this device. simctl, adb, and xcrun remain available for anything it does not cover.",
     "For iOS, build a Simulator .app from the requested checkout with Xcode on the Mac, not a physical-device .ipa. On an SSH host, sync the source or simulator build to the Mac and install it there with xcrun simctl install <exact-simulator-udid> <path-to-.app>. Then use the pinned command above to open and test it. Never substitute a physical iPhone.",

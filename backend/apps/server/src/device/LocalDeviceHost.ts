@@ -20,6 +20,7 @@ import {
 import * as NetService from "@t3tools/shared/Net";
 import { isCommandAvailable } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -92,11 +93,14 @@ const decodeAgentDeviceFailure = Schema.decodeUnknownOption(
   ),
 );
 
+const HUB_TOKEN_PATTERN = /\btoken=([\w.~-]+)/;
+
 interface HubProcess {
   readonly nodePath: string;
   readonly child: ChildProcessSpawner.ChildProcessHandle;
   readonly scope: Scope.Closeable;
   readonly origin: string;
+  readonly token: string;
   readonly startedAtMillis: number;
 }
 
@@ -381,6 +385,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     yield* fs
       .makeDirectory(agentDeviceStateDir(path, config.stateDir), { recursive: true })
       .pipe(Effect.ignore);
+    const hubStateDir = path.join(config.stateDir, "device", "hub");
+    yield* fs.makeDirectory(hubStateDir, { recursive: true, mode: 0o700 }).pipe(Effect.ignore);
     const port = yield* net.reserveLoopbackPort("127.0.0.1").pipe(
       Effect.mapError(
         (cause) =>
@@ -406,6 +412,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
               String(port),
               "--host",
               "127.0.0.1",
+              "--require-token",
               "--hide-sidebar",
               "--hide-boot-device",
             ],
@@ -414,10 +421,10 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
               shell: false,
               stdout: "pipe",
               stderr: "pipe",
-              env: yield* hubEnvironment(hostEnvironment).pipe(
+              env: { ...(yield* hubEnvironment(hostEnvironment).pipe(
                 Effect.provideService(FileSystem.FileSystem, fs),
                 Effect.provideService(HostProcess.Platform, hostPlatform),
-              ),
+              )), EXPO_DEVICE_HUB_STATE_DIR: hubStateDir },
             },
           ),
         )
@@ -433,8 +440,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           ),
         );
       const startedAtMillis = yield* Clock.currentTimeMillis;
-      const hub: HubProcess = { child, scope, origin, startedAtMillis, nodePath };
-      yield* Effect.forkIn(observeHubOutput(hub), scope);
+      const announcedToken = yield* Deferred.make<string>();
+      yield* Effect.forkIn(observeHubOutput(child, announcedToken), scope);
       yield* waitForHttpReady({
         baseUrl: origin,
         path: "/readyz",
@@ -446,21 +453,41 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
             cause: info.cause,
           }),
       }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+      const token = yield* Deferred.await(announcedToken).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(HUB_READY_TIMEOUT_MS),
+          orElse: () => Effect.fail(new DeviceHost.DeviceHostError({
+            hostId,
+            step: "reading the device hub's session token",
+            cause: new Error("The device hub did not announce a session token."),
+          })),
+        }),
+      );
+      const hub: HubProcess = { child, scope, origin, token, startedAtMillis, nodePath };
       yield* recordHub(hub, hubTool);
       yield* Effect.logInfo("Device hub started", { pid: Number(child.pid), port });
       return hub;
     }).pipe(Effect.onError(() => Scope.close(scope, Exit.void).pipe(Effect.ignore)));
   });
 
-  const observeHubOutput = (hub: HubProcess) =>
-    hub.child.all.pipe(
+  const observeHubOutput = (
+    child: ChildProcessSpawner.ChildProcessHandle,
+    announcedToken: Deferred.Deferred<string>,
+  ) =>
+    child.all.pipe(
       Stream.decodeText(),
       Stream.splitLines,
       Stream.map((line) => line.trim()),
       Stream.filter((line) => line.length > 0),
-      Stream.runForEach((line) =>
-        Effect.logDebug("Device hub output", { pid: Number(hub.child.pid), output: line }),
-      ),
+      Stream.runForEach((line) => {
+        const token = HUB_TOKEN_PATTERN.exec(line)?.[1];
+        return (token ? Deferred.succeed(announcedToken, token) : Effect.void).pipe(
+          Effect.andThen(Effect.logDebug("Device hub output", {
+            pid: Number(child.pid),
+            output: line.replace(HUB_TOKEN_PATTERN, "token=<redacted>"),
+          })),
+        );
+      }),
       Effect.ignoreCause,
     );
 
@@ -790,7 +817,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       );
 
   const toReady = (running: RunningHost): DeviceHost.DeviceHostReady => ({
-    hub: { origin: running.hub.origin } satisfies DeviceHost.DeviceHubEndpoint,
+    hub: { origin: running.hub.origin, token: running.hub.token } satisfies DeviceHost.DeviceHubEndpoint,
     nodePath: running.hub.nodePath,
     run,
     helpers: running.helpers,

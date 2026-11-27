@@ -65,7 +65,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
             pid: ChildProcessSpawner.ProcessId(123),
             stdout: Stream.empty,
             stderr: Stream.empty,
-            all: Stream.empty,
+            all: Stream.make(new TextEncoder().encode("Local: http://localhost/?token=unit-test-hub\n")),
             exitCode: Effect.never,
             isRunning: Effect.succeed(true),
             kill: () => Effect.void,

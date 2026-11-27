@@ -65,6 +65,8 @@ export class AgentDeviceStartError extends Schema.TaggedError<AgentDeviceStartEr
 
 export interface DeviceHubEndpoint {
   readonly origin: string;
+  /** Private hub credential. Never expose it to a client or write it into URLs. */
+  readonly token?: string;
 }
 
 export interface AgentDeviceEndpoint {

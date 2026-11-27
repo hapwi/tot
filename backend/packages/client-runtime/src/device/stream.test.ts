@@ -707,6 +707,11 @@ describe("shared device stream readiness and recovery", () => {
       await vi.advanceTimersByTimeAsync(14_999);
       expect(events.onStatus.mock.calls.some(([status]) => status === "error")).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
+      if (platform === "ios" && !preferMjpeg) {
+        expect(image.src).toContain("stream.mjpeg");
+        expect(events.onStatus).toHaveBeenLastCalledWith("connecting", undefined);
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
       expect(events.onStatus).toHaveBeenLastCalledWith(
         "error",
         expect.stringContaining("No video"),

@@ -45,6 +45,12 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(() => Reflect.deleteProperty(window, "VideoDecoder"));
+  const offers: Array<{ type: string; codec: string; sessionId: string }> = [];
+  await page.route(/\/helper\/sim-17\/webrtc\/offer\?hostId=ssh-mac$/, (route) => {
+    const { type, codec, sessionId } = route.request().postDataJSON();
+    offers.push({ type, codec, sessionId });
+    return route.fulfill({ status: 503 });
+  });
   await page.route(/\/stream\.mjpeg\?hostId=ssh-mac$/, (route) =>
     route.fulfill({
       contentType: "image/svg+xml",
@@ -134,6 +140,8 @@ try {
   await display.click();
   await page.keyboard.press("A");
   await page.getByRole("button", { name: "Attach screenshot to chat" }).click();
+  assert.deepEqual(offers, [{ type: "offer", codec: "h264", sessionId: offers[0]?.sessionId }]);
+  assert.match(offers[0]!.sessionId, /^[a-f0-9]{24}$/);
   await page.waitForFunction(() => Number(document.body.dataset.captureSize) > 0);
   await page.screenshot({ path: join(scratch, "narrow.png") });
   await page.setViewportSize({ width: 1120, height: 790 });
