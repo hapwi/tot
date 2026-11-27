@@ -31,7 +31,9 @@ it.effect("preserves binary input and admission frames through the real socket p
       yield* Effect.promise(() => new Promise<void>((resolve) => hub.once("listening", resolve)));
     const address = hub.address();
     if (typeof address !== "object" || !address) throw new Error("Missing hub port");
-    hub.on("connection", (socket) => {
+    const upstream = Promise.withResolvers<{ authorization?: string; url?: string }>();
+    hub.on("connection", (socket, request) => {
+      upstream.resolve({ authorization: request.headers.authorization, url: request.url });
       socket.send(Uint8Array.of(0x83));
       socket.on("message", (data, binary) => socket.send(data, { binary }));
     });
@@ -54,7 +56,7 @@ it.effect("preserves binary input and admission frames through the real socket p
             currentReadiness: () =>
               Effect.succeed({
                 hostId: LOCAL_DEVICE_HOST_ID,
-                hub: { origin: `http://127.0.0.1:${address.port}` },
+                hub: { origin: `http://127.0.0.1:${address.port}`, token: "private-hub-token" },
               }),
           } as DeviceService.DeviceService["Service"]),
         ),
@@ -67,7 +69,7 @@ it.effect("preserves binary input and admission frames through the real socket p
       Effect.sync(
         () =>
           new WebSocket(
-            `${origin}/api/device-hub/vendor/serve-sim/helper/ws?device=test&wsTicket=test`,
+            `${origin}/api/device-hub/vendor/serve-sim/helper/ws?device=test&wsTicket=test&token=client`,
           ),
       ),
       (socket) => Effect.sync(() => socket.close()),
@@ -85,5 +87,9 @@ it.effect("preserves binary input and admission frames through the real socket p
     });
     yield* Effect.promise(() => received.promise);
     expect(frames).toEqual([[0x83], [0x03, 1], [0x03, 2]]);
+    expect(yield* Effect.promise(() => upstream.promise)).toEqual({
+      authorization: "Bearer private-hub-token",
+      url: "/vendor/serve-sim/helper/ws?device=test",
+    });
   }),
 );

@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-- Desktop downloads and installations are smaller. Tot ships only the current web interface and removes binaries for other platforms, without dropping provider or terminal support.
-- Tot lists available iPhone simulators before their first boot. Paired physical phones stay out of the simulator picker.
-- Simulator device and session pickers now use Tot’s standard dropdowns.
-- A failed agent-tools startup on a remote Mac no longer disconnects the live simulator. Tot explains common startup failures and gives agents the steps to install an iOS simulator build on that Mac.
-
 - On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.
@@ -45,6 +40,15 @@
 - The iPhone composer’s controls and glass collapse together as the keyboard closes.
 
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
+
+## 0.64.1 candidate
+
+Tot has smaller desktop downloads and more reliable iPhone simulator viewing on local and remote Macs.
+
+- Desktop downloads and installations are smaller without dropping provider or terminal support.
+- The Simulator picker uses Tot’s standard menus and lists available iPhones before their first boot. Paired physical phones stay out of the list.
+- The Simulator viewer tries another video connection when the first one fails and shows the latest frame even while the screen is still.
+- If agent tools fail to start on a remote Mac, the live viewer stays connected. Tot explains common startup failures and tells agents how to install a Simulator build on the selected Mac.
 
 ## 0.64.0 - 2026-11-27
 

@@ -9,6 +9,7 @@ import {
 } from "./duoControl.ts";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
+import { startIosWebRtc } from "./iosWebRtc.ts";
 type DevicePlatform = "ios" | "android";
 
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
@@ -340,6 +341,8 @@ export function createDeviceStreamClient(
   let firstFrame = false;
   let configuring = false;
   let mjpeg = false;
+  let triedIosFallback = false;
+  let stopWebRtc: (() => void) | null = null;
   let generation = 0;
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
@@ -406,7 +409,11 @@ export function createDeviceStreamClient(
     firstFrame = false;
     if (frameTimer === null) {
       frameTimer = setTimeout(
-        () => fail("No video received from the device. Reconnect to try again."),
+        () => {
+          if (platform === "ios" && !target.videoOnly && !target.panelId && !triedIosFallback) {
+            startIosFallback();
+          } else fail("No video received from the device. Reconnect to try again.");
+        },
         FIRST_FRAME_TIMEOUT_MS,
       );
     }
@@ -467,9 +474,32 @@ export function createDeviceStreamClient(
     controller?.abort();
     controller = null;
     closeDecoder();
+    clearFrameTimer();
     connecting();
     events.onMjpegFallback(mjpegUrl());
     if (!releaseImage) observeMjpegImage();
+  };
+
+  const startIosFallback = () => {
+    if (stopped || triedIosFallback || target.panelId || target.videoOnly) return;
+    triedIosFallback = true;
+    videoGeneration++;
+    clearTimeout(retryTimers.get("video"));
+    retryTimers.delete("video");
+    controller?.abort();
+    controller = null;
+    closeDecoder();
+    clearFrameTimer();
+    if (target.preferMjpeg) return fallBackToMjpeg();
+    connecting("Trying another video connection…");
+    stopWebRtc = startIosWebRtc({
+      url: (action) => httpUrl(`/helper/${device}/webrtc/${action}`),
+      credentials: access.credentials ? "include" : "same-origin",
+      onFrame: (video) => paint(video, video.videoWidth, video.videoHeight),
+      onUnavailable: fallBackToMjpeg,
+      onUnauthorized: handleUnauthorized,
+    });
+    if (!stopWebRtc) fallBackToMjpeg();
   };
 
   const paint = (source: CanvasImageSource, width: number, height: number) => {
@@ -685,7 +715,7 @@ export function createDeviceStreamClient(
                     "error",
                     `This browser cannot decode the Duo panel's ${avcCodecString(chunk.payload)} stream.`,
                   );
-                else fallBackToMjpeg();
+                else startIosFallback();
                 return;
               }
               break;
@@ -704,6 +734,7 @@ export function createDeviceStreamClient(
         : (cause as Error).message;
     }
     if (isCurrent()) {
+      if (!firstFrame && !target.videoOnly && !target.panelId) return startIosFallback();
       controller = null;
       videoController.abort();
       closeDecoder();
@@ -940,6 +971,7 @@ export function createDeviceStreamClient(
     if (platform === "ios") {
       if (!target.videoOnly) void connectIosInput();
       if (useWebCodecs) void readIosVideo();
+      else if (!target.videoOnly && !target.panelId) startIosFallback();
       else fallBackToMjpeg();
     } else if (useWebCodecs) {
       connectAndroid();
@@ -959,6 +991,9 @@ export function createDeviceStreamClient(
     panelClients = [];
     panelSinks = null;
     mjpeg = false;
+    triedIosFallback = false;
+    stopWebRtc?.();
+    stopWebRtc = null;
     clearFrameTimer();
     if (videoReadTimer !== null) clearTimeout(videoReadTimer);
     videoReadTimer = null;
