@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Desktop downloads and installations are smaller. Tot ships only the current web interface and removes binaries for other platforms, without dropping provider or terminal support.
+- Tot lists available iPhone simulators before their first boot. Paired physical phones stay out of the simulator picker.
+
 - On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
 - The iPhone browser floats its address controls at the bottom, leaving only the system status area above the page. The controls shrink as you scroll, and HTTP pages show a small orange icon inside the address pill.

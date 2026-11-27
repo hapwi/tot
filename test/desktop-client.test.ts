@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stageDesktopClient } from "../scripts/desktop-client.ts";
+import { stageDesktopClient, stageShellBuild } from "../scripts/desktop-client.ts";
 import { bundledClient, installBundledClient } from "../desktop/client-assets.ts";
 import { shellBuildSource, writeShellBuildManifest } from "../scripts/client-build-source.ts";
 
@@ -49,6 +49,18 @@ async function fixture(t: test.TestContext) {
 }
 
 const matchingHost: typeof fetch = async () => new Response("<html>Installed Tot client</html>");
+
+test("the packaged host copies verified current web assets, never stale build output", async (t) => {
+  const { root, output, put } = await fixture(t);
+  await put("dist/static/old-release.js", "stale chunk");
+  await put("dist/assets/old-release.png", "stale artwork");
+  const dist = join(output, "host/dist");
+  const { manifest } = await stageShellBuild(root, dist);
+  assert.equal(await readFile(join(dist, "static/app.js"), "utf8"), "globalThis.client = true;");
+  assert.equal(JSON.parse(manifest).sourceCommit, shellBuildSource(root).sourceCommit);
+  await assert.rejects(access(join(dist, "static/old-release.js")), { code: "ENOENT" });
+  await assert.rejects(access(join(dist, "assets/old-release.png")), { code: "ENOENT" });
+});
 
 test("the client UI bundle contains one Tot interface without private state", async (t) => {
   const { root, output, put } = await fixture(t);

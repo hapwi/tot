@@ -58,6 +58,8 @@
   "test/desktop-reconnect.test.ts",
   "test/host-updates.test.ts",
   "test/desktop-host-startup.test.ts",
+  "test/desktop-client.test.ts",
+  "test/runtime-package.test.ts",
   "test/app-host-session.test.ts",
   "test/desktop-updates.test.ts",
   "test/service-screen-ui.test.ts",

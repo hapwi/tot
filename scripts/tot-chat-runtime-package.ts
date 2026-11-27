@@ -1,13 +1,18 @@
 import { cp, mkdir, readFile, realpath, symlink, lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { join, dirname, relative } from "node:path";
+import { join, dirname, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isRecord } from "../src/shared/json.ts";
 
 // T3's declared CLI externals, copied from the already frozen installed graph.
 // No registry resolution, range selection, dependency upgrades or lifecycle scripts.
-export async function packageRuntime(source: string, server: string, destination: string) {
+export async function packageRuntime(
+  source: string,
+  server: string,
+  destination: string,
+  target = { platform: String(process.platform), arch: String(process.arch) },
+) {
   const { selectCliRuntimeExternalDependencies, isExternalCliDependency } = (await import(
     pathToFileURL(join(source, "scripts/lib/cli-external-packages.ts")).href
   )) as {
@@ -22,6 +27,7 @@ export async function packageRuntime(source: string, server: string, destination
   await cp(join(server, "dist"), join(destination, "dist"), {
     recursive: true,
     verbatimSymlinks: true,
+    filter: (path) => !path.endsWith(".map"),
   });
   const copied = new Map<string, { target: string; name: string; version: string }>(),
     byName = new Map<string, string[]>();
@@ -62,22 +68,34 @@ export async function packageRuntime(source: string, server: string, destination
       if (optional && isRecord(error) && error.missing) return;
       throw error;
     }
+    const data = await readPackage(join(directory, "package.json"));
+    if (!supportsTarget(data.os, target.platform) || !supportsTarget(data.cpu, target.arch)) {
+      if (optional) return;
+      throw new Error(
+        `Required runtime dependency ${name} cannot run on ${target.platform}-${target.arch}.`,
+      );
+    }
     const id = createHash("sha256").update(relative(source, directory)).digest("hex").slice(0, 24);
-    const target = join(destination, "node_modules/.runtime", id);
+    const staged = join(destination, "node_modules/.runtime", id);
     const link = join(parent, "node_modules", name);
     await mkdir(dirname(link), { recursive: true });
-    await symlink(relative(dirname(link), target), link);
+    await symlink(relative(dirname(link), staged), link);
     if (copied.has(directory)) return;
-    const data = await readPackage(join(directory, "package.json"));
-    copied.set(directory, { target, name: data.name, version: data.version });
+    copied.set(directory, { target: staged, name: data.name, version: data.version });
     const matches = byName.get(data.name) ?? [];
-    matches.push(target);
+    matches.push(staged);
     byName.set(data.name, matches);
-    await cp(directory, target, {
+    await cp(directory, staged, {
       recursive: true,
       dereference: false,
       verbatimSymlinks: true,
-      filter: (path) => path !== join(directory, "node_modules"),
+      filter: (path) => {
+        const [parent, name] = relative(directory, path).split(sep);
+        if (parent === "node_modules") return false;
+        if (data.name !== "node-pty") return true;
+        if (parent === "prebuilds" && name) return name === `${target.platform}-${target.arch}`;
+        return target.platform === "win32" || parent !== "third_party" || name !== "conpty";
+      },
     });
     const dependencies = {
       ...data.peerDependencies,
@@ -88,7 +106,7 @@ export async function packageRuntime(source: string, server: string, destination
       await stage(
         dependency,
         join(directory, "package.json"),
-        target,
+        staged,
         Boolean(
           data.optionalDependencies?.[dependency] ||
           data.peerDependenciesMeta?.[dependency]?.optional,
@@ -106,6 +124,14 @@ export async function packageRuntime(source: string, server: string, destination
   return [...copied.values()].map(({ name, version }) => ({ name, version }));
 }
 
+/** npm allow/deny lists can specify only negatives, e.g. ["!win32"]. */
+function supportsTarget(values: string[], target: string) {
+  if (values.includes(`!${target}`)) return false;
+  return (
+    values.includes(target) || values.includes("any") || values.every((v) => v.startsWith("!"))
+  );
+}
+
 interface PackageManifest {
   name: string;
   version: string;
@@ -113,6 +139,8 @@ interface PackageManifest {
   peerDependencies: Record<string, string>;
   optionalDependencies: Record<string, string>;
   peerDependenciesMeta: Record<string, { optional?: boolean }>;
+  os: string[];
+  cpu: string[];
 }
 async function readPackage(path: string): Promise<PackageManifest> {
   const value: unknown = JSON.parse(await readFile(path, "utf8"));
@@ -125,6 +153,12 @@ async function readPackage(path: string): Promise<PackageManifest> {
     return entries as Record<string, string>;
   };
   const meta = value.peerDependenciesMeta ?? {};
+  const platforms = (key: "os" | "cpu") => {
+    const entries = value[key] ?? [];
+    if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== "string"))
+      throw new Error(`Invalid runtime dependency ${key} restrictions.`);
+    return entries as string[];
+  };
   if (
     !isRecord(meta) ||
     Object.values(meta).some(
@@ -140,5 +174,7 @@ async function readPackage(path: string): Promise<PackageManifest> {
     peerDependencies: dependencies("peerDependencies"),
     optionalDependencies: dependencies("optionalDependencies"),
     peerDependenciesMeta: meta as PackageManifest["peerDependenciesMeta"],
+    os: platforms("os"),
+    cpu: platforms("cpu"),
   };
 }

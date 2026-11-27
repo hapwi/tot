@@ -344,7 +344,7 @@ export function SimulatorSurfaceView({
                       ? "Tot starts the device helpers on your Mac the first time you use them."
                       : iosHosts.length
                         ? runtimeReady
-                          ? "The iOS runtime is ready. If no device appears, add an iPhone in Xcode’s Devices and Simulators window, then check again."
+                          ? "The runtime is ready. In Xcode’s Device Hub, add an iPhone under Simulators, then check again. A paired physical phone won’t appear here."
                           : "Install the iOS runtime from Apple on your Mac. This is a large download."
                         : "Complete Xcode’s first launch on the Mac, then check the connection below."}
                 </p>

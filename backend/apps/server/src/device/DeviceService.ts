@@ -82,6 +82,43 @@ const HubActionResult = Schema.Struct({
   error: Schema.optional(Schema.String),
 });
 
+const SimctlDeviceInventory = Schema.Struct({
+  devices: Schema.Record(Schema.String, Schema.Array(Schema.Unknown)),
+});
+const SimctlDevice = Schema.Struct({
+  udid: Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)),
+  name: Schema.String.check(Schema.isNonEmpty()),
+  state: Schema.String,
+  isAvailable: Schema.Literal(true),
+});
+
+function availableIosSimulators(stdout: string, hostId: DeviceHostId): DeviceSummary[] {
+  try {
+    const { devices } = Schema.decodeUnknownSync(SimctlDeviceInventory)(JSON.parse(stdout));
+    return Object.entries(devices).flatMap(([runtime, entries]) => {
+      const version = /^com\.apple\.CoreSimulator\.SimRuntime\.iOS-(\d+(?:-\d+)*)$/.exec(runtime)?.[1];
+      if (!version) return [];
+      return entries.flatMap((entry) => {
+        const decoded = Schema.decodeUnknownResult(SimctlDevice)(entry);
+        if (decoded._tag !== "Success") return [];
+        const device = decoded.success;
+        return [{
+          id: device.udid as DeviceId,
+          hostId,
+          name: device.name,
+          platform: "ios" as const,
+          version: `iOS ${version.replaceAll("-", ".")}`,
+          booted: device.state.toLowerCase() === "booted",
+          physical: false,
+        }];
+      });
+    });
+  } catch {
+    // Preserve listings from the hub if the optional native inventory failed to decode.
+    return [];
+  }
+}
+
 export interface DeviceScreenshot {
   readonly device: DeviceSummary;
   readonly png: Uint8Array;
@@ -378,6 +415,21 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     });
     const devices = [...list.simulators, ...list.emulators].map(toSummary);
     const host = yield* resolveHost(ready.hostId);
+    if ((yield* host.platformAvailability("ios")).available) {
+      // The hub's grid omits simulators with no last boot/use date. Tot's picker
+      // needs the full available inventory so it can boot one for the first time.
+      const discovery = yield* ready.run(
+        "xcrun", ["simctl", "list", "devices", "available", "--json"], { timeoutMs: 8_000 },
+      ).pipe(Effect.result);
+      if (discovery._tag === "Success" && discovery.success.code === 0) {
+        const known = new Set(devices.filter((device) => device.platform === "ios").map((device) => device.id));
+        for (const device of availableIosSimulators(discovery.success.stdout, ready.hostId)) {
+          if (known.has(device.id)) continue;
+          devices.push(device);
+          known.add(device.id);
+        }
+      }
+    }
     if ((yield* host.platformAvailability("android")).available) {
       const avds = yield* ready.run("emulator", ["-list-avds"]);
       if (avds.code !== 0) {
