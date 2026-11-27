@@ -1448,12 +1448,15 @@ test("child gateways expose native tools and scoped browser and terminal access"
   assert.ok(tools.includes("delegate_task"));
   assert.ok(tools.includes("tot_shadcn_skill"));
   assert.ok(tools.includes("tot_shadcn_registry"));
+  const sharedSkill = await f.invoke("tot_skills", { action: "read", id: "builtin:shadcn" }, claims);
+  assert.equal(sharedSkill.result.structuredContent?.id, "builtin:shadcn");
+  assert.match(sharedSkill.result.content[1]?.text, /shadcn/i);
   assert.ok(
     tools.every(
       (name: string) =>
         (!name.startsWith("tot_") ||
           name.startsWith("tot_browser_") ||
-          ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry"].includes(name)) &&
+          ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry", "tot_skills"].includes(name)) &&
         !name.startsWith("worker_"),
     ),
   );
