@@ -4,9 +4,20 @@ import type { ChatProjection } from "./contracts.ts";
 import type { FleetRequest } from "../shared/host-links.ts";
 import { fleetChangesState, fleetControlOperations } from "../shared/host-links.ts";
 import { isRecord } from "../shared/json.ts";
-import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
+import {
+  projectPullRequestsTool,
+  readRegisteredProjectPullRequests,
+} from "./project-pull-requests.ts";
+
+import {
+  overviewDay,
+  projectOverviewTool,
+  readProjectOverview,
+  pageOverview,
+} from "./project-overview.ts";
 
 export const hostTools: McpTool[] = [
+  projectOverviewTool,
   projectPullRequestsTool,
   {
     name: "tot_hosts",
@@ -48,8 +59,7 @@ export async function callHostTool(
   input: unknown,
   projection?: ChatProjection,
 ) {
-  if (!isRecord(input))
-    throw new Error("Tot's host integration is unavailable.");
+  if (!isRecord(input)) throw new Error("Tot's host integration is unavailable.");
   if (
     name === "tot_host_thread" &&
     !fleetControlOperations.includes(input.operation as (typeof fleetControlOperations)[number])
@@ -78,13 +88,78 @@ export async function callHostTool(
       throw new Error("This host operation belongs to a former Tot conversation.");
   };
   assertCurrent();
+  if (name === projectOverviewTool.name) {
+    const scope = receipt.routineScope;
+    if (
+      (input.date !== undefined && typeof input.date !== "string") ||
+      (input.timeZone !== undefined && typeof input.timeZone !== "string")
+    )
+      throw new Error("Use a YYYY-MM-DD date and an IANA timezone.");
+    const ids = input.projectIds;
+    if (
+      ids !== undefined &&
+      (!Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > 100 ||
+        ids.some((id) => typeof id !== "string" || !id.trim()))
+    )
+      throw new Error("Choose up to 100 exact registered project IDs.");
+    if (scope?.projectId && ids?.some((id) => id !== scope.projectId))
+      throw new Error("This routine is scoped to its saved project.");
+    const projectIds = scope?.projectId ? [scope.projectId] : ids;
+    const day = overviewDay(
+      scope?.timeZone ?? input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      scope?.scheduledFor ?? new Date().toISOString(),
+      input.date,
+    );
+    const offset = input.offset ?? 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
+      throw new Error("Use the returned nextOffset for more overview results.");
+    const linked = projectIds ? [] : (chat.hostLinks?.view().hosts ?? []);
+    const sources = await Promise.allSettled([
+      readProjectOverview(chat.rpc, day, projectIds, assertCurrent),
+      ...linked.map(async (host) => {
+        if (!host.available) throw new Error("This Tot host’s pairing grant is unavailable.");
+        const result = await chat.hostLinks!.call(
+          host.id,
+          {
+            operation: "project_overview",
+            environmentId: host.environmentId,
+            reportDay: { date: day.date, timeZone: day.timeZone },
+          },
+          assertCurrent,
+        );
+        if (!Array.isArray(result.projects))
+          throw new Error("This Tot host does not provide project overviews yet.");
+        return {
+          projects: result.projects as Awaited<ReturnType<typeof readProjectOverview>>["projects"],
+        };
+      }),
+    ]);
+    assertCurrent();
+    if (projectIds && sources[0]?.status === "rejected") throw sources[0].reason;
+    const hostGaps: { host: string; message: string }[] = [];
+    const projects = sources.flatMap((source, index) => {
+      const host = linked[index - 1]?.label ?? "This Tot host";
+      if (source.status === "fulfilled")
+        return source.value.projects.map((project) => ({ host, ...project }));
+      hostGaps.push({
+        host,
+        message:
+          source.reason instanceof Error
+            ? source.reason.message.slice(0, 240)
+            : "This Tot host could not be read.",
+      });
+      return [];
+    });
+    return { day, hostGaps, ...pageOverview(projects, offset) };
+  }
   if (name === projectPullRequestsTool.name) {
     const result = await readRegisteredProjectPullRequests(chat.rpc, input, assertCurrent);
     assertCurrent();
     return result;
   }
-  if (!chat.hostLinks || !chat.hostFleet)
-    throw new Error("Tot's host integration is unavailable.");
+  if (!chat.hostLinks || !chat.hostFleet) throw new Error("Tot's host integration is unavailable.");
   if (name === "tot_hosts")
     return { local: { hostId: "local", ...chat.hostFleet.descriptor() }, ...chat.hostLinks.view() };
   if (

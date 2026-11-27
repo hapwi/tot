@@ -98,6 +98,7 @@ interface ListItemFields {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly mergedAt?: string | null | undefined;
+  readonly closedAt?: string | null | undefined;
   readonly reviewRequests?: ReadonlyArray<ReviewRequestFields> | undefined;
   readonly latestReviews?: ReadonlyArray<LatestReviewFields> | undefined;
   readonly labels?: ReadonlyArray<LabelFields> | undefined;
@@ -368,6 +369,8 @@ export interface GitHubPullRequestListItem {
   readonly deletions: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly mergedAt?: string | null;
+  readonly closedAt?: string | null;
   readonly reviewRequestLogins: ReadonlyArray<string>;
   readonly hasTeamReviewRequest: boolean;
   readonly labels: ReadonlyArray<PullRequestLabel>;
@@ -789,6 +792,8 @@ function toListItem(raw: ListItemFields): GitHubPullRequestListItem {
     deletions: raw.deletions ?? 0,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
+    ...(raw.mergedAt ? { mergedAt: raw.mergedAt } : {}),
+    ...(raw.closedAt ? { closedAt: raw.closedAt } : {}),
     reviewRequestLogins: toReviewRequestLogins(raw.reviewRequests),
     hasTeamReviewRequest: hasTeamReviewRequest(raw.reviewRequests),
     labels: toLabels(raw.labels),
@@ -802,7 +807,6 @@ interface DetailFields extends ListItemFields {
   readonly headRefOid?: string | null | undefined;
   readonly body?: string | undefined;
   readonly changedFiles?: number | undefined;
-  readonly closedAt?: string | null | undefined;
   /** The standing instruction and strategy GitHub will use once its requirements are met. */
   readonly autoMergeRequest?:
     | { readonly mergeMethod?: string | null | undefined }

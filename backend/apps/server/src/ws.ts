@@ -114,6 +114,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import { readProjectActivity } from "./orchestration-v2/ProjectActivity.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import { includeProjectBotCompletions } from "./orchestration-v2/ProjectBotCompletionProjection.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -1827,6 +1828,15 @@ const layerWsRpc = (
           ),
         [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (_input) =>
           getOrchestrationV2ArchivedShellSnapshot,
+        [ORCHESTRATION_V2_WS_METHODS.projectActivity]: (input) =>
+          readProjectActivity(sql, input).pipe(
+            Effect.mapError((cause) =>
+              new OrchestrationV2GetShellSnapshotError({
+                message: "Tot could not read the registered projects' run history.",
+                cause,
+              }),
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(

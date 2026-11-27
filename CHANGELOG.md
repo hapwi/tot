@@ -47,6 +47,13 @@
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
+## 0.65.0 candidate
+
+Tot can report what happened yesterday across your registered projects and paired Tot hosts, including projects that couldn't be checked.
+
+- Routines use their saved timezone and scheduled date, even if they start late.
+- Overviews include completed project-bot summaries without starting extra bot runs. GitHub PR outcomes use the actual merge time and show which PRs with activity that day were still unmerged at the cutoff.
+
 ## 0.64.1 - 2026-11-27
 
 Published as [`v0.64.1`](https://github.com/hapwi/tot/releases/tag/v0.64.1) from `b1e1346511a7b9a8fdae6f3bc840674bde117233`. GitHub release `461135075` was marked Latest stable with twelve verified assets.

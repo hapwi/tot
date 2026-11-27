@@ -6,6 +6,7 @@ import { isRecord } from "./shared/json.ts";
 import type { ChatCommand } from "./chat/contracts.ts";
 import { hostCapabilities } from "./host-capabilities.ts";
 import { hostRequests, approvalCommand, type HostApproval } from "./host-approvals.ts";
+import { overviewDay, readProjectOverview } from "./chat/project-overview.ts";
 import { HostAssignments } from "./host-assignments.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -131,6 +132,16 @@ export class TotHostFleet {
       throw new Error("Use a nonnegative page cursor.");
     if (request.operation === "capabilities")
       return hostCapabilities(this.chat, request.providerId, cursor, check);
+    if (request.operation === "project_overview") {
+      const date = text(request.reportDay?.date, "report date");
+      const timeZone = text(request.reportDay?.timeZone, "report timezone");
+      return readProjectOverview(
+        this.chat.rpc,
+        overviewDay(timeZone, new Date().toISOString(), date),
+        undefined,
+        check,
+      );
+    }
     const snapshot = await this.chat.rpc.shellSnapshot();
     check();
     if (this.descriptor().environmentId !== environmentId)

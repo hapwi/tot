@@ -275,11 +275,13 @@ function expectSuccess<A>(result: Result.Result<A, unknown>): A {
 }
 
 describe("pull request list decoding", () => {
-  it("treats a merge timestamp as merged even when the state still says closed", () => {
-    const [entry] = expectSuccess(
-      decodePullRequestListJson(listJson([{ state: "CLOSED", mergedAt: "2026-07-03T00:00:00Z" }])),
-    ).items;
-    expect(entry?.state).toBe("merged");
+  it("retains exact merge and close times in listing rows", () => {
+    const [merged, closed] = expectSuccess(decodePullRequestListJson(listJson([
+      { state: "CLOSED", mergedAt: "2026-07-03T00:00:00Z" },
+      { state: "CLOSED", closedAt: "2026-07-04T00:00:00Z" },
+    ]))).items;
+    expect(merged).toMatchObject({ state: "merged", mergedAt: "2026-07-03T00:00:00Z" });
+    expect(closed).toMatchObject({ state: "closed", closedAt: "2026-07-04T00:00:00Z" });
   });
 
   it("normalizes mergeability and defaults unknown values", () => {

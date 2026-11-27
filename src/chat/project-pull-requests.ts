@@ -11,6 +11,7 @@ export type ProjectPullRequestListInput = {
   state: (typeof states)[number];
   projectIds?: string[];
   mergedBetween?: MergeWindow;
+  updatedSince?: string;
   cursors?: Cursors;
   limit: number;
 };
@@ -27,7 +28,9 @@ type PullRequest = {
   isDraft: boolean;
   baseBranch: string;
   headBranch: string;
+  createdAt?: string;
   updatedAt: string;
+  closedAt?: string | null;
   mergedAt?: string | null;
 };
 

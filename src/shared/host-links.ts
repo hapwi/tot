@@ -32,6 +32,7 @@ export const fleetOperations = [
   ...fleetControlOperations,
   "reserve_assignment",
   "assignment_reservation",
+  "project_overview",
 ] as const;
 export type FleetOperation = (typeof fleetOperations)[number];
 export interface FleetRequest {
@@ -39,6 +40,7 @@ export interface FleetRequest {
   environmentId?: string;
   threadId?: string;
   projectId?: string;
+  reportDay?: { date: string; timeZone: string };
   requestId?: string;
   schemaHash?: string;
   answers?: unknown;

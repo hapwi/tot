@@ -953,6 +953,30 @@ it.effect("uses merge time for a day report and stops paging each repository pas
   }),
 );
 
+it.effect("stops overview PR pages at the first update before the inclusive start", () =>
+  Effect.gen(function* () {
+    const from = "2026-07-02T07:00:00Z";
+    const older = "2026-07-02T06:59:59Z";
+    const service = yield* makeService({
+      projects: [project({ id: "p1", workspaceRoot: "/a", repository: "acme/first" })],
+      providers: [
+        fakeProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [{ ...changeRequest(1, from), closedAt: from }, changeRequest(2, older)],
+              truncated: true,
+              continues: true,
+            }),
+        }),
+      ],
+    });
+    const page = yield* service.list({ state: "all", updatedSince: from });
+    assert.deepStrictEqual(page.entries.map(({ number, closedAt }) => [number, closedAt]), [[1, from]]);
+    assert.deepStrictEqual(page.nextCursors, {});
+    assert.isFalse(page.truncated);
+  }),
+);
+
 it.effect("reads only the repositories it was asked to carry on with", () =>
   Effect.gen(function* () {
     const listed: string[] = [];

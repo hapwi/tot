@@ -1679,6 +1679,12 @@ const WsOrchestrationV2GetArchivedShellSnapshotRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationV2ProjectActivityRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.projectActivity, {
+  payload: OrchestrationV2RpcSchemas.projectActivity.input,
+  success: OrchestrationV2RpcSchemas.projectActivity.output,
+  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2GetThreadProjectionRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
   {
@@ -2095,6 +2101,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SearchThreadStreamRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
+  WsOrchestrationV2ProjectActivityRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SendToThreadRpc,
   WsOrchestrationV2SubscribeArchivedShellRpc,

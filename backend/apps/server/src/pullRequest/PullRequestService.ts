@@ -1058,6 +1058,7 @@ export const make = Effect.gen(function* () {
       createdAt: input.item.createdAt,
       updatedAt: input.item.updatedAt,
       ...(input.item.mergedAt === undefined ? {} : { mergedAt: input.item.mergedAt }),
+      ...(input.item.closedAt === undefined ? {} : { closedAt: input.item.closedAt }),
       observedAt: input.observedAt,
       ...(input.item.checksState === undefined || input.item.checksState === null
         ? {}
@@ -1082,7 +1083,7 @@ export const make = Effect.gen(function* () {
   const listUncached: PullRequestService["Service"]["list"] = (input) =>
     Effect.gen(function* () {
       const window = input.mergedBetween;
-      const from = window ? Date.parse(window.from) : 0;
+      const from = Date.parse(window?.from ?? input.updatedSince ?? "");
       const before = window ? Date.parse(window.before) : 0;
       if (window && (input.state !== "merged" || !(from < before))) {
         return yield* new PullRequestOperationError({
@@ -1366,7 +1367,7 @@ export const make = Effect.gen(function* () {
         const boundary = batch.nextCursor === null ? null : parseListCursor(batch.nextCursor);
         // A merge also updates the PR. Once a repository's update cursor is older than the
         // inclusive start, earlier pages cannot contain another merge in this window.
-        const reachedStart = window && boundary && Date.parse(boundary.updatedBefore) < from;
+        const reachedStart = boundary !== null && Date.parse(boundary.updatedBefore) < from;
         if (batch.nextCursor !== null && !reachedStart) nextCursors[batch.key] = batch.nextCursor;
         truncated ||= batch.truncated && !reachedStart;
         const source = batch.truncated && batch.nextCursor === null && projectsByCursor.get(batch.key);
@@ -1379,7 +1380,7 @@ export const make = Effect.gen(function* () {
         }
       }
       const entries = batches.flatMap((batch) => batch.entries).filter((entry) => {
-        if (!window) return true;
+        if (!window) return !input.updatedSince || Date.parse(entry.updatedAt) >= from;
         const merged = entry.mergedAt == null ? NaN : Date.parse(entry.mergedAt);
         if (!Number.isFinite(merged) && Date.parse(entry.updatedAt) >= from) {
           coverageErrors.set(entry.projectId, {
@@ -2755,6 +2756,7 @@ export const make = Effect.gen(function* () {
         query,
         cursorEntries,
         mergedBetween,
+        updatedSince,
       // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
       // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       ] = JSON.parse(key) as [
@@ -2769,6 +2771,7 @@ export const make = Effect.gen(function* () {
         string | null,
         ReadonlyArray<[string, string]> | null,
         PullRequestListInput["mergedBetween"] | null,
+        PullRequestListInput["updatedSince"] | null,
       ];
       return listUncached({
         state,
@@ -2781,6 +2784,7 @@ export const make = Effect.gen(function* () {
         ...(query === null ? {} : { query }),
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
         ...(mergedBetween === null ? {} : { mergedBetween }),
+        ...(updatedSince === null ? {} : { updatedSince }),
       } as PullRequestListInput);
     },
     {
@@ -2812,6 +2816,7 @@ export const make = Effect.gen(function* () {
         ? null
         : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
       input.mergedBetween ?? null,
+      input.updatedSince ?? null,
     ]);
     // A replacement reader can join a lookup still finishing its previous reader's cancellation.
     return Cache.get(listCache, key).pipe(
