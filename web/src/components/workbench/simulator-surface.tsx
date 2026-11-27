@@ -1,6 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { RefreshCwIcon, SmartphoneIcon } from "@/components/icons";
 import { useDirectChat } from "@/components/chat/chat-context";
 import { SimulatorDisplay } from "./simulator-display";
@@ -227,31 +235,41 @@ export function SimulatorSurfaceView({
         </div>
       )}
       {(sessions.length > 1 || (sessions.length > 0 && !selected)) && (
-        <label className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-ui text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-2 border-b px-4 py-2 text-ui text-muted-foreground">
           Session
-          <select
-            className="min-w-0 flex-1 rounded-md border bg-background px-2 py-1 text-foreground"
+          <Select
             value={selected ? simulatorSessionKey(selected) : ""}
-            onChange={(event) => onSelectSession(event.target.value)}
+            onValueChange={onSelectSession}
           >
-            {!selected && (
-              <option value="" disabled>
-                Choose a session
-              </option>
-            )}
-            {sessions.map((item) => {
-              const screen = devices.find(
-                (entry) => entry.id === item.deviceId && entry.hostId === item.hostId,
-              );
-              return (
-                <option key={simulatorSessionKey(item)} value={simulatorSessionKey(item)}>
-                  {screen?.name} · {item.openedBy === "agent" ? "Agent session" : "Your session"} ·{" "}
-                  {new Date(item.openedAt).toLocaleTimeString()}
-                </option>
-              );
-            })}
-          </select>
-        </label>
+            <SelectTrigger
+              aria-label="Session"
+              size="sm"
+              className="min-w-0 flex-1 text-foreground"
+            >
+              <SelectValue placeholder="Choose a session" />
+            </SelectTrigger>
+            <SelectContent
+              align="start"
+              position="popper"
+              className="max-w-(--radix-select-content-available-width)"
+            >
+              <SelectGroup>
+                {sessions.map((item) => {
+                  const screen = devices.find(
+                    (entry) => entry.id === item.deviceId && entry.hostId === item.hostId,
+                  );
+                  const key = simulatorSessionKey(item);
+                  return (
+                    <SelectItem key={key} value={key} className="wrap-anywhere">
+                      {screen?.name} · {item.openedBy === "agent" ? "Agent session" : "Your session"} ·{" "}
+                      {new Date(item.openedAt).toLocaleTimeString()}
+                    </SelectItem>
+                  );
+                })}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
       )}
       {setup || !device ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
@@ -259,23 +277,32 @@ export function SimulatorSurfaceView({
             {enabled && nextDevice && (
               <div className="space-y-3">
                 <h3 className="text-sm font-medium">Open an iPhone</h3>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    aria-label="iPhone simulator"
-                    className="min-w-0 flex-1 rounded-lg border bg-background px-2 text-sm"
+                <div className="flex items-center gap-2">
+                  <Select
                     value={JSON.stringify([nextDevice.hostId, nextDevice.id])}
-                    onChange={(event) => setDeviceKey(event.target.value)}
+                    onValueChange={setDeviceKey}
                   >
-                    {devices.map((entry) => {
-                      const key = JSON.stringify([entry.hostId, entry.id]);
-                      return (
-                        <option key={key} value={key}>
-                          {entry.name} · {iosVersion(entry.version)} ·{" "}
-                          {iosHosts.find((candidate) => candidate.id === entry.hostId)?.label}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    <SelectTrigger aria-label="iPhone simulator" className="min-w-0 flex-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent
+                      align="start"
+                      position="popper"
+                      className="max-w-(--radix-select-content-available-width)"
+                    >
+                      <SelectGroup>
+                        {devices.map((entry) => {
+                          const key = JSON.stringify([entry.hostId, entry.id]);
+                          return (
+                            <SelectItem key={key} value={key} className="wrap-anywhere">
+                              {entry.name} · {iosVersion(entry.version)} ·{" "}
+                              {iosHosts.find((candidate) => candidate.id === entry.hostId)?.label}
+                            </SelectItem>
+                          );
+                        })}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                   <Button
                     disabled={Boolean(busy)}
                     onClick={() =>

@@ -13,10 +13,11 @@ import type { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 export class DeviceHostError extends Schema.TaggedError<DeviceHostError>()("DeviceHostError", {
   hostId: Schema.String,
   step: Schema.String,
+  detail: Schema.optionalKey(Schema.String),
   cause: Schema.Defect(),
 }) {
   override get message(): string {
-    return `Device host ${this.hostId} failed while ${this.step}.`;
+    return this.detail ?? `Device host ${this.hostId} failed while ${this.step}.`;
   }
 }
 
