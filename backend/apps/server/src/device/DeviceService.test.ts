@@ -233,6 +233,38 @@ const fixture = Effect.fn("fixture")(function* (
 });
 
 describe("device setup consent", () => {
+  it.effect("lists available iPhones even when the hub hides devices that never booted", () =>
+    Effect.gen(function* () {
+      const regular = "fc8b4663-4461-410a-854b-b242fb59cf39";
+      const unavailable = "fc8b4663-4461-410a-854b-b242fb59cf40";
+      const { service } = yield* fixture(
+        undefined, undefined, false, undefined, false, undefined,
+        (command, args) => Effect.succeed({
+          code: 0,
+          stderr: "",
+          stdout: command === "xcrun" && args.join(" ") === "simctl list devices available --json"
+            ? JSON.stringify({
+                devices: {
+                  "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+                    { udid: regular, name: "iPhone 17 Pro", state: "Shutdown", isAvailable: true },
+                    { udid: unavailable, name: "Unavailable phone", state: "Shutdown", isAvailable: false },
+                  ],
+                  "com.apple.CoreSimulator.SimRuntime.tvOS-27-0": [
+                    { udid: unavailable, name: "Apple TV", state: "Shutdown", isAvailable: true },
+                  ],
+                },
+              })
+            : "Pixel_API_35\n",
+        }),
+      );
+      const state = yield* service.configure({ enabled: true });
+      expect(state.devices.filter((device) => device.platform === "ios")).toEqual([{
+        id: regular, hostId: LOCAL_DEVICE_HOST_ID, name: "iPhone 17 Pro", version: "iOS 27.0",
+        platform: "ios", booted: false, physical: false,
+      }]);
+      expect(state.devices.some((device) => device.platform === "android")).toBe(true);
+    }),
+  );
   it.effect("installs the iOS runtime only on explicit request and verifies it once", () =>
     Effect.gen(function* () {
       let installed = false;

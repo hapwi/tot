@@ -3,61 +3,60 @@ import { mkdir, readFile, writeFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { shellBuildSource } from "./client-build-source.ts";
 
-/** Package UI only. Host state, provider runtimes and credentials never enter a desktop client. */
-export async function stageDesktopClient(root: string, output: string) {
-  const directory = join(output, "client");
-  const files: Record<string, string> = {};
-  const copy = async (source: string, name: string, expected?: string) => {
-    if (
-      !name ||
-      name.startsWith("/") ||
-      name.includes("\\") ||
-      name.split("/").some((part) => !part || part === "." || part === "..")
-    )
-      throw new Error("Invalid desktop client asset path.");
-    const path = join(source, name);
-    if (!(await lstat(path)).isFile())
-      throw new Error("Desktop client assets must be regular files.");
-    const bytes = await readFile(path);
-    const digest = createHash("sha256").update(bytes).digest("hex");
-    if (expected !== undefined && expected !== digest)
-      throw new Error(`The Tot interface asset changed: ${name}`);
-    return { bytes, digest };
-  };
-  const put = async (name: string, bytes: Buffer, digest: string) => {
-    const path = join(directory, name);
-    await mkdir(join(path, ".."), { recursive: true });
-    await writeFile(path, bytes);
-    files[name] = digest;
-  };
+/** Stage the current build without copying old hashed assets retained for running clients. */
+export async function stageShellBuild(root: string, directory: string) {
   const shell = join(root, "dist");
-  // Read only the built UI output, never the host's public fallback or private state.
-  const shellBuild = JSON.parse(await readFile(join(shell, "tot-client-build.json"), "utf8"));
+  const manifest = await readFile(join(shell, "tot-client-build.json"), "utf8");
+  const build = JSON.parse(manifest);
   const current = shellBuildSource(root);
   if (
-    shellBuild.sourceCommit !== current.sourceCommit ||
-    shellBuild.sourceDirty !== false ||
+    build.sourceCommit !== current.sourceCommit ||
+    build.sourceDirty !== false ||
     current.sourceDirty ||
-    shellBuild.hosted !== false ||
-    !shellBuild.files ||
-    typeof shellBuild.files !== "object" ||
-    Array.isArray(shellBuild.files) ||
-    typeof shellBuild.files["index.html"] !== "string"
+    build.hosted !== false ||
+    !build.files ||
+    typeof build.files !== "object" ||
+    Array.isArray(build.files) ||
+    typeof build.files["index.html"] !== "string"
   )
     throw new Error(
       "Rebuild the Tot interface from the current clean client sources with npm run build before packaging.",
     );
-  for (const [name, expected] of Object.entries(shellBuild.files)) {
+  const files: Record<string, string> = {};
+  for (const [name, expected] of Object.entries(build.files)) {
+    if (
+      !name ||
+      name.startsWith("/") ||
+      name.includes("\\") ||
+      ["manifest.json", "tot-client-build.json"].includes(name) ||
+      name.split("/").some((part) => !part || part === "." || part === "..")
+    )
+      throw new Error("Invalid desktop client asset path.");
     if (typeof expected !== "string") throw new Error("Invalid Tot interface build digest.");
-    const { bytes, digest } = await copy(shell, name, expected);
-    await put(name, bytes, digest);
+    const source = join(shell, name);
+    if (!(await lstat(source)).isFile())
+      throw new Error("Desktop client assets must be regular files.");
+    const bytes = await readFile(source);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    if (expected !== digest) throw new Error(`The Tot interface asset changed: ${name}`);
+    const path = join(directory, name);
+    await mkdir(join(path, ".."), { recursive: true });
+    await writeFile(path, bytes);
+    files[name] = digest;
   }
+  return { ...current, files, manifest };
+}
+
+/** Package UI only. Host state, provider runtimes and credentials never enter a desktop client. */
+export async function stageDesktopClient(root: string, output: string) {
+  const directory = join(output, "client");
+  const { sourceCommit, sourceDirty, files } = await stageShellBuild(root, directory);
   await writeFile(
     join(directory, "manifest.json"),
     JSON.stringify(
       {
-        sourceCommit: shellBuild.sourceCommit,
-        sourceDirty: shellBuild.sourceDirty,
+        sourceCommit,
+        sourceDirty,
         interface: "tot-react-v1",
         files,
       },

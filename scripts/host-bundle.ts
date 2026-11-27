@@ -16,6 +16,7 @@ import { existsSync } from "node:fs";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
+import { stageShellBuild } from "./desktop-client.ts";
 
 export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGuidance.ts";
 
@@ -103,7 +104,9 @@ export async function stageHostBundle(root: string, output: string) {
     stdio: "inherit",
   });
   await pruneHostModules(output);
-  await cp(join(root, "dist"), join(output, "dist"), { recursive: true });
+  const web = join(output, "dist");
+  const { manifest } = await stageShellBuild(root, web);
+  await writeFile(join(web, "tot-client-build.json"), manifest);
   await cp(native.distribution, join(output, "runtime/tot-chat"), {
     recursive: true,
     dereference: false,

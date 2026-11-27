@@ -26,10 +26,15 @@ test("runtime packaging copies only the frozen dependency graph, shares repeated
     }),
   );
   await writeFile(join(server, "dist/bin.mjs"), "export const pinned = true;");
+  await writeFile(join(server, "dist/bin.mjs.map"), "{}");
   for (const [name, dependencies] of [
-    ["alpha", { shared: "1.0.0" }],
+    ["alpha", { shared: "1.0.0", "node-pty": "1.0.0" }],
     ["beta", { shared: "1.0.0" }],
     ["shared", {}],
+    ["node-pty", {}],
+    ["native-for-mac", {}],
+    ["native-for-linux", {}],
+    ["native-for-intel", {}],
   ] as const) {
     const directory = join(source, "node_modules", name);
     await mkdir(directory, { recursive: true });
@@ -39,13 +44,46 @@ test("runtime packaging copies only the frozen dependency graph, shares repeated
         name,
         version: "1.0.0",
         dependencies,
-        optionalDependencies: { absent: "1.0.0" },
+        optionalDependencies:
+          name === "alpha"
+            ? {
+                absent: "1.0.0",
+                "native-for-mac": "1.0.0",
+                "native-for-linux": "1.0.0",
+                "native-for-intel": "1.0.0",
+              }
+            : {},
+        ...(name.startsWith("native-for-")
+          ? {
+              os: [name === "native-for-linux" ? "linux" : "darwin"],
+              cpu: [name === "native-for-intel" ? "x64" : "arm64"],
+            }
+          : {}),
       }),
     );
     await writeFile(join(directory, "index.js"), `module.exports = ${JSON.stringify(name)};`);
   }
-  const copied = await packageRuntime(source, server, destination);
-  assert.deepEqual(copied.map((entry) => entry.name).sort(), ["alpha", "beta", "shared"]);
+  for (const path of [
+    "prebuilds/darwin-arm64",
+    "prebuilds/darwin-x64",
+    "prebuilds/win32-arm64",
+    "third_party/conpty",
+  ]) {
+    const directory = join(source, "node_modules/node-pty", path);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "binary"), "fixture");
+  }
+  const copied = await packageRuntime(source, server, destination, {
+    platform: "darwin",
+    arch: "arm64",
+  });
+  assert.deepEqual(copied.map((entry) => entry.name).sort(), [
+    "alpha",
+    "beta",
+    "native-for-mac",
+    "node-pty",
+    "shared",
+  ]);
   assert.equal(
     await readFile(join(destination, "dist/bin.mjs"), "utf8"),
     "export const pinned = true;",
@@ -57,4 +95,11 @@ test("runtime packaging copies only the frozen dependency graph, shares repeated
   assert.equal(await realpath(join(beta, "node_modules/shared")), shared);
   await assert.rejects(access(join(destination, "node_modules/excluded")));
   await assert.rejects(access(join(alpha, "node_modules/absent")));
+  await assert.rejects(access(join(alpha, "node_modules/native-for-linux")), { code: "ENOENT" });
+  await assert.rejects(access(join(alpha, "node_modules/native-for-intel")), { code: "ENOENT" });
+  await assert.rejects(access(join(destination, "dist/bin.mjs.map")), { code: "ENOENT" });
+  const pty = await realpath(join(alpha, "node_modules/node-pty"));
+  await access(join(pty, "prebuilds/darwin-arm64/binary"));
+  for (const path of ["prebuilds/darwin-x64", "prebuilds/win32-arm64", "third_party/conpty"])
+    await assert.rejects(access(join(pty, path)), { code: "ENOENT" });
 });
