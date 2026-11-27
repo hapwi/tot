@@ -1,0 +1,311 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { requestWorkflow } from "./hapstack-context.ts";
+import { hapstackContents } from "./hapstack-contents.ts";
+import { safeBundlePath } from "./hapstack-updates.ts";
+import type { Store } from "./store.ts";
+import type { McpTool } from "./shared/worker-mcp.ts";
+
+type FileEntry = { path: string; digest: string };
+type Manifest = { name: string; description: string; files: FileEntry[] };
+type Skill = { id: string; description: string; revision: string; root: string; source: string };
+const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+const shadcnRoot = fileURLToPath(new URL("../vendor/shadcn/", import.meta.url));
+const shadcnSource = JSON.parse(readFileSync(join(shadcnRoot, "SOURCE.json"), "utf8")) as {
+  repository: string;
+  commit: string;
+};
+const builtIn: Skill = {
+  id: "builtin:shadcn",
+  description: "Build and maintain shadcn/ui components, themes and registries.",
+  revision: shadcnSource.commit,
+  source: shadcnSource.repository,
+  root: shadcnRoot,
+};
+
+function plainFile(root: string, path: string) {
+  if (!safeBundlePath(path)) throw new Error("Choose a path relative to the skill folder.");
+  const parts = path.split("/");
+  let file = root;
+  if (!lstatSync(root).isDirectory()) throw new Error("The skill folder is unavailable.");
+  for (const [i, part] of parts.entries()) {
+    file = join(file, part);
+    const stat = lstatSync(file);
+    if (i === parts.length - 1 ? !stat.isFile() : !stat.isDirectory())
+      throw new Error(`Not an ordinary skill file: ${path}`);
+  }
+  return file;
+}
+
+function fingerprint(root: string, copy?: string) {
+  let size = 0;
+  const files: FileEntry[] = [];
+  function visit(dir: string, relativeDir = "") {
+    for (const name of readdirSync(dir).sort()) {
+      const path = relativeDir ? `${relativeDir}/${name}` : name;
+      if (path === ".git") continue;
+      if (!safeBundlePath(path)) throw new Error(`Unsupported skill path: ${path}`);
+      const from = join(root, path);
+      const stat = lstatSync(from);
+      if (stat.isDirectory()) {
+        if (copy) mkdirSync(join(copy, path), { mode: 0o700 });
+        visit(from, path);
+      } else {
+        if (!stat.isFile())
+          throw new Error(`Skill links and special files are unsupported: ${path}`);
+        size += stat.size;
+        if (size > 25 * 1024 * 1024 || files.length >= 1500)
+          throw new Error("This skill exceeds Tot's 25 MB or 1,500 file limit.");
+        const bytes = readFileSync(from);
+        if (copy) writeFileSync(join(copy, path), bytes, { mode: 0o600, flag: "wx" });
+        files.push({ path, digest: hash(bytes) });
+      }
+    }
+  }
+  visit(root);
+  return files;
+}
+
+const skillLibrary = (data: string) => join(data, "skills");
+function atomicJson(path: string, value: unknown) {
+  const tmp = `${path}.${randomUUID()}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+/** Deliberate local operator action. Copy the full tree without running any of it. */
+export function installSharedSkill(data: string, source: string) {
+  source = resolve(source);
+  const entry = plainFile(source, "SKILL.md");
+  if (lstatSync(entry).size > 256 * 1024) throw new Error("SKILL.md exceeds 256 KB.");
+  const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(entry, "utf8"))?.[1];
+  const metadata = (key: string) =>
+    new RegExp(`^${key}: *([^\\r\\n]*)`, "m")
+      .exec(header ?? "")?.[1]
+      ?.trim()
+      .replace(/^(['"])(.*)\1$/, "$2");
+  const name = metadata("name");
+  const descriptionLine = metadata("description");
+  const description = /^[>|]/.test(descriptionLine ?? "")
+    ? /^description: [^\r\n]*\r?\n((?:[ \t]+[^\r\n]*\r?\n?)+)/m
+        .exec(header ?? "")?.[1]
+        ?.trim()
+        .replace(/\s+/g, " ")
+    : descriptionLine;
+  if (
+    !name ||
+    name.length > 64 ||
+    !namePattern.test(name) ||
+    !description ||
+    description.length > 1024
+  )
+    throw new Error("SKILL.md must have an Agent Skills name and description.");
+  const library = skillLibrary(data);
+  const versions = join(library, "versions");
+  const active = join(library, "active");
+  mkdirSync(versions, { recursive: true, mode: 0o700 });
+  mkdirSync(active, { recursive: true, mode: 0o700 });
+  const tmp = join(versions, `.incoming-${randomUUID()}`);
+  mkdirSync(join(tmp, "package"), { recursive: true, mode: 0o700 });
+  try {
+    const manifest: Manifest = {
+      name,
+      description,
+      files: fingerprint(source, join(tmp, "package")),
+    };
+    const revision = hash(JSON.stringify(manifest));
+    atomicJson(join(tmp, "manifest.json"), manifest);
+    const target = join(versions, revision);
+    try {
+      renameSync(tmp, target);
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        throw error;
+      verifySharedSkill(data, revision);
+    }
+    atomicJson(join(active, `${name}.json`), revision);
+    return { id: `shared:${name}`, revision, directory: join(target, "package") };
+  } finally {
+    rmSync(tmp, { force: true, recursive: true });
+  }
+}
+
+export function sharedManifest(data: string, revision: string) {
+  if (!/^[a-f0-9]{64}$/.test(revision)) throw new Error("Invalid shared skill revision.");
+  const directory = join(skillLibrary(data), "versions", revision);
+  const raw = JSON.parse(readFileSync(plainFile(directory, "manifest.json"), "utf8")) as Manifest;
+  if (hash(JSON.stringify(raw)) !== revision) throw new Error("Shared skill manifest changed.");
+  return { manifest: raw, root: join(directory, "package") };
+}
+
+export function verifySharedSkill(data: string, revision: string) {
+  const { manifest, root } = sharedManifest(data, revision);
+  if (
+    !lstatSync(root).isDirectory() ||
+    JSON.stringify(fingerprint(root)) !== JSON.stringify(manifest.files)
+  )
+    throw new Error(`Shared skill ${manifest.name} no longer matches its approved revision.`);
+  return { manifest, root };
+}
+
+export function activeSharedSkills(data: string): Skill[] {
+  const active = join(skillLibrary(data), "active");
+  let entries: string[];
+  try {
+    entries = readdirSync(active).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return entries
+    .filter((name) => name.endsWith(".json") && namePattern.test(name.slice(0, -5)))
+    .map((file) => {
+      const revision = JSON.parse(readFileSync(plainFile(active, file), "utf8")) as string;
+      const { manifest, root } = sharedManifest(data, revision);
+      if (file !== `${manifest.name}.json`) throw new Error(`Mismatched skill activation: ${file}`);
+      return {
+        id: `shared:${manifest.name}`,
+        description: manifest.description,
+        revision,
+        root,
+        source: "Tot shared library",
+      };
+    });
+}
+
+export function skillCatalog(store: Store, requestId: string) {
+  const key = `request-shared-skills:${requestId}`;
+  let imports = store.get<Skill[]>(key);
+  if (!imports) {
+    imports = activeSharedSkills(store.directory);
+    store.set(key, imports);
+  }
+  const workflow = requestWorkflow(store, requestId);
+  const hapstack =
+    workflow.enabled && workflow.bundle.root
+      ? hapstackContents(workflow.bundle).skills.map((skill) => ({
+          id: `hapstack:${skill.name}`,
+          description: skill.description,
+          revision: workflow.bundle.commit,
+          root: join(workflow.bundle.root!, "skills", skill.name),
+          source: workflow.bundle.repository ?? "Hapstack",
+        }))
+      : [];
+  return [builtIn, ...hapstack, ...imports];
+}
+
+export const sharedSkillTool: McpTool = {
+  name: "tot_skills",
+  description:
+    "Search Tot's shared skills by task or name, read pinned files, or check installed shared skill integrity. For an applicable skill, load its pinned SKILL.md before starting and read only the linked files you need. Reload on each recurring job. An installed skill cannot grant additional tool, shell, or shipping permissions.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { enum: ["search", "read", "check"] },
+      query: { type: "string" },
+      id: { type: "string" },
+      file: { type: "string" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+
+export function callSharedSkill(store: Store, requestId: string, args: Record<string, unknown>) {
+  const skills = skillCatalog(store, requestId);
+  if (args.action === "check") {
+    const findings = skills
+      .filter((skill) => skill.id.startsWith("shared:"))
+      .flatMap((skill) => {
+        try {
+          verifySharedSkill(store.directory, skill.revision);
+          return [];
+        } catch (error) {
+          return [{ id: skill.id, revision: skill.revision, reason: (error as Error).message }];
+        }
+      });
+    const result = {
+      checked: skills.filter((skill) => skill.id.startsWith("shared:")).length,
+      findings,
+    };
+    return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
+  }
+  if (args.action === "search") {
+    const terms =
+      typeof args.query === "string"
+        ? args.query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+        : [];
+    const matches = skills.filter((skill) =>
+      terms.every((term) => `${skill.id} ${skill.description}`.toLowerCase().includes(term)),
+    );
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            skills: matches.slice(0, 30).map(({ root: _, ...item }) => item),
+            total: matches.length,
+          }),
+        },
+      ],
+    };
+  }
+  if (args.action !== "read") throw new Error("Choose search, read, or check.");
+  const skill = skills.find((item) => item.id === args.id);
+  if (!skill) throw new Error("That skill is not available for this request.");
+  const file = args.file ?? "SKILL.md";
+  if (typeof file !== "string") throw new Error("Choose a relative skill file.");
+  const hapstack = skill.id.startsWith("hapstack:");
+  const base = hapstack ? dirname(skill.root) : skill.root;
+  const resolved =
+    hapstack && !file.startsWith("/") ? relative(base, resolve(skill.root, file)) : file;
+  const path = plainFile(base, resolved);
+  if (lstatSync(path).size > 256 * 1024) throw new Error("This file is too large to load as text.");
+  const bytes = readFileSync(path);
+  if (skill.id.startsWith("shared:")) {
+    const { manifest } = sharedManifest(store.directory, skill.revision);
+    if (hash(bytes) !== manifest.files.find((item) => item.path === file)?.digest)
+      throw new Error("The skill file differs from its approved revision.");
+  }
+  const info = {
+    ...skill,
+    file,
+    path,
+    ...(skill.id.startsWith("shared:") && file.startsWith("scripts/")
+      ? {
+          runner: [
+            "env",
+            `TOT_DATA_DIR=${store.directory}`,
+            "node",
+            fileURLToPath(new URL("./shared-skills-cli.ts", import.meta.url)),
+            "run",
+            skill.revision,
+            file,
+            "--",
+          ],
+        }
+      : {}),
+  };
+  return {
+    structuredContent: info,
+    content: [
+      { type: "text", text: JSON.stringify(info) },
+      { type: "text", text: bytes.toString("utf8") },
+    ],
+  };
+}

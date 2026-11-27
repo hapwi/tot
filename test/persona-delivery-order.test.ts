@@ -821,6 +821,8 @@ test("scheduled persona jobs retain independent queueing rather than steering th
   assert.equal(f.messages[0]?.deliveryIntent, undefined);
   assert.equal(f.messages[0]?.preserveActiveModel, undefined);
   assert.deepEqual(f.messages[0]?.dispatchMode, { type: "queue_after_active" });
+  assert.match(f.messages[0]?.text ?? "", /Before this scheduled job, reload .*SKILL\.md/);
+  assert.match(f.messages[0]?.text ?? "", /Load any applicable pinned shared skill fresh/);
 });
 
 test("a completion that beats a send acknowledgement never reports a future response", async (t) => {

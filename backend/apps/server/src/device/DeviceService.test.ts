@@ -236,11 +236,18 @@ describe("device setup consent", () => {
   it.effect("installs the iOS runtime only on explicit request and verifies it once", () =>
     Effect.gen(function* () {
       let installed = false;
+      let failForSpace = true;
       const downloads: string[][] = [];
+      const started = yield* Deferred.make<void>();
+      const finishDownload = yield* Deferred.make<void>();
       const { service } = yield* fixture(undefined, undefined, false, undefined, false, undefined, (command, args) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (command === "xcodebuild") {
+            if (failForSpace)
+              return { code: 1, stdout: "", stderr: "Insufficient space available. Requires 8.07 GB" };
             downloads.push([...args]);
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(finishDownload);
             installed = true;
           }
           return {
@@ -254,7 +261,16 @@ describe("device setup consent", () => {
       expect(Exit.isFailure(yield* Effect.exit(service.installIosRuntime(LOCAL_DEVICE_HOST_ID)))).toBe(true);
       expect(downloads).toEqual([]);
       yield* service.configure({ enabled: true });
-      yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID);
+      const failed = yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID).pipe(Effect.flip);
+      expect(failed.message).toContain("this iOS runtime requires 8.07 GB");
+      expect((yield* service.state).iosRuntimeSetup?.[LOCAL_DEVICE_HOST_ID]).toBeUndefined();
+      failForSpace = false;
+      const install = yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID).pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      expect((yield* service.state).iosRuntimeSetup?.[LOCAL_DEVICE_HOST_ID]).toBe("installing");
+      yield* Deferred.succeed(finishDownload, undefined);
+      yield* Fiber.join(install);
+      expect((yield* service.state).iosRuntimeSetup?.[LOCAL_DEVICE_HOST_ID]).toBe("ready");
       yield* service.installIosRuntime(LOCAL_DEVICE_HOST_ID);
       expect(downloads).toEqual([["-downloadPlatform", "iOS"]]);
     }),

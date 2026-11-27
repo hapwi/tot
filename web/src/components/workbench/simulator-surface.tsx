@@ -34,6 +34,8 @@ export function SimulatorSurfaceView({
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string>();
   const [target, setTarget] = useState("");
+  const [macUser, setMacUser] = useState("");
+  const [useSshAlias, setUseSshAlias] = useState(false);
   const [deviceKey, setDeviceKey] = useState("");
   const [setup, setSetup] = useState(false);
   const [discovered, setDiscovered] = useState(false);
@@ -50,6 +52,13 @@ export function SimulatorSurfaceView({
     state?.hosts.filter((host) =>
       host.platforms.some((platform) => platform.platform === "ios" && platform.available),
     ) ?? [];
+  const runtimeSetups = iosHosts.flatMap((entry) => {
+    const phase = state?.iosRuntimeSetup?.[entry.id];
+    return phase && phase !== "ready" ? [{ ...entry, phase }] : [];
+  });
+  const runtimeReady = iosHosts.some(
+    (entry) => state?.iosRuntimeSetup?.[entry.id] === "ready" || preparedHosts.includes(entry.id),
+  );
   const localPlatform = state?.hosts
     .find((item) => item.id === "local")
     ?.platforms.find((platform) => platform.platform === "ios");
@@ -129,14 +138,37 @@ export function SimulatorSurfaceView({
     );
   const connect = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const ssh = target.trim();
-    if (!ssh) return;
+    const address = target.trim();
+    const user = macUser.trim();
+    if (!address || (!useSshAlias && !user)) return;
     void act("Checking Mac connection…", async () => {
+      if (
+        !/^[a-z\d][a-z\d._-]*$/i.test(address) ||
+        (!useSshAlias && !/^[a-z\d_][a-z\d_.-]*$/i.test(user))
+      )
+        throw new Error(
+          "Use the Mac’s short username and Tailscale hostname, without a URL or spaces.",
+        );
+      const ssh = useSshAlias ? address : `${user}@${address}`;
       const settings = await rpc.request("server.getSettings", {});
       const hosts = settings.deviceHosts ?? [];
       const existing = hosts.find((item) => item.target === ssh);
-      const candidate = existing ?? { id: `mac-${crypto.randomUUID()}`, label: ssh, target: ssh };
-      const checked = await rpc.request("device.testHost", candidate, { timeoutMs: 45_000 });
+      const id = [...crypto.getRandomValues(new Uint8Array(12))]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+      const candidate = existing ?? { id: `mac-${id}`, label: address, target: ssh };
+      const checked = await rpc
+        .request("device.testHost", candidate, { timeoutMs: 50_000 })
+        .catch((cause: unknown) => {
+          if (
+            !(cause instanceof Error) ||
+            cause.message !== "Tot rejected the conversation request."
+          )
+            throw cause;
+          throw new Error(
+            "The Tot host couldn’t verify SSH access to this Mac. Check the Mac username, Remote Login, and that the host can sign in over Tailscale without a password prompt.",
+          );
+        });
       const ios = checked.platforms.find((item) => item.platform === "ios");
       if (!ios?.available)
         throw new Error(ios?.reason ?? "Xcode could not be reached on this Mac.");
@@ -147,9 +179,10 @@ export function SimulatorSurfaceView({
           { mutation: true },
         );
       setDiscovered(true); // The connection flow owns the first scan.
-      if (!enabled) await configure(true, true);
+      if (!enabled) await configure(true, state.agentAccessEnabled);
       await refresh();
       setTarget("");
+      setMacUser("");
       setSetup(false);
     });
   };
@@ -281,7 +314,7 @@ export function SimulatorSurfaceView({
                     onClick={() =>
                       void act("Setting up this Mac…", async () => {
                         setDiscovered(true);
-                        await configure(true, true);
+                        await configure(true, state.agentAccessEnabled);
                         await refresh();
                       })
                     }
@@ -296,44 +329,59 @@ export function SimulatorSurfaceView({
             {enabled && !devices.length && (
               <div className="space-y-2 rounded-lg border px-4 py-3">
                 <h3 className="text-sm font-medium">
-                  {listing || !discovered
-                    ? "Finding iPhones…"
-                    : iosHosts.length
-                      ? "No iPhones available yet"
-                      : "Connect a Mac with Xcode"}
+                  {runtimeSetups.length
+                    ? "Setting up the iOS runtime"
+                    : listing || !discovered
+                      ? "Finding iPhones…"
+                      : iosHosts.length
+                        ? "No iPhones available yet"
+                        : "Connect a Mac with Xcode"}
                 </h3>
                 <p className="text-ui leading-relaxed text-muted-foreground">
-                  {listing || !discovered
-                    ? "Tot starts the device helpers on your Mac the first time you use them."
-                    : iosHosts.length
-                      ? preparedHosts.length
-                        ? "The iOS runtime is ready. If no device appears, add an iPhone in Xcode’s Devices and Simulators window, then check again."
-                        : "Install the iOS runtime from Apple on your Mac. This is a large download."
-                      : "Complete Xcode’s first launch on the Mac, then check the connection below."}
+                  {runtimeSetups.length
+                    ? "Xcode runs the download and installation on the Mac. The Mac must stay awake and connected."
+                    : listing || !discovered
+                      ? "Tot starts the device helpers on your Mac the first time you use them."
+                      : iosHosts.length
+                        ? runtimeReady
+                          ? "The iOS runtime is ready. If no device appears, add an iPhone in Xcode’s Devices and Simulators window, then check again."
+                          : "Install the iOS runtime from Apple on your Mac. This is a large download."
+                        : "Complete Xcode’s first launch on the Mac, then check the connection below."}
                 </p>
+                {runtimeSetups.map(({ id, label, phase }) => (
+                  <p key={id} role="status" className="flex items-center gap-2 text-ui">
+                    <RefreshCwIcon className="size-3.5 motion-safe:animate-spin" />
+                    {label}:{" "}
+                    {phase === "checking"
+                      ? "Checking installed runtimes"
+                      : phase === "verifying"
+                        ? "Verifying the installation"
+                        : "Xcode is downloading or installing the runtime"}
+                  </p>
+                ))}
                 <div className="flex flex-wrap gap-2">
                   {!listing &&
                     discovered &&
                     iosHosts
-                      .filter((entry) => !preparedHosts.includes(entry.id))
+                      .filter(
+                        (entry) =>
+                          !preparedHosts.includes(entry.id) && !state.iosRuntimeSetup?.[entry.id],
+                      )
                       .map((entry) => (
                         <Button
                           key={entry.id}
                           size="sm"
                           disabled={Boolean(busy)}
                           onClick={() =>
-                            void act(
-                              `Checking and downloading the iOS runtime on ${entry.label}…`,
-                              async () => {
-                                await rpc.request(
-                                  "device.installIosRuntime",
-                                  { hostId: entry.id },
-                                  { mutation: true, timeoutMs: 1_860_000 },
-                                );
-                                setPreparedHosts((previous) => [...previous, entry.id]);
-                                await refresh();
-                              },
-                            )
+                            void act(`Preparing the iOS runtime on ${entry.label}…`, async () => {
+                              await rpc.request(
+                                "device.installIosRuntime",
+                                { hostId: entry.id },
+                                { mutation: true, timeoutMs: 1_860_000 },
+                              );
+                              setPreparedHosts((previous) => [...previous, entry.id]);
+                              await refresh();
+                            })
                           }
                         >
                           Install iOS runtime{iosHosts.length > 1 ? ` · ${entry.label}` : ""}
@@ -357,30 +405,53 @@ export function SimulatorSurfaceView({
             ))}
             <form onSubmit={connect} className="space-y-2.5">
               <div>
-                <label htmlFor="tot-simulator-mac" className="text-sm font-medium">
-                  Connect a Mac over SSH
-                </label>
+                <h3 className="text-sm font-medium">Connect a Mac over Tailscale</h3>
                 <p className="mt-1 text-ui text-muted-foreground">
-                  Use an SSH alias or a login like user@mac from the Tot host. The Mac needs Xcode,
-                  Node.js 22 or newer, and npm on the SSH path.
+                  Put the Tot host and Mac on the same tailnet. Enable Remote Login on the Mac and
+                  allow SSH access from the Tot host. Set up Xcode, Node.js 22 or newer, and npm on
+                  the Mac.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Input
-                  id="tot-simulator-mac"
-                  className="min-w-32 flex-1"
-                  value={target}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="mac"
-                  onChange={(event) => setTarget(event.target.value)}
-                  required
+              <label className="flex items-center gap-2 text-ui">
+                <input
+                  type="checkbox"
+                  checked={useSshAlias}
+                  disabled={Boolean(busy)}
+                  onChange={(event) => setUseSshAlias(event.target.checked)}
                 />
+                Use an existing SSH alias on the Tot host
+              </label>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="min-w-40 flex-1 space-y-1 text-ui">
+                  <span>{useSshAlias ? "SSH alias" : "Mac’s Tailscale hostname"}</span>
+                  <Input
+                    id="tot-simulator-mac"
+                    value={target}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={useSshAlias ? "mac" : "my-mac.example.ts.net"}
+                    onChange={(event) => setTarget(event.target.value)}
+                    required
+                  />
+                </label>
+                {!useSshAlias && (
+                  <label className="min-w-28 flex-1 space-y-1 text-ui">
+                    <span>Mac username</span>
+                    <Input
+                      value={macUser}
+                      onChange={(event) => setMacUser(event.target.value)}
+                      placeholder="Short account name"
+                      autoComplete="off"
+                      spellCheck={false}
+                      required
+                    />
+                  </label>
+                )}
                 <Button
                   type="submit"
                   size="sm"
                   variant="outline"
-                  disabled={Boolean(busy) || !target.trim()}
+                  disabled={Boolean(busy) || !target.trim() || (!useSshAlias && !macUser.trim())}
                 >
                   Test & connect
                 </Button>

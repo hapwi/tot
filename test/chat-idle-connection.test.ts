@@ -27,6 +27,37 @@ class Socket extends EventTarget {
 }
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test("browser RPC reports an actionable iOS runtime rejection without exposing unrelated failures", async (t) => {
+  let socket: Socket;
+  const rpc = new ChatRpc({
+    origin: "https://tot.example",
+    fetch: (async () => Response.json({ ticket: "ticket" })) as typeof fetch,
+    socket: () => (socket = new Socket()) as unknown as WebSocket,
+  });
+  t.after(() => rpc.close());
+  const install = assert.rejects(
+    rpc.request("device.installIosRuntime", { hostId: "mac" }, { mutation: true }),
+    /iOS runtime requires 8\.07 GB/,
+  );
+  const unrelated = assert.rejects(
+    rpc.request("server.getConfig", {}),
+    /^Error: Tot rejected the conversation request\.$/,
+  );
+  await tick();
+  for (const frame of socket!.sent) {
+    socket!.receive({
+      _tag: "Exit", requestId: frame.id,
+      exit: {
+        _tag: "Failure",
+        cause: [{ _tag: "Fail", error: {
+          _tag: "DeviceHostUnavailableError", reason: "Xcode says this iOS runtime requires 8.07 GB.",
+        } }],
+      },
+    });
+  }
+  await Promise.all([install, unrelated]);
+});
+
 for (const responds of [false, true]) {
   test(`idle heartbeat ${responds ? "retains a responsive connection" : "retires a silent OPEN connection and resumes without resending"}`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

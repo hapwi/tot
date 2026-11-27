@@ -86,13 +86,18 @@ try {
   await simulatorOption.locator("svg").waitFor();
   await simulatorOption.click();
   await page.setViewportSize({ width: 360, height: 675 });
-  const mac = page.getByRole("textbox", { name: "Connect a Mac over SSH" });
-  await mac.fill("offline");
+  const alias = page.getByRole("checkbox", { name: "Use an existing SSH alias on the Tot host" });
+  await alias.check();
+  await page.getByRole("textbox", { name: "SSH alias" }).fill("offline");
   await page.getByRole("button", { name: "Test & connect" }).click();
   await page.getByRole("alert").filter({ hasText: "Could not connect" }).waitFor();
-  await mac.fill("mac");
+  await alias.uncheck();
+  await page.getByRole("textbox", { name: "Mac’s Tailscale hostname" }).fill("example-mac.example.ts.net");
+  await page.getByRole("textbox", { name: "Mac username" }).fill("mac-user");
   await page.getByRole("button", { name: "Test & connect" }).click();
   await page.getByRole("button", { name: "Install iOS runtime" }).click();
+  await page.getByText("Build Mac: Xcode is downloading or installing the runtime").waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event("fixture-runtime-installed")));
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await page
     .waitForFunction(
