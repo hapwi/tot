@@ -98,6 +98,15 @@ try {
   await page.getByRole("button", { name: "Install iOS runtime" }).click();
   await page.getByText("Build Mac: Xcode is downloading or installing the runtime").waitFor();
   await page.evaluate(() => window.dispatchEvent(new Event("fixture-runtime-installed")));
+  const picker = page.getByRole("combobox", { name: "iPhone simulator" });
+  await picker.press("Space");
+  const deviceOptions = page.getByRole("listbox");
+  const wantedDevice = deviceOptions.getByRole("option", { name: /iPhone 17 Pro/ });
+  await wantedDevice.waitFor();
+  const menuBounds = await deviceOptions.boundingBox();
+  assert.ok(menuBounds && menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 360);
+  await wantedDevice.press("Enter");
+  await picker.filter({ hasText: "iPhone 17 Pro" }).waitFor();
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await page
     .waitForFunction(

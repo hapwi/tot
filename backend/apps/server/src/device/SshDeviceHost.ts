@@ -70,9 +70,22 @@ const bootstrap = (
     stdin: remoteDeviceScript(owner, mode),
     timeoutMs: mode === "start" || mode === "agent-start" ? 1_300_000 : 45_000,
   }).pipe(
-    Effect.mapError(
-      (cause) => new DeviceHost.DeviceHostError({ hostId: config.id, step: mode, cause }),
-    ),
+    Effect.mapError((cause) => {
+      const detail = /\bENOSPC\b|no space left on device/i.test(cause.message)
+        ? "The simulator Mac is out of disk space. Free space on the Mac and retry."
+        : mode === "agent-start" &&
+            /Installing agent-device:|Missing installed entry for agent-device/.test(cause.message)
+          ? "Could not install the simulator agent tools on the Mac. Check free space and npm access on that Mac, then retry."
+          : mode === "agent-start" && /agent-device daemon did not become ready/.test(cause.message)
+            ? "The simulator agent tools installed, but their daemon did not start on the Mac. Retry agent control."
+            : undefined;
+      return new DeviceHost.DeviceHostError({
+        hostId: config.id,
+        step: mode,
+        ...(detail ? { detail } : {}),
+        cause,
+      });
+    }),
   );
 
 const ownerFor = Effect.fn("SshDeviceHost.ownerFor")(function* (hostId: string) {
@@ -188,14 +201,10 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       ),
     );
 
-  const connectOnce = Effect.fn("SshDeviceHost.connectOnce")(function* (): Effect.fn.Return<
-    DeviceHost.DeviceHostReady & { agentDevice?: DeviceHost.DeviceHostAgentReady["agentDevice"] },
-    DeviceHost.DeviceHostError
-  > {
+  const startRemote = Effect.fn("SshDeviceHost.startRemote")(function* (agent: boolean) {
     activated = true;
-    const result = yield* provide(bootstrap(config, owner, wantsAgent ? "agent-start" : "start"));
-    yield* onStatus("starting");
-    const remote = yield* decodeStarted(result.stdout.trim()).pipe(
+    const result = yield* provide(bootstrap(config, owner, agent ? "agent-start" : "start"));
+    return yield* decodeStarted(result.stdout.trim()).pipe(
       Effect.mapError(
         (cause) =>
           new DeviceHost.DeviceHostError({
@@ -205,6 +214,16 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
           }),
       ),
     );
+  });
+
+  const connectOnce = Effect.fn("SshDeviceHost.connectOnce")(function* (
+    prepared?: typeof Started.Type,
+  ): Effect.fn.Return<
+    DeviceHost.DeviceHostReady & { agentDevice?: DeviceHost.DeviceHostAgentReady["agentDevice"] },
+    DeviceHost.DeviceHostError
+  > {
+    const remote = prepared ?? (yield* startRemote(wantsAgent));
+    yield* onStatus("starting");
     summary = {
       ...summary,
       platforms: remote.platforms,
@@ -356,9 +375,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     return next;
   });
 
-  const connect = Effect.fn("SshDeviceHost.connect")(function* () {
+  const connect = Effect.fn("SshDeviceHost.connect")(function* (prepared?: typeof Started.Type) {
     for (let attempt = 0; ; attempt++) {
-      const result = yield* connectOnce().pipe(Effect.result);
+      const result = yield* connectOnce(prepared).pipe(Effect.result);
       if (result._tag === "Success") return result.success;
       const failedScope = connectionScope;
       connectionScope = null;
@@ -405,22 +424,34 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
   const changeAgent = (enabled: boolean) =>
     lock.withPermit(
       Effect.gen(function* () {
-        wantsAgent = enabled;
         if (enabled && ready?.agentDevice) return { ...ready, agentDevice: ready.agentDevice };
+        // Installation or daemon startup can fail. Leave the live screen's SSH
+        // tunnel intact until the Mac has actually started the agent tools.
+        const prepared = enabled ? yield* startRemote(true) : undefined;
+        if (prepared && (prepared.daemonPort === undefined || !prepared.token || !prepared.entryPath))
+          return yield* new DeviceHost.DeviceHostError({
+            hostId: config.id,
+            step: "starting agent tools",
+            detail: "The Mac did not report a running simulator agent. Retry agent control.",
+            cause: new Error("Daemon endpoint missing"),
+          });
+        wantsAgent = enabled;
         if (!enabled && !ready?.agentDevice) return null;
         ready = null;
         const previousScope = connectionScope;
         connectionScope = null;
         if (previousScope) yield* Scope.close(previousScope, Exit.void);
         if (!enabled) yield* provide(bootstrap(config, owner, "stop-agent"));
-        return yield* connect().pipe(
+        return yield* connect(prepared).pipe(
           Effect.onError(() =>
             Effect.gen(function* () {
               const failedScope = connectionScope;
               connectionScope = null;
               if (failedScope) yield* Scope.close(failedScope, Exit.void);
-              if (enabled)
+              if (enabled) {
+                wantsAgent = false;
                 yield* provide(bootstrap(config, owner, "stop-agent")).pipe(Effect.ignore);
+              }
             }),
           ),
         );

@@ -299,7 +299,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                     ? nodeRuntimeUnavailableMessage("Local device support")
                     : error.step === "probe"
                       ? "Could not connect to this host over SSH."
-                      : `Device support failed during ${error.step}.`,
+                      : error.detail ?? `Device support failed during ${error.step}.`,
                 cause: error,
               }),
           ),
@@ -358,7 +358,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                         ? error.message
                         : error.step === "probe"
                           ? "Could not connect to this host over SSH."
-                          : `Device support failed during ${error.step}.`,
+                          : error.detail ?? `Device support failed during ${error.step}.`,
                 cause: error,
               }),
           ),

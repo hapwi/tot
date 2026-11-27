@@ -34,6 +34,11 @@ const device = {
   booted: false,
   physical: false,
 };
+const alternate = {
+  ...device,
+  id: "sim-18",
+  name: "iPhone 18 Pro Max — a simulator with a long name",
+};
 let state: SimulatorState = {
   hosts: [],
   hostStatus: "disabled",
@@ -85,10 +90,12 @@ const rpc = {
         await new Promise<void>((finish) => {
           window.addEventListener("fixture-runtime-installed", () => finish(), { once: true });
         });
-        return publish({ devices: [device], iosRuntimeSetup: { [host.id]: "ready" } });
+        return publish({ devices: [alternate, device], iosRuntimeSetup: { [host.id]: "ready" } });
       case "device.list":
         return state;
       case "device.open": {
+        if (payload.hostId !== host.id || payload.deviceId !== device.id)
+          throw new Error("Expected the selected iPhone 17 Pro on the Build Mac.");
         const opened = {
           hostId: host.id,
           threadId: "owner",

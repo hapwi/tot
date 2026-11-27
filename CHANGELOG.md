@@ -4,6 +4,8 @@
 
 - Desktop downloads and installations are smaller. Tot ships only the current web interface and removes binaries for other platforms, without dropping provider or terminal support.
 - Tot lists available iPhone simulators before their first boot. Paired physical phones stay out of the simulator picker.
+- Simulator device and session pickers now use Tot’s standard dropdowns.
+- A failed agent-tools startup on a remote Mac no longer disconnects the live simulator. Tot explains common startup failures and gives agents the steps to install an iOS simulator build on that Mac.
 
 - On iPhone, simple cards use compact rows with a single label, optional artwork and an aligned value.
 
