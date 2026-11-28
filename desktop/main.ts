@@ -21,6 +21,7 @@ import {
 import { refreshAppImageLauncherIcon, repairAppImageLauncher } from "./appimage-launcher.ts";
 import { prepareAppImageUpdate } from "./appimage-prepare.ts";
 import { homedir } from "node:os";
+import { rm } from "node:fs/promises";
 import type {
   DesktopSnapshot,
   BridgeCapability,
@@ -63,6 +64,8 @@ import { capturePage, cropEmulatedPreviewCapture, waitForBrowserCapturePaint } f
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { macToolbarHoverContains } from "./browser-toolbar-geometry.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
+import { updateRecovery } from "./update-recovery.ts";
+import { hostInstallStages } from "../src/shared/host-update.ts";
 import { createServiceScreen } from "./service-screen.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -98,6 +101,8 @@ import {
   readUpdateIntent,
   clearUpdateIntent,
   matchesUpdateIntent,
+  writeAppUpdateHandoff,
+  consumeAppUpdateHandoff,
 } from "./update-intent.ts";
 import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
 import { hostControllerPollMs } from "../src/update-timing.ts";
@@ -1583,30 +1588,45 @@ async function start() {
     void removeStaleMacUpdates(macApp, { backups: !lastUpdateFailure });
   }
   const hostUpdateTransportForConnection = hostUpdateTransport(origin, hostFetch);
-  const updateRemote = async (version: string) => {
+  const updateRemote = async (version: string, hostBeforeRelaunch?: HostUpdateView) => {
+    let restarting = false;
     try {
       await updateRemoteHost({
         version,
+        original: hostBeforeRelaunch,
         transport: hostUpdateTransportForConnection,
-        progress: (reason, percent) =>
+        progress: (reason, percent, phase) => {
           updates.setHostUpdate({
             phase: "waiting",
             version,
             reason,
             ...(percent === undefined ? {} : { progress: percent }),
-          }),
+          });
+          if (!restarting && phase === "reconnecting") {
+            restarting = true;
+            updateScreen.install("Restarting your Tot host");
+          }
+        },
       });
+      // The host may now serve a different client. A combined update will load it
+      // after app replacement instead of booting a second web document here.
+      if (!hostBeforeRelaunch) restoreUpdatedConversation();
+      else if (restarting) updateScreen.install("Installing the update");
+    } catch (error) {
+      if (restarting) resumeAfterInterruptedUpdate();
+      throw error;
     } finally {
       updates.setHostUpdate(undefined);
     }
   };
   const updateIntentFile = join(userData, "update-intent.json");
+  const appUpdateHandoffFile = join(userData, "app-update-handoff.json");
   let preparingAppUpdate = false;
   const authorizeHostUpdate = async (version: string) => {
     if (!hostingHere) {
       const host = await hostUpdateTransportForConnection();
       if (host.backendVersion !== version || host.appVersion !== version)
-        await updateRemote(version);
+        await updateRemote(version, host);
       return;
     }
     const owned = await installedLocalHost();
@@ -1624,14 +1644,22 @@ async function start() {
   };
   const updates = new DesktopUpdates({
     beforeInstall: authorizeHostUpdate,
-    beforeRestart: preserveBrowserUpdate,
+    beforeRestart: async (version) => {
+      await preserveBrowserUpdate(version);
+      if (!hostingHere)
+        await writeAppUpdateHandoff(appUpdateHandoffFile, version, origin).catch(() => {});
+    },
     // A Linux AppImage update is unpacked while Tot still runs, so the restart skips that step.
     ...(app.isPackaged && process.platform === "linux" && process.env.APPIMAGE_EXTRACT_AND_RUN
       ? { prepareInstall: (file: string) => prepareAppImageUpdate(file) }
       : {}),
     afterInstallFailure: async (version) => {
       rmSync(updateCookiesFile, { force: true });
-      if (!hostingHere) return;
+      if (!hostingHere) {
+        await rm(appUpdateHandoffFile, { force: true }).catch(() => {});
+        if (updateScreen.active) restoreUpdatedConversation();
+        return;
+      }
       const [intent, owned] = await Promise.all([
         readUpdateIntent(updateIntentFile),
         installedLocalHost(),
@@ -1759,8 +1787,8 @@ async function start() {
         try {
           result = await setupLocalHost((reason) => {
             updates.setHostUpdate({ phase: "waiting", version: app.getVersion(), reason });
-            if (serviceScreen.visible)
-              serviceScreen.show({ checking: true, updating: true, detail: reason });
+            if (updateScreen.active || reason === hostInstallStages.stopping)
+              updateScreen.install(reason);
           });
         } finally {
           hostInstallerRunning = false;
@@ -1770,8 +1798,8 @@ async function start() {
         return result;
       };
       const finish = async () => {
+        restoreUpdatedConversation();
         const intent = await readUpdateIntent(updateIntentFile);
-        if (window && !window.isDestroyed()) await page.reload();
         if (intent) await clearUpdateIntent(updateIntentFile, intent);
       };
       const result = await install();
@@ -1780,7 +1808,10 @@ async function start() {
         initial: result,
         install,
         finish,
-        emit: (status) => updates.setHostUpdate(status),
+        emit: (status) => {
+          updates.setHostUpdate(status);
+          if (status && updateScreen.active) resumeAfterInterruptedUpdate();
+        },
       });
     } catch (error) {
       updates.setHostUpdate({
@@ -1791,6 +1822,7 @@ async function start() {
             ? error.message.split("\n")[0].slice(0, 300)
             : "The local host update failed. Your existing host is preserved.",
       });
+      if (updateScreen.active) resumeAfterInterruptedUpdate();
     } finally {
       updatingHost = false;
     }
@@ -2016,12 +2048,16 @@ async function start() {
     if (new URL(url).origin !== origin) event.preventDefault();
   });
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  let documentNavigating = false;
   ipcMain.handle("tot:desktop", async (event, request: DesktopRequest) => {
     if (!window) throw new Error("The Tot window has closed.");
     const caller = event.sender;
     const overlayCaller = composerView && caller === composerView.webContents;
     trustedSender(event, overlayCaller ? composerView!.webContents : window.webContents, origin);
     switch (request.action) {
+      case "conversation-ready":
+        if (!overlayCaller && !documentNavigating) updateScreen.conversationReady();
+        return;
       case "project-folder": {
         if (previewHost?.locality !== "service-host")
           throw new Error("Enter a folder path on the selected Tot host.");
@@ -2283,6 +2319,7 @@ async function start() {
   const updateChecks = backgroundUpdateChecks(async () => {
     if (
       desktopWindow.isDestroyed() ||
+      updateScreen.active ||
       preparingAppUpdate ||
       updatingHost ||
       updates.state.hostUpdate?.phase === "waiting" ||
@@ -2336,10 +2373,9 @@ async function start() {
       }
     },
     show: (state) => {
-      connectionScreen?.show(state);
-      syncComposerOverlay();
+      updateScreen.connection(state);
     },
-    hide: () => connectionScreen?.hide(),
+    hide: () => updateScreen.connected(),
     closed: () => desktopWindow.isDestroyed(),
   });
   const serviceScreen = createServiceScreen(desktopWindow, {
@@ -2347,8 +2383,10 @@ async function start() {
     ready: presentWindow,
     retry: () => {
       clearTimeout(monitor);
+      if (updateScreen.retry().reload) page.failed();
       void recovery.retry();
     },
+    openApp: () => updateScreen.openApp(),
     change: changeConnection,
     ...(process.platform === "darwin" && new URL(origin).hostname.endsWith(".ts.net")
       ? {
@@ -2360,18 +2398,45 @@ async function start() {
     hidden: syncComposerOverlay,
   });
   connectionScreen = serviceScreen;
+  const updateScreen = updateRecovery({
+    show: (state) => {
+      serviceScreen.show(state);
+      syncComposerOverlay();
+    },
+    hide: () => serviceScreen.hide(),
+  });
   const loadService = () => {
     clearTimeout(monitor);
     return recovery.recover();
+  };
+  const restoreUpdatedConversation = () => {
+    if (desktopWindow.isDestroyed()) return;
+    // Invalidate before recovery starts so an initial load and an update reload
+    // coalesce into a single navigation on the verified host.
+    page.failed();
+    updateScreen.restore();
+    void loadService();
+  };
+  const resumeAfterInterruptedUpdate = () => {
+    updateScreen.stop();
+    void loadService();
   };
   desktopWindow.on("closed", () => {
     updateChecks.close();
     clearTimeout(monitor);
     recovery.close();
+    updateScreen.stop();
     service.close();
     serviceScreen.close();
     if (connectionScreen === serviceScreen) connectionScreen = null;
   });
+  desktopWindow.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) {
+      documentNavigating = true;
+      updateScreen.navigation();
+    }
+  });
+  desktopWindow.webContents.on("did-navigate", () => (documentNavigating = false));
   desktopWindow.webContents.on("did-fail-load", (_event, code, _description, url, mainFrame) => {
     if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) {
       page.failed();
@@ -2449,13 +2514,13 @@ async function start() {
       intent &&
       matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId)
     ) {
-      serviceScreen.show({
-        checking: true,
-        updating: true,
-        detail: "Installing the update. Tot will reconnect automatically.",
-      });
+      updateScreen.install("Installing the update");
       await updateLocalHost(true);
     }
+  } else if (
+    await consumeAppUpdateHandoff(appUpdateHandoffFile, app.getVersion(), origin).catch(() => false)
+  ) {
+    updateScreen.restore();
   }
   await loadService();
   if (hostingHere && !desktopWindow.isDestroyed()) {

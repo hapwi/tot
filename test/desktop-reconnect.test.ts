@@ -1,8 +1,93 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { servicePage, serviceRecovery } from "../desktop/service-startup.ts";
+import { updateRecovery } from "../desktop/update-recovery.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("an update masks the planned outage, then waits for the new document's conversation", async () => {
+  const states: string[] = [];
+  let loads = 0;
+  let finishChat!: () => void;
+  let available = false;
+  const screen = updateRecovery({
+    show: (state) => states.push(state.detail ?? state.error ?? "connection"),
+    hide: () => states.push("hidden"),
+  });
+  const page = servicePage({
+    connect: async () => {
+      if (!available) throw new Error("offline");
+    },
+    load: async () => {
+      loads++;
+      screen.navigation();
+      finishChat = screen.conversationReady;
+    },
+    closed: () => false,
+  });
+  const recovery = serviceRecovery({
+    ready: page.ready,
+    show: screen.connection,
+    hide: screen.connected,
+    closed: () => false,
+  });
+  screen.install("Installing");
+  screen.conversationReady(); // Acknowledgement from the old document is not enough.
+  screen.restore();
+  const pending = recovery.recover();
+  await tick();
+  assert.ok(!states.includes("offline"));
+  available = true;
+  assert.equal(recovery.retry(), pending);
+  await pending;
+  assert.equal(loads, 1);
+  assert.equal(states.at(-1), "Restoring your conversation");
+  assert.ok(!states.includes("hidden"));
+  finishChat();
+  assert.equal(states.at(-1), "hidden");
+  recovery.close();
+});
+
+test("an acknowledgement before the document finishes loading does not get lost", () => {
+  let hidden = 0;
+  const screen = updateRecovery({ show: () => {}, hide: () => hidden++ });
+  screen.restore();
+  screen.navigation();
+  screen.conversationReady();
+  assert.equal(hidden, 0);
+  screen.connected();
+  assert.equal(hidden, 1);
+});
+
+test("a slow update has recovery actions and can automatically finish after timing out", () => {
+  let expire!: () => void;
+  let last: Parameters<Parameters<typeof updateRecovery>[0]["show"]>[0] | undefined;
+  let hidden = 0;
+  const screen = updateRecovery({
+    show: (state) => (last = state),
+    hide: () => hidden++,
+    schedule: (fn) => {
+      expire = fn;
+      return () => {};
+    },
+  });
+  screen.restore();
+  screen.connection({ checking: false, error: "offline" });
+  expire();
+  assert.equal(last?.updateRecovery, "host");
+  assert.equal(last?.canOpenApp, false);
+  screen.openApp();
+  assert.equal(hidden, 0);
+  screen.connected();
+  assert.equal(last?.updateRecovery, "conversation");
+  assert.equal(last?.canOpenApp, true);
+  assert.equal(screen.retry().reload, true);
+  expire();
+  assert.equal(last?.canOpenApp, false);
+  screen.conversationReady();
+  screen.connected();
+  assert.equal(hidden, 1);
+});
 
 test("concurrent startup and recovery share one page load", async () => {
   let finish!: () => void;

@@ -57,6 +57,7 @@ function fixture(
   targetVersion = "0.4.0-alpha.11",
   currentVersion = "0.4.0-alpha.10",
   afterInstallFailure?: (version: string) => Promise<void>,
+  prepareInstall?: (file: string) => Promise<void>,
 ) {
   class Updater extends EventEmitter {
     autoDownload = true;
@@ -87,6 +88,7 @@ function fixture(
     origin: "https://host.invalid",
     automatic,
     beforeInstall,
+    prepareInstall,
     afterInstallFailure,
     emit: (state) => states.push(state.phase),
     createUpdater: async (url) => {
@@ -129,6 +131,38 @@ test("Linux updates pin the selected release and require download before explici
     "ready",
     "ready",
   ]);
+});
+test("the host stays available until AppImage extraction is finished", async () => {
+  const order: string[] = [];
+  let finishExtraction!: () => void;
+  const f = fixture(
+    true,
+    async () => {
+      order.push("save host");
+    },
+    undefined,
+    undefined,
+    undefined,
+    async () => {
+      order.push("extract");
+      await new Promise<void>((resolve) => {
+        finishExtraction = resolve;
+      });
+    },
+  );
+  f.updater.downloadUpdate = async () => {
+    f.updater.emit("update-downloaded", { downloadedFile: "Tot.AppImage" });
+  };
+  await f.updates.check();
+  await f.updates.download();
+  const installed = f.updates.install();
+  assert.deepEqual(order, ["extract"]);
+  assert.equal(f.updates.state.installStage, "preparing");
+  assert.equal(f.updater.installed, false);
+  finishExtraction();
+  await installed;
+  assert.deepEqual(order, ["extract", "save host"]);
+  assert.equal(f.updater.installed, true);
 });
 test("download progress broadcasts visible changes and ignores events after completion", async () => {
   const { updater, updates, states } = fixture();

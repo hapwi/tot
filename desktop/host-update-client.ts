@@ -43,23 +43,30 @@ export function hostUpdateTransport(origin: string, fetchHost: typeof fetch) {
 /** Reconnect across the host restart; completion requires its exact requested app/backend pair. */
 export async function updateRemoteHost({
   version,
+  original,
   transport,
   progress,
   wait = () => new Promise<void>((resolve) => setTimeout(resolve, hostReconnectWaitMs)),
   attempts = Math.ceil((15 * 60_000) / hostReconnectWaitMs),
 }: {
   version: string;
+  original?: HostUpdateView;
   transport: ReturnType<typeof hostUpdateTransport>;
-  progress: (reason: string, percent?: number) => void;
+  progress: (
+    reason: string,
+    percent: number | undefined,
+    phase: NonNullable<HostUpdateView["request"]>["phase"] | "reconnecting",
+  ) => void;
   wait?: () => Promise<void>;
   attempts?: number;
 }) {
-  const original = await transport();
+  original ??= await transport();
   let view = await transport({ version, instanceId: original.instanceId });
   const id = view.request?.id;
   if (!id || view.request?.version !== version)
     throw new Error("The host accepted a different update request.");
   const deadline = Date.now() + 15 * 60_000;
+  let reconnecting = false;
   for (let i = 0; i < attempts && Date.now() < deadline; i++) {
     const request = view.request;
     if (
@@ -75,16 +82,19 @@ export async function updateRemoteHost({
         throw new Error("The host app and backend did not confirm the requested version.");
       return view;
     }
-    progress(
-      request.detail ??
-        (request.phase === "installing"
-          ? "Restarting Tot on the hosting computer. Reconnecting…"
-          : "The hosting computer is preparing the Tot update."),
-      request.phase === "downloading" ? request.progress : undefined,
-    );
+    if (!reconnecting)
+      progress(
+        request.detail ??
+          (request.phase === "installing"
+            ? "Restarting Tot on the hosting computer. Reconnecting…"
+            : "The hosting computer is preparing the Tot update."),
+        request.phase === "downloading" ? request.progress : undefined,
+        request.phase,
+      );
     await wait();
     try {
       view = await transport();
+      reconnecting = false;
     } catch (error) {
       if (
         error &&
@@ -93,6 +103,13 @@ export async function updateRemoteHost({
         [401, 403].includes(Number(error.status))
       )
         throw error;
+      if (!reconnecting)
+        progress(
+          "Restarting Tot on the hosting computer. Reconnecting…",
+          undefined,
+          "reconnecting",
+        );
+      reconnecting = true;
     }
   }
   throw new Error(

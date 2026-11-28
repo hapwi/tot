@@ -13,6 +13,7 @@ export function createServiceScreen(
   options: {
     origin: string;
     retry: () => void;
+    openApp: () => void;
     change: () => Promise<void>;
     openTailscale?: () => Promise<void>;
     hidden: () => void;
@@ -61,6 +62,7 @@ export function createServiceScreen(
     if (action === undefined) return state;
     if (!shown || state.updating) return;
     if (action === "retry") options.retry();
+    else if (action === "open-app" && state.canOpenApp) options.openApp();
     else if (action === "change") await options.change();
     else if (action === "tailscale" && options.openTailscale) {
       try {
@@ -89,19 +91,21 @@ export function createServiceScreen(
       return shown;
     },
     front,
-    show(next: {
-      checking: boolean;
-      error?: string;
-      updating?: boolean;
-      detail?: string;
-      progress?: number;
-    }) {
+    show(
+      next: Omit<ServiceScreenState, "origin" | "canOpenTailscale" | "error"> & {
+        error?: string;
+      },
+    ) {
+      if (window.isDestroyed()) return;
       state = {
-        ...state,
-        updating: false,
-        detail: undefined,
         ...next,
-        error: next.error ?? state.error,
+        origin: options.origin,
+        canOpenTailscale: Boolean(options.openTailscale),
+        error:
+          next.error ??
+          (!shown || next.updating || next.updateRecovery || state.updating || state.updateRecovery
+            ? ""
+            : state.error),
       };
       const entering = !shown;
       shown = true;
@@ -115,6 +119,7 @@ export function createServiceScreen(
       shown = false;
       view.setVisible(false);
       window.contentView.removeChildView(view);
+      if (window.isFocused()) window.webContents.focus();
       options.hidden();
     },
     close() {

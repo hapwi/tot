@@ -275,8 +275,14 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
     const archive = join(work, names.archive);
     const manifest = join(work, names.manifest);
     const checksums = join(work, names.checksums);
-    const manifestHash = await save(options.fetchAsset, names.manifest, manifest, MAX_METADATA);
-    await save(options.fetchAsset, names.checksums, checksums, MAX_METADATA);
+    // Both writes must settle before the error path removes this staging directory.
+    const [manifestResult, checksumResult] = await Promise.allSettled([
+      save(options.fetchAsset, names.manifest, manifest, MAX_METADATA),
+      save(options.fetchAsset, names.checksums, checksums, MAX_METADATA),
+    ]);
+    if (manifestResult.status === "rejected") throw manifestResult.reason;
+    if (checksumResult.status === "rejected") throw checksumResult.reason;
+    const manifestHash = manifestResult.value;
     const expected = parseChecksums(await readFile(checksums, "utf8"), names);
     if (manifestHash !== expected.manifest)
       throw new Error("The downloaded update failed its integrity check.");

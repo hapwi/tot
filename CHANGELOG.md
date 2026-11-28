@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Desktop updates show what Tot is doing during the restart and reopen chat only when the conversation has synced and is ready to display. If recovery takes longer, you can retry or open Tot when the host is back. On Linux, Tot finishes unpacking the update before taking the host offline.
+
 - The desktop and web `/` picker keeps your place when you move quickly between app references, projects, and personas. Arrow keys and Enter work without having to reopen it.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.

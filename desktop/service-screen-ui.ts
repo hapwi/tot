@@ -4,32 +4,21 @@ const element = <T extends HTMLElement>(id: string) => document.getElementById(i
 const bridge = window.totServiceScreen;
 
 // Installer stage records (src/shared/host-update.ts) are written for diagnostics; show short labels.
-const updateStages: Record<string, { label: string; step?: number }> = {
-  "Verifying and staging the bundled Tot backend before stopping the host.": {
-    label: "Preparing the update",
-    step: 1,
-  },
-  "Saving conversation state and checking active work before updating the host.": {
-    label: "Saving your work",
-    step: 2,
-  },
-  "Installing and waiting for the matching Tot backend to become ready.": {
-    label: "Installing the update",
-    step: 3,
-  },
-  "Starting the Tot host and verifying its version and conversation identity.": {
-    label: "Starting Tot",
-    step: 4,
-  },
-  "Tot host verified. Reconnecting the interface…": { label: "Almost ready" },
-  "The update did not finish. Restoring the previous host.": {
-    label: "Restoring the previous version",
-  },
-  "Installing the update. Tot will reconnect automatically.": { label: "Installing the update" },
+const updateStages: Record<string, string> = {
+  "Verifying and staging the bundled Tot backend before stopping the host.": "Preparing the update",
+  "Saving conversation state and checking active work before updating the host.":
+    "Saving your work",
+  "Installing and waiting for the matching Tot backend to become ready.": "Installing the update",
+  "Starting the Tot host and verifying its version and conversation identity.": "Starting Tot",
+  "Tot host verified. Reconnecting the interface…": "Starting Tot",
+  "The update did not finish. Restoring the previous host.": "Restoring the previous version",
+  "Installing the update": "Installing the update",
+  "Restarting your Tot host": "Restarting your Tot host",
+  "Waiting for the updated host": "Waiting for the updated host",
+  "Restoring your conversation": "Restoring your conversation",
 };
-const updateSteps = 4;
 
-const showProgress = (label: string, step?: number, percent?: number) => {
+const showProgress = (label: string, percent?: number) => {
   const bar = element("bar");
   const measured = typeof percent === "number" && Number.isFinite(percent);
   bar.dataset.mode = measured ? "determinate" : "indeterminate";
@@ -45,26 +34,36 @@ const showProgress = (label: string, step?: number, percent?: number) => {
       bar.removeAttribute(name);
     bar.setAttribute("aria-valuetext", label);
   }
-  element("stage-label").textContent = label;
-  element("step").textContent = step ? `· Step ${step} of ${updateSteps}` : "";
-  element("step").hidden = !step;
+  const stageLabel = element("stage-label");
+  if (stageLabel.textContent !== label) stageLabel.textContent = label;
 };
 
 const render = (state: ServiceScreenState) => {
   const address = new URL(state.origin);
   const local = address.protocol === "http:";
   const tailscale = address.hostname.endsWith(".ts.net");
-  const failed = !state.updating && Boolean(state.error || !state.checking);
+  const failed = !state.updating && Boolean(state.updateRecovery || state.error || !state.checking);
   let title: string;
   let hint: string;
   if (state.updating) {
-    const stage = state.detail ? updateStages[state.detail] : undefined;
-    const restoring = stage?.label === "Restoring the previous version";
+    const stage =
+      state.detail && Object.hasOwn(updateStages, state.detail)
+        ? updateStages[state.detail]
+        : "Getting ready";
     title = "Updating Tot";
-    hint = restoring
-      ? "The update didn’t finish, so Tot is going back to the version you had."
-      : "Tot will be back in a moment.";
-    showProgress(stage?.label ?? "Getting ready", stage?.step, state.progress);
+    hint =
+      stage === "Restoring the previous version"
+        ? "The update didn’t finish, so Tot is going back to the version you had."
+        : stage === "Restoring your conversation"
+          ? "Your host is ready. Tot is syncing chat and restoring your place."
+          : "Tot will reopen when your conversation is ready.";
+    showProgress(stage, state.progress);
+  } else if (state.updateRecovery === "conversation") {
+    title = "Your conversation is taking longer";
+    hint = "The host is back. You can keep waiting, retry, or open Tot now.";
+  } else if (state.updateRecovery === "host") {
+    title = "The update is taking longer";
+    hint = "Tot is still trying to reach your host after the restart.";
   } else if (failed) {
     title = local ? "Tot isn’t responding" : "Can’t reach your Tot host";
     hint = local
@@ -87,19 +86,28 @@ const render = (state: ServiceScreenState) => {
   element("screen").classList.toggle("busy", !failed);
   element("progress").hidden = failed;
   element("recovery").hidden = !failed;
-  element("status").textContent = state.checking
-    ? "Checking again…"
-    : "Couldn’t connect. Trying again shortly.";
+  element("status").textContent =
+    state.updateRecovery === "conversation"
+      ? "Waiting for chat to finish syncing…"
+      : state.updateRecovery === "host"
+        ? "Trying to reconnect automatically…"
+        : state.checking
+          ? "Checking again…"
+          : "Couldn’t connect. Trying again shortly.";
   const retry = element<HTMLButtonElement>("retry");
   retry.disabled = !failed || state.checking;
   retry.textContent = state.checking ? "Checking…" : "Try again";
-  retry.classList.toggle("primary", !state.canOpenTailscale);
-  element<HTMLButtonElement>("change").disabled = !failed;
-  element("tailscale").hidden = !failed || !state.canOpenTailscale;
-  element("details").hidden = !failed;
-  element("error").textContent = failed
-    ? [`Address: ${address.host}`, state.error].filter(Boolean).join("\n\n")
-    : "";
+  const needsHost = state.updateRecovery !== "conversation";
+  retry.classList.toggle("primary", !state.canOpenTailscale || !needsHost);
+  element<HTMLButtonElement>("change").disabled = !failed || !needsHost;
+  element("change").hidden = !needsHost;
+  element("tailscale").hidden = !failed || !needsHost || !state.canOpenTailscale;
+  element("open-app").hidden = !state.canOpenApp;
+  element("details").hidden = !failed || !needsHost;
+  element("error").textContent =
+    failed && needsHost
+      ? [`Address: ${address.host}`, state.error].filter(Boolean).join("\n\n")
+      : "";
 };
 let pushed = false;
 bridge.subscribe((state) => {
@@ -109,7 +117,7 @@ bridge.subscribe((state) => {
 void bridge.read().then((state) => {
   if (!pushed) render(state);
 });
-const act = async (action: "retry" | "change" | "tailscale") => {
+const act = async (action: "retry" | "change" | "tailscale" | "open-app") => {
   try {
     await bridge.action(action);
   } catch {
@@ -119,4 +127,5 @@ const act = async (action: "retry" | "change" | "tailscale") => {
 element("retry").addEventListener("click", () => void act("retry"));
 element("change").addEventListener("click", () => void act("change"));
 element("tailscale").addEventListener("click", () => void act("tailscale"));
+element("open-app").addEventListener("click", () => void act("open-app"));
 window.addEventListener("online", () => void act("retry"));

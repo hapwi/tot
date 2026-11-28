@@ -144,6 +144,7 @@ export type PreviewBounds = {
   toolbar?: { inset: number; edge?: PreviewBounds["bounds"]; hideWindowControls?: boolean };
 };
 export type DesktopBridge = {
+  reportConversationReady?: () => Promise<void>;
   subscribeBrowserToolbarEdge?(listener: (tabId: string, hovered: boolean) => void): () => void;
   openBrowserMenu?(input: {
     tabId: string;

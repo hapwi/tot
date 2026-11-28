@@ -11,6 +11,8 @@ import {
   readUpdateIntent,
   clearUpdateIntent,
   matchesUpdateIntent,
+  writeAppUpdateHandoff,
+  consumeAppUpdateHandoff,
 } from "../desktop/update-intent.ts";
 const old = "0.6.0-alpha.6",
   target = "0.6.0-alpha.7";
@@ -98,6 +100,19 @@ test("update authorization survives app replacement but cannot follow a differen
   await clearUpdateIntent(file, intent);
   assert.equal(await readUpdateIntent(file), null);
 });
+test("a client-only relaunch resumes the update screen once for the exact version and connection", async (t) => {
+  const f = await fixture(t);
+  const file = join(f.dir, "handoff.json");
+  const origin = "https://tot.example.ts.net";
+  await writeAppUpdateHandoff(file, target, origin);
+  assert.equal(await consumeAppUpdateHandoff(file, old, origin), false);
+  assert.equal(await consumeAppUpdateHandoff(file, target, origin), false);
+  await writeAppUpdateHandoff(file, target, origin);
+  assert.equal(await consumeAppUpdateHandoff(file, target, "https://other.example.ts.net"), false);
+  await writeAppUpdateHandoff(file, target, origin);
+  assert.equal(await consumeAppUpdateHandoff(file, target, origin), true);
+  assert.equal(await consumeAppUpdateHandoff(file, target, origin), false);
+});
 const view = (phase: "queued" | "installing" | "completed", version = target): HostUpdateView => ({
   instanceId: "same-host",
   backendVersion: version,
@@ -112,7 +127,7 @@ test("remote clients reconnect across backend downtime and verify both versions"
     version: target,
     wait: async () => {},
     attempts: 3,
-    progress: (s) => progress.push(s),
+    progress: (_reason, _percent, phase) => progress.push(phase),
     transport: async (input) => {
       calls++;
       if (calls === 1) return { ...view("queued"), request: null };
@@ -125,7 +140,7 @@ test("remote clients reconnect across backend downtime and verify both versions"
     },
   });
   assert.equal(result.request!.phase, "completed");
-  assert.ok(progress.length > 0);
+  assert.deepEqual(progress, ["queued", "reconnecting"]);
   await assert.rejects(
     updateRemoteHost({
       version: target,
