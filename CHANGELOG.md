@@ -47,7 +47,9 @@
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
-## 0.66.0 candidate
+## 0.66.0 - 2026-11-28
+
+Published as [`v0.66.0`](https://github.com/hapwi/tot/releases/tag/v0.66.0) from `253dd64c0d47e7a5f0f8388402b2e65c969ca8cb`. GitHub release `461396951` was marked Latest stable with twelve verified assets.
 
 Tot Desktop can reuse a single site’s sign-in and open a page in a resizable floating window.
 
