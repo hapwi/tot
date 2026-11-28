@@ -76,6 +76,7 @@ import {
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
 import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
+import { threadFindings, threadFindingsTool } from "./thread-findings.ts";
 import { callShadcnTool, isShadcnTool, shadcnTools } from "../shadcn-skill.ts";
 import { providerInstructions } from "../provider/instructions.ts";
 import { pendingPhotos } from "../photos.ts";
@@ -903,6 +904,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
       }
     }
+    if (this.synchronized && session.activeInputId) this.personaTot.recoverActive(session);
     if (
       session.nativeChildGate ||
       automationPaused(this.store, session) ||
@@ -1497,7 +1499,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       automationPaused(this.store, session) ||
       session.state !== "idle" ||
       session.activeInputId ||
-      this.store.get(`stop:${work.id}`)
+      this.store.get(`stop:${work.id}`) ||
+      (this.store.get(`work-kind:${work.id}`) === "persona-message" &&
+        !this.personaTot.canSend(work.id, session))
     )
       throw Object.assign(
         new Error("The Tot Chat conversation became busy, unverified or stopped before dispatch."),
@@ -1559,13 +1563,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       } : {}),
       ...(eventBatch ? { promisedSteps: capturePromisedSteps(this.store, eventBatch) } : {}),
     };
-    this.store.transaction(() => {
-      this.store.set(`provider-input:${id}`, input);
-      this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id);
-      this.store.set(`chat-message-input:${session.id}:${messageId}`, id);
-      this.saveSession({ ...session, activeInputId: id, state: "sending" });
-      this.update(work.id, { status: "sending", error: null });
-    });
     try {
       const requestReview = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-request-review",
@@ -1623,12 +1620,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             detail: JSON.stringify(eventBatch),
           },
         });
-      // Persist the exact command for recovery, including future payload versions.
-      if (eventBatch)
-        this.store.set(`provider-input:${id}`, {
-          ...this.store.get(`provider-input:${id}`),
-          command,
-        });
+      // Save the exact notification command atomically with its active input, before dispatch.
+      this.store.transaction(() => {
+        this.store.set(`provider-input:${id}`, eventBatch ? { ...input, command } : input);
+        this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id);
+        this.store.set(`chat-message-input:${session.id}:${messageId}`, id);
+        this.saveSession({ ...session, activeInputId: id, state: "sending" });
+        this.update(work.id, { status: "sending", error: null });
+      });
       const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${id}`);
       if (current?.phase === "dispatching")
@@ -1639,6 +1638,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         });
     } catch (error) {
       const current = this.store.get(`provider-input:${id}`);
+      if (current && ["accepted", "terminal"].includes(current.phase)) return;
       if (current && !current.runId)
         this.store.set(`provider-input:${id}`, {
           ...current,
@@ -1647,8 +1647,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               ? "rejected"
               : "uncertain",
         });
-      this.saveSession({ ...this.requireSession(session.id), state: "unverified" });
-      this.update(work.id, { status: "recovering", error: errorMessage(error) });
+      if (current) {
+        const live = this.requireSession(session.id);
+        if (live.activeInputId === id) this.saveSession({ ...live, state: "unverified" });
+        this.update(work.id, { status: "recovering", error: errorMessage(error) });
+      }
       throw error;
     } finally {
       this.notify();
@@ -4071,6 +4074,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           tools: [
             ...(!child || registeredPersona() ? [usageTool] : []),
             sharedSkillTool,
+            ...(!consultation ? [threadFindingsTool] : []),
             ...(!consultation ? [terminalTool, ...shadcnTools] : []),
             ...appTools,
             ...(child
@@ -4134,6 +4138,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           if (!requestId) throw new Error("Shared skills need an active Tot request.");
           assertInvocation();
           result = callSharedSkill(this.store, requestId, params.arguments ?? {});
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (child && !consultation && childProjection && params.name === threadFindingsTool.name) {
+          assertInvocation();
+          result = threadFindings(childProjection, claims.threadId, params.arguments ?? {});
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (isShadcnTool(params.name) && !consultation) {
@@ -4322,6 +4331,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         // Importing a steering message above can update activeInputId synchronously.
         // Pin the validated source after that import, retaining the async guards.
         assertInvocation = this.nativeMcp.invocationGuard(claims);
+        if (params.name === threadFindingsTool.name) {
+          assertInvocation();
+          result = threadFindings(projection, session.threadId, params.arguments ?? {});
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);
         if (
           params.name !== requestTool.name &&
@@ -4497,6 +4511,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   close() {
     this.instructionUnsubscribe?.();
     this.threadWatchHost.close();
+    this.personaTot.close();
     this.closed = true;
     this.rpc.close();
   }

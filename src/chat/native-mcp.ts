@@ -12,6 +12,7 @@ import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.
 import { backendCatalogArgs } from "./compact-catalog.ts";
 import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
 import { isAbsolute, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
@@ -848,6 +849,7 @@ export class NativeMcp {
         arguments: { action: args.action, threadId: child.childThreadId },
       });
     }
+    let workerReport: { clientRequestId: string; assertCurrent: () => void } | undefined;
     if (
       name === "t3_thread_send" &&
       !projectBot &&
@@ -860,11 +862,26 @@ export class NativeMcp {
           !parentId.startsWith("tot-project-bot:"))
         throw new Error("Send only to your owning project bot or an accepted child of this thread.");
       const environmentId = this.chat.requireSession().environmentId;
-      const worker = actingFor(this.chat.store, { environmentId, threadId: projection.thread.id, runId: activeRun?.id }) ??
-        actingFor(this.chat.store, { environmentId, threadId: projection.thread.id });
-      if (!worker || worker.route !== "child" || worker.projectId !== projection.thread.projectId ||
-          worker.stopped || continuationGate(this.chat.store, worker.originId))
-        throw new Error("The owning project assignment is unavailable, stopped or held.");
+      const owner = () => actingFor(this.chat.store, {
+        environmentId, threadId: projection.thread.id, runId: activeRun?.id,
+      }) ?? actingFor(this.chat.store, { environmentId, threadId: projection.thread.id });
+      const accepted = owner();
+      const assertReport = () => {
+        const worker = owner();
+        if (!worker || !accepted || worker.dispatch !== accepted.dispatch ||
+            worker.originId !== accepted.originId || worker.route !== "child" ||
+            worker.projectId !== projection.thread.projectId ||
+            worker.stopped || continuationGate(this.chat.store, worker.originId))
+          throw new Error("The owning project assignment is unavailable, stopped or held.");
+      };
+      assertReport();
+      if (typeof args.message === "string" && activeRun)
+        workerReport = {
+          clientRequestId: createHash("sha256")
+            .update(JSON.stringify([environmentId, projection.thread.id, activeRun.id, parentId, args.message]))
+            .digest("hex").slice(0, 40),
+          assertCurrent: assertReport,
+        };
     }
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
@@ -915,6 +932,7 @@ export class NativeMcp {
         isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "shared";
       }
       assertCurrent();
+      workerReport?.assertCurrent();
       const workflow = (delegate || followup) && bot?.sourceWorkId
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
@@ -929,7 +947,9 @@ export class NativeMcp {
             }
           : followup && workflow && typeof args.message === "string"
             ? { ...args, message: `${args.message}\n\n${workflow}` }
-            : args;
+            : workerReport
+              ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
+              : args;
       const start = () =>
         this.client(claims).rpc(
           "tools/call",

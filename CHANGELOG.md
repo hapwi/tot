@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Project bot messages to Tot recover after a temporary interruption. Worker reports and project bot messages reuse the original delivery when retried, without duplicating messages or restarting stopped work.
+- Tot, project bots, and workers can recover earlier findings from their own conversations for follow-up questions, so they don’t have to repeat research they already reported.
+
 - Settled worker threads stay in history. Tot starts a fresh thread for new work and passes along the useful context and checks. Project bots keep local edits in view when choosing a checkout, and verified cleanup covers their delivered worker worktrees too.
 - Pull request watches keep reporting checks and merges when review comments are temporarily unavailable, and keep trying through connection outages.
 
