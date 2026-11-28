@@ -206,6 +206,7 @@ export interface InputReceipt {
   rejectedAttempt?: InputReceipt;
   command?: ChatCommand;
   projectWorkerResult?: boolean;
+  routineScope?: { timeZone: string; scheduledFor: string; projectId?: string };
   promisedSteps?: {
     taskId: string;
     receipt: { then: string; sourceWorkId: string; recordedAt: string };

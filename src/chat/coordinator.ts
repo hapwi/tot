@@ -1522,6 +1522,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       ? `tot-event:${hash(eventBatch)}${retry ? `:retry-${hash(previous.commandId).slice(0, 12)}` : ""}`
       : work.id;
     const commandId = `tot-chat:${messageId}${retry ? ":queued-v1" : ""}`;
+    const routine = eventBatch?.find(
+      (event) => isRecord(event) && event.kind === "tot-routine",
+    ) as
+      | {
+          title: string;
+          prompt: string;
+          scheduledFor: string;
+          timeZone: string;
+          projectId?: string;
+          projectTarget?: import("../routines.ts").RoutineProjectTarget;
+        }
+      | undefined;
     const input: InputReceipt = {
       ...(retry ? { rejectedAttempt: previous } : {}),
       backend: "tot-t3",
@@ -1538,6 +1550,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.store.get(`work-kind:${work.id}`) === "provider-control"
         ? { projectWorkerResult: true }
         : {}),
+      ...(routine ? {
+        routineScope: {
+          timeZone: routine.timeZone,
+          scheduledFor: routine.scheduledFor,
+          projectId: routine.projectId,
+        },
+      } : {}),
       ...(eventBatch ? { promisedSteps: capturePromisedSteps(this.store, eventBatch) } : {}),
     };
     this.store.transaction(() => {
@@ -1557,18 +1576,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const personaMessage = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-persona-message",
       ) as { text: string; summary: string } | undefined;
-      const routine = eventBatch?.find(
-        (event) => isRecord(event) && event.kind === "tot-routine",
-      ) as
-        | {
-            title: string;
-            prompt: string;
-            scheduledFor: string;
-            timeZone: string;
-            projectId?: string;
-            projectTarget?: import("../routines.ts").RoutineProjectTarget;
-          }
-        | undefined;
       const command: Extract<ChatCommand, { type: "message.dispatch" }> = {
         type: "message.dispatch",
         commandId,
@@ -1584,7 +1591,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). The chat card already shows this run's status. Start the work directly and report findings or a specific blocker in Tot chat. Carry out this saved authorized request: ${routine.prompt}\n${
                     routine.projectId
                       ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
-                      : "Use Tot's own records and normal project tools when needed."
+                      : "For a project overview, status digest or previous-day PR report, call tot_project_overview first. Its default day is anchored to this occurrence in its saved timezone. Report what each project worked on, what merged and which PRs with evidence from the day were not merged by the cutoff. Use completed bot summaries for context, not as proof of a merge. Do not launch workers, page through transcripts or substitute git branch history for PR records just to assemble the report. Finish the readable projects and distinguish unavailable sources from no activity. For other routine requests, use Tot's normal tools."
                   }\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority.`
                 : eventBatch
                   ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`

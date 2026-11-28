@@ -15,6 +15,22 @@ export type DiscoveredServers = {
   }[];
 };
 type NativeMethods = ChatMethods & {
+  "orchestration.projectActivity": {
+    input: { projectIds: string[]; from: string; before: string };
+    output: {
+      projectId: string;
+      threadId: string;
+      runId: string;
+      title: string;
+      status: string;
+      requestedAt: string;
+      startedAt: string | null;
+      completedAt: string | null;
+      count: number;
+      summary: string | null;
+    }[];
+    event: never;
+  };
   "pullRequests.list": {
     input: ProjectPullRequestListInput;
     output: ProjectPullRequestListPage;

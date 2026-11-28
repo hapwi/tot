@@ -338,6 +338,7 @@ export const PullRequestListEntry = Schema.Struct({
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   mergedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  closedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   observedAt: Schema.optional(Schema.Finite),
   viewerReviewRequested: Schema.Boolean,
   labels: Schema.Array(PullRequestLabel),
@@ -368,6 +369,7 @@ export const PullRequestListInput = Schema.Struct({
   cursors: Schema.optional(PullRequestListCursors),
   query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
   mergedBetween: Schema.optional(PullRequestMergeWindow),
+  updatedSince: Schema.optional(IsoDateTime),
 });
 export type PullRequestListInput = typeof PullRequestListInput.Type;
 
