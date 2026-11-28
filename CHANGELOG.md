@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Worker results load faster from long threads. Tot looks up the run directly instead of rereading the whole conversation.
+
 - On iPhone, the project bot and its workers share one activity pill. Tot Chat stays separate, and tapping the project pill shows each thread.
 
 - On iPhone, swiping left on a routine shows a red Delete control with a trash icon. Tap Delete to open the confirmation prompt.

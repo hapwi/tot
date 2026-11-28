@@ -2790,6 +2790,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           : encodeIdList([...recent.map((row) => row.run_id), ...keep.keepRunIds]);
       });
 
+    // Adapted from T3 Code (MIT), aee6cf558d. Find the requested rows before
+    // sorting so a lookup for a particular run doesn't walk the thread's timeline.
+    const projectionRunScope = (
+      collection: "messages" | "turn_items",
+      threadId: ThreadId,
+      runIds: ReadonlyArray<RunId | null> | undefined,
+    ) => {
+      if (runIds === undefined) return sql`thread_id = ${threadId}`;
+      const ids = runIds.filter((id): id is RunId => id !== null);
+      const includeRunless = runIds.includes(null);
+      if (ids.length === 0 && !includeRunless) return sql`0`;
+      // Detached replies are read newest-first with a limit. Preserve the
+      // chronological index scan so that it can stop once the limit is met.
+      if (collection === "messages" && ids.length === 0)
+        return sql`thread_id = ${threadId} AND run_id IS NULL`;
+
+      const table = sql.literal(`orchestration_v2_projection_${collection}`);
+      const index = sql.literal(
+        collection === "turn_items"
+          ? "orchestration_v2_projection_turn_items_thread_run_idx"
+          : "orchestration_v2_projection_messages_run_idx",
+      );
+      const byRun = sql`SELECT rowid FROM ${table} INDEXED BY ${index}
+        WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))`;
+      const runless = sql`SELECT rowid FROM ${table} WHERE thread_id = ${threadId} AND run_id IS NULL`;
+      return sql`rowid IN (${
+        ids.length === 0 ? runless : includeRunless ? sql`${byRun} UNION ALL ${runless}` : byRun
+      })`;
+    };
+
     const readCanonicalProjection = (
       threadId: ThreadId,
       window?: {
@@ -2826,6 +2856,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           recentRunIds === null
             ? sql``
             : sql`INDEXED BY ${sql.literal(`orchestration_v2_projection_${index}`)}`;
+        const turnItemRunIds =
+          filter?.turnItemRunId === undefined
+            ? filter?.turnItemRunIds
+            : filter.turnItemRunIds === undefined || filter.turnItemRunIds.includes(filter.turnItemRunId)
+              ? [filter.turnItemRunId]
+              : [];
 
         const boundedTurnItemRows =
           fields !== undefined && !fields.includes("turnItems")
@@ -2834,11 +2870,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? yield* sql<PayloadRow>`
                 SELECT payload_json
                 FROM orchestration_v2_projection_turn_items
-                WHERE thread_id = ${threadId}
+                WHERE ${projectionRunScope("turn_items", threadId, turnItemRunIds)}
                   ${filter?.turnItemTypes === undefined ? sql`` : sql`AND type IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemTypes)}))`}
                   ${filter?.turnItemStatuses === undefined ? sql`` : sql`AND status IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemStatuses)}))`}
-                  ${filter?.turnItemRunId === undefined ? sql`` : sql`AND run_id = ${filter.turnItemRunId}`}
-                  ${filter?.turnItemRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.turnItemRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.turnItemRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
                 ORDER BY ordinal ASC, turn_item_id ASC
               `
               : yield* sql<PayloadRow>`
@@ -3311,14 +3345,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             : window === undefined
               ? sql<PayloadRow>`
                 SELECT payload_json FROM orchestration_v2_projection_messages
-                  ${recentRunIndex("messages_run_idx")}
-                WHERE thread_id = ${threadId}
+                  ${filter?.messageRunIds === undefined ? recentRunIndex("messages_run_idx") : sql``}
+                WHERE ${projectionRunScope("messages", threadId, filter?.messageRunIds)}
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
                   ${filter?.delegatedCompletionOnly ? sql`AND json_type(payload_json, '$.delegatedCompletion') = 'object'` : sql``}
                   ${filter?.delegatedCompletionParentRunIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.delegatedCompletion.parentRunId') IN (SELECT value FROM json_each(${encodeIdList(filter.delegatedCompletionParentRunIds)}))`}
-                  ${filter?.messageRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.messageRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
                 ${filter?.messageLimit === undefined
                   ? sql`ORDER BY created_at ASC, message_id ASC`
                   : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${Math.max(1, Math.min(100, filter.messageLimit))}`}
@@ -3461,11 +3494,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ]);
         const messageOrdinals = new Map<string, number>();
         if (fields !== undefined && fields.includes("messages") && messages.length > 1) {
+          const loadedMessageIds =
+            filter?.messageRunIds === undefined && filter?.messageIds === undefined
+              ? undefined
+              : encodeIdList(messages.map((message) => message.id));
+          // Keep the expression and partial-index predicate in sync with migration 64.
           const rows = yield* sql<{ message_id: string; ordinal: number }>`
             SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
-            FROM orchestration_v2_projection_turn_items ${recentRunIndex("turn_items_thread_run_idx")}
+            FROM orchestration_v2_projection_turn_items
+              ${loadedMessageIds === undefined ? recentRunIndex("turn_items_thread_run_idx") : sql``}
             WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
+              AND json_valid(payload_json)
               ${inRecentRuns("run_id")}
+              ${loadedMessageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${loadedMessageIds}))`}
             GROUP BY json_extract(payload_json, '$.messageId')
           `;
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);

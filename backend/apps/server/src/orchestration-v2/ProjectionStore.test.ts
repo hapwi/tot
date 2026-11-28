@@ -183,6 +183,126 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
   return threadId;
 });
 
+it.effect("run-scoped activity and message ordering use indexed lookups", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* addRolledBackRecoveryCandidate("run-scoped-read");
+    const otherThreadId = yield* addRolledBackRecoveryCandidate("run-scoped-read:other");
+    const runId = RunId.make("run:run-scoped-read:rolled-back");
+    const otherRunId = RunId.make("run:run-scoped-read:other:rolled-back");
+    const now = yield* DateTime.now;
+
+    for (const [id, ordinal, owner, run] of [
+      ["first", 2, threadId, runId],
+      ["second", 3, threadId, runId],
+      ["detached", 4, threadId, null],
+      ["unselected", 5, threadId, otherRunId],
+      ["foreign", 6, otherThreadId, runId],
+    ] as const) {
+      const messageId = MessageId.make(id);
+      // Timestamp order differs from activity order.
+      const at = DateTime.subtract(now, { seconds: ordinal });
+      yield* store.apply({
+        id: EventId.make(`event:message:${id}`),
+        type: "message.updated",
+        threadId: owner,
+        occurredAt: at,
+        payload: {
+          id: messageId,
+          threadId: owner,
+          runId: run,
+          nodeId: null,
+          role: "assistant",
+          createdBy: "agent",
+          creationSource: "server",
+          text: id,
+          attachments: [],
+          streaming: false,
+          createdAt: at,
+          updatedAt: at,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make(`event:item:${id}`),
+        type: "turn-item.updated",
+        threadId: owner,
+        occurredAt: at,
+        payload: {
+          id: TurnItemId.make(`item:${id}`),
+          threadId: owner,
+          runId: run,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "assistant_message",
+          messageId,
+          text: id,
+          streaming: false,
+        },
+      });
+    }
+
+    const read = (runIds: ReadonlyArray<RunId | null>, singleRunId?: RunId) =>
+      store.getThreadRecords(threadId, ["messages", "turnItems"], {
+        messageRoles: ["assistant"],
+        messageRunIds: runIds,
+        turnItemRunIds: runIds,
+        ...(singleRunId === undefined ? {} : { turnItemRunId: singleRunId }),
+        turnItemTypes: ["assistant_message"],
+      });
+    const { tracer, statements } = traceSqlStatements();
+    const selected = yield* read([runId]).pipe(Effect.withTracer(tracer));
+    assert.deepEqual(selected.messages.map((message) => message.id), ["first", "second"]);
+    assert.deepEqual(selected.turnItems.map((item) => item.id), ["item:first", "item:second"]);
+
+    for (const [queryMarker, search] of [
+      [
+        "ORDER BY ordinal ASC, turn_item_id ASC",
+        "turn_items_thread_run_idx (thread_id=? AND run_id=?)",
+      ],
+      ["ORDER BY created_at ASC, message_id ASC", "messages_run_idx (run_id=?)"],
+      ["MIN(ordinal) AS ordinal", "turn_items_message_ordinal_idx (thread_id=? AND <expr>=?)"],
+    ] as const) {
+      const query = statements.find((statement) => statement.includes(queryMarker));
+      assert.isDefined(query, queryMarker);
+      const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
+      assert.isTrue(plan.some(({ detail }) => detail.includes(search)), JSON.stringify(plan));
+    }
+
+    const messagesOnly = yield* store.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [runId],
+    });
+    assert.deepEqual(messagesOnly.messages.map((message) => message.id), ["first", "second"]);
+
+    const mixed = yield* read([runId, null, runId]);
+    assert.deepEqual(mixed.messages.map((message) => message.id), ["first", "second", "detached"]);
+    assert.deepEqual(mixed.turnItems.map((item) => item.id), [
+      "item:first", "item:second", "item:detached",
+    ]);
+    const detached = yield* read([null]);
+    assert.deepEqual(detached.messages.map((message) => message.id), ["detached"]);
+    assert.deepEqual(detached.turnItems.map((item) => item.id), ["item:detached"]);
+    const empty = yield* read([]);
+    assert.isEmpty(empty.messages);
+    assert.isEmpty(empty.turnItems);
+    const noIntersection = yield* read([otherRunId], runId);
+    assert.isEmpty(noIntersection.turnItems);
+    const single = yield* store.getThreadRecords(threadId, ["turnItems"], { turnItemRunId: runId });
+    assert.deepEqual(single.turnItems.map((item) => item.id), [
+      "item:run-scoped-read:rolled-back", "item:first", "item:second",
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each([
   ["memory", ProjectionStore.layerMemory],
   ["SQL", layerTest],
