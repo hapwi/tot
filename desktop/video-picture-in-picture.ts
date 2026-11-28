@@ -115,10 +115,10 @@ export function videoPictureInPicture(contents: WebContents, onChange: (active: 
         .filter(({ area, frame }) => area > 0 && !frame.isDestroyed())
         .sort((left, right) => right.area - left.area)[0];
       if (!best) return "unavailable";
-      if (float && (preferFeed || best.ratio < 0.9)) {
+      if (preferFeed && float) {
         const opened = await float(best.ratio).catch(() => false);
         if (opened) return "opened";
-        if (preferFeed) return "blocked";
+        return "blocked";
       }
 
       const { frame } = best;

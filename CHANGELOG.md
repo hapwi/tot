@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Float page opens a separate resizable browser window. Video picture-in-picture only opens for a playable video. Browser controls are grouped, and private sign-in stays in the menu.
+
 - On desktop, the Tab hint follows the end of a composer suggestion when the text wraps.
 - Project icons appear or update while Tot is open. A project with no usable icon keeps its folder.
 

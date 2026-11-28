@@ -1515,9 +1515,15 @@ try {
         .first();
       assert.match((await sendIcon.getAttribute("d")) ?? "", /^M8\.87038/);
       await native.getByRole("button", { name: "More browser controls", exact: true }).click();
-      const browserMenu = native.getByRole("menu").filter({ hasText: "Developer tools" });
+      const browserMenu = native.getByRole("menu").filter({ hasText: "Advanced" });
       await browserMenu.waitFor();
       assert.equal(await browserMenu.getAttribute("data-slot"), "dropdown-menu-content");
+      const advanced = browserMenu.getByRole("menuitem", { name: "Advanced", exact: true });
+      assert.equal(await browserMenu.getByRole("menuitem", { name: "Developer tools", exact: true }).count(), 0);
+      await advanced.focus();
+      await native.keyboard.press("ArrowRight");
+      await native.getByRole("menuitem", { name: "Developer tools", exact: true }).waitFor();
+      await native.keyboard.press("Escape");
       await native.keyboard.press("Escape");
       await browserMenu.waitFor({ state: "hidden" });
       for (const [trigger, item] of [
