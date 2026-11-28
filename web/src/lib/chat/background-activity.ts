@@ -2,7 +2,7 @@ import type { ChatThreadState } from "./thread.ts";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { Agent, Project } from "../api.ts";
 import type { PersonaSummary } from "../act-as.ts";
-import { personaActivityWorkers } from "../persona-presentation.ts";
+import { personaActivityWorkers, personaThreads } from "../persona-presentation.ts";
 export { waitingForDelegation } from "../../../../src/shared/live-thread.ts";
 
 export type BackgroundActivityItem = {
@@ -43,6 +43,7 @@ export function personaThreadAgents(
   agents: readonly Agent[],
   rootId: string,
   environmentId: string,
+  includePaused = false,
 ) {
   const descendants = new Set([rootId]);
   const matches = new Map<string, Agent>();
@@ -63,7 +64,34 @@ export function personaThreadAgents(
     }
     if (!added) break;
   }
-  return [...matches.values()].filter((agent) => active.has(agent.status) || agent.attention);
+  return [...matches.values()].filter(
+    (agent) =>
+      active.has(agent.status) || agent.attention || (includePaused && isPausedWorker(agent)),
+  );
+}
+
+export const isPausedWorker = (agent: Pick<Agent, "resumable" | "stopMode" | "status">) =>
+  !active.has(agent.status) && agent.resumable === true && agent.stopMode !== "stop";
+
+/** A bot owns only its recorded threads and the workers linked to them on this host. */
+export function projectBotActivityAgents(
+  persona: Pick<
+    PersonaSummary,
+    "threads" | "threadId" | "workers" | "working" | "attention" | "startedAt"
+  >,
+  agents: readonly Agent[],
+  environmentId: string,
+) {
+  const roots = personaThreads(persona);
+  if (!roots.length) return [];
+  const ids = new Set([
+    ...roots.map((root) => root.threadId),
+    ...(persona.workers ?? []).map((worker) => worker.threadId),
+  ]);
+  for (const root of roots)
+    for (const child of personaThreadAgents(agents, root.threadId, environmentId, true))
+      ids.add(child.threadId);
+  return agents.filter((agent) => agent.environmentId === environmentId && ids.has(agent.threadId));
 }
 
 /** Remove only a leading project label, keeping the saved thread title intact. */

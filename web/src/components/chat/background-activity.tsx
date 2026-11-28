@@ -4,11 +4,12 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { usePersonas, type PersonaSummary } from "@/lib/act-as";
+import { usePersonas, type PersonaSummary, type PersonaWorkerSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
@@ -28,7 +29,9 @@ import {
   backgroundActivity,
   activityWorking,
   groupBackgroundActivity,
+  isPausedWorker,
   personaThreadAgents,
+  projectBotActivityAgents,
   waitingForDelegation,
   type BackgroundActivityItem,
 } from "@/lib/chat/background-activity";
@@ -42,10 +45,17 @@ import { chatWorking, foregroundChatRun } from "@/lib/chat/session";
 import { WorkingCard, useLingeringCard } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
-import { personaActivityPill, personaActivityThreads, personaActivityWorkers, personaThreads } from "@/lib/persona-presentation";
+import {
+  personaActivityPill,
+  personaActivityThreads,
+  personaActivityWorkers,
+  personaThreads,
+  personaWorkerActive,
+} from "@/lib/persona-presentation";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
+const threadKey = (agent: Agent) => JSON.stringify([agent.environmentId, agent.threadId]);
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
@@ -62,10 +72,27 @@ export function BackgroundActivity() {
   const agentsError = useAgentsError();
   const { animate, prefs } = usePreferences();
   const name = prefs.nickname.trim() || "Tot";
+  const personas = usePersonas();
+  const environmentId = session?.environmentId;
+  const { projectAgents, groupedAgents } = useMemo(() => {
+    const projectAgents = new Map<string, Agent[]>();
+    const groupedAgents = new Set<string>();
+    if (environmentId && navigation) {
+      for (const persona of personas) {
+        if (!persona.projectBot) continue;
+        const members = projectBotActivityAgents(persona, agents, environmentId);
+        projectAgents.set(persona.id, members);
+        for (const member of members) groupedAgents.add(threadKey(member));
+      }
+    }
+    return { projectAgents, groupedAgents };
+  }, [agents, environmentId, navigation, personas]);
   const { projection, run, local, rows } = chatActivityRows({
     chat,
     session,
-    agents,
+    agents: groupedAgents.size
+      ? agents.filter((agent) => !groupedAgents.has(threadKey(agent)))
+      : agents,
     projects,
     agentsLive: !agentsError,
     name,
@@ -74,7 +101,6 @@ export function BackgroundActivity() {
   const incoming = local
     ? (chat?.pending?.command.messageId ?? chat?.accepted?.messageId)
     : undefined;
-  const personas = usePersonas();
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
@@ -85,6 +111,19 @@ export function BackgroundActivity() {
     personas,
   });
   const mood = useCompanionMood(working.tot || working.personas);
+  const onAgentAction = async (agent: Agent) => {
+    if (!agent.runId) return;
+    if (agent.resumable) {
+      await store.resumeAgent(agent);
+      return;
+    }
+    await confirmedStop("/api/agent/stop", {
+      threadId: agent.threadId,
+      runId: agent.runId,
+      ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
+    });
+    await Promise.all([store.loadAgents(), store.refresh()]);
+  };
   return (
     <>
       {/* Tot's own card always comes first, ahead of project work. */}
@@ -94,11 +133,14 @@ export function BackgroundActivity() {
           key={`act-as:${persona.id}`}
           persona={persona}
           agents={agents}
-          environmentId={session?.environmentId}
+          projectAgents={projectAgents.get(persona.id)}
+          environmentId={environmentId}
           animate={animate}
+          onAgentAction={onAgentAction}
         />
       ))}
       <BackgroundActivityCards
+        groupedAgents={groupedAgents}
         rows={rows.filter(
           (row) =>
             !row.id.startsWith("coordinator:") && !(row.id.startsWith("child:") && row.spinning),
@@ -110,20 +152,7 @@ export function BackgroundActivity() {
         onOpenAgent={(agent) =>
           navigation?.thread(agent.threadId, agent.environmentId ?? undefined, agent)
         }
-        onAgentAction={async (agent) => {
-          if (!agent.runId) return;
-          const input = {
-            threadId: agent.threadId,
-            runId: agent.runId,
-            ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
-          };
-          if (agent.resumable) {
-            await store.resumeAgent(agent);
-            return;
-          }
-          await confirmedStop("/api/agent/stop", input);
-          await Promise.all([store.loadAgents(), store.refresh()]);
-        }}
+        onAgentAction={onAgentAction}
       />
     </>
   );
@@ -132,31 +161,62 @@ export function BackgroundActivity() {
 const personaThreadRow =
   "flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-foreground/10 focus-visible:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
+const attentionLabel = (attention: Agent["attention"]) =>
+  attention === "approval"
+    ? "Needs your approval"
+    : attention === "question"
+      ? "Needs your answer"
+      : null;
+
 function PersonaActivityCard({
   persona,
   agents,
+  projectAgents,
   environmentId,
   animate,
+  onAgentAction,
 }: {
   persona: PersonaSummary;
   agents: Agent[];
+  projectAgents?: Agent[];
   environmentId?: string;
   animate: boolean;
+  onAgentAction: (agent: Agent) => Promise<void>;
 }) {
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
-  const roots = persona.projectBot ? personaThreads(persona) : personaActivityThreads(persona);
+  const roots = persona.projectBot
+    ? personaThreads(persona).map((root) => {
+        const live = projectAgents?.find((agent) => agent.threadId === root.threadId);
+        return {
+          ...root,
+          working:
+            root.working || (!root.waitingForWorkers && personaWorkerActive(live?.status ?? "")),
+          attention: live?.attention ?? root.attention,
+        };
+      })
+    : personaActivityThreads(persona);
+  const rootIds = new Set(roots.map((root) => root.threadId));
   const activeWorkers = personaActivityWorkers(persona.workers);
-  const children = environmentId
-    ? [
-        ...new Map(
-          roots
-            .flatMap((root) => personaThreadAgents(agents, root.threadId, environmentId))
-            .map((agent) => [agent.threadId, agent]),
-        ).values(),
-      ]
-    : [];
-  const workers = new Map(activeWorkers.map((worker) => [worker.threadId, worker]));
+  const children =
+    projectAgents?.filter(
+      (agent) =>
+        !rootIds.has(agent.threadId) &&
+        (personaWorkerActive(agent.status) || agent.attention || isPausedWorker(agent)),
+    ) ??
+    (environmentId
+      ? [
+          ...new Map(
+            roots
+              .flatMap((root) => personaThreadAgents(agents, root.threadId, environmentId))
+              .map((agent) => [agent.threadId, agent]),
+          ).values(),
+        ]
+      : []);
+  const workers = new Map<
+    string,
+    PersonaWorkerSummary & { attention?: Agent["attention"]; agent?: Agent; paused?: boolean }
+  >(activeWorkers.map((worker) => [worker.threadId, worker]));
   for (const agent of children)
     workers.set(agent.threadId, {
       threadId: agent.threadId,
@@ -165,15 +225,33 @@ function PersonaActivityCard({
       runId: agent.runId ?? workers.get(agent.threadId)?.runId,
       startedAt: agent.startedAt ?? workers.get(agent.threadId)?.startedAt,
       driverKind: agent.driverKind ?? workers.get(agent.threadId)?.driverKind,
+      attention: agent.attention,
+      agent,
+      paused: isPausedWorker(agent),
     });
   const { active: working, needsInput, waiting, count } = personaActivityPill(
     roots,
     [...workers.values()],
     persona.projectBot,
   );
+  const { pending, error, act } = useActivityAction(onAgentAction);
   const card = useLingeringCard(working, animate);
   if (!card.mounted) return null;
-  const label = `${persona.name} ${needsInput ? "needs you" : waiting ? "is waiting for workers" : "is working"}`;
+  const attention =
+    [...roots, ...workers.values()].find((row) => row.attention === "approval")?.attention ??
+    [...roots, ...workers.values()].find((row) => row.attention)?.attention;
+  const paused =
+    persona.projectBot &&
+    !roots.some((root) => root.working) &&
+    count > 0 &&
+    [...workers.values()].every((worker) => worker.agent && isPausedWorker(worker.agent));
+  const label = needsInput
+    ? `${attention === "approval" ? "Approval needed" : "Question"} in ${persona.name}`
+    : paused
+      ? `Work paused in ${persona.name}`
+      : waiting
+        ? `${persona.name} is waiting for workers`
+        : `Working in ${persona.name}`;
   const visit = (threadId: string) => {
     setOpen(false);
     const worker = workers.get(threadId);
@@ -183,7 +261,9 @@ function PersonaActivityCard({
           environmentId,
         )
       : undefined;
-    const agent = children.find((agent) => agent.threadId === threadId) ??
+    const agent =
+      projectAgents?.find((agent) => agent.threadId === threadId) ??
+      worker?.agent ??
       (fallback && worker
         ? {
             ...fallback,
@@ -210,26 +290,38 @@ function PersonaActivityCard({
           <PopoverTrigger asChild>
             <button
               type="button"
-              aria-label={`View ${persona.name} threads`}
+              aria-label={
+                persona.projectBot
+                  ? `${label}. View project activity`
+                  : `View ${persona.name} threads`
+              }
               tabIndex={card.open ? undefined : -1}
               disabled={!working || !environmentId || !navigation}
-              className="tot-card inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="tot-card inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <PersonaIcon persona={persona} className="ml-px size-5 rounded-md" />
+              <PersonaIcon persona={persona} className="ml-px size-5 shrink-0 rounded-md" />
               <span
                 role="status"
-                className={needsInput ? "text-(--tot-waiting)" : "text-foreground/80"}
+                className={cn(
+                  "truncate",
+                  needsInput ? "text-(--tot-waiting)" : "text-foreground/80",
+                )}
               >
-                {label}
+                {persona.projectBot
+                  ? label
+                  : `${persona.name} ${needsInput ? "needs you" : waiting ? "is waiting for workers" : "is working"}`}
               </span>
               {count > 1 && (
-                <span className="text-muted-foreground tabular-nums">
-                  {count}
-                </span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">{count}</span>
               )}
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" side="top" className="w-72 max-w-[calc(100vw-2rem)] max-h-72 gap-1 overflow-y-auto p-1.5" aria-label={`${persona.name} threads`}>
+          <PopoverContent
+            align="start"
+            side="top"
+            className="w-72 max-w-[calc(100vw-2rem)] max-h-72 gap-1 overflow-y-auto p-1.5"
+            aria-label={`${persona.name} ${persona.projectBot ? "activity" : "threads"}`}
+          >
             {roots.map((root) => (
               <button
                 key={root.threadId}
@@ -249,8 +341,18 @@ function PersonaActivityCard({
                     </span>
                     {persona.projectBot && <span className="shrink-0 text-ui-xs text-muted-foreground">Project bot</span>}
                   </span>
-                  <span className={cn("flex items-baseline gap-2 text-ui-xs", root.attention ? "text-(--tot-waiting)" : "text-muted-foreground")}>
-                    {root.attention ? "Waiting for your response" : root.waitingForWorkers ? "Waiting for worker results" : root.working ? "Working" : "Idle"}
+                  <span
+                    className={cn(
+                      "flex items-baseline gap-2 text-ui-xs",
+                      root.attention ? "text-(--tot-waiting)" : "text-muted-foreground",
+                    )}
+                  >
+                    {attentionLabel(root.attention) ??
+                      (root.waitingForWorkers
+                        ? "Waiting for worker results"
+                        : root.working
+                          ? "Working"
+                          : "Ready")}
                     {root.working && !root.attention && root.startedAt && (
                       <AgentElapsed status="running" startedAt={root.startedAt} />
                     )}
@@ -258,30 +360,67 @@ function PersonaActivityCard({
                 </span>
               </button>
             ))}
+            {persona.projectBot && count > 0 && (
+              <span className="px-2 pt-1.5 text-ui-xs font-medium text-muted-foreground">
+                {count === 1 ? "Worker" : `${count} workers`}
+              </span>
+            )}
             {[...workers.values()].map((worker) => {
               const driver = worker.driverKind;
+              const agent = worker.agent;
+              const attention = attentionLabel(worker.attention);
+              const status = worker.paused
+                ? "Paused"
+                : worker.status === "running"
+                  ? "Working"
+                  : worker.status.replace(/^./, (character) => character.toUpperCase());
               return (
-              <button
-                key={worker.threadId}
-                type="button"
-                onClick={() => visit(worker.threadId)}
-                className={personaThreadRow}
-              >
-                <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
-                  {driver ? <ProviderIcon driverKind={driver} label={providerLabel(driver)} /> : <MessageCircleIcon aria-hidden className="size-4" />}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-ui" title={worker.title}>{worker.title}</span>
-                  <span className="flex items-baseline gap-2 text-ui-xs capitalize text-muted-foreground">
-                    {worker.status}
-                    {worker.status === "running" && worker.startedAt && (
-                      <AgentElapsed status={worker.status} startedAt={worker.startedAt} />
-                    )}
-                  </span>
-                </span>
-              </button>
+                <div key={worker.threadId} className="flex min-w-0 items-center">
+                  <button
+                    type="button"
+                    onClick={() => visit(worker.threadId)}
+                    className={cn(personaThreadRow, "flex-1")}
+                  >
+                    <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
+                      {driver ? (
+                        <ProviderIcon driverKind={driver} label={providerLabel(driver)} />
+                      ) : (
+                        <MessageCircleIcon aria-hidden className="size-4" />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-ui" title={worker.title}>
+                        {worker.title}
+                      </span>
+                      <span
+                        className={cn(
+                          "flex items-baseline gap-2 text-ui-xs",
+                          attention ? "text-(--tot-waiting)" : "text-muted-foreground",
+                        )}
+                      >
+                        {attention ?? status}
+                        {!attention && worker.status === "running" && worker.startedAt && (
+                          <AgentElapsed status={worker.status} startedAt={worker.startedAt} />
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                  {persona.projectBot && agent?.ownedByTot && (
+                    <ActivityCardDetails
+                      agent={agent}
+                      title={worker.title}
+                      pending={pending}
+                      act={act}
+                    />
+                  )}
+                </div>
               );
             })}
+            {error && (
+              <p role="alert" className="px-2 text-ui-xs text-destructive">
+                {error}
+              </p>
+            )}
           </PopoverContent>
         </Popover>
       </div>
@@ -294,8 +433,33 @@ type AgentActions = {
   onOpenAgent?: (agent: Agent) => void;
 };
 
+function useActivityAction(onAgentAction: AgentActions["onAgentAction"]) {
+  const [pending, setPending] = useState<Agent | null>(null);
+  const pendingRef = useRef(false);
+  const [error, setError] = useState("");
+  return {
+    pending,
+    error,
+    act: async (agent: Agent) => {
+      if (!onAgentAction || pendingRef.current) return;
+      pendingRef.current = true;
+      setPending(agent);
+      setError("");
+      try {
+        await onAgentAction(agent);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Could not update this worker.");
+      } finally {
+        pendingRef.current = false;
+        setPending(null);
+      }
+    },
+  };
+}
+
 export function BackgroundActivityCards({
   rows,
+  groupedAgents,
   animate,
   name,
   awaiting = false,
@@ -304,6 +468,7 @@ export function BackgroundActivityCards({
   onOpenAgent,
 }: {
   rows: BackgroundActivityItem[];
+  groupedAgents?: ReadonlySet<string>;
   animate: boolean;
   name: string;
   /** The compact Tot looks to the user while its run waits on them. */
@@ -326,11 +491,16 @@ export function BackgroundActivityCards({
     update();
     return () => clearTimeout(timer);
   }, [rows, presentation]);
-  if (!shown.length) return null;
+  // Handing a worker's row over to its project bot is not the end of the run.
+  // Remove that duplicate immediately rather than playing the completion linger.
+  const standalone = groupedAgents?.size
+    ? shown.filter((row) => !row.agent || !groupedAgents.has(threadKey(row.agent)))
+    : shown;
+  if (!standalone.length) return null;
   return (
     <section aria-label="Background activity" data-slot="background-activity" className="contents">
       <ul className="contents">
-        {groupBackgroundActivity(shown).map((group) => (
+        {groupBackgroundActivity(standalone).map((group) => (
           <ActivityCard
             key={group.id}
             row={group.row}
@@ -367,31 +537,23 @@ function ActivityCard({
 } & AgentActions) {
   const label = row.label;
   const warm = useWarmThread();
-  const [pending, setPending] = useState<string | null>(null);
-  const pendingRef = useRef<string | null>(null);
-  const [error, setError] = useState("");
+  const { pending, error, act } = useActivityAction(onAgentAction);
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
     for (const member of members.slice(0, 2)) if (member.agent) warm(member.agent);
   }, [open, members, warm]);
-  const act = async (member: BackgroundActivityItem) => {
-    if (!member.agent || !onAgentAction || pendingRef.current) return;
-    pendingRef.current = member.id;
-    setPending(member.id);
-    setError("");
-    try {
-      await onAgentAction(member.agent);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update this agent.");
-    } finally {
-      pendingRef.current = null;
-      setPending(null);
-    }
-  };
   const control = (member: BackgroundActivityItem, inline = false) =>
     member.agent &&
-    onAgentAction && <ActivityCardDetails sectionState={{ pending, member, act, inline }} />;
+    onAgentAction && (
+      <ActivityCardDetails
+        agent={member.agent}
+        title={member.title}
+        pending={pending}
+        act={act}
+        inline={inline}
+      />
+    );
   return (
     <li className="flex shrink-0 list-none flex-col items-start gap-1">
       <div className="inline-flex h-7 min-w-0 items-center tot-card rounded-lg">
@@ -560,38 +722,41 @@ function BackgroundActivityWorkingCard({
 }
 
 function ActivityCardDetails({
-  sectionState,
+  agent,
+  title,
+  pending,
+  act,
+  inline,
 }: {
-  sectionState: {
-    pending: string | null;
-    member: BackgroundActivityItem;
-    act: (member: BackgroundActivityItem) => Promise<void>;
-    inline: boolean;
-  };
+  agent: Agent;
+  title: string;
+  pending: Agent | null;
+  act: (agent: Agent) => Promise<void>;
+  inline?: boolean;
 }) {
-  const { pending, member, act, inline } = sectionState;
-  if (!member.agent) return null;
+  const busy =
+    pending?.threadId === agent.threadId && pending?.environmentId === agent.environmentId;
   return (
     <button
       type="button"
-      disabled={Boolean(pending) || !member.agent.runId}
-      aria-busy={pending === member.id}
-      aria-label={`${member.agent.resumable ? "Resume" : "Pause"} ${member.title}`}
+      disabled={Boolean(pending) || !agent.runId}
+      aria-busy={busy}
+      aria-label={`${agent.resumable ? "Resume" : "Pause"} ${title}`}
       title={
-        member.agent.resumable
+        agent.resumable
           ? "Continue in the same thread with existing edits"
           : "Pause this run and keep its edits"
       }
       onPointerDown={preserveEditorFocus}
-      onClick={() => void act(member)}
+      onClick={() => void act(agent)}
       className={cn(
         "flex w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         inline ? "h-full" : "h-7",
       )}
     >
-      {pending === member.id ? (
+      {busy ? (
         <Spinner className="size-3" />
-      ) : member.agent.resumable ? (
+      ) : agent.resumable ? (
         <PlayIcon className="size-3" />
       ) : (
         <PauseIcon className="size-3" />

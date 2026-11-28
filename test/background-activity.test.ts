@@ -8,6 +8,7 @@ import {
   backgroundActivity,
   groupBackgroundActivity,
   personaThreadAgents,
+  projectBotActivityAgents,
   waitingForDelegation,
 } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
@@ -144,6 +145,34 @@ test("persona thread links follow exact native descendants without crossing envi
       .map((value) => value.threadId)
       .sort(),
     ["child", "grandchild"],
+  );
+});
+
+test("project bots group recorded and paused workers without absorbing other work", () => {
+  const root = agent({ threadId: "bot" });
+  const direct = agent({ threadId: "direct", parentThreadId: root.threadId });
+  const paused = agent({
+    threadId: "paused",
+    parentThreadId: direct.threadId,
+    status: "interrupted",
+    resumable: true,
+  });
+  const remembered = agent({ threadId: "recorded", parentThreadId: null });
+  const stopped = agent({ ...paused, threadId: "stopped", stopMode: "stop" });
+  const foreign = agent({ ...direct, environmentId: "another-host" });
+  const unrelated = agent({ threadId: "not-delegated", projectId: "same-project" });
+  assert.deepEqual(
+    projectBotActivityAgents(
+      {
+        threadId: root.threadId,
+        workers: [
+          { threadId: remembered.threadId, title: remembered.title, status: remembered.status },
+        ],
+      },
+      [foreign, paused, root, direct, stopped, unrelated, remembered],
+      "worker-env",
+    ),
+    [paused, root, direct, remembered],
   );
 });
 

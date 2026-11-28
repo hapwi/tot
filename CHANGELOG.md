@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In desktop and web chat, the composer names the project bot you’re messaging. Its activity pill groups its workers underneath it and shows when someone needs your answer or approval.
+
 - Worker results load faster from long threads. Tot looks up the run directly instead of rereading the whole conversation.
 
 - On iPhone, the project bot and its workers share one activity pill. Tot Chat stays separate, and tapping the project pill shows each thread.
