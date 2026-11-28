@@ -65,11 +65,40 @@ test("a project lead waits while the activity pill counts workers", () => {
   const active = { active: true, needsInput: false, waiting: false, count: 0 };
   const runningLead = { ...lead, waitingForWorkers: false, working: true, startedAt };
   assert.deepEqual(personaActivityPill([runningLead], [], true), active);
-  assert.deepEqual(personaActivityPill([lead], [worker], true), active);
-  assert.deepEqual(personaActivityPill([runningLead], [worker], true), active);
-  assert.deepEqual(personaActivityPill([lead], [{ ...worker, status: "completed" }], true), {
-    ...active, active: false,
+  assert.deepEqual(personaActivityPill([lead], [worker], true), {
+    ...active,
+    waiting: true,
+    count: 1,
   });
+  assert.deepEqual(personaActivityPill([runningLead], [worker], true), { ...active, count: 1 });
+  assert.deepEqual(
+    personaActivityPill([{ threadId: "lead" }], [{ ...worker, status: "completed" }], true),
+    {
+      ...active,
+      active: false,
+    },
+  );
+  assert.deepEqual(personaActivityPill([{ threadId: "lead", attention: "question" }], [], true), {
+    ...active,
+    needsInput: true,
+  });
+  assert.deepEqual(personaActivityPill([lead], [{ ...worker, attention: "approval" }], true), {
+    ...active,
+    needsInput: true,
+    waiting: true,
+    count: 1,
+  });
+  assert.deepEqual(
+    personaActivityPill(
+      [{ threadId: "lead" }],
+      [{ ...worker, status: "interrupted", paused: true }],
+      true,
+    ),
+    {
+      ...active,
+      count: 1,
+    },
+  );
 });
 
 test("persona status retains concurrent working threads", () => {

@@ -38,6 +38,8 @@ Tot is an installed desktop coding workbench built around one ongoing conversati
 
 Use `/` in the composer to choose a project or add personas. Use `@` to attach apps and plugins. Multiple personas can share a request and use their own threads inside the selected project.
 
+Keep recipient selection, progress, and results in the one main Tot room. Users can talk to a project bot directly there, and the bot delegates to its workers. Open a worker from the project’s activity or result when detail is needed. Do not add a searchable thread directory or a separate inbox.
+
 The shared visual system uses Inter with -0.15px tracking, regular (400) body text and medium (500) headings and emphasis. Use Tailwind neutral surfaces: #1C1C1C dark background, #E5E5E5 primary text and #A1A1A1 subtle text. Controls and containers use 8–12px corners; circles remain for avatars, status dots and native selection affordances. Use the existing free Hugeicons set for app icons; solid styles wait for licensed assets. Preserve platform-owned controls and recognizable provider logos. Keep semantic error, warning and success colors distinct, keyboard focus visible, and native Dynamic Type scaling intact.
 
 The interface must be simple, clean, modern, and carefully designed. Show relevant work in progress without turning the primary experience into a dashboard. Use compact activity indicators and expandable details. Put project management and customization behind secondary icon controls with accessible labels.

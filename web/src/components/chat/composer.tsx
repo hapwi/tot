@@ -15,6 +15,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useId,
   useRef,
   useState,
@@ -305,6 +306,35 @@ function useDirectComposerController({
   const selectedPersona = selectedIds.length === 1 ? (selectedIds[0] ?? null) : null;
   const styleRequest = customizeRequest(draft);
   const invoked = styleRequest === null ? selectedPersona : null;
+  // The editor's recipient and the dispatched recipient must describe the same route.
+  const { invocation, target, scoped, projectRecipient, recipient } = useMemo(() => {
+    const invocation = personaInvocation(
+      draft,
+      personas,
+      invoked,
+      reply ? (reply.payload.personaId ?? null) : undefined,
+    );
+    const target =
+      invocation.type === "invoke"
+        ? personas.find((persona) => persona.id === invocation.id)
+        : undefined;
+    const scoped =
+      !reply &&
+      styleRequest === null &&
+      invocation.type !== "create" &&
+      (selectedProject || selectedIds.length > 1);
+    const projectRecipient =
+      scoped && selectedProject?.location !== "remote" && selectedProject && !addressesTot(draft)
+        ? { id: `project:${selectedProject.id}`, name: selectedProject.title }
+        : null;
+    return {
+      invocation,
+      target,
+      scoped,
+      projectRecipient,
+      recipient: projectRecipient ?? (!scoped ? target : null),
+    };
+  }, [draft, personas, invoked, reply, styleRequest, selectedProject, selectedIds.length]);
   const saveRecipients = (ids: string[], nextProject: string | null = projectId) => {
     try {
       const sticky = ids.filter((id) => id !== "actas");
@@ -561,6 +591,8 @@ function useDirectComposerController({
     dismissedSuggestion !== promptSuggestion.runId &&
     !working &&
     !busy &&
+    !projectId &&
+    !selectedIds.length &&
     !draft &&
     !photos.length &&
     !tasks.length &&
@@ -825,26 +857,6 @@ function useDirectComposerController({
     };
     // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
     // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
-    const invocation = personaInvocation(
-      draft,
-      personas,
-      invoked,
-      reply ? (reply.payload.personaId ?? null) : undefined,
-    );
-    const target =
-      invocation.type === "invoke"
-        ? personas.find((persona) => persona.id === invocation.id)
-        : undefined;
-    const scoped =
-      !reply &&
-      styleRequest === null &&
-      invocation.type !== "create" &&
-      (selectedProject || selectedIds.length > 1);
-    const projectRecipient =
-      scoped && selectedProject?.location !== "remote" && selectedProject && !addressesTot(draft)
-        ? { id: `project:${selectedProject.id}`, name: selectedProject.title }
-        : null;
-    const recipient = projectRecipient ?? (!scoped ? target : null);
     if (invocation.type === "invoke" && !target) {
       sendStarted.current = false;
       onError("This persona is no longer available. Your draft is retained.");
@@ -1240,6 +1252,7 @@ function useDirectComposerController({
     prefs,
     readingFiles,
     ready,
+    recipientName: recipient?.name,
     records,
     references,
     removeAttachment,
@@ -1983,6 +1996,7 @@ function ComposerEditor({
     mobile,
     pasteAsTextUntil,
     prefs,
+    recipientName,
     send,
     setAppIndex,
     setCaret,
@@ -2098,7 +2112,7 @@ function ComposerEditor({
   return (
     <>
       <label htmlFor="composer" className="sr-only">
-        Message {prefs.nickname || "Tot"}
+        Message {recipientName ?? (prefs.nickname || "Tot")}
       </label>
       <div className="grid w-full min-w-0">
         <InputGroupTextarea
@@ -2116,7 +2130,11 @@ function ComposerEditor({
           rows={1}
           enterKeyHint={mobile ? "enter" : "send"}
           maxLength={30000}
-          placeholder={suggestion ?? `Ask ${prefs.nickname || "Tot"} anything`}
+          placeholder={
+            recipientName
+              ? `Message ${recipientName}`
+              : (suggestion ?? `Ask ${prefs.nickname || "Tot"} anything`)
+          }
           aria-description={
             suggestion
               ? "Suggested next message. Press Tab to use it or Escape to dismiss it."

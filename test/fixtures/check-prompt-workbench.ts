@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createServer } from "vite";
@@ -35,7 +37,13 @@ const server = await createServer({
     },
   ],
   resolve: { alias: { "@": resolve("web/src") } },
-  server: { host: "127.0.0.1", port: 5199, strictPort: true, watch: null },
+  server: {
+    host: "127.0.0.1",
+    port: 5199,
+    strictPort: true,
+    watch: null,
+    fs: { allow: [process.cwd(), realpathSync(resolve("node_modules"))] },
+  },
 });
 await server.listen();
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
@@ -50,6 +58,8 @@ try {
   });
   const entries: any[] = [];
   const recipientsOnly = process.argv.includes("--recipients");
+  const projectRoomOnly = process.argv.includes("--project-room");
+  const recipientFixtures = recipientsOnly || projectRoomOnly;
   const signInOnly = process.argv.includes("--sign-in");
   if (signInOnly) {
     const site = await context.newPage();
@@ -102,7 +112,7 @@ try {
       if (route.request().method() === "POST")
         entries.push(...(route.request().postDataJSON().put ?? []));
       await route.fulfill({ json: { revision: entries.length, entries } });
-    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/act-as") {
+    } else if (recipientFixtures && new URL(route.request().url()).pathname === "/api/act-as") {
       await route.fulfill({
         json: {
           personas: [
@@ -119,15 +129,26 @@ try {
               icon: null,
               projectBot: true,
               projectId: "calendar",
+              threadId: "project-bot-thread",
+              threads: [{ threadId: "project-bot-thread", waitingForWorkers: true }],
             },
           ],
         },
       });
-    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/workbench/client") {
+    } else if (
+      recipientFixtures &&
+      new URL(route.request().url()).pathname === "/api/workbench/client"
+    ) {
       await route.fulfill({ json: { clientToken: "fixture-client" } });
-    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/act-as/message") {
+    } else if (
+      recipientFixtures &&
+      new URL(route.request().url()).pathname === "/api/act-as/message"
+    ) {
       await route.fulfill({ json: { ok: true } });
-    } else if (recipientsOnly && new URL(route.request().url()).pathname === "/api/provider-plugins") {
+    } else if (
+      recipientFixtures &&
+      new URL(route.request().url()).pathname === "/api/provider-plugins"
+    ) {
       await route.fulfill({
         json: {
           instanceId: "fixture-provider",
@@ -140,7 +161,7 @@ try {
       });
     } else if (
       new URL(route.request().url()).pathname === "/api/fixture-image.png" ||
-      (recipientsOnly && new URL(route.request().url()).pathname === "/api/project-icon")
+      (recipientFixtures && new URL(route.request().url()).pathname === "/api/project-icon")
     )
       await route.fulfill({
         contentType: "image/png",
@@ -260,10 +281,69 @@ try {
     assert.deepEqual(errors, []);
     console.log("PASS slash menu navigation, Backspace removal, and switching the recipient from chat");
   }
-  for (const [platform, shortcut] of (recipientsOnly || signInOnly ? [] : [
-    ["MacIntel", "Meta+s"],
-    ["Linux x86_64", "Control+s"],
-  ])) {
+  if (projectRoomOnly) {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.goto("http://127.0.0.1:5199/__ui-redesign?recipients&project-room");
+      await page.locator('[data-tot-turn="head"] img').waitFor({ state: "visible" });
+      const editor = page.getByTestId("composer-editor");
+      assert.equal(await editor.getAttribute("placeholder"), "A suggestion for Tot");
+      await editor.fill("/studio");
+      await page.getByRole("option", { name: /Calendar Studio/ }).click();
+      await page.getByRole("textbox", { name: "Message Calendar Studio", exact: true }).waitFor();
+      assert.equal(await editor.getAttribute("placeholder"), "Message Calendar Studio");
+      await editor.fill("Tot, give me the overview.");
+      await page.getByRole("textbox", { name: "Message Tot", exact: true }).waitFor();
+      await editor.fill("");
+      await page.getByRole("button", { name: "Remove Calendar Studio" }).click();
+      assert.equal(await editor.getAttribute("placeholder"), "A suggestion for Tot");
+
+      const activity = page.getByRole("button", {
+        name: "Approval needed in Calendar Studio. View project activity",
+      });
+      await activity.waitFor();
+      assert.equal(await activity.count(), 1);
+      assert.equal(await page.locator(".tot-activity-card").count(), 0, "no duplicate worker pill");
+      await activity.click();
+      const projectActivity = page.getByRole("dialog", { name: "Calendar Studio activity" });
+      await projectActivity.getByRole("button", { name: /Calendar Studio Project bot/ }).waitFor();
+      await projectActivity.getByText("2 workers", { exact: true }).waitFor();
+      assert.ok(
+        await projectActivity.getByRole("button", { name: "Pause Test reminders" }).isEnabled(),
+      );
+      const shot = process.env.TOT_PROJECT_ROOM_SCREENSHOTS;
+      if (shot) {
+        await mkdir(shot, { recursive: true });
+        await page.screenshot({
+          path: resolve(shot, `project-room-${width}.png`),
+          animations: "disabled",
+        });
+      }
+      await projectActivity
+        .getByRole("button", { name: /Review notification copy Needs your approval/ })
+        .click();
+      assert.equal(
+        await page.locator("[data-opened-thread]").getAttribute("data-opened-thread"),
+        "fixture:review-worker",
+      );
+      await page.getByRole("button", { name: "Message Calendar Studio" }).click();
+      await editor.fill("Check the last reminder.");
+      const send = page.waitForRequest(
+        (request) => new URL(request.url()).pathname === "/api/act-as/message",
+      );
+      await editor.press("Enter");
+      assert.equal((await send).postDataJSON().id, "project-bot-calendar");
+      await page.evaluate(() => localStorage.clear());
+    }
+    assert.deepEqual(errors, []);
+    console.log("PASS project recipients and grouped worker activity in the same conversation");
+  }
+  for (const [platform, shortcut] of recipientFixtures || signInOnly
+    ? []
+    : [
+        ["MacIntel", "Meta+s"],
+        ["Linux x86_64", "Control+s"],
+      ]) {
     if (platform.startsWith("Linux")) {
       await page.close();
       page = await context.newPage();
@@ -330,9 +410,10 @@ try {
     await page.screenshot({ path: `/tmp/tot-prompt-workbench-${platform}.png` });
   }
   assert.deepEqual(errors, []);
-  if (!recipientsOnly && !signInOnly) console.log(
-    "PASS: Mac/Linux shortcuts, image save button and header alignment in isolated browser fixture",
-  );
+  if (!recipientFixtures && !signInOnly)
+    console.log(
+      "PASS: Mac/Linux shortcuts, image save button and header alignment in isolated browser fixture",
+    );
 } finally {
   await browser.close();
   await server.close();

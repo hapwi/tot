@@ -1,8 +1,9 @@
 import type { PersonaSummary, PersonaThreadSummary, PersonaWorkerSummary } from "./act-as.ts";
 
 const activeWorkerStates = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
+export const personaWorkerActive = (status: string) => activeWorkerStates.has(status);
 export const personaActivityWorkers = (workers: readonly PersonaWorkerSummary[] = []) =>
-  workers.filter((worker) => activeWorkerStates.has(worker.status));
+  workers.filter((worker) => personaWorkerActive(worker.status));
 
 export function personaThreads(
   persona: Pick<PersonaSummary, "threads" | "threadId" | "working" | "attention" | "startedAt">,
@@ -23,16 +24,27 @@ export function personaActivityThreads(persona: Parameters<typeof personaThreads
 
 export function personaActivityPill(
   roots: readonly PersonaThreadSummary[],
-  workers: readonly PersonaWorkerSummary[],
+  workers: readonly (PersonaWorkerSummary & {
+    attention?: "question" | "approval" | null;
+    paused?: boolean;
+  })[],
   projectBot = false,
 ) {
-  if (projectBot)
+  if (projectBot) {
+    const needsInput =
+      roots.some((root) => root.attention) || workers.some((worker) => worker.attention);
+    const waiting =
+      !roots.some((root) => root.working) && roots.some((root) => root.waitingForWorkers);
+    const count = workers.filter(
+      (worker) => personaWorkerActive(worker.status) || worker.attention || worker.paused,
+    ).length;
     return {
-      active: roots.some((root) => root.working) || personaActivityWorkers(workers).length > 0,
-      needsInput: false,
-      waiting: false,
-      count: 0,
+      active: needsInput || waiting || roots.some((root) => root.working) || count > 0,
+      needsInput,
+      waiting,
+      count,
     };
+  }
   const workingRoots = roots.filter((root) => root.working && !root.attention);
   const needsInput = roots.some((root) => root.attention);
   const waiting = !workingRoots.length && roots.some((root) => root.waitingForWorkers);
