@@ -10,14 +10,17 @@ struct ConnectionStatusView: View {
             CompanionView()
                 .frame(width: 88, height: 88).accessibilityHidden(true)
             VStack(spacing: 10) {
-                Text(store.connectionIssue?.title ?? "Reconnecting to Tot").font(.tot(.title2, weight: .medium))
+                Text(store.hostUpdateTitle ?? store.connectionIssue?.title ?? "Reconnecting to Tot")
+                    .font(.tot(.title2, weight: .medium))
                 ProgressView().controlSize(.small)
             }
             if let endpoint = store.connection?.endpoint, let host = URL(string: endpoint)?.host() {
                 Label(host, systemImage: "network").font(.tot(.callout)).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).textSelection(.enabled)
             }
-            Text(store.connectionIssue?.guidance ?? "Waiting for your saved host. We’ll retry automatically and restore your conversation when it responds.")
+            Text(store.hostUpdateTitle != nil
+                 ? "Tot will keep your draft and reopen chat when it has synced."
+                 : store.connectionIssue?.guidance ?? "Waiting for your saved host. We’ll retry automatically and restore your conversation when it responds.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
             Label("Your pairing and saved draft are kept on this iPhone.", systemImage: "lock.shield")
                 .font(.tot(.footnote)).foregroundStyle(.secondary).multilineTextAlignment(.center)

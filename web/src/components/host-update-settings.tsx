@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, getJson, post } from "@/lib/api";
-import {
-  completedHostUpdate,
-  hostUpdateMessage,
-  hostUpdateOffer,
-  hostUpdateVersion,
-} from "@/lib/host-update-status";
-import { machineEpoch, machineStorageKey } from "@/lib/machines";
+import { hostUpdateMessage, hostUpdateOffer, hostUpdateVersion } from "@/lib/host-update-status";
+import { machineEpoch } from "@/lib/machines";
+import { useTotStore } from "@/state/tot-store";
+import { useStoreSelector } from "@/state/selectors";
+import { hostUpdateNotice } from "../../../src/shared/host-update.ts";
 import { Button } from "@/components/ui/button";
 import { share } from "@/state/share";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,6 +26,8 @@ export function HostUpdateSettings({
   /** The release the host can update to, for a combined "Update everything". */
   onOffer?: (offer: { version: string; instanceId: string } | null) => void;
 }) {
+  const store = useTotStore();
+  const restoring = useStoreSelector((state) => state.hostUpdate?.request?.phase === "completed");
   const [view, setView] = useState<HostUpdateView | null>(null);
   const [offered, setOffered] = useState<string | null>(null);
   const [busy, setBusy] = useState<"check" | "start" | false>(false);
@@ -86,25 +86,7 @@ export function HostUpdateSettings({
         if (!mounted || machineEpoch() !== epoch || reading !== revision.current) return;
         setView((previous) => share(previous, next));
         setConnectionError(null);
-        const key = machineStorageKey("tot:host-update-pending");
-        try {
-          const pending = JSON.parse(sessionStorage.getItem(key) ?? "null");
-          if (pending && completedHostUpdate(next, pending.id, pending.instanceId)) {
-            sessionStorage.removeItem(key);
-            window.location.reload();
-          } else if (
-            next.request &&
-            !["completed", "error"].includes(next.request.phase) &&
-            (pending?.id !== next.request.id || pending?.instanceId !== next.instanceId)
-          ) {
-            sessionStorage.setItem(
-              key,
-              JSON.stringify({ id: next.request.id, instanceId: next.instanceId }),
-            );
-          } else if (next.request?.phase === "error") sessionStorage.removeItem(key);
-        } catch {
-          /* Storage may be disabled; the verified completion remains visible. */
-        }
+        store.observeHostUpdate(hostUpdateNotice(next));
       } catch (error) {
         if (mounted && machineEpoch() === epoch && reading === revision.current)
           setConnectionError(
@@ -126,7 +108,7 @@ export function HostUpdateSettings({
       mounted = false;
       clearTimeout(timer);
     };
-  }, [pageActive, updating]);
+  }, [pageActive, updating, store]);
   // Report what the host can update to, so the page can offer one combined update.
   useOfferReport(
     onOffer,
@@ -150,9 +132,11 @@ export function HostUpdateSettings({
   const measured = typeof progress === "number" && Number.isFinite(progress);
   // Answer the press at once: the host can take a while to accept the request.
   const starting = busy === "start" && !updating;
-  const message = starting
-    ? `Asking the hosting computer to start the update to ${offered}…`
-    : hostUpdateMessage(view, connectionError, offered);
+  const message = restoring
+    ? "Restoring your conversation…"
+    : starting
+      ? `Asking the hosting computer to start the update to ${offered}…`
+      : hostUpdateMessage(view, connectionError, offered);
   const action = async () => {
     if (busy) return;
     const epoch = machineEpoch();
@@ -172,14 +156,7 @@ export function HostUpdateSettings({
           revision.current++;
           setView(next);
           setOffered(null);
-          if (next.request && !["completed", "error"].includes(next.request.phase)) {
-            try {
-              sessionStorage.setItem(
-                machineStorageKey("tot:host-update-pending"),
-                JSON.stringify({ id: next.request.id, instanceId: next.instanceId }),
-              );
-            } catch {}
-          }
+          store.observeHostUpdate(hostUpdateNotice(next));
         }
       } else {
         await check();
@@ -195,21 +172,20 @@ export function HostUpdateSettings({
   };
   return (
     <SettingsSection title="Hosting computer">
-      <DesktopOfferCheck offered={pageActive && !updating ? offered : null} />
+      <DesktopOfferCheck offered={pageActive && !updating && !restoring ? offered : null} />
       <SettingsRow
         title={hostUpdateVersion(view)}
         description={
           <>
             <span className="flex items-center gap-2" role="status">
-              {((updating && !measured) || starting) && (
+              {((updating && !measured) || starting || restoring) && (
                 <Spinner aria-hidden="true" className="size-3 motion-reduce:animate-none" />
               )}
               {message}
             </span>
             {(offered || updating) && !connectionError && (
               <span className="block text-muted-foreground">
-                Tot restarts on the hosting computer to finish. This window reconnects and reloads
-                on its own.
+                Tot reconnects automatically and restores your conversation after the host restarts.
               </span>
             )}
             {!updating && checkError && <span role="alert">{checkError}</span>}
@@ -218,7 +194,7 @@ export function HostUpdateSettings({
         control={
           measured ? (
             <span className="text-sm font-medium tabular-nums">{progress}%</span>
-          ) : manage && !updating ? (
+          ) : manage && !updating && !restoring ? (
             <Button
               size="sm"
               variant="outline"

@@ -15,7 +15,13 @@ import {
   type TotState,
   type Work,
 } from "@/lib/api";
-import { canUseNativeClient, subscribeChanges, type ChangeEvent } from "@/lib/machines";
+import {
+  canUseNativeClient,
+  currentMachine,
+  subscribeChanges,
+  type ChangeEvent,
+} from "@/lib/machines";
+import { desktopBridge } from "@/lib/workbench-bridge";
 import { refreshPersonas } from "@/lib/act-as";
 import {
   applyThreadFrame,
@@ -37,6 +43,11 @@ import { watchForeground } from "@/lib/chat/foreground";
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from "@/state/share";
 import { resumeProjectAgent, type ResumeReceipt } from "@/lib/agent-resume";
 import type { AgentTerminalState } from "../../../src/shared/agent-terminal-summary.ts";
+import {
+  activeHostUpdate,
+  sameHostUpdate,
+  type HostUpdateNotice,
+} from "../../../src/shared/host-update.ts";
 
 export type EntityTable<T extends { id: string }> = {
   readonly ids: readonly string[];
@@ -76,6 +87,7 @@ export type TotClientState = {
   readonly loaded: boolean;
   readonly error: string | null;
   readonly live: boolean;
+  readonly hostUpdate: HostUpdateNotice | null;
   /** The service revision of the last applied snapshot or delta, when the service reports one. */
   readonly rev: number | null;
   /** True once the service has sent a revisioned event, so topics (not polling) say when agents changed. */
@@ -117,6 +129,7 @@ const initial: TotClientState = {
   loaded: false,
   error: null,
   live: false,
+  hostUpdate: null,
   rev: null,
   topicFeed: false,
   connected: false,
@@ -217,6 +230,7 @@ export class TotStore {
   private startupAbort: AbortController | null = null;
   private startupRetry: ReturnType<typeof setTimeout> | undefined;
   private stopChanges: (() => void) | null = null;
+  private settledHostUpdate: HostUpdateNotice | null = null;
   private stopFocus: (() => void) | null = null;
   private durableById: ReadonlyMap<string, ChatMessage> = new Map();
   /** The service's message window, and the older pages the reader loaded ahead of it (oldest first). */
@@ -277,6 +291,43 @@ export class TotStore {
     this.commit({ ...this.state, ...patch });
   }
 
+  private hostUpdateDesktop() {
+    const machine = currentMachine();
+    if (machine && machine.endpoint !== location.origin) return undefined;
+    return desktopBridge()?.observeHostUpdate;
+  }
+
+  observeHostUpdate = (notice: HostUpdateNotice) => {
+    const instanceId = currentMachine()?.instanceId ?? this.state.meta?.instanceId;
+    if (instanceId && instanceId !== notice.instanceId) return;
+    const active = activeHostUpdate(notice);
+    if (active && sameHostUpdate(this.settledHostUpdate, notice)) return;
+    if (!active && notice.request) this.settledHostUpdate = notice;
+    const previous = this.state.hostUpdate;
+    const same = sameHostUpdate(previous, notice);
+    const next = active || (notice.request?.phase === "completed" && same) ? notice : null;
+    if (same && previous?.request?.phase === next?.request?.phase) return;
+    if (next || previous) this.set({ hostUpdate: next });
+    void this.hostUpdateDesktop()?.(notice).catch(() => {});
+    if (
+      next?.request?.phase === "completed" &&
+      (!canUseNativeClient() || !this.state.meta?.coordinator?.session)
+    ) {
+      this.needFull = true;
+      void this.refresh().then(() => {
+        if (this.state.live && !this.state.error) this.finishHostUpdate(next);
+      });
+    }
+  };
+
+  finishHostUpdate = (notice: HostUpdateNotice) => {
+    if (
+      this.state.hostUpdate?.request?.phase === "completed" &&
+      sameHostUpdate(this.state.hostUpdate, notice)
+    )
+      this.set({ hostUpdate: null });
+  };
+
   /** Starts the live connection and the first read. Safe to call again after `stop`. */
   start() {
     const generation = ++this.startupGeneration;
@@ -302,6 +353,8 @@ export class TotStore {
         (live) => {
           if (generation !== this.startupGeneration) return;
           if (this.state.live !== live) this.set({ live });
+          if (!live && activeHostUpdate(this.state.hostUpdate))
+            void this.hostUpdateDesktop()?.(null).catch(() => {});
           if (live && opened) {
             this.needFull = true;
             void this.refresh();
@@ -314,6 +367,9 @@ export class TotStore {
         canUseNativeClient(),
         (terminals) => {
           if (generation === this.startupGeneration) this.set({ terminals });
+        },
+        (notice) => {
+          if (generation === this.startupGeneration) this.observeHostUpdate(notice);
         },
       );
     };
@@ -680,6 +736,7 @@ export class TotStore {
       releases: share(prev.releases, input.lists.releases),
       knowledge: share(prev.knowledge, input.lists.knowledge),
       live: old.live,
+      hostUpdate: old.hostUpdate?.instanceId === meta.instanceId ? old.hostUpdate : null,
       topicFeed: old.topicFeed || input.rev !== null,
       agents: old.agents,
       agentsError: old.agentsError,

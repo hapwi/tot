@@ -24,3 +24,84 @@ export const hostInstallStages = {
   restoring: "The update did not finish. Restoring the previous host.",
 } as const;
 export type HostInstallStage = keyof typeof hostInstallStages;
+
+/** Small, read-only receipt on the authenticated state stream. No installer details or controls. */
+export type HostUpdateNotice = {
+  instanceId: string;
+  request: {
+    id: string;
+    version: string;
+    phase: "queued" | "downloading" | "installing" | "completed" | "error";
+  } | null;
+};
+
+export function hostUpdateNotice(
+  view: HostUpdateNotice & { backendVersion: string; appVersion: string | null },
+): HostUpdateNotice {
+  const { instanceId, backendVersion, appVersion, request } = view;
+  if (
+    !request ||
+    (request.phase === "completed" &&
+      (backendVersion !== request.version || appVersion !== request.version))
+  )
+    return { instanceId, request: null };
+  return {
+    instanceId,
+    request: { id: request.id, version: request.version, phase: request.phase },
+  };
+}
+
+export function readHostUpdateNotice(value: unknown): HostUpdateNotice | undefined {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("instanceId" in value) ||
+    typeof value.instanceId !== "string" ||
+    !("request" in value)
+  )
+    return;
+  const { instanceId, request } = value;
+  if (request === null) return { instanceId, request };
+  if (
+    !request ||
+    typeof request !== "object" ||
+    !("id" in request) ||
+    typeof request.id !== "string" ||
+    !("version" in request) ||
+    typeof request.version !== "string" ||
+    !("phase" in request) ||
+    !isHostUpdatePhase(request.phase)
+  )
+    return;
+  return {
+    instanceId,
+    request: { id: request.id, version: request.version, phase: request.phase },
+  };
+}
+
+function isHostUpdatePhase(
+  value: unknown,
+): value is NonNullable<HostUpdateNotice["request"]>["phase"] {
+  return (
+    value === "queued" ||
+    value === "downloading" ||
+    value === "installing" ||
+    value === "completed" ||
+    value === "error"
+  );
+}
+
+export const activeHostUpdate = (notice: HostUpdateNotice | null) =>
+  Boolean(
+    notice?.request && notice.request.phase !== "completed" && notice.request.phase !== "error",
+  );
+
+export function sameHostUpdate(a: HostUpdateNotice | null, b: HostUpdateNotice) {
+  return Boolean(
+    a?.request &&
+    b.request &&
+    a.instanceId === b.instanceId &&
+    a.request.id === b.request.id &&
+    a.request.version === b.request.version,
+  );
+}

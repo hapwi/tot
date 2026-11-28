@@ -34,6 +34,7 @@ import {
   oauthCallbackPage,
 } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { hostUpdateNotice } from "./shared/host-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { hostUpdatePolicy } from "./host-update-policy.ts";
 import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary.ts";
@@ -579,6 +580,17 @@ const hostAppUpdates = new HostAppUpdates(
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
 );
+const hostUpdateFrame = (view: ReturnType<HostAppUpdates["view"]>) =>
+  `event: host-update\ndata: ${JSON.stringify(hostUpdateNotice(view))}\n\n`;
+let lastHostUpdateFrame = hostUpdateFrame(hostAppUpdates.view());
+function publishHostUpdate(view: ReturnType<HostAppUpdates["view"]>) {
+  const frame = hostUpdateFrame(view);
+  if (frame !== lastHostUpdateFrame) {
+    lastHostUpdateFrame = frame;
+    for (const client of clients) writeEvent(client, frame);
+  }
+  return view;
+}
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
 const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
@@ -1492,7 +1504,7 @@ const server = createServer(async (req, res) => {
         if (input.action === "controller") {
           if (!hostControls)
             return json(res, 403, { error: "Only the local hosting desktop can own its updater." });
-          return json(res, 200, hostAppUpdates.controller(input));
+          return json(res, 200, publishHostUpdate(hostAppUpdates.controller(input)));
         }
         if (!deviceControls)
           return json(res, 403, { error: "Updating Tot requires full control access." });
@@ -1500,7 +1512,11 @@ const server = createServer(async (req, res) => {
           return json(res, 409, {
             error: "The selected Tot host changed. Recheck its update before continuing.",
           });
-        return json(res, 200, await hostAppUpdates.request(input.version, input.latest === true));
+        return json(
+          res,
+          200,
+          publishHostUpdate(await hostAppUpdates.request(input.version, input.latest === true)),
+        );
       }
       if (url.pathname === "/api/host-app-update-policy") {
         if (!deviceControls)
@@ -2958,6 +2974,7 @@ const server = createServer(async (req, res) => {
         )
       )
         return;
+      if (!writeEvent(res, hostUpdateFrame(hostAppUpdates.view()))) return;
       if (chatProvider.active() && !nativeView)
         writeEvent(res, threadFrame(chatProvider.live.snapshot()));
       writeEvent(res, agentTerminalsFrame(deviceControls));

@@ -145,6 +145,9 @@ export type PreviewBounds = {
 };
 export type DesktopBridge = {
   reportConversationReady?: () => Promise<void>;
+  observeHostUpdate?: (
+    notice: import("../../../src/shared/host-update.ts").HostUpdateNotice | null,
+  ) => Promise<void>;
   subscribeBrowserToolbarEdge?(listener: (tabId: string, hovered: boolean) => void): () => void;
   openBrowserMenu?(input: {
     tabId: string;

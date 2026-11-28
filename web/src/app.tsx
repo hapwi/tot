@@ -143,7 +143,37 @@ export function App() {
   return (
     <TotStoreContext.Provider value={store}>
       <AppGate />
+      {!composerOverlayMode && <FleetUpdateStatus />}
     </TotStoreContext.Provider>
+  );
+}
+
+function FleetUpdateStatus() {
+  const store = useTotStore();
+  const status = useStoreSelector((state) => {
+    const phase = state.hostUpdate?.request?.phase;
+    if (phase === "completed") return "restore";
+    if (phase && (phase === "installing" || !state.live)) return "update";
+    return null;
+  });
+  if (!status) return null;
+  return (
+    <div className="pointer-events-none fixed inset-x-4 top-16 z-40 flex justify-center">
+      <div className="tot-card pointer-events-auto flex max-w-sm items-center gap-3 px-3.5 py-2 text-sm shadow-(--tot-shadow-popover)">
+        <span role="status">
+          {status === "restore" ? "Restoring your conversation" : "Updating your Tot host"}
+        </span>
+        {status === "restore" && (
+          <button
+            type="button"
+            className="text-xs text-muted-foreground underline"
+            onClick={() => store.start()}
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

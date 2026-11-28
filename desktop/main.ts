@@ -64,8 +64,8 @@ import { capturePage, cropEmulatedPreviewCapture, waitForBrowserCapturePaint } f
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { macToolbarHoverContains } from "./browser-toolbar-geometry.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
-import { updateRecovery } from "./update-recovery.ts";
-import { hostInstallStages } from "../src/shared/host-update.ts";
+import { updateRecovery, watchFleetUpdate } from "./update-recovery.ts";
+import { hostInstallStages, readHostUpdateNotice } from "../src/shared/host-update.ts";
 import { createServiceScreen } from "./service-screen.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -1588,8 +1588,10 @@ async function start() {
     void removeStaleMacUpdates(macApp, { backups: !lastUpdateFailure });
   }
   const hostUpdateTransportForConnection = hostUpdateTransport(origin, hostFetch);
+  let remoteUpdateRunning = false;
   const updateRemote = async (version: string, hostBeforeRelaunch?: HostUpdateView) => {
     let restarting = false;
+    remoteUpdateRunning = true;
     try {
       await updateRemoteHost({
         version,
@@ -1616,12 +1618,27 @@ async function start() {
       if (restarting) resumeAfterInterruptedUpdate();
       throw error;
     } finally {
+      remoteUpdateRunning = false;
       updates.setHostUpdate(undefined);
     }
   };
   const updateIntentFile = join(userData, "update-intent.json");
   const appUpdateHandoffFile = join(userData, "app-update-handoff.json");
+  const controllerId = randomUUID();
+  let controlledRequest: HostUpdateView["request"] = null;
+  const reportHostUpdate = async (input: Record<string, unknown> = {}) => {
+    const view = await hostUpdateTransportForConnection({
+      action: "controller",
+      id: controllerId,
+      version: app.getVersion(),
+      ...hostUpdateFeedback(controlledRequest, updates.state),
+      ...input,
+    });
+    controlledRequest = view.request;
+    return view;
+  };
   let preparingAppUpdate = false;
+  let announcedAppUpdate: string | undefined;
   const authorizeHostUpdate = async (version: string) => {
     if (!hostingHere) {
       const host = await hostUpdateTransportForConnection();
@@ -1641,6 +1658,9 @@ async function start() {
         "Saving eligible threads before restarting Tot. Stops and pending decisions remain in place.",
     });
     await prepareLocalHostUpdate();
+    const host = await reportHostUpdate({ localTarget: version }).catch(() => null);
+    if (host?.request?.version === version && host.request.phase === "installing")
+      announcedAppUpdate = host.request.id;
   };
   const updates = new DesktopUpdates({
     beforeInstall: authorizeHostUpdate,
@@ -1670,6 +1690,13 @@ async function start() {
       await clearUpdateIntent(updateIntentFile, intent);
       preparingAppUpdate = false;
       updates.setHostUpdate(undefined);
+      if (announcedAppUpdate) {
+        const requestId = announcedAppUpdate;
+        announcedAppUpdate = undefined;
+        await reportHostUpdate({ requestId, phase: "error", error: updates.state.error }).catch(
+          () => {},
+        );
+      }
     },
     version: app.getVersion(),
     origin,
@@ -2058,6 +2085,12 @@ async function start() {
       case "conversation-ready":
         if (!overlayCaller && !documentNavigating) updateScreen.conversationReady();
         return;
+      case "fleet-host-update": {
+        if (overlayCaller || hostingHere || remoteUpdateRunning) return;
+        const notice = request.notice === null ? null : readHostUpdateNotice(request.notice);
+        if (notice !== undefined) observeFleetUpdate(notice);
+        return;
+      }
       case "project-folder": {
         if (previewHost?.locality !== "service-host")
           throw new Error("Enter a folder path on the selected Tot host.");
@@ -2421,6 +2454,14 @@ async function start() {
     updateScreen.stop();
     void loadService();
   };
+  const observeFleetUpdate = watchFleetUpdate({
+    waiting: () => {
+      if (!updateScreen.active) updateScreen.restore(true);
+      void loadService();
+    },
+    completed: restoreUpdatedConversation,
+    interrupted: resumeAfterInterruptedUpdate,
+  });
   desktopWindow.on("closed", () => {
     updateChecks.close();
     clearTimeout(monitor);
@@ -2534,19 +2575,6 @@ async function start() {
       void updateLocalHost();
   }
   let hostControllerBusy = false;
-  const controllerId = randomUUID();
-  let controlledRequest: HostUpdateView["request"] = null;
-  const reportHostUpdate = async (input: Record<string, unknown> = {}) => {
-    const view = await hostUpdateTransportForConnection({
-      action: "controller",
-      id: controllerId,
-      version: app.getVersion(),
-      ...hostUpdateFeedback(controlledRequest, updates.state),
-      ...input,
-    });
-    controlledRequest = view.request;
-    return view;
-  };
   let hostReportPending = false;
   const controlHostUpdate = async () => {
     if (desktopWindow.isDestroyed() || hostReportPending) return;

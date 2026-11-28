@@ -82,7 +82,7 @@ test("the store retains its accepted run across a stale inventory response and a
       if (specifier === "@/lib/machines")
         return next(
           module(
-            "export const canUseNativeClient=()=>false;export const subscribeChanges=()=>()=>{};export const machineStorageKey=k=>k",
+            "export const currentMachine=()=>null;export const canUseNativeClient=()=>false;export const subscribeChanges=()=>()=>{};export const machineStorageKey=k=>k",
           ),
           context,
         );

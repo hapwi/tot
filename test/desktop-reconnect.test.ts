@@ -1,9 +1,54 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { servicePage, serviceRecovery } from "../desktop/service-startup.ts";
-import { updateRecovery } from "../desktop/update-recovery.ts";
+import { updateRecovery, watchFleetUpdate } from "../desktop/update-recovery.ts";
+import type { HostUpdateNotice } from "../src/shared/host-update.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("a paired desktop waits across an iPhone-initiated restart for the exact host and request", () => {
+  const events: string[] = [];
+  const observe = watchFleetUpdate({
+    waiting: () => events.push("waiting"),
+    completed: () => events.push("completed"),
+    interrupted: () => events.push("interrupted"),
+  });
+  const notice = (phase: NonNullable<HostUpdateNotice["request"]>["phase"]): HostUpdateNotice => ({
+    instanceId: "host",
+    request: { id: "phone-request", version: "0.2.0", phase },
+  });
+  observe(null); // Ordinary outage, nothing to announce.
+  observe(notice("queued"));
+  observe(notice("installing"));
+  observe(null);
+  observe(null);
+  observe({ ...notice("completed"), instanceId: "another-host" });
+  assert.deepEqual(events, ["waiting", "interrupted"]);
+  observe(notice("installing"));
+  observe(null);
+  observe(notice("completed"));
+  observe(notice("completed"));
+  assert.deepEqual(events, ["waiting", "interrupted", "waiting", "completed"]);
+});
+
+test("a reachable host cannot dismiss a fleet update before it verifies the receipt", () => {
+  let hidden = false;
+  const screen = updateRecovery({
+    show: () => {},
+    hide: () => {
+      hidden = true;
+    },
+  });
+  screen.restore(true);
+  screen.connected();
+  screen.conversationReady();
+  assert.equal(hidden, false);
+  screen.restore();
+  screen.connected();
+  assert.equal(hidden, false);
+  screen.conversationReady();
+  assert.equal(hidden, true);
+});
 
 test("an update masks the planned outage, then waits for the new document's conversation", async () => {
   const states: string[] = [];

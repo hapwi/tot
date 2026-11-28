@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer }: typeof import("electron") = require("elect
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
   reportConversationReady: () => invoke({ action: "conversation-ready" }),
+  observeHostUpdate: (notice) => invoke({ action: "fleet-host-update", notice }),
   subscribeBrowserToolbarEdge: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, tabId: string, hovered: boolean) =>
       listener(tabId, hovered);

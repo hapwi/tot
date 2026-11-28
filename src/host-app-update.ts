@@ -123,7 +123,7 @@ export class HostAppUpdates {
       !(state.request?.phase === "installing" && state.request.version === input.version)
     )
       reject(409, "Another hosting desktop owns the updater.");
-    const request = state.request ? { ...state.request } : undefined;
+    let request = state.request ? { ...state.request } : undefined;
     if (
       request &&
       state.controller &&
@@ -136,6 +136,21 @@ export class HostAppUpdates {
         request.error =
           "The hosting app did not reopen at the requested version. Its saved update can be retried.";
       }
+    }
+    if (input.localTarget !== undefined) {
+      if (
+        typeof input.localTarget !== "string" ||
+        !releaseVersion(input.localTarget) ||
+        !newerVersion(input.localTarget, input.version) ||
+        newerVersion(this.version, input.localTarget)
+      )
+        reject(400, "A local update must identify a newer exact release.");
+      if (!request || request.phase === "completed" || request.phase === "error")
+        request = { id: randomUUID(), version: input.localTarget, phase: "installing" };
+      else if (request.version !== input.localTarget)
+        reject(409, "Another Tot update is already in progress.");
+      else if (request.phase !== "installing")
+        request = { id: request.id, version: request.version, phase: "installing" };
     }
     if (
       request &&

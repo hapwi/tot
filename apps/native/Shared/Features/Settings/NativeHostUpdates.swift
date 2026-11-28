@@ -23,7 +23,7 @@ struct NativeHostUpdates: View {
     @State private var revision = 0
 
     private var updating: Bool { view?.activeRequest != nil }
-    private var installing: Bool { startingVersion != nil || updating }
+    private var installing: Bool { startingVersion != nil || updating || store.restoringHostUpdate }
     private var waitingForHost: Bool {
         transportInterrupted || (connectionError == nil && store.reconnectingConversation)
     }
@@ -216,8 +216,9 @@ struct NativeHostUpdates: View {
     }
 
     private var headline: String {
+        if store.restoringHostUpdate { return "Restoring your conversation" }
         if let request = view?.activeRequest {
-            if transportInterrupted || (waitingForHost && request.phase == "installing") { return "Reconnecting to Tot" }
+            if transportInterrupted || (waitingForHost && request.phase == "installing") { return "Restarting your Tot host" }
             if connectionError != nil { return "Can’t reach the host" }
             if view?.available != true { return request.phase == "installing" ? "Restarting Tot" : "Waiting for the host" }
             return switch request.phase {
@@ -237,9 +238,10 @@ struct NativeHostUpdates: View {
     }
 
     private var explanation: String {
+        if store.restoringHostUpdate { return "The host is back. Tot is syncing your conversation and keeping your draft." }
         if installing {
             if transportInterrupted || (waitingForHost && view?.activeRequest?.phase == "installing") {
-                return "The host may disconnect briefly while Tot restarts. This screen will reconnect automatically."
+                return "The host is updating. Tot will reconnect and restore your conversation automatically."
             }
             if let connectionError { return connectionError }
             if let request = view?.activeRequest, request.phase == "installing",
@@ -288,12 +290,6 @@ struct NativeHostUpdates: View {
         }
     }
 
-    private func completed(_ view: UpdateView, id: String, instanceId: String) -> Bool {
-        guard let request = view.request else { return false }
-        return view.instanceId == instanceId && request.id == id && request.phase == "completed"
-            && view.backendVersion == request.version && view.appVersion == request.version
-    }
-
     // MARK: Loading
 
     /// Poll every second during an update and every ten seconds otherwise, only while visible.
@@ -311,6 +307,7 @@ struct NativeHostUpdates: View {
             transportInterrupted = false
             if let receipt = receipt(for: api) {
                 view = receipt.view
+                store.observeHostUpdate(receipt.view.hostNotice)
             } else {
                 view = nil
                 let cached: UpdateView? = await api.cachedSetting("/api/host-app-update")
@@ -330,7 +327,6 @@ struct NativeHostUpdates: View {
         do {
             let next: UpdateView = try await api.setting("/api/host-app-update")
             guard store.api === api, reading == revision, !Task.isCancelled else { return }
-            let previous = view?.activeRequest
             if view?.backendVersion != next.backendVersion || view?.appVersion != next.appVersion {
                 offered = nil
                 checked = false
@@ -340,9 +336,6 @@ struct NativeHostUpdates: View {
             connectionError = nil
             transportInterrupted = false
             remember(next, for: api)
-            if let previous, completed(next, id: previous.id, instanceId: api.record.instanceId) {
-                store.reconnect()
-            }
         } catch {
             guard store.api === api, reading == revision, !Task.isCancelled else { return }
             transportInterrupted = false
@@ -436,6 +429,7 @@ struct NativeHostUpdates: View {
 
     private func remember(_ next: UpdateView, for api: BackendClient) {
         guard next.instanceId == api.record.instanceId else { return }
+        store.observeHostUpdate(next.hostNotice)
         let saved = receipt(for: api)
         if next.activeRequest != nil, saved?.view != next {
             receiptData = try? JSONEncoder().encode(UpdateReceipt(deviceId: api.record.deviceId, view: next))
@@ -486,6 +480,14 @@ private struct UpdateView: Codable, Equatable, Sendable {
     let appVersion: String?
     let available: Bool
     let request: Request?
+    var hostNotice: BackendClient.HostUpdateNotice {
+        let tracked: BackendClient.HostUpdateNotice.Request?
+        if let request, let phase = BackendClient.HostUpdateNotice.Request.Phase(rawValue: request.phase),
+           phase != .completed || (backendVersion == request.version && appVersion == request.version) {
+            tracked = .init(id: request.id, version: request.version, phase: phase)
+        } else { tracked = nil }
+        return .init(instanceId: instanceId, request: tracked)
+    }
     var activeRequest: Request? { request.flatMap { ["queued", "downloading", "installing"].contains($0.phase) ? $0 : nil } }
     var failedRequest: Request? {
         guard let request, request.phase == "error" else { return nil }

@@ -34,6 +34,7 @@ import {
   stripReplyLink,
 } from "@/lib/chat/reply-context";
 import { useStoreSelector } from "@/state/selectors";
+import { useTotStore } from "@/state/tot-store";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { MessageResults } from "./message-extras";
@@ -145,6 +146,7 @@ const MessageItem = memo(function MessageItem({
   stack?: Stack;
 }) {
   const session = useDirectChat()!;
+  const store = useTotStore();
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
   const { text, visibleText, attachments, personaId } = messageContent(item, source);
   const streaming = item.type === "assistant_message" && item.streaming;
@@ -510,12 +512,25 @@ export function DirectTimeline({
     !!state.projection &&
     !hydratingShell &&
     (positioned || showStart || rows.length === 0);
+  const hostUpdate = useStoreSelector((shell) => (surface === "chat" ? shell.hostUpdate : null));
+  const recoveringUpdate = hostUpdate?.request?.phase === "completed" ? hostUpdate : null;
   useEffect(() => {
     if (desktopReady)
       void desktopBridge()
         ?.reportConversationReady?.()
         .catch(() => {});
   }, [desktopReady]);
+  useEffect(() => {
+    if (!recoveringUpdate) return;
+    let current = true;
+    void session.thread.resume().then(() => {
+      if (current && desktopReady && session.thread.getState().status === "live")
+        store.finishHostUpdate(recoveringUpdate);
+    });
+    return () => {
+      current = false;
+    };
+  }, [recoveringUpdate, desktopReady, session, store]);
   const stacks = useMemo(() => resultStacks(rows), [rows]);
   const projectionRuns = state.projection?.runs;
   // Tot's own conversation reads as turns; project threads in the work area keep their full log.
@@ -573,7 +588,7 @@ export function DirectTimeline({
           pauseFollow();
       }}
     >
-      {state.error && (
+      {state.error && !hostUpdate && (
         <p
           role="status"
           className="tot-card absolute top-20 right-4 left-4 z-10 mx-auto flex max-w-sm items-start gap-3 p-3.5 text-xs text-muted-foreground shadow-(--tot-shadow-popover)"
