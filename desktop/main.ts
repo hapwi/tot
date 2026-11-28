@@ -2095,18 +2095,11 @@ async function start() {
         if (!canOpen()) return;
         if (request.input.page === true) return floatPage();
         if (tab.state.privateLogin) return;
-        const result = await tab.toggleVideoPictureInPicture?.(
+        return tab.toggleVideoPictureInPicture?.(
           canOpen,
           (ratio) => openFloatingBrowser(tab, ratio),
           request.input.feed === true,
         );
-        if (
-          canOpen() &&
-          request.input.feed !== true &&
-          (result === "unavailable" || result === "blocked")
-        )
-          return floatPage();
-        return result;
       }
       case "pick": {
         const tab = current(request.input.tabId);
@@ -2193,7 +2186,7 @@ async function start() {
         const frame = painted ? cropEmulatedPreviewCapture(
           image,
           painted,
-          screen.getDisplayMatching((tab.floatingWindow ?? window).getBounds()).scaleFactor,
+          screen.getDisplayMatching((tab.floatingWindow?.window ?? window).getBounds()).scaleFactor,
         ) : image;
         return {
           dataUrl: frame.toDataURL(),
@@ -2428,7 +2421,7 @@ async function start() {
       return tab.view.webContents.executeJavaScript("({ width: innerWidth, height: innerHeight })");
     },
     displayScale: (tabId) =>
-      screen.getDisplayMatching((tabs.get(tabId)?.floatingWindow ?? desktopWindow).getBounds()).scaleFactor,
+      screen.getDisplayMatching((tabs.get(tabId)?.floatingWindow?.window ?? desktopWindow).getBounds()).scaleFactor,
     changed: emit,
   });
   void browserAutomation.start().catch((error) => {

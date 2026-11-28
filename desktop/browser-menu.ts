@@ -29,49 +29,68 @@ export function openBrowserMenu(
     const separator = { type: "separator" as const };
     const floating = tab.floatingPage || tab.videoPictureInPicture;
     const items: MenuItemConstructorOptions[] = [
+      ...(web && !locked
+        ? floating
+          ? [
+              action(tab.floatingPage ? "Return page to tab" : "Return video to tab", "pip"),
+              separator,
+            ]
+          : [
+              action("Float page", "page"),
+              ...(!tab.privateLogin ? [action("Video picture-in-picture", "pip")] : []),
+              separator,
+            ]
+        : []),
+      {
+        label: `Zoom (${Math.round((tab.zoomFactor ?? 1) * 100)}%)`,
+        enabled: !locked,
+        submenu: [
+          action("Zoom in", "zoomIn"),
+          action("Zoom out", "zoomOut"),
+          action("Reset zoom", "zoomReset"),
+        ],
+      },
+      {
+        label: "Appearance",
+        enabled: !locked,
+        submenu: (["system", "light", "dark"] as const).map((color) =>
+          action(color[0]!.toUpperCase() + color.slice(1), color, {
+            type: "radio",
+            checked: (tab.colorScheme ?? "system") === color,
+          }),
+        ),
+      },
+      separator,
       ...(/^https:/i.test(tab.url) && !locked
         ? [action(tab.privateLogin ? "Saved passwords…" : "Sign in privately…", "passwords")]
         : []),
       ...(web && tab.adBlocking !== undefined
         ? [
-            action("Block ads and trackers on this site", "adBlocking", {
+            action("Block ads and trackers", "adBlocking", {
               type: "checkbox",
               checked: tab.adBlocking,
             }),
           ]
         : []),
-      ...(web && !locked
-        ? floating
-          ? [action("Return to tab", "pip")]
-          : [
-              ...(!tab.privateLogin ? [action("Picture-in-picture", "pip")] : []),
-              action("Float page", "page"),
-              ...(!tab.privateLogin ? [action("Float video feed", "feed")] : []),
-            ]
-        : []),
-      action(tab.viewport ? "Hide device toolbar" : "Show device toolbar", "device", {
-        enabled: !locked,
-      }),
+      {
+        label: "Site data",
+        enabled: web && !locked,
+        submenu: [action("Clear site cookies", "cookies"), action("Clear site cache", "cache")],
+      },
       separator,
-      action("Hard reload", "hardReload", { enabled: !locked }),
-      action("Developer tools", "devtools"),
-      separator,
-      { label: `Zoom · ${Math.round((tab.zoomFactor ?? 1) * 100)}%`, enabled: false },
-      action("Zoom in", "zoomIn", { enabled: !locked }),
-      action("Zoom out", "zoomOut", { enabled: !locked }),
-      action("Reset zoom", "zoomReset", { enabled: !locked }),
-      separator,
-      { label: "Appearance", enabled: false },
-      ...(["system", "light", "dark"] as const).map((color) =>
-        action(color[0]!.toUpperCase() + color.slice(1), color, {
-          type: "radio",
-          checked: (tab.colorScheme ?? "system") === color,
-          enabled: !locked,
-        }),
-      ),
-      separator,
-      action("Clear site cookies", "cookies", { enabled: web && !locked }),
-      action("Clear site cache", "cache", { enabled: web && !locked }),
+      {
+        label: "Advanced",
+        submenu: [
+          action(tab.viewport ? "Hide device toolbar" : "Show device toolbar", "device", {
+            enabled: !locked,
+          }),
+          action("Hard reload", "hardReload", { enabled: !locked }),
+          action("Developer tools", "devtools"),
+          ...(web && !locked && !floating && !tab.privateLogin
+            ? [action("Float video feed", "feed")]
+            : []),
+        ],
+      },
     ];
     Menu.buildFromTemplate(items).popup({ window, x, y, callback: () => resolve(selected) });
   });

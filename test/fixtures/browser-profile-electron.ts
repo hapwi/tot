@@ -180,7 +180,7 @@ try {
       floating.attach(guest, () => window.contentView.addChildView(guest));
       player = floating.window;
       return true;
-    }), "opened");
+    }, true), "opened");
     assert.ok(player);
     assert.equal(player.isAlwaysOnTop(), true);
     assert.ok(!window.contentView.children.includes(guest));
@@ -209,13 +209,18 @@ try {
       },
     });
     floating.attach(guest, () => window.contentView.addChildView(guest));
-    assert.equal(floating.window, window);
-    window.show();
-    window.focus();
+    assert.notEqual(floating.window, window);
+    assert.equal(floating.window.isResizable(), true);
+    assert.equal(floating.window.isAlwaysOnTop(), true);
     floating.show();
-    await waitFor(() => window.isFocused());
-    const panel = window.contentView.children.find((view) => view.children.includes(guest));
-    assert.ok(panel);
+    floating.window.focus();
+    await waitFor(() => floating.window.isFocused());
+    const panel = floating.window.contentView;
+    assert.ok(panel.children.includes(guest));
+    const initialWidth = guest.getBounds().width;
+    floating.window.setContentSize(360, 310);
+    await waitFor(() => guest.getBounds().width !== initialWidth);
+    assert.equal(guest.getBounds().width, 360);
     const [toolbar] = panel.children;
     await waitFor(() => toolbar.webContents.executeJavaScript('document.querySelector(".tabs") !== null'));
     await toolbar.webContents.executeJavaScript('document.querySelector(".tabs").click()', true);
@@ -230,7 +235,7 @@ try {
     assert.equal(window.isDestroyed(), false);
     assert.ok(window.contentView.children.includes(second));
     assert.equal(await second.webContents.executeJavaScript('document.querySelector("button").textContent'), "Clicked");
-    console.log("Verified the floating browser toolbar switches live tabs and preserves page interaction.");
+    console.log("Verified the separate floating browser window resizes, switches tabs and preserves page interaction.");
     second.webContents.close();
     guest.webContents.close();
     window.destroy();

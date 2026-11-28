@@ -19,7 +19,6 @@ import {
   MousePointer2Icon,
   ExternalLinkIcon,
   GlobeIcon,
-  LockIcon,
   SearchIcon,
   ArrowUpRightIcon,
   MoreHorizontalIcon,
@@ -677,73 +676,32 @@ export function BrowserMenu({
           <MoreHorizontalIcon />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="tot-browser-menu max-h-72 min-w-52 outline-hidden">
-        <DropdownMenuGroup>
-          {!unavailable("browserPasswords") && !locked && /^https:/i.test(tab.url) && (
-            <DropdownMenuItem onSelect={() => command({ type: "passwords", tabId: tab.id })}>
-              {tab.privateLogin ? "Saved passwords…" : "Sign in privately…"}
-            </DropdownMenuItem>
-          )}
-          {web && tab.adBlocking !== undefined && (
-            <DropdownMenuCheckboxItem
-              checked={tab.adBlocking}
-              onCheckedChange={() => command({ type: "adBlocking", tabId: tab.id })}
-            >
-              Block ads and trackers on this site
-            </DropdownMenuCheckboxItem>
-          )}
-          {onToggleVideoPictureInPicture && web && (!tab.privateLogin || tab.floatingPage) && (
-            <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
-              {tab.floatingPage
-                ? "Return page to tab"
-                : tab.videoPictureInPicture
-                  ? "Return video to tab"
-                  : "Picture-in-picture"}
-            </DropdownMenuItem>
-          )}
-          {onToggleVideoPictureInPicture &&
-            web &&
-            !tab.floatingPage &&
-            !tab.floatingVideo &&
-            !unavailable("floatingPage") && (
-              <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("page")}>
-                Float page
-              </DropdownMenuItem>
-            )}
-          {onToggleVideoPictureInPicture &&
-            web &&
-            !tab.floatingPage &&
-            !tab.videoPictureInPicture &&
-            !tab.privateLogin &&
-            !unavailable("floatingVideo") && (
-              <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("feed")}>
-                Float video feed
-              </DropdownMenuItem>
-            )}
-          <DropdownMenuItem
-            {...control("deviceToolbar")}
-            disabled={control("deviceToolbar").disabled || !onToggleDeviceToolbar}
-            onSelect={onToggleDeviceToolbar}
-          >
-            {tab.viewport ? "Hide device toolbar" : "Show device toolbar"}
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuItem
-            {...control("hardReload")}
-            onSelect={() => command({ type: "hardReload", tabId: tab.id })}
-          >
-            Hard reload
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            {...control("devtools", true)}
-            onSelect={() => command({ type: "devtools", tabId: tab.id })}
-          >
-            Developer tools
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
+      <DropdownMenuContent align="end" className="tot-browser-menu min-w-52 outline-hidden">
+        {onToggleVideoPictureInPicture && web && (
+          <>
+            <DropdownMenuGroup>
+              {tab.floatingPage || tab.videoPictureInPicture ? (
+                <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
+                  {tab.floatingPage ? "Return page to tab" : "Return video to tab"}
+                </DropdownMenuItem>
+              ) : (
+                <>
+                  {!unavailable("floatingPage") && (
+                    <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("page")}>
+                      Float page
+                    </DropdownMenuItem>
+                  )}
+                  {!tab.privateLogin && (
+                    <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture()}>
+                      Video picture-in-picture
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuGroup>
           <DropdownMenuSub>
             <DropdownMenuSubTrigger {...control("zoom")}>
@@ -780,6 +738,25 @@ export function BrowserMenu({
               </DropdownMenuSubContent>
             </DropdownMenuPortal>
           </DropdownMenuSub>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          {!unavailable("browserPasswords") && !locked && /^https:/i.test(tab.url) && (
+            <DropdownMenuItem
+              title="Disconnect Tot’s browser control and open passwords saved on this device"
+              onSelect={() => command({ type: "passwords", tabId: tab.id })}
+            >
+              {tab.privateLogin ? "Saved passwords…" : "Sign in privately…"}
+            </DropdownMenuItem>
+          )}
+          {web && tab.adBlocking !== undefined && (
+            <DropdownMenuCheckboxItem
+              checked={tab.adBlocking}
+              onCheckedChange={() => command({ type: "adBlocking", tabId: tab.id })}
+            >
+              Block ads and trackers
+            </DropdownMenuCheckboxItem>
+          )}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger {...control("clearData")} disabled={control("clearData").disabled || !web}>
               Site data
@@ -792,6 +769,47 @@ export function BrowserMenu({
                       Clear site {data}
                     </DropdownMenuItem>
                   ))}
+                </DropdownMenuGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuPortal>
+          </DropdownMenuSub>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>Advanced</DropdownMenuSubTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuSubContent className="tot-browser-menu outline-hidden">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem
+                    {...control("deviceToolbar")}
+                    disabled={control("deviceToolbar").disabled || !onToggleDeviceToolbar}
+                    onSelect={onToggleDeviceToolbar}
+                  >
+                    {tab.viewport ? "Hide device toolbar" : "Show device toolbar"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    {...control("hardReload")}
+                    onSelect={() => command({ type: "hardReload", tabId: tab.id })}
+                  >
+                    Hard reload
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    {...control("devtools", true)}
+                    onSelect={() => command({ type: "devtools", tabId: tab.id })}
+                  >
+                    Developer tools
+                  </DropdownMenuItem>
+                  {onToggleVideoPictureInPicture &&
+                    web &&
+                    !tab.floatingPage &&
+                    !tab.videoPictureInPicture &&
+                    !tab.privateLogin &&
+                    !unavailable("floatingVideo") && (
+                      <DropdownMenuItem onSelect={() => onToggleVideoPictureInPicture("feed")}>
+                        Float video feed
+                      </DropdownMenuItem>
+                    )}
                 </DropdownMenuGroup>
               </DropdownMenuSubContent>
             </DropdownMenuPortal>
@@ -888,9 +906,11 @@ function BrowserToolbar({
       });
       onVideoMessage(
         result === "unavailable"
-          ? "Play a video to float the feed."
+          ? "Play a video first, or use Float page to keep browsing in a separate window."
           : result === "blocked"
-            ? "This page couldn’t open in picture-in-picture."
+            ? mode === "page"
+              ? "This tab couldn’t open in a floating window."
+              : "This video couldn’t open in picture-in-picture."
             : "",
       );
     }, tab.id);
@@ -914,20 +934,6 @@ function BrowserToolbar({
         readOnly={locked}
         favorite={{ url: tab.url, title: tab.title, favicon: tab.favicon ?? undefined }}
       />
-      {!unavailable("browserPasswords") &&
-        !locked &&
-        /^https:/i.test(tab.url) &&
-        (tab.passwordField || tab.privateLogin) && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={tab.privateLogin ? "Saved passwords" : "Sign in privately"}
-            title={tab.privateLogin ? "Saved passwords" : "Sign in privately"}
-            onClick={() => command({ type: "passwords", tabId: tab.id })}
-          >
-            <LockIcon />
-          </Button>
-        )}
       <Button
         variant="ghost"
         size="icon-sm"
