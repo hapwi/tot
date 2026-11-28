@@ -27,8 +27,7 @@ struct ThreadsView: View {
     }
 
     private func row(_ agent: Agent) -> some View {
-        let status = agent.attention == "question" ? "Needs your answer" : agent.status.capitalized
-        let metadata = [status, agent.projectTitle, agent.model].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let metadata = [agent.activityStatusLabel, agent.projectTitle, agent.model].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: 12) {
             ProviderMark(driver: agent.driverKind, size: 22)

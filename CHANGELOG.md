@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The desktop and web `/` picker keeps your place when you move quickly between app references, projects, and personas. Arrow keys and Enter work without having to reopen it.
+
+- On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.
+
 - In desktop and web chat, the composer names the project bot you’re messaging. Its activity pill groups its workers underneath it and shows when someone needs your answer or approval.
 
 - Worker results load faster from long threads. Tot looks up the run directly instead of rereading the whole conversation.

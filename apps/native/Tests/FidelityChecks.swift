@@ -87,6 +87,14 @@ extension ProtocolChecks {
         let needsApproval = PersonaActivity(id: "project", name: "Tot", mainProjectThreadId: "bot", threads: [approvalThread])
         let waiting = ProjectActivity.groups([], bots: ["project": needsApproval], botEnvironment: "host")
         check(waiting.count == 1 && waiting[0].label(connected: true, coordinatorName: "Tot") == "Tot Project · Needs approval")
+        for (attention, expected) in [("approval", "Needs approval"), ("question", "Needs your answer")] {
+            let worker = try decoder.decode(Agent.self, from: Data("""
+            {"threadId":"worker","title":"Check changes","status":"waiting","attention":"\(attention)",
+             "environmentId":"host","projectId":"project","runId":"run","ownedByTot":true}
+            """.utf8))
+            let groups = ProjectActivity.groups([worker], bots: ["project": idleProject], botEnvironment: "host")
+            check(groups.count == 1 && groups[0].agents.first?.activityStatusLabel == expected)
+        }
 
         let remoteWorker = try liveAgent("worker", host: "other-host")
         let separate = ProjectActivity.groups([ownWorker, remoteWorker], bots: ["project": bot], botEnvironment: "host")

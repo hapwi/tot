@@ -194,6 +194,7 @@ try {
     assert.equal(await scroll(), 0);
     await editor.press("ArrowUp");
     assert.equal(await options.last().getAttribute("aria-selected"), "true");
+    assert.equal(await editor.evaluate((node: HTMLTextAreaElement) => node.selectionStart), 1);
     const end = await scroll();
     assert.ok(end > 0, "the menu scrolls to the highlighted last option");
     await editor.press("ArrowDown");
@@ -282,6 +283,7 @@ try {
     console.log("PASS slash menu navigation, Backspace removal, and switching the recipient from chat");
   }
   if (projectRoomOnly) {
+    if (recipientsOnly) await page.evaluate(() => localStorage.clear());
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 850 });
       await page.goto("http://127.0.0.1:5199/__ui-redesign?recipients&project-room");
@@ -289,7 +291,10 @@ try {
       const editor = page.getByTestId("composer-editor");
       assert.equal(await editor.getAttribute("placeholder"), "A suggestion for Tot");
       await editor.fill("/studio");
-      await page.getByRole("option", { name: /Calendar Studio/ }).click();
+      await page.getByRole("option", { name: /Calendar Studio/ }).waitFor();
+      await editor.press("ArrowUp");
+      await editor.press("ArrowDown");
+      await editor.press("Enter");
       await page.getByRole("textbox", { name: "Message Calendar Studio", exact: true }).waitFor();
       assert.equal(await editor.getAttribute("placeholder"), "Message Calendar Studio");
       await editor.fill("Tot, give me the overview.");

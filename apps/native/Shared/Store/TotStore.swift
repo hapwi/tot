@@ -465,6 +465,7 @@ final class TotStore {
     var suggestedReply: BackendState.Coordinator.Suggestion? {
         guard state?.preferences.promptSuggestions != false, !running, !busy, !sending,
               phase == "Connected", connection?.canChat == true, draft.text.isEmpty,
+              selectedPersonas.isEmpty, selectedComposerProject == nil,
               draft.photos.isEmpty, draft.reply == nil, draft.task == nil, draft.contextRecords == nil, draft.pending == nil,
               let hint = state?.coordinator?.promptSuggestion, !hint.text.isEmpty,
               hint.threadId == state?.coordinator?.session?.threadId,
@@ -1060,10 +1061,10 @@ final class TotStore {
         var participants: [String]?
         do {
             let route = try DesktopDraftRules.route(trimmed, names: personaNames, selected: selectedPersona, reply: draft.reply)
-            let grouped = recipientSelectionApplies && !route.create && (selectedComposerProject != nil || selectedPersonas.count > 1)
-            let attachedProject = grouped && !DesktopDraftRules.addressesTot(trimmed) && selectedComposerProject?.remote == false
-                ? selectedComposerProject : nil
-            recipient = attachedProject.map { "project:" + $0.id } ?? (grouped ? nil : route.id)
+            let delivery = composerDelivery(trimmed, createsPersona: route.create, personaID: route.id)
+            let grouped = delivery.grouped
+            let attachedProject = delivery.project
+            recipient = delivery.id
             let plain = route.command ? command.map { String(trimmed[$0.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? trimmed : trimmed
             let decorated = try DesktopDraftRules.text(draft.text, context: draft.contextRecords)
             let referenced = TaskReference.attach(decorated.isEmpty && draft.contextRecords != nil ? "Review the attached context." : decorated, draft.task, draft.extraTasks)
@@ -1128,6 +1129,22 @@ final class TotStore {
     /// and `/customize` take precedence over the selection without clearing it.
     var recipientSelectionApplies: Bool {
         (!selectedPersonas.isEmpty || selectedComposerProject != nil) && draft.reply == nil && customizeRequest == nil
+    }
+
+    /// In ordinary chat there is no recipient chip to resolve on every keystroke.
+    var composerRecipientName: String? {
+        guard recipientSelectionApplies || draft.reply?.personaID != nil else { return nil }
+        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let route = try? DesktopDraftRules.route(text, names: personaNames, selected: selectedPersona, reply: draft.reply) else { return nil }
+        let delivery = composerDelivery(text, createsPersona: route.create, personaID: route.id)
+        return delivery.project?.title ?? delivery.id.flatMap { personaNames[$0] }
+    }
+
+    private func composerDelivery(_ text: String, createsPersona: Bool, personaID: String?) -> (id: String?, project: ProjectFolder?, grouped: Bool) {
+        let grouped = recipientSelectionApplies && !createsPersona && (selectedComposerProject != nil || selectedPersonas.count > 1)
+        let project = grouped && selectedComposerProject?.remote == false && !DesktopDraftRules.addressesTot(text)
+            ? selectedComposerProject : nil
+        return (project.map { "project:" + $0.id } ?? (grouped ? nil : personaID), project, grouped)
     }
 
     /// Desktop's composer notices that keep a draft from sending until it is corrected.

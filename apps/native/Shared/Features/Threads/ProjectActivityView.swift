@@ -46,7 +46,7 @@ struct ProjectActivityView: View {
                         }.padding(.vertical, 4)
                     }
                     if current != nil {
-                        LabeledContent("Status", value: agent.attention == "question" ? "Needs your answer" : agent.status)
+                        LabeledContent("Status", value: agent.activityStatusLabel)
                         Button(agent.resumable == true ? "Resume work" : "Pause work",
                                systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
                             .disabled(!store.canControl(agent))
