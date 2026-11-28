@@ -226,6 +226,7 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
+        let recipientLabel = store.composerRecipientName.map { "Message \($0)" }
         let progress = morphProgress
         let compactLines = min(3, maxEditorLines)
         // Focus can end before the software keyboard reaches its resting position.
@@ -241,7 +242,7 @@ struct ComposerView: View {
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
                 keyboardLift: keyboardLift, composerCompact: progress == 0,
-                maximumLines: lineLimit, sendMotion: sendMotion,
+                maximumLines: lineLimit, sendMotion: sendMotion, editorLabel: recipientLabel ?? "Message",
                 pasteAttachments: { providers in
                     guard editable, !store.uploading, store.draft.pending == nil else { return }
                     Task {
@@ -287,7 +288,7 @@ struct ComposerView: View {
                     .transition(.identity)
                 }
             }
-            Text((store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything")
+            Text((store.reconnectingConversation ? nil : blocked) ?? recipientLabel ?? "Ask \(store.nickname) anything")
                 .font(.tot(.callout)).tracking(-0.15)
                 .foregroundStyle(Color(uiColor: .secondaryLabel))
                 .lineLimit(1)

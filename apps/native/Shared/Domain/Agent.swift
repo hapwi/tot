@@ -30,6 +30,13 @@ struct Agent: Decodable, Identifiable, Sendable {
         runId != nil && ["preparing", "starting", "running"].contains(status)
     }
 
+    var activityStatusLabel: String {
+        if attention == "approval" { return "Needs approval" }
+        if attention == "question" { return "Needs your answer" }
+        if resumable == true, stopMode != "stop", !ProjectActivity.activeStates.contains(status) { return "Paused" }
+        return status.capitalized
+    }
+
     var reference: WorkerReference {
         WorkerReference(threadId: threadId, environmentId: environmentId, title: title, status: status)
     }

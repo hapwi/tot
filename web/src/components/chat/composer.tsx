@@ -381,6 +381,22 @@ function useDirectComposerController({
     return () => window.removeEventListener("tot-compose", receive);
   }, [personaKey]);
   const [caret, setCaret] = useState<number | null>(null);
+  const pickerCaret = useRef<{ text: string; position: number } | null>(null);
+  // Restore the caret when the replacement text commits. A later animation frame
+  // can overwrite the caret of the next command the user has already started.
+  useLayoutEffect(() => {
+    const request = pickerCaret.current;
+    pickerCaret.current = null;
+    const editor = editorRef.current;
+    if (!request || !editor || request.text !== draft) return;
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(request.position, request.position);
+  }, [caret, draft, editorRef]);
+  const replacePickerText = (text: string, position: number) => {
+    pickerCaret.current = { text, position };
+    update(text);
+    setCaret(position);
+  };
   const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
   const beforeCaret = draft.slice(0, caret ?? draft.length);
   const slashToken = busy ? null : /(^|\s)\/([a-z0-9-]*)$/i.exec(beforeCaret);
@@ -455,14 +471,9 @@ function useDirectComposerController({
     }
     const start = appToken.index + appToken[1]!.length;
     const after = draft.slice(caret ?? draft.length);
-    update(draft.slice(0, start) + after);
+    replacePickerText(draft.slice(0, start) + after, start);
     changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
     setAppIndex(0);
-    setCaret(start);
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-      editorRef.current?.setSelectionRange(start, start);
-    });
   };
   const missingPersona = selectedIds.find(
     (id) => id !== "actas" && !personas.some((persona) => persona.id === id),
@@ -479,21 +490,16 @@ function useDirectComposerController({
     // Tot needs to restyle the interface.
     if (id === "customize") {
       const head = `${draft.slice(0, start)}/customize `;
-      update(head + after.replace(/^\s+/, ""));
+      replacePickerText(head + after.replace(/^\s+/, ""), head.length);
       setSlashIndex(0);
-      setCaret(head.length);
       setDismissedSlash(`${slashToken.index}:customize`);
-      requestAnimationFrame(() => {
-        editorRef.current?.focus();
-        editorRef.current?.setSelectionRange(head.length, head.length);
-      });
       return;
     }
     const next = (draft.slice(0, start) + after.replace(/^\s+/, "")).replace(
       /\s+$/,
       after.trim() ? "" : " ",
     );
-    update(next.trim() ? next : "");
+    replacePickerText(next.trim() ? next : "", start);
     if (id.startsWith("project:")) {
       saveRecipients(selectedIds.filter((item) => item !== "actas"), id.slice("project:".length));
     } else {
@@ -502,11 +508,6 @@ function useDirectComposerController({
       );
     }
     setSlashIndex(0);
-    setCaret(start);
-    requestAnimationFrame(() => {
-      editorRef.current?.focus();
-      editorRef.current?.setSelectionRange(start, start);
-    });
   };
   const sendStarted = useRef(false);
   const stagingOwner = useRef(0);
