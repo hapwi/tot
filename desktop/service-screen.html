@@ -126,10 +126,6 @@
         color: var(--muted);
         font-size: 12px;
       }
-      #step {
-        color: #a1a1a1;
-        font-variant-numeric: tabular-nums;
-      }
       .recovery {
         width: 100%;
         margin: 28px 0 0;
@@ -256,7 +252,7 @@
           <div id="fill" class="fill"></div>
         </div>
         <p class="stage" aria-live="polite">
-          <span id="stage-label">Checking connection</span><span id="step" hidden></span>
+          <span id="stage-label">Checking connection</span>
         </p>
       </div>
       <section id="recovery" class="recovery" aria-label="Connection recovery" hidden>
@@ -264,6 +260,7 @@
         <div class="actions">
           <button id="tailscale" type="button" class="primary" hidden>Open Tailscale</button>
           <button id="retry" type="button">Try again</button>
+          <button id="open-app" type="button" hidden>Open Tot now</button>
         </div>
         <button id="change" type="button">Change connection</button>
         <details id="details" hidden>

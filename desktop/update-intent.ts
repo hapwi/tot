@@ -48,3 +48,15 @@ export async function clearUpdateIntent(file: string, expected: UpdateIntent) {
   )
     await rm(file, { force: true });
 }
+
+/** A remote client's relaunch hint changes presentation only; it never authorizes host work. */
+export async function writeAppUpdateHandoff(file: string, version: string, origin: string) {
+  await writeFile(file, JSON.stringify({ version, origin }), { mode: 0o600 });
+}
+
+export async function consumeAppUpdateHandoff(file: string, version: string, origin: string) {
+  const saved = await readFile(file, "utf8").catch(() => null);
+  if (!saved) return false;
+  await rm(file, { force: true });
+  return saved === JSON.stringify({ version, origin });
+}

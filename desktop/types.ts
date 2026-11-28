@@ -12,6 +12,7 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
+  | { action: "conversation-ready" }
   | { action: "browser-menu"; input: { tabId: string; x: number; y: number } }
   | { action: "browser-float-covered"; covered: boolean }
   | { action: "project-folder" }
@@ -98,13 +99,15 @@ export type ServiceScreenState = {
   updating?: boolean;
   detail?: string;
   progress?: number;
+  updateRecovery?: "host" | "conversation";
+  canOpenApp?: boolean;
 };
 declare global {
   interface Window {
     totConnection: ConnectionBridge;
     totServiceScreen: {
       read: () => Promise<ServiceScreenState>;
-      action: (action: "retry" | "change" | "tailscale") => Promise<void>;
+      action: (action: "retry" | "change" | "tailscale" | "open-app") => Promise<void>;
       subscribe: (callback: (state: ServiceScreenState) => void) => () => void;
     };
   }

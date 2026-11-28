@@ -34,6 +34,7 @@ import {
   stripReplyLink,
 } from "@/lib/chat/reply-context";
 import { useStoreSelector } from "@/state/selectors";
+import { desktopBridge } from "@/lib/workbench-bridge";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { MessageResults } from "./message-extras";
 import { EarlierReport } from "@/components/task-outcome";
@@ -344,16 +345,6 @@ export function DirectTimeline({
   const [loading, setLoading] = useState(false);
   const [positioned, setPositioned] = useState(false);
   const onListLoad = useCallback(() => setPositioned(true), []);
-  const initializing = hydratingShell || !positioned;
-  const { animate } = usePreferences();
-  const smoothFollow = deriveDirectTimelineSmoothFollow(initializing, animate, state);
-  const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
-    useTimelineFollow(
-      `tot:${session.thread.threadId}`,
-      Boolean(state.projection),
-      smoothFollow,
-      openAtLatest,
-    );
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items);
   const personas = usePersonas();
@@ -391,6 +382,16 @@ export function DirectTimeline({
     messageById,
     session.environmentId,
   ]);
+  const initializing = hydratingShell || (!positioned && rows.length > 0);
+  const { animate } = usePreferences();
+  const smoothFollow = deriveDirectTimelineSmoothFollow(initializing, animate, state);
+  const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
+    useTimelineFollow(
+      `tot:${session.thread.threadId}`,
+      Boolean(state.projection),
+      smoothFollow,
+      openAtLatest,
+    );
   const refreshedSaves = useRef(new Set<string>());
   const savedSetups = useMemo(
     () =>
@@ -501,6 +502,20 @@ export function DirectTimeline({
     }
   }
   const showStart = deriveDirectTimelineShowStart(emptyState, state, rows);
+  // Let Electron reveal chat only after this commit, including the list's initial positioning.
+  // An empty synchronized thread presents its welcome view without mounting the list.
+  const desktopReady =
+    surface === "chat" &&
+    state.status === "live" &&
+    !!state.projection &&
+    !hydratingShell &&
+    (positioned || showStart || rows.length === 0);
+  useEffect(() => {
+    if (desktopReady)
+      void desktopBridge()
+        ?.reportConversationReady?.()
+        .catch(() => {});
+  }, [desktopReady]);
   const stacks = useMemo(() => resultStacks(rows), [rows]);
   const projectionRuns = state.projection?.runs;
   // Tot's own conversation reads as turns; project threads in the work area keep their full log.

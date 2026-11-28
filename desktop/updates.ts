@@ -437,7 +437,7 @@ export class DesktopUpdates {
       phase: "ready",
       error: undefined,
       errorContext: undefined,
-      installStage: this.options.beforeInstall ? "saving" : "preparing",
+      installStage: this.prepared || !this.options.beforeInstall ? "preparing" : "saving",
     });
     if (
       this.options.beforeInstall ||
@@ -447,14 +447,13 @@ export class DesktopUpdates {
       const version = this.state.version!;
       this.installing = (async () => {
         try {
-          await this.options.beforeInstall?.(version);
-          if (this.options.beforeRestart) {
-            if (this.prepared) {
-              this.set({ installStage: "preparing" });
-              await this.prepared;
-            }
-            await this.options.beforeRestart(version);
+          // Finish the background extraction before taking the running host out of service.
+          if (this.prepared) await this.prepared;
+          if (this.options.beforeInstall) {
+            this.set({ installStage: "saving" });
+            await this.options.beforeInstall(version);
           }
+          await this.options.beforeRestart?.(version);
           const state = await this.applyInstall();
           if (state.phase !== "error") {
             this.installCommitted = true;
