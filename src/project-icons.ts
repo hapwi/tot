@@ -1,35 +1,40 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, sep } from "node:path";
+import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import type { Store } from "./store.ts";
 
-// Only T3's exact project favicon is addressable; clients never supply a file path.
-function iconSource(store: Store, projectId: string | null, environmentId?: string) {
-  const connection = store.get("connection");
-  if (
-    !localWorkerConnection(connection) ||
-    store.get("discovery")?.environmentId !== connection.environmentId ||
-    (environmentId && environmentId !== connection.environmentId)
-  )
-    return null;
-  const project = store.get("discovery")?.projects.find((project) => project.id === projectId);
-  if (!project?.faviconPath || !project.workspaceRoot) return null;
+const imageTypes: Record<string, string> = {
+  ".ico": "image/x-icon",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
+// Match the backend's common in-repository candidates when its cached path is absent or unusable.
+const candidates = [
+  "favicon",
+  "public/favicon",
+  "app/favicon",
+  "app/icon",
+  "src/favicon",
+  "src/app/favicon",
+  "src/app/icon",
+  "assets/icon",
+  "assets/logo",
+  ".idea/icon",
+].flatMap((stem) => [".svg", ".ico", ".png"].map((extension) => stem + extension));
+
+function safeIcon(root: string, candidate: string) {
   try {
-    const root = realpathSync(project.workspaceRoot);
-    const file = realpathSync(project.faviconPath);
-    const types: Record<string, string> = {
-      ".ico": "image/x-icon",
-      ".png": "image/png",
-      ".svg": "image/svg+xml",
-      ".webp": "image/webp",
-      ".jpg": "image/jpeg",
-      ".jpeg": "image/jpeg",
-    };
-    const type = types[extname(file).toLowerCase()];
-    const stat = statSync(file);
-    if (!file.startsWith(root + sep) || !type || !stat.isFile() || stat.size > 8 * 1024 * 1024)
+    const file = realpathSync(resolve(root, candidate));
+    const child = relative(root, file);
+    const type = imageTypes[extname(file).toLowerCase()];
+    if (!child || child === ".." || child.startsWith(".." + sep) || isAbsolute(child) || !type)
       return null;
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return null;
     const version = createHash("sha256")
       .update(JSON.stringify([file, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]))
       .digest("hex")
@@ -40,8 +45,38 @@ function iconSource(store: Store, projectId: string | null, environmentId?: stri
   }
 }
 
+// Only registered host-local projects and images inside their real checkout are addressable.
+function iconSource(store: Store, projectId: string | null, environmentId?: string) {
+  const connection = store.get("connection");
+  if (
+    !localWorkerConnection(connection) ||
+    store.get("discovery")?.environmentId !== connection.environmentId ||
+    (environmentId && environmentId !== connection.environmentId)
+  )
+    return null;
+  const project = store.get("discovery")?.projects.find((project) => project.id === projectId);
+  if (!project?.workspaceRoot) return null;
+  try {
+    const root = realpathSync(project.workspaceRoot);
+    const chosen = project.faviconPath && safeIcon(root, project.faviconPath);
+    if (chosen) return chosen;
+    for (const name of candidates) {
+      const icon = safeIcon(root, name);
+      if (icon) return icon;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function projectIconMetadata(store: Store, projectId: string, environmentId?: string) {
+  const icon = iconSource(store, projectId, environmentId);
+  return { faviconPath: icon?.file ?? null, faviconVersion: icon?.version ?? null };
+}
+
 export function projectIconVersion(store: Store, projectId: string, environmentId?: string) {
-  return iconSource(store, projectId, environmentId)?.version ?? null;
+  return projectIconMetadata(store, projectId, environmentId).faviconVersion;
 }
 
 export function projectIcon(

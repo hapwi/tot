@@ -53,7 +53,10 @@ try {
   assert.equal(await editor.inputValue(), "");
   const keyHint = page.locator('kbd[data-slot="kbd"]').filter({ hasText: /^Tab$/ });
   await keyHint.waitFor();
-  assert.notEqual(await keyHint.evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+  assert.notEqual(
+    await keyHint.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgba(0, 0, 0, 0)",
+  );
   // Tab fills it in for editing; it is not sent.
   await editor.focus();
   await page.keyboard.press("Tab");
@@ -92,42 +95,59 @@ try {
   assert.equal(await editor.inputValue(), "");
   assert.notEqual(await page.evaluate(() => document.activeElement?.id), "composer");
 
-  // A long suggestion in a narrow desktop composer clamps its text and keeps
-  // the key hint whole, on the first line and inside the editor.
-  const long = "Thanks, now go ahead and implement the remaining composer changes, update the changelog and run only the focused browser check before reporting back with the exact files you edited";
+  // The hint follows the last word, including when the suggestion wraps.
+  const wrapped = "so does it use the favicon or the project icon ?";
+  const long =
+    "Thanks, now go ahead and implement the remaining composer changes, update the changelog and run only the focused browser check before reporting back with the exact files you edited";
   const narrow = await browser.newPage({ viewport: { width: 320, height: 600 } });
   narrow.on("pageerror", (error) => errors.push(error.message));
-  await narrow.goto(`http://127.0.0.1:5199/__prompt-suggestion?text=${encodeURIComponent(long)}`);
-  const hint = narrow.locator('[data-slot="composer-suggestion"]');
-  await hint.waitFor();
-  const layout = await hint.evaluate((overlay) => {
-    const editor = document.querySelector<HTMLTextAreaElement>("#composer")!;
-    const text = overlay.querySelector("span")!.getBoundingClientRect();
-    const key = overlay.querySelector("kbd")!.getBoundingClientRect();
-    const box = editor.getBoundingClientRect();
-    const style = getComputedStyle(editor);
-    const line = parseFloat(getComputedStyle(overlay).lineHeight);
-    return {
-      key: { left: key.left, right: key.right, top: key.top, bottom: key.bottom, width: key.width },
-      text: { left: text.left, right: text.right, top: text.top, height: text.height },
-      box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
-      caret: { left: box.left + parseFloat(style.paddingLeft), top: box.top + parseFloat(style.paddingTop) },
-      line,
-      keyText: overlay.querySelector("kbd")!.textContent,
-      fonts: [style.fontSize, getComputedStyle(overlay).fontSize, style.lineHeight, getComputedStyle(overlay).lineHeight],
-    };
-  });
-  assert.equal(layout.keyText, "Tab");
-  assert.ok(Math.abs(layout.text.left - layout.caret.left) < 1, "suggestion starts at the caret");
-  assert.ok(Math.abs(layout.text.top - layout.caret.top) < 1, "suggestion shares the caret's first line");
-  assert.ok(layout.text.height <= layout.line * 3 + 1, `clamped to three lines: ${layout.text.height}`);
-  assert.ok(layout.key.left >= layout.text.right, "key hint never overlaps the text");
-  assert.ok(layout.key.right <= layout.box.right && layout.key.bottom <= layout.box.bottom, "key hint stays inside the editor");
-  assert.equal(layout.fonts[0], layout.fonts[1], "suggestion uses the editor's text size");
-  assert.equal(layout.fonts[2], layout.fonts[3], "suggestion uses the editor's line height");
-  const keyMiddle = (layout.key.top + layout.key.bottom) / 2;
-  assert.ok(Math.abs(keyMiddle - (layout.caret.top + layout.line / 2)) < 1.5, "key hint is centered on the first line");
-  assert.ok(layout.key.width > 20, "key hint is not squeezed");
+  for (const suggestion of [wrapped, long]) {
+    await narrow.goto(
+      `http://127.0.0.1:5199/__prompt-suggestion?text=${encodeURIComponent(suggestion)}`,
+    );
+    const hint = narrow.locator('[data-slot="composer-suggestion"]');
+    await hint.waitFor();
+    const layout = await hint.evaluate((overlay) => {
+      const editor = document.querySelector<HTMLTextAreaElement>("#composer")!;
+      const text = overlay.querySelector("span")!.firstChild as Text;
+      const first = document.createRange();
+      first.setStart(text, 0);
+      first.setEnd(text, 1);
+      const last = document.createRange();
+      last.setStart(text, text.length - 1);
+      last.setEnd(text, text.length);
+      const key = overlay.querySelector("kbd")!.getBoundingClientRect();
+      const box = editor.getBoundingClientRect();
+      const style = getComputedStyle(editor);
+      const middle = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
+      return {
+        first: first.getBoundingClientRect().left,
+        lastRight: last.getBoundingClientRect().right,
+        wrapped: last.getBoundingClientRect().top > first.getBoundingClientRect().top,
+        keyCenterDelta: Math.abs(middle(key) - middle(last.getBoundingClientRect())),
+        key: { left: key.left, right: key.right, bottom: key.bottom, width: key.width },
+        box: { right: box.right, bottom: box.bottom },
+        caret: box.left + parseFloat(style.paddingLeft),
+        fonts: [
+          style.fontSize,
+          getComputedStyle(overlay).fontSize,
+          style.lineHeight,
+          getComputedStyle(overlay).lineHeight,
+        ],
+      };
+    });
+    assert.ok(layout.wrapped, "the suggestion uses more than one line");
+    assert.ok(Math.abs(layout.first - layout.caret) < 1, "suggestion starts at the caret");
+    assert.ok(layout.keyCenterDelta < 5, "key hint sits on the last line");
+    assert.ok(layout.key.left > layout.lastRight, "key hint follows the final character");
+    assert.ok(
+      layout.key.right <= layout.box.right && layout.key.bottom <= layout.box.bottom,
+      "key hint stays inside the editor",
+    );
+    assert.equal(layout.fonts[0], layout.fonts[1], "suggestion uses the editor's text size");
+    assert.equal(layout.fonts[2], layout.fonts[3], "suggestion uses the editor's line height");
+    assert.ok(layout.key.width > 20, "key hint is not squeezed");
+  }
   await narrow.locator("#composer").focus();
   await narrow.keyboard.press("Tab");
   assert.equal(await narrow.locator("#composer").inputValue(), long);

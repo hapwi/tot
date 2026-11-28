@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectIcon, projectIconVersion } from "../src/project-icons.ts";
 import { Connections } from "../src/connections.ts";
+import { StateFeed } from "../src/state-feed.ts";
 
 test("project favicons use exact discovered metadata with a bounded root and fallback", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "tot-icon-"));
@@ -59,10 +60,67 @@ test("project favicons use exact discovered metadata with a bounded root and fal
   writeFileSync(outside, "private");
   const link = join(root, "link.png");
   symlinkSync(outside, link);
+  rmSync(favicon);
   project.faviconPath = link;
   discover();
   assert.equal(projectIcon(store, "p"), null);
   project.faviconPath = null;
   discover();
   assert.equal(projectIcon(store, "p"), null);
+});
+
+test("an open client's discovery can pick up a new icon, replace it and return to the folder", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-live-icon-"));
+  const root = join(directory, "project");
+  mkdirSync(root);
+  const otherIcon = join(directory, "other-checkout.png");
+  writeFileSync(otherIcon, "another project's icon");
+  const store = new Store(join(directory, "state"));
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("connection", { endpoint: "http://127.0.0.1:3773", environmentId: "local" });
+  store.set("discovery", {
+    environmentId: "local",
+    projects: [
+      { id: "p", workspaceRoot: root, faviconPath: otherIcon },
+      { id: "auto", workspaceRoot: root, faviconPath: null },
+    ],
+  });
+  const connections = new Connections(store);
+  const changes: string[][] = [];
+  const feed = new StateFeed(
+    {
+      store,
+      read: (topics = ["discovery"]) =>
+        topics.includes("discovery") ? { discovery: connections.discovery() } : {},
+    } as never,
+    ({ topics }) => changes.push(topics),
+  );
+  t.after(() => feed.close());
+  const published = () => connections.discovery()?.projects.find(({ id }) => id === "p");
+  const tick = () => {
+    feed.invalidate(["discovery"]);
+    feed.flush();
+  };
+  assert.equal(published()?.faviconPath, null, "a foreign explicit path does not get served");
+  assert.equal(projectIcon(store, "p"), null);
+  tick();
+  assert.deepEqual(changes, []);
+  const favicon = join(root, "favicon.png");
+  writeFileSync(favicon, "new icon");
+  tick();
+  const icon = published()!;
+  assert.equal(icon.faviconPath, favicon);
+  assert.ok(icon.faviconVersion);
+  assert.equal(projectIcon(store, "p", "local", icon.faviconVersion)?.bytes.toString(), "new icon");
+  assert.equal(projectIcon(store, "auto")?.bytes.toString(), "new icon");
+  writeFileSync(favicon, "replacement icon");
+  tick();
+  assert.notEqual(published()?.faviconVersion, icon.faviconVersion);
+  rmSync(favicon);
+  tick();
+  assert.equal(published()?.faviconPath, null);
+  assert.deepEqual(changes, [["discovery"], ["discovery"], ["discovery"]]);
 });
