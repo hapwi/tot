@@ -397,10 +397,21 @@ test("a few cookies the store refuses never fail an import that saved the rest",
 });
 
 test("cookies from any browser are fitted to Chromium's write rules or skipped", () => {
-  const plain: ImportedCookie = { ...cookie, name: "session", secure: false, url: "http://zen.test/" };
+  const plain: ImportedCookie = {
+    ...cookie,
+    name: "session",
+    secure: false,
+    url: "http://zen.test/",
+  };
   // Firefox and Zen keep SameSite=None without Secure; Chromium refuses that combination.
-  assert.equal(prepareImportedCookie({ ...plain, sameSite: "no_restriction" })?.sameSite, "unspecified");
-  assert.equal(prepareImportedCookie({ ...cookie, sameSite: "no_restriction" })?.sameSite, "no_restriction");
+  assert.equal(
+    prepareImportedCookie({ ...plain, sameSite: "no_restriction" })?.sameSite,
+    "unspecified",
+  );
+  assert.equal(
+    prepareImportedCookie({ ...cookie, sameSite: "no_restriction" })?.sameSite,
+    "no_restriction",
+  );
   assert.equal(prepareImportedCookie(cookie), cookie);
   assert.equal(prepareImportedCookie({ ...cookie, domain: ".example.test" }), null);
   assert.equal(prepareImportedCookie({ ...cookie, path: "/app" }), null);
@@ -477,4 +488,61 @@ test("Mac protected browsing accepts the available async keychain provider when 
     ).status,
     "unavailable",
   );
+});
+
+test("site import copies only cookies usable on the confirmed hostname", async () => {
+  const site = "login.example.test";
+  const exact = { ...cookie, url: `https://${site}/` };
+  const at = (name: string, host: string, domain?: string): ImportedCookie => ({
+    ...cookie,
+    name,
+    domain,
+    url: `https://${host}/`,
+  });
+  const parent = at("shared", "example.test", ".example.test");
+  const { importer, written, flushes } = importFixture({
+    confirm: async (browser, profile, confirmedSite) => {
+      assert.equal(browser, "Firefox");
+      assert.equal(profile, "Synthetic");
+      assert.equal(confirmedSite, site);
+      return true;
+    },
+    read: async () => ({
+      cookies: [
+        exact,
+        parent,
+        at("parent-host-only", "example.test"),
+        at("sibling", "dashboard.example.test", ".dashboard.example.test"),
+        at("child", "child.login.example.test"),
+        at("lookalike", "notexample.test", ".notexample.test"),
+        at("public-suffix", "test", ".test"),
+      ],
+      skipped: 10,
+    }),
+  });
+  assert.throws(
+    () => importer.startSite("firefox", "profile", "invalid", "http://example.test"),
+    /HTTPS/,
+  );
+  assert.throws(
+    () => importer.startSite("firefox", "profile", "invalid", "https://user:pass@example.test"),
+    /HTTPS/,
+  );
+  importer.startSite("firefox", "profile", "site", "https://LOGIN.example.test/account?skip=1");
+  const result = await finished(importer);
+  assert.equal(result.status, "complete");
+  assert.equal("result" in result && result.result.site, site);
+  assert.equal("result" in result && result.result.skipped, 0);
+  assert.deepEqual(written, [exact, parent]);
+  assert.equal(flushes(), 1);
+});
+
+test("if the selected site has no cookies, the import does not fall back to the whole profile", async () => {
+  const { importer, written, flushes } = importFixture();
+  importer.startSite("firefox", "profile", "empty-site", "elsewhere.test");
+  const result = await finished(importer);
+  assert.equal(result.status, "complete");
+  assert.equal("result" in result && result.result.imported, 0);
+  assert.deepEqual(written, []);
+  assert.equal(flushes(), 0);
 });

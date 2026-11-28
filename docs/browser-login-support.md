@@ -1,6 +1,8 @@
 # Reuse browser logins on this device
 
-Open **Tot Desktop → Settings → Browser**. Choose a discovered browser profile and select **Import cookies**. Confirm the one-time copy in Tot's native dialog. Quit the source browser completely before importing. Tot rechecks Chromium and Firefox locks before reading and before writing. Safari supplies an atomic cookie file without a browser lock.
+Open **Tot Desktop → Settings → Browser**. Choose a discovered browser profile. For a single sign-in, enter the website and select **Import this site**. For a migration, leave the website blank and select **Import all cookies**. Confirm the one-time copy in Tot's native dialog. Quit the source browser completely before importing. Tot rechecks Chromium and Firefox locks before reading and before writing. Safari supplies an atomic cookie file without a browser lock.
+
+If you use 1Password or a passkey, first sign in to the site in your regular browser. Quit that browser, choose its profile in Tot, enter the same site, and import. This copies only cookies the hostname can use, including applicable parent-domain cookies. Reload the site in Tot to check the login. Tot does not connect to your 1Password vault or acquire the passkey.
 
 All native Tot tabs on this computer use **Tot on this device**, the existing `persist:tot-project-preview` partition. A remote Tot host and another desktop keep separate cookies. Import does not create a host browser profile or copy anything to another computer.
 

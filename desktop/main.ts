@@ -152,12 +152,14 @@ const cookieImport = new BrowserCookieImport({
   running: sourceRunning,
   storage: () => browserStorage,
   target: () => session.fromPartition(BROWSER_SESSION_PREFERENCES.partition).cookies,
-  confirm: async (source, profile) => {
+  confirm: async (source, profile, site) => {
     if (!window || window.isDestroyed()) return false;
     const result = await dialog.showMessageBox(window, {
       type: "question",
-      message: "Import browser sessions into Tot on this device?",
-      detail: `Copy cookies from ${source} (${profile}) into Tot's shared local browser profile. Existing cookies with the same site, name and path will be replaced. Later browser changes stay separate. The operating system may ask you to unlock or allow cookie-key access. Passwords and passkeys are not copied.`,
+      message: site ? `Import the sign-in session for ${site}?` : "Import browser sessions into Tot on this device?",
+      detail: site
+        ? `Copy only cookies ${site} can use from ${source} (${profile}) into Tot on this device. This includes cookies shared by its parent domain. Matching cookies in Tot can be replaced. Passwords and passkeys are not copied.`
+        : `Copy cookies from ${source} (${profile}) into Tot's shared local browser profile. Existing cookies with the same site, name and path will be replaced. Later browser changes stay separate. The operating system may ask you to unlock or allow cookie-key access. Passwords and passkeys are not copied.`,
       buttons: ["Cancel", "Import cookies"],
       defaultId: 0,
       cancelId: 0,
@@ -183,6 +185,8 @@ async function browserLogin(input: BrowserLoginRequest) {
       return publicSources(await discoverSources(homedir(), process.platform, process.env));
     case "import":
       return cookieImport.start(input.sourceId, input.profileId, input.operationId);
+    case "import-site":
+      return cookieImport.startSite(input.sourceId, input.profileId, input.operationId, input.site);
     case "cancel":
       return cookieImport.cancel(input.operationId);
     case "safari-permission":
