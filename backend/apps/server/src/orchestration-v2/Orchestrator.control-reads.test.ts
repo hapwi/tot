@@ -56,6 +56,57 @@ const layerTest = Layer.mergeAll(
   ),
 );
 
+it.effect("rejects a late message to a settled worker without changing its history", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:settled-worker");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-settled-worker"),
+      threadId,
+      projectId: ProjectId.make("project:settled-worker"),
+      title: "Finished worker",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle-worker"),
+      threadId,
+    });
+    const before = yield* projections.getThread(threadId);
+    const reply = {
+      type: "message.dispatch",
+      commandId: CommandId.make("late-worker-reply"),
+      messageId: MessageId.make("late-worker-message"),
+      threadId,
+      text: "Start a new change",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "web",
+    } as const;
+    const rejected = yield* orchestrator.dispatch(reply).pipe(Effect.flip);
+    assert.match(String(rejected.cause), /settled.*fresh thread/);
+    yield* orchestrator.dispatch({
+      ...reply,
+      commandId: CommandId.make("stale-worker-restart"),
+      restartContinuationOfRunId: RunId.make("old-run"),
+    });
+    const after = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(after.thread.settledAt, before.settledAt);
+    assert.equal(after.thread.settledOverride, "settled");
+    assert.deepEqual(after.messages, []);
+    assert.deepEqual(after.runs, []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "dispatches metadata, queue resume and request controls without hydrating unrelated history",
   () =>

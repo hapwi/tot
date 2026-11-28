@@ -57,7 +57,7 @@ export function privateWorkflowGuidance(workflow: WorkflowPin) {
     /^[a-f0-9]{40}$/.test(bundle.commit)
       ? ` On another machine, read the same files under https://raw.githubusercontent.com/hapwi/hapstack/${bundle.commit}/skills/.`
       : "";
-  return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Read ${bundle.entryPath}, its references/runtime.md and the applicable playbook. Use only this pin.${remote} If unavailable, continue without Hapstack. Routine commands and status checks need no workflow. User and repository permissions still apply.`;
+  return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Start with Hap Mode at ${bundle.entryPath} and its references/runtime.md, choose the smallest applicable playbook, and apply its actual checks or decisions. Use only this pin.${remote} If unavailable, continue without Hapstack and say so in the handoff. Routine commands and status checks need no workflow. User and repository permissions still apply.`;
 }
 
 export function workerHapmodeGuidance(workflow: WorkflowPin) {

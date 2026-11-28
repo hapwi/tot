@@ -681,7 +681,8 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal(isTotConversationThread(threadId, root), true);
   const instructions = totChatApplicationInstructions(root, threadId);
   assert.match(instructions, /persistent lead for this project/);
-  assert.match(instructions, /Steer the current worker for related changes/);
+  assert.match(instructions, /Steer the current unfinished worker/);
+  assert.match(instructions, /A settled or merged worker is read-only history/);
   assert.match(instructions, /restart development servers directly with tot_terminal/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
@@ -753,20 +754,35 @@ test("a project bot delegates in its project and keeps authority when the native
     capabilities: { totProjectBotWorktreeCleanup: true },
   }));
   let workerRunning = true;
+  let sharedCheckoutBusy = false;
   t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
     projects: [{ id: "project", workspaceRoot: root }],
-    threads: [{
-      id: "prior-thread", projectId: "project", worktreePath: workerPath, branch: "calendar-worker",
-      title: "Calendar layout", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
-      status: workerRunning ? "running" : "completed",
-      activeRunId: workerRunning ? "layout-running" : null, latestRunId: "layout-running",
-    }, {
-      id: "unrelated-worker", projectId: "project", status: "running",
-      lineage: { parentThreadId: "another-project-bot", relationshipToParent: "subagent" },
-    }, {
-      id: "settled-worker", projectId: "project", settledOverride: "settled",
-      lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
-    }],
+    threads: [
+      {
+        id: "prior-thread",
+        projectId: "project",
+        worktreePath: workerPath,
+        branch: "calendar-worker",
+        title: "Calendar layout",
+        lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
+        status: workerRunning ? "running" : "completed",
+        activeRunId: workerRunning ? "layout-running" : null,
+        latestRunId: "layout-running",
+      },
+      {
+        id: "unrelated-worker",
+        projectId: "project",
+        status: "running",
+        worktreePath: sharedCheckoutBusy ? null : join(f.directory, "another-worktree"),
+        lineage: { parentThreadId: "another-project-bot", relationshipToParent: "subagent" },
+      },
+      {
+        id: "settled-worker",
+        projectId: "project",
+        settledOverride: "settled",
+        lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
+      },
+    ],
     archivedThreads: [],
   }));
   const inventory = await f.invoke("tot_project_workers", {}, claims);
@@ -853,16 +869,30 @@ test("a project bot delegates in its project and keeps authority when the native
     "calendar-request",
   );
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
+  const localDefault = await f.invoke("delegate_task", { task: "Fix the active preview." }, claims);
+  assert.equal(localDefault.result.structuredContent.isolation, "shared");
+  sharedCheckoutBusy = true;
+  const racing = await f.invoke(
+    "delegate_task",
+    { task: "Change the same local preview." },
+    claims,
+  );
+  assert.equal(racing.result.isError, true);
+  assert.match(JSON.stringify(racing.result), /checkout already has active work/);
   const independent = await f.invoke(
     "delegate_task",
     { task: "Make an independent change on committed source.", isolation: "worktree" },
     claims,
   );
   assert.equal(independent.result.structuredContent.isolation, "worktree");
-  assert.match(independent.result.structuredContent.task, /If you need unpublished changes/);
+  assert.match(independent.result.structuredContent.task, /source differs from the brief/);
   assert.match(independent.result.structuredContent.task, /Hapstack is ON.*hap-mode\/SKILL\.md/);
   assert.match(independent.result.structuredContent.task, /Cut eyebrows, redundant subtitles/);
-  assert.match(independent.result.structuredContent.task, /name the Hapmode playbook or skill you actually used/);
+  assert.match(
+    independent.result.structuredContent.task,
+    /name the Hapmode playbook or skill you actually used/,
+  );
+  sharedCheckoutBusy = false;
   const shared = await f.invoke(
     "delegate_task",
     { task: "Work with the uncommitted preview.", isolation: "shared" },
@@ -896,6 +926,14 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.structuredContent.status, "settled");
   assert.equal((await f.invoke("t3_thread_organize", settleArgs, claims)).result.structuredContent.status, "settled");
   assert.equal(settlements.length, 1);
+  const rejected = await f.invoke(
+    "t3_thread_send",
+    { threadId: "prior-thread", message: "Start a new print view." },
+    claims,
+  );
+  assert.equal(rejected.result.isError, true);
+  assert.match(JSON.stringify(rejected.result), /fresh thread/);
+  git("restore", "index.html");
   const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
   assert.equal(fresh.result.structuredContent.isolation, "worktree");
   assert.equal(

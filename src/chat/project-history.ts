@@ -21,7 +21,7 @@ export async function hasCommittedHistory(root: string): Promise<boolean> {
   );
 }
 
-/** Project bots isolate independent edits from committed source, even when another checkout is dirty. */
+/** A clean or explicitly selected snapshot must contain real committed source. */
 export async function hasCommittedSource(root: string): Promise<boolean> {
   if (!existsSync(root)) return true;
   return run("git", ["-C", root, "ls-tree", "HEAD"], { timeout: 15_000 }).then(

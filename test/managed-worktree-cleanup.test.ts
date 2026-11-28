@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { CoordinatorBase } from "../src/provider/coordinator-base.ts";
+import { bindActingFor } from "../src/acting-for.ts";
 import {
   cleanupManagedWorktree,
   cleanupManagedRemoteBranch,
@@ -75,6 +76,53 @@ function fixture(t: test.TestContext) {
     },
   };
 }
+
+test("automatic cleanup finds a settled project-bot child from a direct message and honors Keep", async (t) => {
+  const f = fixture(t);
+  f.store.set("workers:implementation", []);
+  bindActingFor(f.store, {
+    originId: "direct-project-message",
+    route: "child",
+    environmentId: "owned",
+    projectId: f.target.projectId,
+    threadId: f.target.threadIds[0]!,
+    taskId: "native-assignment",
+    dispatch: "project-bot-delegate:native-assignment",
+  });
+  const thread = {
+    id: f.target.threadIds[0]!,
+    projectId: f.target.projectId,
+    branch: f.target.branch,
+    worktreePath: f.target.path,
+    status: "completed",
+    lineage: { parentThreadId: "tot-project-bot:project" },
+    settledAt: null as string | null,
+  };
+  const rpc = {
+    shellSnapshot: async () => ({
+      threads: [thread],
+      archivedThreads: [],
+      projects: [{ id: f.target.projectId, workspaceRoot: "/repo" }],
+    }),
+  };
+  const create = () =>
+    new MergedWorktreeCleanup(
+      f.store,
+      rpc as never,
+      () => {},
+      async () => f.target,
+      async () => {},
+    );
+  await create().reconcile();
+  assert.equal(f.calls.length, 0, "a worker result is not a settlement");
+  thread.settledAt = new Date().toISOString();
+  f.store.set("project-worktree-cleanup:retained-test", { status: "kept", target: f.target });
+  await assert.rejects(cleanupManagedWorktree(f.store, f.target), /decision must be honored/);
+  f.store.set("project-worktree-cleanup:retained-test", { status: "removed", target: f.target });
+  await create().reconcile();
+  assert.equal(f.calls.length, 1, "the native verifier receives the exact delivered checkout");
+  assert.deepEqual((f.calls[0] as unknown[])[1], { worktree: f.target });
+});
 
 test("automatic remote closeout retries after restart without repeating successful local removal", async (t) => {
   const f = fixture(t);

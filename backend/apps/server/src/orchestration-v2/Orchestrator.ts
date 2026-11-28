@@ -4565,6 +4565,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         keepMessageId: command.messageId,
       };
       let projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
+      // A late tool call, automatic resume or direct chat send must not resurrect a settled worker.
+      if (projection.thread.settledAt != null || projection.thread.settledOverride === "settled") {
+        if (
+          command.restartContinuationOfRunId !== undefined ||
+          command.usageLimitContinuationOfRunId !== undefined
+        ) {
+          // Acknowledge obsolete recovery work so its durable effect can retire.
+          yield* emit(
+            events,
+            command,
+          )({
+            type: "thread.metadata-updated",
+            threadId: command.threadId,
+            occurredAt: yield* DateTime.now,
+            payload: projection.thread,
+          });
+          return;
+        }
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "This thread is settled. Start a fresh thread for new work.",
+        });
+      }
       const activeProviderInstanceId = projection.providerThreads.find(
         (candidate) => candidate.id === projection.thread.activeProviderThreadId,
       )?.providerInstanceId;

@@ -5,7 +5,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Store } from "./store.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
-import { cleanupManagedWorktree, cleanupManagedRemoteBranch } from "./managed-worktree-cleanup.ts";
+import {
+  cleanupManagedWorktree,
+  cleanupManagedRemoteBranch,
+  recordedCleanupWorkers,
+  projectBotCleanupOwners,
+} from "./managed-worktree-cleanup.ts";
 import { errorMessage } from "./shared/json.ts";
 
 type Target = import("./shared/managed-worktree-cleanup.ts").ManagedWorktreeCleanup;
@@ -59,10 +64,14 @@ export const defaultBranchTip = async (root: string) => {
   await gitRead(root, ["fetch", "--no-tags", remote, `refs/heads/${branch}:${defaultRef}`]);
   return gitRead(root, ["rev-parse", "--verify", defaultRef]);
 };
-export const inspectCheckout = async (root: string, path: string) => {
+export const inspectCheckout = async (
+  root: string,
+  path: string,
+  sharedTip?: () => Promise<string>,
+) => {
   const [expectedHead, deliveredCommit] = await Promise.all([
     gitRead(path, ["rev-parse", "--verify", "HEAD"]),
-    defaultBranchTip(root),
+    sharedTip ? sharedTip() : defaultBranchTip(root),
   ]);
   return { expectedHead, deliveredCommit };
 };
@@ -117,33 +126,45 @@ export class MergedWorktreeCleanup {
       store.get("connection")?.environmentId !== environmentId
     )
       return;
-    const candidates = store
-      .all("work")
-      .flatMap((work) =>
-        [
-          ...store.get(`workers:${work.id}`, []),
-          ...store.get(`accepted-runs:${work.id}`, []),
-        ].filter((worker) => worker.environmentId === environmentId),
-      );
+    const children = projectBotCleanupOwners(store, environmentId);
+    const candidates = [
+      ...new Set([...store.all("work").map((work) => work.id), ...children.keys()]),
+    ].flatMap((id) =>
+      recordedCleanupWorkers(store, id, children.get(id)).filter(
+        (worker) => worker.environmentId === environmentId,
+      ),
+    );
     const pending = store
       .get<Pending[]>("managed-closeout-pending", [])
       .filter((item) => item.environmentId === environmentId);
     if (!candidates.length && !pending.length) return;
     const snapshot = await this.rpc.shellSnapshot();
     const threads = [...snapshot.threads, ...snapshot.archivedThreads];
+    const threadById = new Map(threads.map((thread) => [thread.id, thread]));
+    const byCheckout = new Map<string, typeof threads>();
+    for (const thread of threads) {
+      if (!thread.worktreePath) continue;
+      const path = resolve(thread.worktreePath);
+      const group = byCheckout.get(path);
+      if (group) group.push(thread);
+      else byCheckout.set(path, [thread]);
+    }
     const visited = new Set<string>();
     // A checkout kept because its work was not on main yet is checked again as soon as main moves,
     // instead of waiting out a backoff of up to an hour. One fetch per project per pass, and only
     // for projects with a checkout in backoff.
-    const tips = new Map<string, Promise<string | null>>();
-    const mainMoved = async (root: string, checkedAgainst: string | undefined) => {
-      if (!sha(checkedAgainst)) return false;
+    const tips = new Map<string, Promise<string>>();
+    const deliveryTip = (root: string) => {
       let tip = tips.get(root);
       if (!tip) {
-        tip = this.tip(root).catch(() => null);
+        tip = this.tip(root);
         tips.set(root, tip);
       }
-      const current = await tip;
+      return tip;
+    };
+    const mainMoved = async (root: string, checkedAgainst: string | undefined) => {
+      if (!sha(checkedAgainst)) return false;
+      const current = await deliveryTip(root).catch(() => null);
       return sha(current) && current !== checkedAgainst;
     };
     /**
@@ -279,11 +300,7 @@ export class MergedWorktreeCleanup {
     // Native verification resumes only a journaled exact closeout after its path vanished.
     for (const item of pending) {
       if (this.closed) return;
-      if (
-        !threads.some(
-          (thread) => thread.worktreePath && resolve(thread.worktreePath) === item.target.path,
-        )
-      )
+      if (!byCheckout.has(item.target.path))
         // Cleanup mutates shared checkout state; settle each retained attempt before the next.
         // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await attempt(item.target);
@@ -293,19 +310,31 @@ export class MergedWorktreeCleanup {
     );
     for (const worker of candidates) {
       if (this.closed) break;
-      const thread = threads.find(
-        (thread) => thread.id === worker.threadId && thread.projectId === worker.projectId,
-      );
+      const thread = threadById.get(worker.threadId);
       const project = worker.projectId ? projectsById.get(worker.projectId) : undefined;
-      if (!thread?.worktreePath || !thread.branch || !project?.workspaceRoot) continue;
+      if (
+        thread?.projectId !== worker.projectId ||
+        !thread?.worktreePath ||
+        !thread.branch ||
+        !project?.workspaceRoot
+      )
+        continue;
+      // A project bot integrates and settles its child before we can free that child's checkout.
+      if (
+        thread.lineage?.parentThreadId?.startsWith("tot-project-bot:") &&
+        !thread.settledAt &&
+        thread.settledOverride !== "settled"
+      )
+        continue;
       const path = resolve(thread.worktreePath);
-      const owners = threads.filter(
-        (thread) => thread.worktreePath && resolve(thread.worktreePath) === path,
-      );
+      if (visited.has(path)) continue;
+      visited.add(path);
+      const owners = byCheckout.get(path)!;
       if (
         owners.some(
           (thread) =>
             !inactive.has(thread.status) ||
+            thread.pinnedAt ||
             thread.activeRunId ||
             thread.pendingRuntimeRequest ||
             thread.pendingBackgroundTasks?.length,
@@ -323,8 +352,6 @@ export class MergedWorktreeCleanup {
           });
         continue;
       }
-      if (visited.has(path)) continue;
-      visited.add(path);
       // A checkout checked recently waits out its backoff before Git is asked again: inspection
       // fetches the delivery remote, and every inactive checkout was otherwise fetched each minute.
       const status = store.get<Receipt & { target?: Target }>(
@@ -344,7 +371,9 @@ export class MergedWorktreeCleanup {
         continue;
       // Inspect and retire one worktree at a time while shared checkout safety gates can change.
       // react-doctor-disable-next-line react-doctor/async-await-in-loop
-      const commits = await this.inspect(project.workspaceRoot, path).catch(() => null);
+      const commits = await this.inspect(project.workspaceRoot, path, () =>
+        deliveryTip(project.workspaceRoot),
+      ).catch(() => null);
       if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) {
         const retained = pending.find(
           (item) => item.target.path === path && item.target.branch === thread.branch,

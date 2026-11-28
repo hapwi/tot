@@ -136,9 +136,12 @@ export async function dispatchNativeProject(
       projection.thread.projectId !== saved.projectId ||
       projection.thread.archivedAt ||
       projection.thread.deletedAt ||
+      projection.thread.settledAt ||
       projection.thread.settledOverride === "settled"
     )
-      throw new Error("The native follow-up no longer names its active, accepted project worker.");
+      throw new Error(
+        "The worker is closed or settled. Keep its history and launch a fresh project thread for new work.",
+      );
     checkMode(projection.thread.runtimeMode, projection.thread.interactionMode);
     const mode = args.mode ?? "auto";
     if (!["auto", "queue", "steer", "restart"].includes(String(mode)))
