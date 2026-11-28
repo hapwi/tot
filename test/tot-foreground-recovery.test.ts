@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import type { HostUpdateNotice } from "../src/shared/host-update.ts";
 
 test("reopening retries an unfinished native bootstrap and renews authorization even with cached shell state", async (t) => {
   const shell = {
@@ -22,6 +23,7 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
   let metadataReads = 0,
     failMetadata = false;
   const liveCallbacks: ((live: boolean) => void)[] = [];
+  const updateCallbacks: ((notice: HostUpdateNotice) => void)[] = [];
   let bootstraps = 0,
     streams = 0,
     cancelled = 0,
@@ -64,9 +66,17 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
         work: [{ id: "task", status: "running" }],
       };
     },
-    subscribeChanges: (_change: unknown, live: (live: boolean) => void) => {
+    subscribeChanges: (
+      _change: unknown,
+      live: (live: boolean) => void,
+      _thread: unknown,
+      _native: unknown,
+      _terminals: unknown,
+      onUpdate: (notice: HostUpdateNotice) => void,
+    ) => {
       streams++;
       liveCallbacks.push(live);
+      updateCallbacks.push(onUpdate);
       queueMicrotask(() => live(true));
       return () => live(false);
     },
@@ -92,7 +102,7 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
       if (specifier === "@/lib/machines")
         return next(
           module(
-            "export const canUseNativeClient=()=>true;export const subscribeChanges=globalThis.__totForegroundFixture.subscribeChanges;export const machineStorageKey=k=>k",
+            "export const currentMachine=()=>null;export const canUseNativeClient=()=>true;export const subscribeChanges=globalThis.__totForegroundFixture.subscribeChanges;export const machineStorageKey=k=>k",
           ),
           context,
         );
@@ -196,9 +206,28 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
   );
   liveCallbacks[1](false);
   assert.equal(store.getState().live, false, "real disconnections remain visible");
+  const updating = {
+    instanceId: "existing",
+    request: { id: "phone-update", phase: "installing", version: "0.2.0" },
+  } as const;
+  updateCallbacks[1](updating);
+  assert.equal(store.getState().hostUpdate?.request?.phase, "installing");
   liveCallbacks[1](true);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(store.getState().live, true);
   assert.equal(streams, 2, "reconnect must not add a second subscription");
+  const complete = { ...updating, request: { ...updating.request, phase: "completed" } } as const;
+  updateCallbacks[1]({ ...complete, instanceId: "another-host" });
+  assert.equal(store.getState().hostUpdate?.request?.phase, "installing");
+  updateCallbacks[1](complete);
+  await store.refresh();
+  assert.equal(
+    store.getState().hostUpdate?.request?.phase,
+    "completed",
+    "HTTP is not chat readiness",
+  );
+  store.finishHostUpdate(complete);
+  updateCallbacks[1](updating); // A slower Settings read must not resurrect this receipt.
+  assert.equal(store.getState().hostUpdate, null);
   assert.deepEqual(resets, []);
 });

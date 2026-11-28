@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Paired iPhones, browsers, and desktops recognize when another device starts updating their Tot host. Chat keeps its place through the restart and shows that it’s syncing until the conversation is ready.
+
 - Desktop updates show what Tot is doing during the restart and reopen chat only when the conversation has synced and is ready to display. If recovery takes longer, you can retry or open Tot when the host is back. On Linux, Tot finishes unpacking the update before taking the host offline.
 
 - The desktop and web `/` picker keeps your place when you move quickly between app references, projects, and personas. Arrow keys and Enter work without having to reopen it.

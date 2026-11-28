@@ -273,7 +273,7 @@ struct ConversationView: View {
                                 focus: $dockFocus)
                 }
                 BrowserSignInPrompts()
-                DockSlot(present: store.reconnectingConversation,
+                DockSlot(present: store.hostUpdateTitle != nil || store.reconnectingConversation,
                          insertion: reduceMotion ? .identity : .activityPillEntrance(),
                          removal: reduceMotion ? .identity : .activityPillExit()) { connectionNotice }
             }
@@ -347,7 +347,7 @@ struct ConversationView: View {
     private var connectionNotice: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).accessibilityHidden(true)
-            Text("Reconnecting to host")
+            Text(store.hostUpdateTitle ?? String(localized: "Reconnecting to host"))
         }
         .font(.tot(.caption))
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -511,7 +511,7 @@ private struct DockLayout: Equatable {
     let requests: [String]
     @MainActor init(store: TotStore, requests: [DockedRequest]) {
         activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil
-        reconnecting = store.reconnectingConversation
+        reconnecting = store.hostUpdateTitle != nil || store.reconnectingConversation
         personas = store.personaActivity.map(\.id)
         self.requests = requests.map(\.id)
     }

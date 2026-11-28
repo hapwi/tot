@@ -63,7 +63,7 @@ const render = (state: ServiceScreenState) => {
     hint = "The host is back. You can keep waiting, retry, or open Tot now.";
   } else if (state.updateRecovery === "host") {
     title = "The update is taking longer";
-    hint = "Tot is still trying to reach your host after the restart.";
+    hint = "Tot is still checking whether your host finished restarting.";
   } else if (failed) {
     title = local ? "Tot isn’t responding" : "Can’t reach your Tot host";
     hint = local

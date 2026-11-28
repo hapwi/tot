@@ -1,4 +1,9 @@
 import type { ServiceScreenState } from "./types.ts";
+import {
+  activeHostUpdate,
+  sameHostUpdate,
+  type HostUpdateNotice,
+} from "../src/shared/host-update.ts";
 
 type Screen = Omit<ServiceScreenState, "origin" | "canOpenTailscale" | "error"> & {
   error?: string;
@@ -22,6 +27,7 @@ export function updateRecovery({
 }) {
   let phase: "installing" | "restoring" | null = null;
   let pageReady = false;
+  let waitingForReceipt = false;
   let chatReady = false;
   let expired = false;
   let error: string | undefined;
@@ -35,18 +41,22 @@ export function updateRecovery({
 
   function render() {
     if (phase !== "restoring") return;
-    if (pageReady && chatReady) {
+    if (!waitingForReceipt && pageReady && chatReady) {
       stop();
       hide();
     } else if (expired) {
       show({
         checking: false,
-        updateRecovery: pageReady ? "conversation" : "host",
+        updateRecovery: pageReady && !waitingForReceipt ? "conversation" : "host",
         canOpenApp: pageReady,
         error: pageReady ? undefined : error,
       });
     } else {
-      show({ checking: true, updating: true, detail: pageReady ? conversationDetail : hostDetail });
+      show({
+        checking: true,
+        updating: true,
+        detail: pageReady && !waitingForReceipt ? conversationDetail : hostDetail,
+      });
     }
   }
 
@@ -68,8 +78,9 @@ export function updateRecovery({
       phase = "installing";
       show({ checking: true, updating: true, detail });
     },
-    restore() {
+    restore(awaitReceipt = false) {
       phase = "restoring";
+      waitingForReceipt = awaitReceipt;
       pageReady = chatReady = false;
       error = undefined;
       startTimeout();
@@ -96,7 +107,7 @@ export function updateRecovery({
     },
     retry() {
       if (phase !== "restoring") return { reload: false };
-      const reload = pageReady;
+      const reload = pageReady && !waitingForReceipt;
       if (reload) pageReady = chatReady = false;
       startTimeout();
       render();
@@ -108,5 +119,35 @@ export function updateRecovery({
       hide();
     },
     stop,
+  };
+}
+
+/** Keep asking the same host for the exact request that was visible before it went away. */
+export function watchFleetUpdate({
+  waiting,
+  completed,
+  interrupted,
+}: {
+  waiting: () => void;
+  completed: () => void;
+  interrupted: () => void;
+}) {
+  let tracked: HostUpdateNotice | null = null;
+  let loss = false;
+  return (notice: HostUpdateNotice | null) => {
+    if (!notice) {
+      if (tracked && !loss) {
+        loss = true;
+        waiting();
+      }
+      return;
+    }
+    const same = sameHostUpdate(tracked, notice);
+    const restored = same && notice.request?.phase === "completed";
+    const aborted = loss && (!same || notice.request?.phase === "error");
+    tracked = activeHostUpdate(notice) ? notice : null;
+    if (!same || !tracked) loss = false;
+    if (restored) completed();
+    else if (aborted) interrupted();
   };
 }

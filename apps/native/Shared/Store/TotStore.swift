@@ -18,6 +18,9 @@ final class TotStore {
             snapshotPayload = nil
             directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
+            hostUpdate = api.flatMap { savedHostUpdate($0.record) }
+            settledHostUpdate = nil
+            hostUpdateNeedsSnapshot = false
         }
     }
     private(set) var state: BackendState?
@@ -62,6 +65,9 @@ final class TotStore {
     private(set) var lastSynced: Date?
     private(set) var restoredSnapshot = false
     private(set) var connectionIssue: ConnectionIssue?
+    private var hostUpdate: BackendClient.HostUpdateNotice.Request?
+    @ObservationIgnored private var settledHostUpdate: BackendClient.HostUpdateNotice.Request?
+    @ObservationIgnored private var hostUpdateNeedsSnapshot = false
     /// Increments when an action (reply, task reference) should place the cursor in the composer.
     private(set) var composerFocusRequest = 0
     /// A durable message the transcript should scroll to (web `REPLY_JUMP_EVENT`).
@@ -258,6 +264,7 @@ final class TotStore {
                 try? await Task.sleep(for: .milliseconds(40))
             }
             projectionTask = nil
+            finishHostUpdateIfReady()
         }
     }
 
@@ -354,6 +361,56 @@ final class TotStore {
         case "Paused", "Disconnected", "Pairing required": return false
         default: return !(restoredSnapshot && chatWriteReady) && (phase != "Connected" || restoredSnapshot || connectionIssue != nil)
         }
+    }
+    var restoringHostUpdate: Bool { hostUpdate?.phase == .completed }
+    var hostUpdateTitle: String? {
+        guard let update = hostUpdate, phase != "Pairing required" else { return nil }
+        if update.phase == .completed { return "Restoring your conversation" }
+        if update.active && (update.phase == .installing || phase != "Connected" || reconnectingConversation) {
+            return "Updating your Tot host"
+        }
+        return nil
+    }
+
+    private func hostUpdateKey(_ record: ConnectionRecord) -> String {
+        "Tot.fleetUpdate.\(record.instanceId).\(record.deviceId)"
+    }
+
+    private func savedHostUpdate(_ record: ConnectionRecord) -> BackendClient.HostUpdateNotice.Request? {
+        guard let data = UserDefaults.standard.data(forKey: hostUpdateKey(record)) else { return nil }
+        return try? JSONDecoder().decode(BackendClient.HostUpdateNotice.Request.self, from: data)
+    }
+
+    func observeHostUpdate(_ notice: BackendClient.HostUpdateNotice) {
+        guard let api, notice.instanceId == api.record.instanceId else { return }
+        let key = hostUpdateKey(api.record)
+        if let request = notice.request, request.active {
+            guard request != hostUpdate, !request.matches(settledHostUpdate) else { return }
+            hostUpdate = request
+            hostUpdateNeedsSnapshot = false
+            UserDefaults.standard.set(try? JSONEncoder().encode(request), forKey: key)
+        } else if let request = notice.request, request.phase == .completed, request.matches(hostUpdate) {
+            guard request != hostUpdate else { return }
+            settledHostUpdate = request
+            hostUpdate = request
+            hostUpdateNeedsSnapshot = true
+            scheduleRefresh()
+            if let channel = conversationSocket, !threadCurrent { Task { await channel.retryIfNeeded() } }
+        } else {
+            if let request = notice.request { settledHostUpdate = request }
+            hostUpdate = nil
+            hostUpdateNeedsSnapshot = false
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    private func finishHostUpdateIfReady() {
+        guard restoringHostUpdate, !hostUpdateNeedsSnapshot, !restoredSnapshot,
+              phase == "Connected", projectionTask == nil,
+              conversationTarget == nil || (threadCurrent && threadWindow != nil),
+              let api else { return }
+        hostUpdate = nil
+        UserDefaults.standard.removeObject(forKey: hostUpdateKey(api.record))
     }
     var running: Bool {
         guard phase == "Connected" else { return false }
@@ -717,6 +774,10 @@ final class TotStore {
                     guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
                     self.streamReceiving = true
                     switch event {
+                    case .hostUpdate:
+                        if let notice = try? JSONDecoder().decode(BackendClient.HostUpdateNotice.self, from: data) {
+                            self.observeHostUpdate(notice)
+                        }
                     case .userMessage:
                         let message = try JSONDecoder().decode(ChatMessage.self, from: data)
                         self.live.receiveUser(message)
@@ -818,6 +879,7 @@ final class TotStore {
     func refresh(resetHistory: Bool = false) async throws {
         guard let api else { return }
         let query = api.record.fullControl ? "&native=1" : ""
+        let restoringUpdateID = restoringHostUpdate ? hostUpdate?.id : nil
         let payload = try await api.getData("/api/state?messages=150" + query)
         let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
@@ -871,6 +933,10 @@ final class TotStore {
         } else {
             saveAfterProjection = true
             scheduleConversation()
+        }
+        if let restoringUpdateID, restoringHostUpdate, hostUpdate?.id == restoringUpdateID {
+            hostUpdateNeedsSnapshot = false
+            finishHostUpdateIfReady()
         }
         reconcileOutbox(next.messages)
         if readPersonas {
@@ -1247,7 +1313,7 @@ final class TotStore {
         }, onAvailability: { [weak self] ready in
             guard self?.feedID == id else { return }
             self?.threadCurrent = ready
-            if ready { self?.advanceFollowUps() }
+            if ready { self?.advanceFollowUps(); self?.finishHostUpdateIfReady() }
         })
         conversationSocket = channel
         Task { await channel.warm() }

@@ -1,4 +1,5 @@
 import type { ThreadFrame } from "@/lib/live-thread";
+import { readHostUpdateNotice } from "../../../src/shared/host-update.ts";
 export type Machine = {
   protocol?: string;
   instanceId: string;
@@ -246,6 +247,9 @@ export function subscribeChanges(
   onTerminals: (
     state: import("../../../src/shared/agent-terminal-summary.ts").AgentTerminalState,
   ) => void = () => {},
+  onHostUpdate: (
+    notice: import("../../../src/shared/host-update.ts").HostUpdateNotice,
+  ) => void = () => {},
 ) {
   const abort = new AbortController();
   let retry: ReturnType<typeof setTimeout>;
@@ -278,6 +282,10 @@ export function subscribeChanges(
               if (Array.isArray(state?.terminals) && typeof state.canStop === "boolean")
                 onTerminals(state);
             }
+          } else if (event.startsWith("event: host-update\n")) {
+            const raw = event.split("\n").find((line) => line.startsWith("data:"));
+            const notice = raw && readHostUpdateNotice(JSON.parse(raw.slice(5)));
+            if (notice) onHostUpdate(notice);
           } else if (event.split("\n").some((line) => line.startsWith("data:")))
             onChange(parseChange(event));
         }

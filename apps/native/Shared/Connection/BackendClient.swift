@@ -7,6 +7,21 @@ final class BackendClient {
         case change
         case thread
         case userMessage = "user-message"
+        case hostUpdate = "host-update"
+    }
+
+    struct HostUpdateNotice: Codable, Equatable, Sendable {
+        struct Request: Codable, Equatable, Sendable {
+            enum Phase: String, Codable, Sendable { case queued, downloading, installing, completed, error }
+            let id: String
+            let version: String
+            let phase: Phase
+            var active: Bool { phase != .completed && phase != .error }
+
+            func matches(_ other: Self?) -> Bool { id == other?.id && version == other?.version }
+        }
+        let instanceId: String
+        let request: Request?
     }
 
     let record: ConnectionRecord

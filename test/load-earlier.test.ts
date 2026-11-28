@@ -84,7 +84,7 @@ test("loadEarlier keeps a matching page and drops a stale one without sticking l
       if (specifier === "@/lib/machines")
         return next(
           module(
-            "export const canUseNativeClient = () => false; export const subscribeChanges = () => () => {}; export const machineStorageKey = (key) => key;",
+            "export const currentMachine = () => null; export const canUseNativeClient = () => false; export const subscribeChanges = () => () => {}; export const machineStorageKey = (key) => key;",
           ),
           context,
         );

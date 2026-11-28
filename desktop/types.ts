@@ -13,6 +13,10 @@ export type DesktopCommand =
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
   | { action: "conversation-ready" }
+  | {
+      action: "fleet-host-update";
+      notice: import("../src/shared/host-update.ts").HostUpdateNotice | null;
+    }
   | { action: "browser-menu"; input: { tabId: string; x: number; y: number } }
   | { action: "browser-float-covered"; covered: boolean }
   | { action: "project-folder" }

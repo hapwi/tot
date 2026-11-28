@@ -13,6 +13,7 @@ import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
 import { RoutineScheduler } from "../src/routines.ts";
+import { readHostUpdateNotice } from "../src/shared/host-update.ts";
 
 const frontend = "https://approved.example";
 
@@ -255,6 +256,67 @@ async function pair(instance: Pick<Instance, "endpoint" | "directory">, access =
   assert.equal(response.status, 201);
   return { record: pairedClient(await response.json()), exchange };
 }
+
+test("authenticated event streams broadcast a host update without installer details", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-fleet-update-"));
+  const host = await instance(directory, "fleet update");
+  const lifetime = new AbortController();
+  t.after(async () => {
+    lifetime.abort();
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { record } = await pair(host);
+  const response = await call(host, "/api/events?native=1", {
+    record,
+    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]),
+  });
+  assert.equal(response.status, 200);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  const notice = async () => {
+    while (true) {
+      const end = buffer.indexOf("\n\n");
+      if (end < 0) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false);
+        buffer += value;
+        continue;
+      }
+      const frame = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      if (!frame.startsWith("event: host-update\ndata: ")) continue;
+      const value = JSON.parse(frame.split("data: ")[1]!);
+      assert.deepEqual(value, readHostUpdateNotice(value));
+      return readHostUpdateNotice(value)!;
+    }
+  };
+  const localController = (input: object) =>
+    call(host, "/api/host-app-update", {
+      origin: host.endpoint,
+      method: "POST",
+      body: { action: "controller", id: "fixture-owner", version: "0.66.0", ...input },
+    });
+  assert.deepEqual(await notice(), { instanceId: record.instanceId, request: null });
+  assert.equal((await localController({ localTarget: "100.0.0" })).status, 200);
+  const installing = await notice();
+  assert.equal(installing.instanceId, record.instanceId);
+  assert.equal(installing.request?.phase, "installing");
+  assert.equal(
+    (
+      await localController({
+        requestId: installing.request?.id,
+        phase: "error",
+        error: "private staging path",
+      })
+    ).status,
+    200,
+  );
+  assert.deepEqual(await notice(), {
+    instanceId: record.instanceId,
+    request: { ...installing.request, phase: "error" },
+  });
+});
 
 test("paired clients edit a live custom style with settings access and retain newer edits", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-paired-style-"));

@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { HostAppUpdates } from "../src/host-app-update.ts";
+import {
+  hostUpdateNotice,
+  readHostUpdateNotice,
+  sameHostUpdate,
+} from "../src/shared/host-update.ts";
 import { updateRemoteHost, type HostUpdateView } from "../desktop/host-update-client.ts";
 import {
   writeUpdateIntent,
@@ -62,6 +67,46 @@ test("updates reject unavailable owners, stale targets and competing desktop own
   assert.throws(() => f.host.controller({ id: "other", version: old }), /Another hosting desktop/);
   f.advance();
   await assert.rejects(f.host.request(target), /Open Tot/);
+});
+
+test("a local hosting app publishes the same receipt to other devices as a remote request", async (t) => {
+  const f = await fixture(t);
+  f.controller();
+  const requested = await f.host.request(target); // For example, the paired phone tapped Install.
+  const prepared = hostUpdateNotice(f.controller({ localTarget: target }));
+  assert.deepEqual(prepared.request, {
+    id: requested.request!.id,
+    phase: "installing",
+    version: target,
+  });
+  assert.equal(prepared.instanceId, "same-host");
+  assert.throws(() => f.controller({ localTarget: "0.6.0-alpha.8" }), /already in progress/);
+  assert.throws(() => f.controller({ localTarget: old }), /newer exact release/);
+  const settling = new HostAppUpdates(f.store, target, async () => ({ version: target }));
+  const completed = hostUpdateNotice(settling.controller({ id: "reopened", version: target }));
+  assert.equal(completed.request?.phase, "completed");
+  assert.equal(sameHostUpdate(prepared, completed), true);
+  assert.equal(hostUpdateNotice({ ...settling.view(), backendVersion: old }).request, null);
+  assert.equal(
+    readHostUpdateNotice({ ...completed, request: { ...completed.request, phase: "unknown" } }),
+    undefined,
+  );
+});
+
+test("the owner can announce an update before shutdown with no remote request", async (t) => {
+  const f = await fixture(t);
+  const installing = hostUpdateNotice(f.controller({ localTarget: target }));
+  assert.equal(installing.request?.phase, "installing");
+  const failure = f.controller({
+    requestId: installing.request!.id,
+    phase: "error",
+    error: "/private/installer-path",
+  });
+  assert.deepEqual(hostUpdateNotice(failure).request, {
+    id: installing.request!.id,
+    phase: "error",
+    version: target,
+  });
 });
 test("a failed install remains failed without claiming a new host version", async (t) => {
   const f = await fixture(t);
