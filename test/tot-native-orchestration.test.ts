@@ -24,6 +24,7 @@ import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { StateProjector } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
+import { PersonaTotMessages, type PersonaTotMessage } from "../src/chat/persona-tot-messages.ts";
 import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
@@ -260,6 +261,99 @@ function fixture(t: test.TestContext) {
     directory,
   };
 }
+
+test("Tot and its native workers recall only findings in their own conversation", async (t) => {
+  const f = fixture(t);
+  const findings = "The calendar guide is https://example.org/calendar and uses a UTC clock.";
+  f.parent.messages.push(
+    nativeMessage("tot-findings", { role: "assistant", text: findings }),
+    nativeMessage("streaming-findings", { role: "assistant", streaming: true, text: "calendar draft" }),
+    nativeMessage("other-findings", { threadId: "other", role: "assistant", text: "calendar elsewhere" }),
+    nativeMessage("user-mention", { text: "Check the calendar" }),
+  );
+  const { result } = await f.invoke("tot_thread_findings", { query: "calendar" });
+  assert.deepEqual(result.structuredContent.matches.map((match: { messageId: string }) => match.messageId), ["tot-findings"]);
+  assert.equal(result.structuredContent.matches[0].excerpt, findings);
+  assert.ok(result.structuredContent.matches[0].observedAt);
+  const worker = nativeProjection({
+    thread: nativeThread("worker", {
+      lineage: { parentThreadId: "thread", relationshipToParent: "subagent", rootThreadId: "thread" },
+    }),
+    messages: [nativeMessage("worker-findings", {
+      threadId: "worker", role: "assistant", text: "The calendar test uses a fixed clock.",
+    })],
+    runs: [nativeRun("worker-run", "worker", "running", { providerThreadId: "worker-provider" })],
+    providerThreads: [{
+      id: "worker-provider",
+      providerInstanceId: "fixture-provider",
+      providerSessionId: "worker-session",
+    } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set("worker", worker);
+  const claims = { threadId: "worker", runtimeProviderSessionId: "worker-session" };
+  const scoped = await f.invoke("tot_thread_findings", { query: "calendar" }, claims);
+  assert.equal(scoped.result.structuredContent.matches[0].messageId, "worker-findings");
+  assert.equal(scoped.result.structuredContent.matches.length, 1);
+  assert.equal((await f.invoke("tot_thread_findings", { query: "calendar", threadId: "thread" }, claims)).result.isError, true);
+  assert.equal((await f.invoke("tot_thread_findings", { query: "calendar" }, { ...claims, runtimeProviderSessionId: "old" })).result.isError, true);
+});
+
+test("persona handoffs retry before dispatch and reconcile an interrupted send with its exact command", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  t.mock.method(actAs, "threadIdsOf", () => ["tot-project-bot:calendar"]);
+  f.store.set("chat-session:session", { ...f.session, state: "idle", activeInputId: null, activeRunId: null });
+  const key = "persona-tot-message:calendar";
+  const message: PersonaTotMessage = {
+    id: "calendar", sessionId: "session", epoch: "epoch", environmentId: "native",
+    personaId: "calendar", personaName: "Calendar", threadId: "tot-project-bot:calendar",
+    runId: "bot-run", sourceWorkId: "input", kind: "blocked", message: "Need the verified timezone.",
+    createdAt: "2026-10-20", phase: "pending",
+  };
+  f.store.set(key, message);
+  let refreshes = 0;
+  t.mock.method(f.chat, "refreshInstructions", async () => {
+    if (++refreshes === 1) throw new Error("Connection dropped before dispatch");
+  });
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    const input = f.store.get(`provider-input:${f.chat.requireSession().activeInputId}`);
+    assert.deepEqual(input?.command, command, "command is saved before the native dispatch");
+    commands.push(command);
+    if (commands.length === 1) throw new Error("Connection dropped after native dispatch");
+    return { sequence: 8 };
+  });
+  const finish = () => new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(f.chat.personaTot.deliverNext(), true);
+  await finish();
+  const pending = f.store.get<PersonaTotMessage>(key)!;
+  assert.equal(pending.phase, "pending");
+  assert.equal(commands.length, 0);
+  assert.equal(f.chat.personaTot.deliverNext(), false, "retry has backoff");
+  f.store.set(key, { ...pending, nextAttemptAt: Date.now() - 1 });
+  assert.equal(f.chat.personaTot.deliverNext(), true);
+  await finish();
+  const interrupted = f.store.get<PersonaTotMessage>(key)!;
+  const active = f.chat.requireSession();
+  assert.equal(interrupted.phase, "dispatching");
+  assert.equal(f.store.get(`provider-input:${active.activeInputId}`)?.phase, "uncertain");
+  f.chat.personaTot.close();
+  const restarted = new PersonaTotMessages(f.chat);
+  t.after(() => restarted.close());
+  f.store.set(key, { ...interrupted, nextAttemptAt: Date.now() - 1 });
+  f.store.set("stop:input", { completed: true });
+  restarted.recoverActive(active);
+  await finish();
+  assert.equal(commands.length, 1, "the stopped request cannot replay its command");
+  f.store.set("stop:input", null);
+  restarted.recoverActive(active);
+  restarted.recoverActive(active);
+  await finish();
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[1], commands[0], "the saved receipt is read with the same command");
+  assert.equal(f.store.get<PersonaTotMessage>(key)?.phase, "sent");
+  assert.equal(f.store.get(`provider-input:${active.activeInputId}`)?.commandSequence, 8);
+});
 
 test("a /customize chat request reads, edits and undoes the live host style through Tot's native tools", async (t) => {
   const f = fixture(t);
@@ -649,6 +743,9 @@ test("a project bot delegates in its project and keeps authority when the native
       }),
     ],
     messages: [
+      nativeMessage("previous-calendar-findings", {
+        threadId, role: "assistant", text: "The calendar endpoint was verified against the guide.",
+      }),
       nativeMessage("wake-message", {
         runId: "wake",
         delegatedCompletion: { parentRunId: "start", generation: 1, taskIds: ["prior-task"] },
@@ -694,6 +791,9 @@ test("a project bot delegates in its project and keeps authority when the native
   const leadSkill = await f.invoke("tot_shadcn_skill");
   assert.match(leadSkill.result.content[0].text, /name: shadcn/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_message_tot"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_thread_findings"));
+  const botFindings = await f.invoke("tot_thread_findings", { query: "calendar endpoint" }, claims);
+  assert.equal(botFindings.result.structuredContent.matches[0].messageId, "previous-calendar-findings");
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
@@ -868,6 +968,26 @@ test("a project bot delegates in its project and keeps authority when the native
     })?.originId,
     "calendar-request",
   );
+  const active = nativeRun("child-send-run", "prior-thread", "running", { providerThreadId: "prior-provider" });
+  workerProjection.runs.push(active);
+  workerProjection.providerThreads.push({
+    id: "prior-provider", providerInstanceId: "fixture-provider", providerSessionId: "prior-session",
+  } as ChatProjection["providerThreads"][number]);
+  const workerClaims = { threadId: "prior-thread", runtimeProviderSessionId: "prior-session" };
+  const reportArgs = { threadId, message: "The guide does not specify the timezone." };
+  const initial = await f.invoke("t3_thread_send", reportArgs, workerClaims);
+  assert.equal(Boolean(initial.result.isError), false, JSON.stringify(initial.result));
+  const firstReport = f.nativeCalls.at(-1)!.arguments as Record<string, unknown>;
+  assert.match(String(firstReport.clientRequestId), /^[a-f0-9]{40}$/);
+  const retry = await f.invoke("t3_thread_send", reportArgs, workerClaims);
+  assert.equal(Boolean(retry.result.isError), false, JSON.stringify(retry.result));
+  assert.deepEqual(f.nativeCalls.at(-1)!.arguments, firstReport, "retries keep the same native command key");
+  f.store.set("stop:calendar-request", true);
+  const stopped = await f.invoke("t3_thread_send", reportArgs, workerClaims);
+  assert.equal(stopped.result.isError, true);
+  f.store.delete("stop:calendar-request");
+  workerProjection.runs.pop();
+  workerProjection.providerThreads.pop();
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
   const localDefault = await f.invoke("delegate_task", { task: "Fix the active preview." }, claims);
   assert.equal(localDefault.result.structuredContent.isolation, "shared");

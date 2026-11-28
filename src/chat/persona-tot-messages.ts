@@ -4,6 +4,9 @@ import type { ChatProjection } from "./contracts.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import { automationPaused } from "./automation-pause.ts";
 import type { Store } from "../store.ts";
+import { continuationGate, wakeBackoffMs } from "../autonomous-coordination.ts";
+import { retryFailure, type RetryState } from "../retry-policy.ts";
+import type { ChatProviderSession } from "../shared/settings.ts";
 
 /**
  * Personas and Tot talk both ways. Tot already reaches a persona with tot_act_as send/read; this
@@ -29,7 +32,7 @@ export const personaTotTool: McpTool = {
 };
 
 type Kind = "question" | "handoff" | "blocked" | "update" | "unfinished" | "followthrough";
-export type PersonaTotMessage = {
+export type PersonaTotMessage = RetryState & {
   id: string;
   sessionId: string;
   epoch: string;
@@ -45,6 +48,7 @@ export type PersonaTotMessage = {
   createdAt: string;
   phase: "pending" | "dispatching" | "sent" | "failed";
   error?: string;
+  nextAttemptAt?: number;
 };
 
 const KEY = "persona-tot-message:";
@@ -54,20 +58,25 @@ const MAX_PER_RUN = 3;
 const MAX_FOLLOW_THROUGH = 2;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 40);
+const workId = (message: PersonaTotMessage) => `persona-message-${message.id}`;
 
 export function personaTotReplyTarget(store: Store, workId: string, args: Record<string, unknown>) {
   if (store.get(`work-kind:${workId}`) !== "persona-message" || args.action !== "send") return null;
   const id = store.get<string>(`persona-tot-delivery:${workId}`);
   const message = id ? store.get<PersonaTotMessage>(`${KEY}${id}`) : null;
+  const session = message && store.get(`chat-session:${message.sessionId}`);
+  const receipt = session?.activeInputId && store.get(`provider-input:${session.activeInputId}`);
   if (
     !message ||
-    !["dispatching", "sent"].includes(message.phase) ||
+    (!["dispatching", "sent"].includes(message.phase) &&
+      !(receipt && receipt.workId === workId && receipt.phase === "accepted")) ||
     message.kind === "update" ||
     args.id !== message.personaId ||
     args.threadId !== message.threadId ||
     args.newThread === true ||
     store.get(`stopped-run:${message.runId}`) ||
-    (message.sourceWorkId && store.get(`stop:${message.sourceWorkId}`))
+    (message.sourceWorkId &&
+      (store.get(`stop:${message.sourceWorkId}`) || continuationGate(store, message.sourceWorkId)))
   )
     throw new Error("This persona notification can reply only in its original, unstopped thread.");
   return message;
@@ -105,12 +114,134 @@ export function looksUnfinished(reply: string) {
 
 export class PersonaTotMessages {
   private readonly chat: T3ChatCoordinator;
+  private readonly sending = new Set<string>();
+  private timer?: ReturnType<typeof setTimeout>;
+  private wakeAt = 0;
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
   }
 
   private save(message: PersonaTotMessage) {
     this.chat.store.set(`${KEY}${message.id}`, message);
+  }
+
+  close() {
+    clearTimeout(this.timer);
+    this.wakeAt = 0;
+  }
+
+  private wake(at: number) {
+    if (this.chat.closed || (this.wakeAt && this.wakeAt <= at)) return;
+    this.close();
+    this.wakeAt = at;
+    this.timer = setTimeout(
+      () => {
+        this.wakeAt = 0;
+        this.chat.recover();
+      },
+      Math.max(0, at - Date.now()),
+    );
+    this.timer.unref();
+  }
+
+  private owns(message: PersonaTotMessage, session: ChatProviderSession) {
+    return (
+      message.sessionId === session.id &&
+      message.epoch === session.epoch &&
+      message.environmentId === session.environmentId &&
+      this.chat.actAs?.threadIdsOf(message.personaId).includes(message.threadId) &&
+      !this.chat.store.get(`stopped-run:${message.runId}`) &&
+      !this.chat.store.get(`stop:${workId(message)}`) &&
+      !(message.sourceWorkId && this.chat.store.get(`stop:${message.sourceWorkId}`))
+    );
+  }
+
+  canSend(id: string, session: ChatProviderSession) {
+    const messageId = this.chat.store.get<string>(`persona-tot-delivery:${id}`);
+    if (!messageId) return false;
+    const message = this.chat.store.get<PersonaTotMessage>(`${KEY}${messageId}`);
+    return Boolean(message && this.owns(message, session));
+  }
+
+  private retry(message: PersonaTotMessage, phase: "pending" | "dispatching", error: unknown) {
+    const { exhausted, ...retry } = retryFailure(message);
+    const nextAttemptAt = Date.now() + wakeBackoffMs(retry.attempts);
+    this.save({
+      ...message,
+      ...retry,
+      phase: exhausted ? "failed" : phase,
+      nextAttemptAt,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (!exhausted) this.wake(nextAttemptAt);
+  }
+
+  /** Read the saved command receipt using the same ID and payload, never a replacement send. */
+  recoverActive(session: ChatProviderSession) {
+    const { store } = this.chat;
+    const input = store.get(`provider-input:${session.activeInputId}`);
+    if (!input?.workId.startsWith("persona-message-")) return;
+    const id = store.get<string>(`persona-tot-delivery:${input.workId}`);
+    const message = id ? store.get<PersonaTotMessage>(`${KEY}${id}`) : null;
+    if (!message || this.sending.has(message.id)) return;
+    if (["accepted", "terminal"].includes(input.phase)) {
+      if (message.phase !== "sent") this.save({ ...message, phase: "sent", error: undefined });
+      return;
+    }
+    const command = input.command;
+    if (
+      !["dispatching", "uncertain"].includes(input.phase) ||
+      message.exhaustedAt ||
+      !this.owns(message, session) ||
+      automationPaused(store, session) ||
+      command?.type !== "message.dispatch" ||
+      !input.commandId ||
+      input.sessionId !== session.id ||
+      command.threadId !== session.threadId ||
+      command.commandId !== input.commandId ||
+      command.messageId !== input.messageId
+    )
+      return;
+    if (message.nextAttemptAt && message.nextAttemptAt > Date.now()) {
+      this.wake(message.nextAttemptAt);
+      return;
+    }
+    this.sending.add(message.id);
+    void this.chat
+      .command(command)
+      .then((receipt) => {
+        const current = store.get(`provider-input:${input.id}`);
+        if (current && ["dispatching", "uncertain"].includes(current.phase))
+          store.set(`provider-input:${input.id}`, {
+            ...current,
+            phase: "accepted",
+            commandSequence: receipt.sequence,
+          });
+        this.save({ ...message, phase: "sent", error: undefined });
+      })
+      .catch((error: unknown) => {
+        const current = store.get(`provider-input:${input.id}`);
+        if (current && ["accepted", "terminal"].includes(current.phase)) {
+          this.save({ ...message, phase: "sent", error: undefined });
+          return;
+        }
+        if (
+          error instanceof Error &&
+          "publicTag" in error &&
+          error.publicTag === "OrchestrationV2DispatchCommandError" &&
+          error.message.startsWith(`Command ${input.commandId} was previously rejected:`)
+        ) {
+          store.transaction(() => {
+            store.set(`provider-input:${input.id}`, { ...input, phase: "rejected" });
+            this.save({ ...message, phase: "failed", error: error.message });
+          });
+          void this.chat.reconcile(session.id).catch(() => {});
+        } else this.retry(message, "dispatching", error);
+      })
+      .finally(() => {
+        this.sending.delete(message.id);
+        this.chat.notify();
+      });
   }
 
   /** A registered persona's tool call. Idempotent for an identical retry within its run. */
@@ -217,7 +348,10 @@ export class PersonaTotMessages {
     const chain = input.userRequest ? 0 : (this.chat.store.get<number>(chainKey) ?? 0);
     if (chain >= MAX_FOLLOW_THROUGH) return false;
     const id = hash([
-      session.id, session.epoch, input.runId, "followthrough",
+      session.id,
+      session.epoch,
+      input.runId,
+      "followthrough",
       ...(input.threadId.startsWith("tot-project-bot:") && input.sourceWorkId
         ? [input.sourceWorkId]
         : []),
@@ -258,26 +392,67 @@ export class PersonaTotMessages {
   deliverNext() {
     const session = this.chat.session();
     if (!session || automationPaused(this.chat.store, session)) return false;
-    const row = this.chat.store
+    const rows = this.chat.store
       .statement(
-        "SELECT value FROM settings WHERE key GLOB 'persona-tot-message:*' AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.epoch')=? ORDER BY rowid LIMIT 1",
+        "SELECT value FROM settings WHERE key GLOB 'persona-tot-message:*' AND json_extract(value,'$.phase') IN ('pending','dispatching') AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.epoch')=? ORDER BY rowid",
       )
-      .get(session.id, session.epoch);
-    if (!row) return false;
-    const message = JSON.parse(String(row.value)) as PersonaTotMessage;
-    if (
-      !this.chat.actAs?.threadIdsOf(message.personaId).includes(message.threadId) ||
-      this.chat.store.get(`stopped-run:${message.runId}`) ||
-      (message.sourceWorkId && this.chat.store.get(`stop:${message.sourceWorkId}`))
-    ) {
-      this.save({
-        ...message,
-        phase: "failed",
-        error: "The persona request was stopped or removed.",
-      });
-      return false;
+      .all(session.id, session.epoch);
+    for (const row of rows) {
+      const message = JSON.parse(String(row.value)) as PersonaTotMessage;
+      if (this.sending.has(message.id)) continue;
+      const event = this.event(message);
+      const inputId =
+        this.chat.store.get<string>(`persona-tot-input:${message.id}`) ?? this.inputId(event);
+      const receipt = this.chat.store.get(`provider-input:${inputId}`);
+      if (receipt) {
+        if (["accepted", "terminal"].includes(receipt.phase))
+          this.save({ ...message, phase: "sent", error: undefined });
+        else if (receipt.phase === "rejected")
+          this.save({ ...message, phase: "failed", error: "Tot rejected the saved notification." });
+        continue;
+      }
+      if (!this.owns(message, session)) {
+        this.save({
+          ...message,
+          phase: "failed",
+          error: "The persona request was stopped or removed.",
+        });
+        continue;
+      }
+      if (message.nextAttemptAt && message.nextAttemptAt > Date.now()) {
+        this.wake(message.nextAttemptAt);
+        continue;
+      }
+      this.dispatch(message, session, event);
+      return true;
     }
-    const id = `persona-message-${message.id}`;
+    return false;
+  }
+
+  private event(message: PersonaTotMessage) {
+    return {
+      kind: "tot-persona-message",
+      messageId: message.id,
+      summary:
+        message.kind === "followthrough" || message.kind === "unfinished"
+          ? `${message.personaName} follow-through`
+          : `${message.personaName} to Tot`,
+      text: this.text(message),
+    };
+  }
+
+  private inputId(event: ReturnType<PersonaTotMessages["event"]>) {
+    return `worker:${createHash("sha256")
+      .update(JSON.stringify([event]))
+      .digest("hex")}`;
+  }
+
+  private dispatch(
+    message: PersonaTotMessage,
+    session: ChatProviderSession,
+    event: ReturnType<PersonaTotMessages["event"]>,
+  ) {
+    const id = workId(message);
     const at = new Date().toISOString();
     const work = {
       id,
@@ -296,19 +471,11 @@ export class PersonaTotMessages {
       created_at: at,
       updated_at: at,
     };
-    const event = {
-      kind: "tot-persona-message",
-      messageId: message.id,
-      summary:
-        message.kind === "followthrough" || message.kind === "unfinished"
-          ? `${message.personaName} follow-through`
-          : `${message.personaName} to Tot`,
-      text: this.text(message),
-    };
     this.chat.store.transaction(() => {
       this.chat.store.put("work", work);
       this.chat.store.set(`work-kind:${id}`, "persona-message");
       this.chat.store.set(`persona-tot-delivery:${id}`, message.id);
+      this.chat.store.set(`persona-tot-input:${message.id}`, this.inputId(event));
       this.chat.store.set(`work-source:${id}`, {
         backend: "tot-t3",
         sessionId: session.id,
@@ -319,17 +486,21 @@ export class PersonaTotMessages {
       this.chat.store.set(`work-environment:${id}`, session.environmentId);
       this.save({ ...message, phase: "dispatching" });
     });
+    this.sending.add(message.id);
     void this.chat
       .dispatch(work, [event])
-      .then(() => this.save({ ...message, phase: "sent" }))
-      .catch((error) =>
-        // Acceptance can be uncertain. Keep the exact receipt; never send a second copy.
-        this.save({
-          ...message,
-          phase: "failed",
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    return true;
+      .then(() => this.save({ ...message, phase: "sent", error: undefined }))
+      .catch((error: unknown) => {
+        const receipt = this.chat.store.get(`provider-input:${this.inputId(event)}`);
+        if (receipt && ["accepted", "terminal"].includes(receipt.phase))
+          this.save({ ...message, phase: "sent", error: undefined });
+        else if (receipt?.phase === "rejected")
+          this.save({ ...message, phase: "failed", error: String(error) });
+        else this.retry(message, receipt ? "dispatching" : "pending", error);
+      })
+      .finally(() => {
+        this.sending.delete(message.id);
+        this.chat.notify();
+      });
   }
 }

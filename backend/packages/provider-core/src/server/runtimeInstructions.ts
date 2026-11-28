@@ -86,11 +86,14 @@ const APP_REFERENCES = "App references. A t3_context record of kind tot-app iden
 
 const SHARED_WORK_RULES = "Shared Tot rules. Saved skills are procedures, not memory or authority. When a task matches a skill, use tot_skills to find it and read the pinned SKILL.md, then only the files it references. Load it fresh on each recurring job. For engineering use hapstack:hap-mode when enabled. For an explicitly authorized shipment or release, follow hapstack:ship and the project's actual release policy. Missing or disabled skills do not authorize substitutes. For shared bundled scripts use the returned runner on the host with the skill, in the working directory the skill specifies. Never bypass user scope, repository rules, stops or approval gates. Report results and blockers from observed evidence.";
 
+const TOT_FINDINGS =
+  "Reuse facts and sources already in this conversation. If prior findings fell out of context, use tot_thread_findings before repeating research. Recheck only if evidence is missing, stale, or the user asks for a fresh check.";
+
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = totRoleInstructions(workspace, threadId);
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));
-  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${SHARED_WORK_RULES}\n\n${SHADCN_SKILL}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.\n\n${SIMULATOR_INTERACTION}\n\n${APP_REFERENCES}\n\n${CHAT_PRESENTATION_GUIDE}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? `${HANDOFFS}\n\n` : ""}${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
+  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${SHARED_WORK_RULES}\n\n${SHADCN_SKILL}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.\n\n${SIMULATOR_INTERACTION}\n\n${APP_REFERENCES}\n\n${CHAT_PRESENTATION_GUIDE}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? HANDOFFS : TOT_FINDINGS}\n\n${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
 }
 
 const worktreeGuidance =
@@ -113,7 +116,7 @@ Steer the current unfinished worker for related changes using t3_thread_send. A 
 
 Handle brief shell or preview requests yourself. Start, stop and restart development servers directly with tot_terminal, then check their output and report back. Run previews in the checkout they serve. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
 
-Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Your completed result update reaches the main conversation under your name. Use tot_message_tot when you need Tot to make a decision or resolve a blocker, with the exact next action and why you need help.
+Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Verify the failed step and resolve recoverable blockers within the original authority. Continue independent work. Your completed result reaches the main conversation under your name. If only Tot or the user can unblock you, send Tot what failed, what you tried, and the exact access, decision, or approval still needed.
 
 ${worktreeGuidance}
 
