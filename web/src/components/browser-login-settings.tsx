@@ -2,12 +2,15 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { ChevronDownIcon } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import {
+  browserImportHost,
   importFailureMessage,
   type BrowserImportSource,
   type BrowserLoginStatus,
@@ -42,6 +45,9 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
   const [status, setStatus] = useState<BrowserLoginStatus | null>(null);
   const [sources, setSources] = useState<BrowserImportSource[]>([]);
   const [selection, setSelection] = useState("");
+  const [website, setWebsite] = useState("");
+  const site = browserImportHost(website);
+  const invalidSite = !!website.trim() && !site;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const busy = status?.import.status === "reading" || status?.import.status === "writing";
@@ -102,12 +108,11 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
     const [sourceId, profileId] = selection.split("/");
     setError("");
     try {
-      const next = await bridge({
-        type: "import",
-        sourceId,
-        profileId,
-        operationId: crypto.randomUUID(),
-      });
+      if (invalidSite) return;
+      const operationId = crypto.randomUUID();
+      const next = await bridge(site
+        ? { type: "import-site", site, sourceId, profileId, operationId }
+        : { type: "import", sourceId, profileId, operationId });
       setStatus((previous) => (previous ? { ...previous, import: next } : previous));
     } catch {
       setError("The import could not start. Refresh browser profiles and try again.");
@@ -146,6 +151,10 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
           <SettingsRow
             title="Saved passwords"
             description="Choose Sign in privately in the browser to save or fill a password for the current site. Saved passwords stay on this device."
+          />
+          <SettingsRow
+            title="Use your password manager"
+            description="Open the site in your regular browser and sign in with 1Password or a passkey there. Then import just that site’s session below. Tot doesn’t get your vault credentials."
           />
           {status?.passkeys && (
             <SettingsRow
@@ -239,6 +248,25 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
                 </Button>
               </div>
             )}
+            <Field data-invalid={invalidSite || undefined}>
+              <FieldLabel htmlFor="browser-import-website">Website</FieldLabel>
+              <Input
+                id="browser-import-website"
+                value={website}
+                onChange={(event) => setWebsite(event.target.value)}
+                placeholder="example.com"
+                aria-describedby="browser-import-website-detail"
+                aria-invalid={invalidSite || undefined}
+                disabled={frozen}
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+              <FieldDescription id="browser-import-website-detail">
+                {invalidSite
+                  ? "Enter a hostname or HTTPS address with no username or password."
+                  : "Enter a website to import only its session, or leave blank to migrate all cookies."}
+              </FieldDescription>
+            </Field>
             <p className="text-sm text-muted-foreground">
               Quit the source browser first. This copies cookies once and can replace matching Tot
               cookies.
@@ -262,7 +290,7 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
               </CollapsibleContent>
             </Collapsible>
             <BrowserLoginSettingsDetails2
-              sectionState={{ profileId, busy, loading, source, status, start, refresh, cancel }}
+              sectionState={{ profileId, busy, loading, source, status, start, refresh, cancel, site, invalidSite }}
             />
             <BrowserLoginSettingsDetails sectionState={{ progress, result }} />
             {error && (
@@ -304,7 +332,11 @@ function BrowserLoginSettingsDetails({
       {result && (
         <p>
           {progress?.status === "complete"
-            ? `Imported ${result.imported} ${result.imported === 1 ? "cookie" : "cookies"}. Sites you were signed in to should now be signed in here too.`
+            ? result.site
+              ? result.imported
+                ? `Imported ${result.imported} ${result.imported === 1 ? "cookie" : "cookies"} for ${result.site}. Reload the site in Tot to check whether it stayed signed in.`
+                : `No importable cookies were found for ${result.site}. Check that you signed in using the selected browser profile.`
+              : `Imported ${result.imported} ${result.imported === 1 ? "cookie" : "cookies"}. Reload a site in Tot to check whether it stayed signed in.`
             : `${result.imported} copied.`}
           {!result.persisted && " Copies have not been confirmed saved to disk."}
         </p>
@@ -327,6 +359,8 @@ function BrowserLoginSettingsDetails2({
 }: {
   sectionState: {
     profileId: string;
+    site: string | null;
+    invalidSite: boolean;
     busy: boolean;
     loading: boolean;
     source: BrowserImportSource | undefined;
@@ -336,13 +370,14 @@ function BrowserLoginSettingsDetails2({
     cancel: () => Promise<void>;
   };
 }) {
-  const { profileId, busy, loading, source, status, start, refresh, cancel } = sectionState;
+  const { profileId, busy, loading, source, status, start, refresh, cancel, site, invalidSite } = sectionState;
   return (
     <div className="flex flex-wrap gap-2">
       <Button
         size="sm"
         disabled={
           !profileId ||
+          invalidSite ||
           busy ||
           loading ||
           Boolean(source?.unavailable) ||
@@ -350,7 +385,7 @@ function BrowserLoginSettingsDetails2({
         }
         onClick={() => void start()}
       >
-        Import cookies
+        {site ? "Import this site" : "Import all cookies"}
       </Button>
       <Button variant="outline" size="sm" disabled={busy || loading} onClick={() => void refresh()}>
         {loading ? "Discovering…" : "Refresh profiles"}

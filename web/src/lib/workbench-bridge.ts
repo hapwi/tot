@@ -162,6 +162,7 @@ export type DesktopBridge = {
     (
       input:
         | { type: "import"; sourceId: string; profileId: string; operationId: string }
+        | { type: "import-site"; sourceId: string; profileId: string; operationId: string; site: string }
         | { type: "cancel"; operationId: string },
     ): Promise<import("../../../desktop/browser-login-types.ts").CookieImportState>;
     (input: { type: "safari-permission" }): Promise<void>;

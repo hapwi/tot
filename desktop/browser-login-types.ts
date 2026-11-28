@@ -34,6 +34,19 @@ export const importFailureMessage: Record<CookieImportFailure, string> = {
     "Tot could not persist all imported cookies. Check disk space and profile permissions before retrying.",
 };
 
+/** Cookie scope is a hostname, not a port, path, username, or arbitrary suffix. */
+export function browserImportHost(input: string): string | null {
+  if (typeof input !== "string" || !input.trim() || input.length > 2048) return null;
+  const text = input.trim();
+  try {
+    const url = new URL(text.includes("://") ? text : `https://${text}`);
+    if (url.protocol !== "https:" || url.username || url.password || !url.hostname) return null;
+    return url.hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 export type BrowserImportSource = {
   id: string;
   name: string;
@@ -41,6 +54,7 @@ export type BrowserImportSource = {
   unavailable?: CookieImportFailure;
 };
 export type CookieImportCounts = {
+  site?: string;
   imported: number;
   skipped: number;
   failed: number;
@@ -73,5 +87,6 @@ export type BrowserLoginRequest =
   | { type: "status" }
   | { type: "sources" }
   | { type: "import"; sourceId: string; profileId: string; operationId: string }
+  | { type: "import-site"; sourceId: string; profileId: string; operationId: string; site: string }
   | { type: "cancel"; operationId: string }
   | { type: "safari-permission" };

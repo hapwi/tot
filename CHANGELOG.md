@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Import a single site’s sign-in session after using your regular browser with 1Password or a passkey, without importing the whole profile.
+
 - Float page opens a separate resizable browser window. Video picture-in-picture only opens for a playable video. Browser controls are grouped, and private sign-in stays in the menu.
 
 - On desktop, the Tab hint follows the end of a composer suggestion when the text wraps.
