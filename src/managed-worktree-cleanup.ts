@@ -5,6 +5,34 @@ import type { ManagedWorktreeCleanup } from "./shared/managed-worktree-cleanup.t
 import { taskReview, taskCleanups } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
 import { cleanupRemoteBranch } from "./remote-branch-cleanup.ts";
+import type { ActingFor } from "./acting-for.ts";
+
+/** Project-bot children use native delegation receipts, not the top-level worker list. */
+export function projectBotCleanupOwners(store: Store, environmentId: string | undefined) {
+  const owners = new Map<string, ActingFor[]>();
+  if (!environmentId) return owners;
+  const rows = store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key GLOB 'acting-for:*' AND json_extract(value, '$.environmentId') = ? AND json_extract(value, '$.route') = 'child' AND json_extract(value, '$.dispatch') GLOB 'project-bot-delegate:*'",
+    )
+    .all(environmentId);
+  for (const row of rows) {
+    const owner = JSON.parse(String(row.value)) as ActingFor;
+    if (!owner.projectId || !owner.originId || !owner.threadId) continue;
+    const group = owners.get(owner.originId);
+    if (group) group.push(owner);
+    else owners.set(owner.originId, [owner]);
+  }
+  return owners;
+}
+
+export function recordedCleanupWorkers(store: Store, workId: string, children?: ActingFor[]) {
+  return [
+    ...store.get(`workers:${workId}`, []),
+    ...store.get(`accepted-runs:${workId}`, []),
+    ...(children ?? []),
+  ];
+}
 
 /** Revalidate native ownership after local closeout, before deleting the delivered remote ref. */
 export async function cleanupManagedRemoteBranch(
@@ -44,11 +72,19 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
   const environmentId = store.get("chat-t3-runtime")?.environmentId;
   const knownOwners = new Set<string>();
   const targetThreads = new Set(target.threadIds);
-  for (const work of store.all("work")) {
-    const owners = [
-      ...store.get(`workers:${work.id}`, []),
-      ...store.get(`accepted-runs:${work.id}`, []),
-    ].filter(
+  const children = projectBotCleanupOwners(store, environmentId);
+  if (
+    !target.discardLocalChanges &&
+    store.db
+      .prepare(
+        "SELECT 1 FROM settings WHERE key GLOB 'project-worktree-cleanup:*' AND json_extract(value, '$.target.path') = ? AND json_extract(value, '$.target.branch') = ? AND json_extract(value, '$.target.projectId') = ? AND json_extract(value, '$.status') IN ('pending', 'kept') LIMIT 1",
+      )
+      .get(target.path, target.branch, target.projectId)
+  )
+    throw new Error("An existing worktree cleanup decision must be honored.");
+  const workIds = new Set([...store.all("work").map((work) => work.id), ...children.keys()]);
+  for (const workId of workIds) {
+    const owners = recordedCleanupWorkers(store, workId, children.get(workId)).filter(
       (worker) =>
         worker.environmentId === environmentId &&
         worker.projectId === target.projectId &&
@@ -56,13 +92,21 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
     );
     const ownsTarget = owners.length > 0;
     if (ownsTarget) {
-      const gate = continuationGate(store, work.id);
+      const gate = continuationGate(store, workId);
       if (gate) throw new Error(gate);
       if (
+        store.get(`stop:${workId}`) ||
+        owners.some(
+          (owner) =>
+            (owner.runId && store.get(`stopped-run:${owner.runId}`)) ||
+            ("taskId" in owner && owner.taskId && store.get(`stop:${owner.taskId}`)),
+        )
+      )
+        throw new Error("An owner was stopped; retain its checkout.");
+      if (
         !target.discardLocalChanges &&
-        (store.get(`task-review:${ownerRequestId(store, work.id)}`)?.status ===
-          "required" ||
-          taskReview(store, work.id))
+        (store.get(`task-review:${ownerRequestId(store, workId)}`)?.status === "required" ||
+          taskReview(store, workId))
       )
         throw new Error("Owner still requires task review.");
       if (
@@ -84,19 +128,19 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
           .get("release-events", [])
           .some(
             (release) =>
-              release.workId === work.id &&
+              release.workId === workId &&
               store.get(`shipment-cleanup:${release.id}`)?.required &&
               store.get(`shipment-cleanup:${release.id}`)?.status !== "completed",
           )
       )
         throw new Error("Owner has unresolved shipment closeout.");
-      if (!target.discardLocalChanges && taskCleanups(store, work.id).length)
+      if (!target.discardLocalChanges && taskCleanups(store, workId).length)
         throw new Error("Owner has unresolved delivery closeout.");
       const handoff = store.db
         .prepare(
           "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.update.kind')='worker-handoff' AND json_extract(value,'$.phase') IN ('pending','dispatching','retry-blocked','uncertain')",
         )
-        .all(work.id)
+        .all(workId)
         .some((row) => {
           const report = JSON.parse(String(row.value)) as { key?: string; phase: string };
           // Report copies retain their initial phase. The wake owns current delivery state.

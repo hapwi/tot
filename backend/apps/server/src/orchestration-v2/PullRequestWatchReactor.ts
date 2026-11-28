@@ -56,13 +56,13 @@ const FINGERPRINT_REREAD_MS = 30 * 60_000;
 
 const isProviderError = Schema.is(PullRequestProviderError);
 
-const isRateLimited = (cause: Cause.Cause<PullRequestService.PullRequestError>) =>
+const providerFailureReason = (cause: Cause.Cause<PullRequestService.PullRequestError>) =>
   Option.match(Cause.findErrorOption(cause), {
-    onNone: () => false,
+    onNone: () => "failed",
     onSome: (error) =>
-      error._tag === "PullRequestOperationError" &&
-      isProviderError(error.cause) &&
-      error.cause.reason === "rate-limited",
+      error._tag === "PullRequestOperationError" && isProviderError(error.cause)
+        ? error.cause.reason
+        : "failed",
   });
 
 const logFailure =
@@ -396,7 +396,7 @@ export const make = Effect.gen(function* () {
         (cause): Effect.Effect<ProviderChangeRequestWatchFingerprint | null | "paused"> =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
-            : isRateLimited(cause)
+            : providerFailureReason(cause) === "rate-limited"
               ? Effect.succeed("paused")
               : Effect.logDebug("pull request watch fingerprint failed", {
                   pullRequest: group.key,
@@ -417,21 +417,25 @@ export const make = Effect.gen(function* () {
     // The reads are recorded against this fingerprint, so a cached answer older than it must not
     // stand in for them. Clients are not told: this only drops this pull request's cached reads.
     if (fingerprint !== null) yield* pullRequests.invalidate({ reference });
-    const read = yield* Effect.exit(
-      Effect.all(
-        [
-          pullRequests.detail({ ...reference, allowStale: false }),
-          plan.activity
-            ? pullRequests.activity(reference).pipe(Effect.map(Option.some))
-            : Effect.succeed(Option.none<PullRequestActivity>()),
-        ],
-        { concurrency: 2 },
-      ),
+    // A review activity outage must not hide checks or the fact that a PR merged.
+    // Follow the split reads in T3 Checker's PullRequestWatchReactor (MIT).
+    const [read, activity] = yield* Effect.all(
+      [
+        Effect.exit(pullRequests.detail({ ...reference, allowStale: false })),
+        plan.activity ? Effect.exit(pullRequests.activity(reference)) : Effect.succeed(null),
+      ],
+      { concurrency: 2 },
     );
     if (Exit.isFailure(read)) {
       if (Cause.hasInterruptsOnly(read.cause)) return yield* Effect.failCause(read.cause);
       lastReads.delete(group.key);
-      if (isRateLimited(read.cause)) return;
+      const reason = providerFailureReason(read.cause);
+      if (reason === "rate-limited") return;
+      if (reason === "failed") {
+        // A network outage is not evidence that this PR or its access was removed.
+        readFailures.delete(group.key);
+        return yield* Effect.failCause(read.cause);
+      }
       const failures = (readFailures.get(group.key) ?? 0) + 1;
       readFailures.set(group.key, failures);
       if (failures >= READ_FAILURE_LIMIT && (yield* eachTarget(group, giveUp))) {
@@ -440,7 +444,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.failCause(read.cause);
     }
     readFailures.delete(group.key);
-    const [detail, activity] = read.value;
+    const detail = read.value;
     const headSha = detail.headSha ?? null;
     for (const target of group.targets) {
       const life = lifeOf(target);
@@ -461,9 +465,10 @@ export const make = Effect.gen(function* () {
     }
 
     // Never advance the remark watermark past comments an incomplete read could have missed.
-    const remarks = Option.isSome(activity)
-      ? yield* readRemarks(group.key, reference, activity.value)
-      : null;
+    const remarks =
+      activity && Exit.isSuccess(activity)
+        ? yield* readRemarks(group.key, reference, activity.value)
+        : null;
     lastReads.set(group.key, {
       at: plan.activity || last === undefined ? now : last.at,
       fingerprint: group.fingerprint,
@@ -522,7 +527,9 @@ export const make = Effect.gen(function* () {
       // Grouped per project too: each project reads through its own checkout, so one that cannot
       // read the pull request must not end another project's watches.
       const key = `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`;
-      byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);
+      const members = byPullRequest.get(key);
+      if (members) members.push(target);
+      else byPullRequest.set(key, [target]);
     }
     const groups = [...byPullRequest].map(([key, members]): WatchGroup => ({
       key,
@@ -548,7 +555,7 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
     const fingerprints = yield* Effect.forEach(groups, fingerprintOf, {
-      concurrency: "unbounded",
+      concurrency: 4,
     });
     yield* Effect.forEach(
       groups,

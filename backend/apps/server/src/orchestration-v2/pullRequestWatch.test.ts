@@ -4,6 +4,12 @@ import type {
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Crypto from "effect/Crypto";
+import * as Effect from "effect/Effect";
+import * as WatchReactor from "./PullRequestWatchReactor.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as PullRequests from "../pullRequest/PullRequestService.ts";
 
 import {
   PULL_REQUEST_WATCH_WAKE_LIMIT,
@@ -12,6 +18,54 @@ import {
 } from "./pullRequestWatch.ts";
 
 const STARTED = "2026-10-02T12:00:00.000Z";
+
+it.effect("reports a merge when the review activity endpoint is unavailable", () =>
+  Effect.gen(function* () {
+    const commands: unknown[] = [];
+    const reactor = yield* WatchReactor.make.pipe(
+      Effect.provideService(Orchestrator.OrchestratorV2, {
+        dispatch: (command: unknown) =>
+          Effect.sync(() => {
+            commands.push(command);
+          }),
+      } as never),
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+        getThreadsWithPullRequests: () =>
+          Effect.succeed([
+            {
+              id: "lead",
+              projectId: "project",
+              lineage: { relationshipToParent: null },
+              settledAt: null,
+              settledOverride: null,
+              pullRequests: [
+                {
+                  host: "github.com",
+                  repository: "owner/repo",
+                  number: 7,
+                  url: "https://github.com/owner/repo/pull/7",
+                  source: "agent",
+                  snapshot: null,
+                  watch: watch(),
+                },
+              ],
+            },
+          ]),
+      } as never),
+      Effect.provideService(PullRequests.PullRequestService, {
+        watchFingerprint: () => Effect.succeed(null),
+        detail: () => Effect.succeed({ state: "merged", headSha: "abc" }),
+        activity: () => Effect.fail(new Error("Review comments are unavailable")),
+      } as never),
+      Effect.provideService(Crypto.Crypto, {
+        randomUUIDv4: () => Effect.succeed("test-watch-receipt"),
+      } as never),
+    );
+    yield* reactor.sweep;
+    assert.lengthOf(commands, 1);
+    assert.match(JSON.stringify(commands[0]), /merged, watch ended/);
+  }),
+);
 
 const watch = (overrides: Partial<ThreadPullRequestWatch> = {}): ThreadPullRequestWatch => ({
   startedAt: STARTED,

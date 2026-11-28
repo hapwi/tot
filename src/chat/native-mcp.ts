@@ -11,7 +11,7 @@ import { T3, listMcpTools } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
 import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
@@ -48,7 +48,7 @@ import {
 } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { hasCommittedSource } from "./project-history.ts";
+import { canIsolateProject } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
@@ -119,6 +119,7 @@ export class NativeMcp {
   catalogs = new CatalogMemory();
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
+  private sharedProjectStarts = new Set<string>();
   private childStates = new Map<
     string,
     { sessionId: string; status: string; taskId: string; runId: string | null }
@@ -899,19 +900,19 @@ export class NativeMcp {
           throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
       }
       let isolation = args.isolation;
+      const writing = delegate && !["research", "review"].includes(String(args.role));
+      let workspace: string | undefined;
+      let projectRoot: string | undefined;
       if (delegate && args.predecessorTaskId !== undefined && isolation === undefined)
         isolation = "worktree";
-      if (
-        delegate &&
-        isolation === undefined &&
-        !["research", "review"].includes(String(args.role))
-      ) {
+      if (writing && (isolation === undefined || isolation === "shared")) {
         const project = (await this.chat.rpc.projectSnapshot()).find(
           (candidate) => candidate.id === projection.thread.projectId,
         );
         if (!project) throw new Error("The project bot's workspace is unavailable.");
-        const root = projection.thread.worktreePath ?? project.workspaceRoot;
-        isolation = (await hasCommittedSource(root)) ? "worktree" : "shared";
+        projectRoot = project.workspaceRoot;
+        workspace = resolve(projection.thread.worktreePath ?? projectRoot);
+        isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "shared";
       }
       assertCurrent();
       const workflow = (delegate || followup) && bot?.sourceWorkId
@@ -924,16 +925,20 @@ export class NativeMcp {
               ...asyncArgs,
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task}\n\nWork in the assigned checkout and follow its repository rules. If you need an answer or have an important interim update, use this session’s native t3_thread_send to project bot thread ${projection.thread.id}. Your final reply is delivered there automatically. Keep it short and include the outcome, what you checked, the relevant commit or worktree, and any remaining step or blocker. The project bot owns integration and the reply the user sees.${isolation === "worktree" ? " Your worktree starts from a committed snapshot. If you need unpublished changes, tell the bot what is missing before editing." : ""}${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
+              task: `${args.task.trim()}\n\nStay in the assigned checkout and follow its repository rules. If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
             }
           : followup && workflow && typeof args.message === "string"
             ? { ...args, message: `${args.message}\n\n${workflow}` }
             : args;
-      const result = await this.client(claims).rpc(
-        "tools/call",
-        { name: operation, arguments: forwarded },
-        nativeTimeout(forwarded, operation),
-      );
+      const start = () =>
+        this.client(claims).rpc(
+          "tools/call",
+          { name: operation, arguments: forwarded },
+          nativeTimeout(forwarded, operation),
+        );
+      const result = await (writing && isolation === "shared" && workspace && projectRoot
+        ? this.startSharedProjectWorker(projection, workspace, projectRoot, assertCurrent, start)
+        : start());
       if (bot && !result.isError && isRecord(result.structuredContent)) {
         const value = result.structuredContent;
         const threadId = delegate ? value.childThreadId : args.threadId;
@@ -949,6 +954,7 @@ export class NativeMcp {
             environmentId,
             threadId,
             ...(followup ? { runId: String(value.runId) } : {}),
+            ...(delegate ? { taskId: String(value.taskId) } : {}),
             projectId: projection.thread.projectId,
             dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
           });
@@ -994,6 +1000,43 @@ export class NativeMcp {
       claims,
       operation === BROWSER_SCREENSHOT && activeRun ? activeRun.id : undefined,
     );
+  }
+
+  private async startSharedProjectWorker<T>(
+    projection: ChatProjection,
+    workspace: string,
+    projectRoot: string,
+    assertCurrent: () => void,
+    start: () => Promise<T>,
+  ) {
+    const busy = () =>
+      new Error(
+        "This checkout already has active work. Follow up with its existing worker, sequence the edits, or use an explicitly verified committed base in a separate worktree.",
+      );
+    const checkout = await realpath(workspace).catch(() => workspace);
+    if (this.sharedProjectStarts.has(checkout)) throw busy();
+    this.sharedProjectStarts.add(checkout);
+    try {
+      const shell = await this.chat.rpc.shellSnapshot();
+      if (
+        shell.threads.some(
+          (thread) =>
+            thread.id !== projection.thread.id &&
+            thread.projectId === projection.thread.projectId &&
+            resolve(thread.worktreePath ?? projectRoot) === workspace &&
+            (thread.activeRunId ||
+              thread.pendingRuntimeRequest ||
+              ["preparing", "starting", "running", "waiting", "queued"].includes(
+                thread.activityRunStatus ?? thread.status,
+              )),
+        )
+      )
+        throw busy();
+      assertCurrent();
+      return await start();
+    } finally {
+      this.sharedProjectStarts.delete(checkout);
+    }
   }
 
   private async projectWorkers(projection: ChatProjection, assertCurrent: () => void) {

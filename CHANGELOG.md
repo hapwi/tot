@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settled worker threads stay in history. Tot starts a fresh thread for new work and passes along the useful context and checks. Project bots keep local edits in view when choosing a checkout, and verified cleanup covers their delivered worker worktrees too.
+- Pull request watches keep reporting checks and merges when review comments are temporarily unavailable, and keep trying through connection outages.
+
 - Paired iPhones, browsers, and desktops recognize when another device starts updating their Tot host. Chat keeps its place through the restart and shows that it’s syncing until the conversation is ready.
 
 - Desktop updates show what Tot is doing during the restart and reopen chat only when the conversation has synced and is ready to display. If recovery takes longer, you can retry or open Tot when the host is back. On Linux, Tot finishes unpacking the update before taking the host offline.
