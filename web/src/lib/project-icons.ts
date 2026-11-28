@@ -208,8 +208,8 @@ function subscribe(listener: () => void) {
 
 /** `missing` means the project has no usable icon, so callers show the folder fallback at once. */
 export function peekProjectIcon(project: Project | undefined): ProjectIconEntry {
-  if (!project || project.location === "remote") return NONE;
-  const current = project.faviconPath ? (entryFor(iconKey(project)) ?? LOADING) : NONE;
+  if (!project?.faviconPath || project.location === "remote") return NONE;
+  const current = entryFor(iconKey(project)) ?? LOADING;
   if (current.status === "ready") return current;
   const previous = entries.get(lastReadyKeys.get(projectKey(project)) ?? "");
   return previous?.status === "ready" ? previous : current;

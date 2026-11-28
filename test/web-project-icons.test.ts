@@ -44,6 +44,11 @@ test("icons are fetched once per project and asset, and never shared across proj
     await settle();
     assert.equal(calls.length, 4);
     assert.equal(peekProjectIcon(moved).status, "ready");
+    assert.equal(
+      peekProjectIcon({ ...moved, faviconPath: null, faviconVersion: null }).status,
+      "missing",
+      "removing the icon returns to the folder instead of keeping a stale thumbnail",
+    );
   } finally {
     globalThis.fetch = realFetch;
   }

@@ -3258,6 +3258,8 @@ routines.onEventPending = () => {
 const recovery = setInterval(() => {
   if (!backendSettled) return;
   void reconcile();
+  // Icon files can change without a project mutation. The feed only publishes changed metadata.
+  if (clients.size && t3.connection()) notify(["discovery"]);
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   tickRoutines();
   void deploymentCatchup.tick().catch(() => {});

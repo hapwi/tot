@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On desktop, the Tab hint follows the end of a composer suggestion when the text wraps.
+- Project icons appear or update while Tot is open. A project with no usable icon keeps its folder.
+
 - On iPhone, the project bot and its workers share one activity pill. Tot Chat stays separate, and tapping the project pill shows each thread.
 
 - On iPhone, swiping left on a routine shows a red Delete control with a trash icon. Tap Delete to open the confirmation prompt.
