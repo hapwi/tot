@@ -1,30 +1,36 @@
 import SwiftUI
 import UIKit
 
-/// Keeps the moving glyphs out of both the keyboard-driven composer and the scrolling transcript.
+/// Sends read as one object: a bubble condenses out of the composer around the typed text and
+/// springs into the new message's slot. The text cross-fades to the bubble's exact layout early,
+/// while the bubble is moving fastest, so the landing is pixel-identical and nothing swaps late.
 @MainActor
 final class MessageSendTransitionCoordinator: NSObject {
     private struct Flight {
         let id: String
         let window: UIWindow
-        let overlay: UIView
-        let sourceOrigin: CGPoint
-        let sourceTextAnchor: CGPoint
-        let sourceFontSize: CGFloat
+        /// The travelling bubble: its frame, corner radius and fill animate; the text rides inside.
+        let bubble: UIView
+        let source: UITextView
+        /// Source glyph box in window coordinates, and the bubble rect that would wrap it.
+        let sourceGlyphs: CGRect
+        let sourceBubble: CGRect
         let capturedAt: CFTimeInterval
-        var started: CFTimeInterval?
+        var target: UITextView?
         weak var destination: UITextView?
         weak var surface: UIView?
-        var destinationAnchor = CGPoint.zero
-        var destinationSize = CGSize.zero
-        var fontRatio: CGFloat = 1
     }
+
+    /// The bubble's own padding around its text (MessageView: 16 horizontal, 12 vertical).
+    private static let padding = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+    private static let startRadius: CGFloat = 20
+    private static let endRadius: CGFloat = 12
 
     weak var editor: UITextView?
     private var flight: Flight?
     private var displayLink: CADisplayLink?
-    private let spring = Spring(duration: ComposerMotion.sendDuration, bounce: 0)
-    private lazy var endValue = spring.value(target: 1.0, initialVelocity: 0, time: ComposerMotion.sendDuration)
+    private let spring = Spring(duration: ComposerMotion.flightDuration, bounce: ComposerMotion.flightBounce)
+    private lazy var settledValue = spring.value(target: 1.0, initialVelocity: 0, time: ComposerMotion.flightDuration * 2)
 
     /// Copies the live text layout, including scrolling, without the caret or selection chrome.
     func begin(id: String) -> Bool {
@@ -35,38 +41,49 @@ final class MessageSendTransitionCoordinator: NSObject {
 
         let frame = renderedRect(editor, in: window)
         guard frame.intersects(window.bounds), frame.width > 0, frame.height > 0 else { return false }
-        let copy = UITextView(usingTextLayoutManager: editor.textLayoutManager != nil)
-        copy.frame = CGRect(origin: .zero, size: editor.bounds.size)
-        copy.isEditable = false
-        copy.isSelectable = false
-        copy.isUserInteractionEnabled = false
-        copy.isAccessibilityElement = false
-        copy.backgroundColor = .clear
-        copy.contentInsetAdjustmentBehavior = .never
-        copy.textContainerInset = editor.textContainerInset
-        copy.textContainer.lineFragmentPadding = editor.textContainer.lineFragmentPadding
-        copy.textContainer.lineBreakMode = editor.textContainer.lineBreakMode
-        copy.textAlignment = editor.textAlignment
-        copy.semanticContentAttribute = editor.semanticContentAttribute
-        copy.attributedText = text
-        copy.showsVerticalScrollIndicator = false
-        copy.showsHorizontalScrollIndicator = false
 
-        let overlay = UIView(frame: CGRect(origin: frame.origin, size: editor.bounds.size))
-        overlay.isUserInteractionEnabled = false
-        overlay.accessibilityElementsHidden = true
-        overlay.clipsToBounds = true
-        overlay.addSubview(copy)
-        window.addSubview(overlay)
-        copy.layoutIfNeeded()
-        copy.contentOffset = editor.contentOffset
+        let anchor = textAnchor(in: editor)
+        let font = (text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont) ?? editor.font
+            ?? UIFont.preferredFont(forTextStyle: .body)
+        let layoutWidth = max(1, editor.bounds.width - editor.textContainerInset.left - editor.textContainerInset.right
+            - editor.textContainer.lineFragmentPadding * 2)
+        let used = text.boundingRect(with: CGSize(width: layoutWidth, height: .greatestFiniteMagnitude),
+                                     options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        // Only the visible part of a long, scrolled draft is carried; the rest arrives with the bubble.
+        let glyphs = CGRect(x: frame.minX + anchor.x, y: frame.minY + anchor.y - font.ascender,
+                            width: ceil(used.width), height: min(ceil(used.height), editor.bounds.height))
+        let sourceBubble = glyphs.inset(by: UIEdgeInsets(top: -Self.padding.top, left: -Self.padding.left,
+                                                         bottom: -Self.padding.bottom, right: -Self.padding.right))
 
-        flight = Flight(id: id, window: window, overlay: overlay, sourceOrigin: frame.origin,
-                        sourceTextAnchor: textAnchor(in: editor), sourceFontSize: editor.font?.pointSize ?? 16,
-                        capturedAt: CACurrentMediaTime())
+        let source = UITextView(usingTextLayoutManager: editor.textLayoutManager != nil)
+        Self.configureCopy(source)
+        source.frame = CGRect(origin: .zero, size: editor.bounds.size)
+        source.textContainerInset = editor.textContainerInset
+        source.textContainer.lineFragmentPadding = editor.textContainer.lineFragmentPadding
+        source.textContainer.lineBreakMode = editor.textContainer.lineBreakMode
+        source.textAlignment = editor.textAlignment
+        source.semanticContentAttribute = editor.semanticContentAttribute
+        source.attributedText = text
+
+        let bubble = UIView(frame: sourceBubble)
+        bubble.isUserInteractionEnabled = false
+        bubble.accessibilityElementsHidden = true
+        bubble.clipsToBounds = true
+        bubble.layer.cornerCurve = .continuous
+        bubble.layer.cornerRadius = Self.startRadius
+        bubble.backgroundColor = .clear
+        bubble.addSubview(source)
+        // Keep the source glyphs exactly where they were on screen for the first frame.
+        source.frame.origin = CGPoint(x: frame.minX - sourceBubble.minX, y: frame.minY - sourceBubble.minY)
+        window.addSubview(bubble)
+        source.layoutIfNeeded()
+        source.contentOffset = editor.contentOffset
+
+        flight = Flight(id: id, window: window, bubble: bubble, source: source, sourceGlyphs: glyphs,
+                        sourceBubble: sourceBubble, capturedAt: CACurrentMediaTime())
         let link = CADisplayLink(target: self, selector: #selector(step(_:)))
         let maxRate = Float(window.windowScene?.screen.maximumFramesPerSecond ?? 60)
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, maxRate), maximum: maxRate, preferred: maxRate)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, maxRate), maximum: maxRate, preferred: maxRate)
         link.add(to: .main, forMode: .common)
         displayLink = link
         return true
@@ -81,12 +98,20 @@ final class MessageSendTransitionCoordinator: NSObject {
             }
             current.destination = view
         }
-        current.destinationAnchor = textAnchor(in: view)
-        current.destinationSize = view.bounds.size
-        if let text = view.attributedText, text.length > 0,
-           let font = text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont {
-            current.fontRatio = font.pointSize / current.sourceFontSize
-        }
+        // The landing copy uses the transcript's own attributes and width, so it matches exactly.
+        let target = current.target ?? {
+            let copy = UITextView(usingTextLayoutManager: view.textLayoutManager != nil)
+            Self.configureCopy(copy)
+            copy.alpha = 0
+            current.bubble.addSubview(copy)
+            return copy
+        }()
+        target.textContainerInset = view.textContainerInset
+        target.textContainer.lineFragmentPadding = view.textContainer.lineFragmentPadding
+        target.textContainer.lineBreakMode = view.textContainer.lineBreakMode
+        if target.attributedText != view.attributedText { target.attributedText = view.attributedText }
+        if !view.bounds.isEmpty { target.bounds.size = view.bounds.size }
+        current.target = target
         flight = current
     }
 
@@ -106,101 +131,102 @@ final class MessageSendTransitionCoordinator: NSObject {
         UIView.performWithoutAnimation {
             Self.restore(flight?.destination)
             Self.restore(flight?.surface)
-            flight?.overlay.removeFromSuperview()
+            flight?.bubble.removeFromSuperview()
         }
         flight = nil
     }
 
     @objc private func step(_ link: CADisplayLink) {
-        guard var flight else { cancel(); return }
+        guard let flight else { cancel(); return }
         let now = link.targetTimestamp
+        let time = max(0, now - flight.capturedAt)
         guard flight.window.windowScene?.activationState == .foregroundActive,
-              now - (flight.started ?? flight.capturedAt) < (flight.started == nil ? 0.26 : ComposerMotion.sendDuration) else {
+              time < ComposerMotion.flightDuration + 0.4 else {
             cancel()
             return
         }
-        // Start lifting the actual glyphs on the first display tick, even while the list
-        // is still laying out or scrolling the optimistic message into view.
-        let elapsed = max(0, now - flight.capturedAt)
-        let departure = 14 * -expm1(-elapsed * 18)
-        let launchY = flight.sourceOrigin.y - departure
-        let target = flight.destination
-        let rect = target.flatMap { view -> CGRect? in
-            guard view.window === flight.window, !view.bounds.isEmpty else { return nil }
-            // Ignore our additive translation on the text itself, but include the live scroll position.
-            guard let parent = view.superview else { return nil }
-            let parentLayer = parent.layer.presentation() ?? parent.layer
-            let windowLayer = flight.window.layer.presentation() ?? flight.window.layer
-            return parentLayer.convert(view.frame, to: windowLayer)
+
+        // Live landing rects, including the transcript's own scroll, read from what is on screen.
+        let surfaceRect = flight.surface.flatMap { presented($0, in: flight.window) }
+        let textRect = flight.destination.flatMap { presented($0, in: flight.window) }
+        let landing: CGRect
+        if let surfaceRect, surfaceRect.width > 0 {
+            landing = surfaceRect
+        } else {
+            // Until the message lays out (usually a frame or two), head up and to the trailing edge.
+            let viewport = flight.window.bounds.inset(by: flight.window.safeAreaInsets)
+            landing = CGRect(x: viewport.maxX - 16 - flight.sourceBubble.width,
+                             y: flight.sourceBubble.minY - flight.sourceBubble.height - 24,
+                             width: flight.sourceBubble.width, height: flight.sourceBubble.height)
         }
-        guard let target, let rect, flight.started != nil || rect.intersects(flight.window.bounds) else {
-            if flight.started == nil { flight.overlay.frame.origin.y = launchY }
+
+        let raw = spring.value(target: 1.0, initialVelocity: 0, time: time) / settledValue
+        let p = CGFloat(raw)
+        // Land only once the spring has come to rest on the real bubble, so the reveal is invisible.
+        let atRest = abs(raw - 1) < 0.003 || time >= ComposerMotion.flightDuration + 0.25
+        if time >= ComposerMotion.flightDuration * 0.8, atRest, surfaceRect != nil, textRect != nil {
+            land()
             return
         }
-        let started = flight.started ?? max(flight.capturedAt, link.timestamp)
-        if flight.started == nil {
-            flight.started = started
-            self.flight = flight
-        }
-        if flight.destinationSize != target.bounds.size {
-            flight.destinationAnchor = textAnchor(in: target)
-            flight.destinationSize = target.bounds.size
-            self.flight = flight
-        }
-        let time = max(0, now - started)
-        let end = CGPoint(x: rect.minX + flight.destinationAnchor.x - flight.sourceTextAnchor.x,
-                          y: rect.minY + flight.destinationAnchor.y - flight.sourceTextAnchor.y)
-        let progress = spring.value(target: 1.0, initialVelocity: 0, time: time) / endValue
-        let dx = end.x - flight.sourceOrigin.x
-        let dy = end.y - launchY
-        let lift = min(12, abs(dx) * 0.065, max(0, -dy * 0.20))
-        let origin = CGPoint(x: flight.sourceOrigin.x + dx * progress,
-                             y: launchY + dy * progress - lift * 4 * progress * (1 - progress))
-        let offset = CGPoint(x: origin.x - end.x, y: origin.y - end.y)
-        let formation = ComposerInputLayout.morphProgress(at: (progress - 0.50) / 0.40)
+
+        let lerp = { (a: CGFloat, b: CGFloat) in a + (b - a) * p }
+        // A gentle arc: the bubble leaves upward a little before it travels sideways.
+        let arc = min(14, abs(landing.midX - flight.sourceBubble.midX) * 0.06) * 4 * p * (1 - p)
+        let frame = CGRect(x: lerp(flight.sourceBubble.minX, landing.minX),
+                           y: lerp(flight.sourceBubble.minY, landing.minY) - arc,
+                           width: max(1, lerp(flight.sourceBubble.width, landing.width)),
+                           height: max(1, lerp(flight.sourceBubble.height, landing.height)))
+        let fill = ComposerInputLayout.morphProgress(at: p / 0.35)
+        let swap = ComposerInputLayout.morphProgress(at: (p - 0.04) / 0.30)
+
         UIView.performWithoutAnimation {
-            // The surface follows the glyph baseline from its first visible frame.
-            if let surface = flight.surface {
-                Self.place(surface, offset: offset)
-                surface.alpha = formation
+            let bubble = flight.bubble
+            bubble.frame = frame
+            bubble.layer.cornerRadius = lerp(Self.startRadius, Self.endRadius)
+            if let color = flight.surface?.backgroundColor {
+                bubble.backgroundColor = color.withAlphaComponent(color.cgColor.alpha * fill)
             }
-            if progress < 0.70 {
-                let overlay = flight.overlay
-                let viewport = flight.window.bounds.inset(by: flight.window.safeAreaInsets)
-                let fontScale = 1 + (flight.fontRatio - 1) * ComposerInputLayout.morphProgress(at: progress / 0.70)
-                let scale = min(fontScale, viewport.width / overlay.bounds.width)
-                let anchor = flight.sourceTextAnchor
-                // The composer copy is wider than the bubble it heads toward.
-                let halfWidth = overlay.bounds.width * scale / 2
-                let proposedX = origin.x + anchor.x + (overlay.bounds.midX - anchor.x) * scale
-                let centerX = min(max(proposedX, viewport.minX + halfWidth), viewport.maxX - halfWidth)
-                overlay.transform = CGAffineTransform(scaleX: scale, y: scale)
-                overlay.center = CGPoint(x: centerX,
-                                         y: origin.y + anchor.y + (overlay.bounds.midY - anchor.y) * scale)
-            } else {
-                // Switch glyphs in one transaction. The final text and surface travel the
-                // rest of the way together, already using the transcript's real layout.
-                Self.place(target, offset: offset)
-                target.alpha = 1
-                flight.overlay.isHidden = true
+
+            // The bubble was built as the source glyph box plus its own padding, so both text
+            // copies already sit at the padding offset and simply ride inside the moving bubble.
+            if let target = flight.target {
+                if let textRect, let surfaceRect {
+                    target.frame = CGRect(x: textRect.minX - surfaceRect.minX, y: textRect.minY - surfaceRect.minY,
+                                          width: textRect.width, height: textRect.height)
+                } else {
+                    target.frame.origin = CGPoint(x: Self.padding.left, y: Self.padding.top)
+                }
+                target.alpha = swap
+                flight.source.alpha = 1 - swap
             }
         }
     }
 
-    // A presentation-only offset leaves SwiftUI's layout and the measured landing frame intact.
-    private static let landingKey = "tot.send.landing"
-    private static func place(_ view: UIView, offset: CGPoint) {
-        let shift = CABasicAnimation(keyPath: "position")
-        shift.isAdditive = true
-        shift.fromValue = NSValue(cgPoint: offset)
-        shift.toValue = shift.fromValue
-        shift.duration = ComposerMotion.sendDuration
-        view.layer.add(shift, forKey: landingKey)
+    /// The travelling bubble now matches the real one exactly; reveal the transcript in one transaction.
+    private func land() { cancel() }
+
+    private static func configureCopy(_ copy: UITextView) {
+        copy.isEditable = false
+        copy.isSelectable = false
+        copy.isScrollEnabled = false
+        copy.isUserInteractionEnabled = false
+        copy.isAccessibilityElement = false
+        copy.backgroundColor = .clear
+        copy.contentInsetAdjustmentBehavior = .never
+        copy.showsVerticalScrollIndicator = false
+        copy.showsHorizontalScrollIndicator = false
     }
 
     private static func restore(_ view: UIView?) {
-        view?.layer.removeAnimation(forKey: landingKey)
         view?.alpha = 1
+    }
+
+    /// Where the view is drawn right now, including in-flight list scrolling.
+    private func presented(_ view: UIView, in window: UIWindow) -> CGRect? {
+        guard view.window === window, !view.bounds.isEmpty, let parent = view.superview else { return nil }
+        let parentLayer = parent.layer.presentation() ?? parent.layer
+        let windowLayer = window.layer.presentation() ?? window.layer
+        return parentLayer.convert(view.frame, to: windowLayer)
     }
 
     private func renderedRect(_ view: UIView, in window: UIWindow) -> CGRect {
@@ -210,7 +236,7 @@ final class MessageSendTransitionCoordinator: NSObject {
         return view.convert(view.bounds, to: window)
     }
 
-    /// The caret supplies the TextKit line origin. Match baselines without scaling either font.
+    /// The caret supplies the TextKit line origin and first baseline, including the editor's scroll.
     private func textAnchor(in view: UITextView) -> CGPoint {
         let line = view.caretRect(for: view.beginningOfDocument)
         let renderedFont = view.attributedText.flatMap { text in

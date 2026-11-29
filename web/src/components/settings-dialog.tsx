@@ -543,6 +543,66 @@ function VersionLine({
   );
 }
 
+/** What Tot calls you. Tot asks once and remembers it; this is where you see or change it. */
+function OwnerNameRow({ open }: { open: boolean }) {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    void getJson<{ name: string | null }>("/api/profile/name")
+      .then((result) => {
+        if (!current) return;
+        setSaved(result.name);
+        setName(result.name ?? "");
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [open]);
+  function commit() {
+    const next = name.trim();
+    if (!next || next === saved) return setName(saved ?? "");
+    setError(null);
+    void post<{ name: string | null }>("/api/profile/name", { name: next })
+      .then((result) => {
+        setSaved(result.name);
+        setName(result.name ?? next);
+      })
+      .catch((failure: unknown) => {
+        setName(saved ?? "");
+        setError(failure instanceof Error ? failure.message : "Tot couldn’t save your name.");
+      });
+  }
+  return (
+    <SettingsRow
+      title={<label htmlFor="owner-name">Your name</label>}
+      description={
+        error ??
+        (saved
+          ? "What Tot calls you. You can also tell Tot in chat."
+          : "Tot will ask when you first chat, or set it here.")
+      }
+      control={
+        <Input
+          id="owner-name"
+          maxLength={80}
+          value={name}
+          placeholder="Your name"
+          onChange={(event) => setName(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+          className="w-40 max-w-full"
+        />
+      }
+    />
+  );
+}
+
 function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
   const { prefs, saved } = usePreferences();
   const [name, setName] = useState(saved.nickname);
@@ -557,6 +617,7 @@ function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
   return (
     <>
       <SettingsSection title="Conversation">
+        <OwnerNameRow open={open} />
         <SettingsRow
           title={<label htmlFor="nickname">Assistant name</label>}
           control={

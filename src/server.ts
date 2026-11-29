@@ -121,6 +121,7 @@ import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow } from "./thread-window.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
+import { rememberFact, rememberedOwnerName } from "./personal-memory.ts";
 import { syncPullRequests } from "./pull-requests.ts";
 import { WorkerGateway } from "./worker-gateway.ts";
 import { TaskCheckVerifier } from "./task-checks.ts";
@@ -1843,6 +1844,20 @@ const server = createServer(async (req, res) => {
         void hapstackUpdates.check();
         return json(res, 202, hapstackUpdates.view());
       }
+      if (url.pathname === "/api/profile/name") {
+        // A name set in Settings is an explicit correction: Tot's own guesses can't replace it,
+        // but asking Tot in chat to use a different name still updates it.
+        const name = typeof input.name === "string" ? input.name.trim() : "";
+        if (!name || name.length > 80 || /[\n\r]/.test(name))
+          return json(res, 400, { error: "Enter the name Tot should call you." });
+        rememberFact(store, {
+          key: "owner.name",
+          category: "profile",
+          value: name,
+          source: { kind: "correction", reference: "settings:general" },
+        });
+        return json(res, 200, { name: rememberedOwnerName(store) });
+      }
       if (url.pathname === "/api/preferences") {
         const stored = store.get("preferences");
         const p = {
@@ -2831,6 +2846,8 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/instruction-history")
       return json(res, 200, { history: store.get("instruction-history") ?? [] });
+    if (url.pathname === "/api/profile/name")
+      return json(res, 200, { name: rememberedOwnerName(store) });
     if (url.pathname === "/api/memory/export") {
       const text = await exportPersonalMemory(store, {
         projectId: url.searchParams.get("projectId") ?? "__workspace__",

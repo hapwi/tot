@@ -1,7 +1,9 @@
 import SwiftUI
 
 enum ComposerMotion {
-    static let sendDuration = 0.34
+    /// A send's bubble flight: long enough to read as one object travelling, with a small settle.
+    static let flightDuration = 0.5
+    static let flightBounce = 0.16
     static let spring: Animation = .spring(duration: 0.38, bounce: 0)
     static let symbol: Animation = .easeInOut(duration: 0.17)
 }
