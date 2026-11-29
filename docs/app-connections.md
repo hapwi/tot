@@ -4,7 +4,7 @@ Unreleased source feature. It requires matching Tot host and bundled backend sou
 
 Settings → Apps & connections separates shared Connections from Provider plugins. The latter retains the existing native discovery, exact-change review and install controls. Native registration alone never becomes a connected shared service.
 
-Connections list saved services separately from available presets. Connect validates MCP initialization and the tool catalog. A 401 uses the pinned MCP SDK's OAuth discovery, registration, PKCE, issuer checks and token exchange. An OAuth app can be supplied when a vendor requires a registered client. Presets are starting addresses, not vendor compatibility guarantees.
+Direct connections lists the services you have saved. Connect validates MCP initialization and the tool catalog. A 401 uses the pinned MCP SDK's OAuth discovery, registration, PKCE, issuer checks and token exchange. An OAuth app can be supplied when a vendor requires a registered client.
 
 The callback uses the same approved Tot origin that initiated setup. Its landing page clears the callback query and submits from that origin, so a paired remote browser can use its existing strict same-site cookie. The host checks the initiating device, exact redirect origin, single-use state, generation and ten-minute expiry. Devices need full Tot control for setup and grants. A callback from another device, revoked device or old attempt cannot connect the service. A different default browser without the paired cookie must return to the paired browser and reconnect.
 
@@ -16,21 +16,8 @@ The main conversation uses its existing signed gateway. The bundled project-sess
 
 Reconnect revalidates the service and clears prior grants. Disconnect deletes locally held credentials and grants and aborts pending local requests. It does not revoke the vendor's account consent. OAuth refresh happens when needed; rejected refresh requires sign-in again. Existing provider processes can cache their tool catalog. Tot does not restart them automatically. Start a fresh provider session if a newly granted connection is missing. Cached tools reject calls after disconnection.
 
-The presets use the vendors' published MCP endpoints. New Atlassian connections use v2, and new Netlify connections use its current host. Tot leaves saved URLs, sign-ins and grants unchanged. If a vendor retires a saved endpoint, add its current preset and authorize the new connection.
+To add a direct connection, choose **Connect a custom service** and enter the HTTPS MCP address from the vendor's setup guide. Use the current addresses for [Atlassian MCP v2](https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-mcp-v2/) and [Netlify MCP](https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/#connect-to-netlifys-remote-mcp-server). Tot leaves saved URLs, sign-ins, and grants unchanged. If a vendor retires a saved endpoint, add a service using its current address and authorize the new connection.
 
-| Preset | Vendor setup |
-| --- | --- |
-| Atlassian | [Atlassian MCP v2](https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-atlassian-mcp-v2/) |
-| Cloudflare | [Workers Bindings MCP](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/) |
-| Linear | [Linear MCP](https://linear.app/docs/mcp) |
-| Netlify | [Netlify remote MCP](https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/#connect-to-netlifys-remote-mcp-server) |
-| Notion | [Notion MCP](https://developers.notion.com/guides/mcp/get-started-with-mcp) |
-| Sentry | [Sentry MCP](https://blog.sentry.io/smarter-debugging-sentry-mcp-cursor/) |
-| Slack | [Slack MCP and app registration](https://docs.slack.dev/ai/slack-mcp-server) |
-| Stripe | [Stripe MCP](https://docs.stripe.com/mcp) |
-| Supabase | [Supabase remote MCP](https://supabase.com/blog/remote-mcp-server) |
-| Vercel | [Vercel MCP](https://vercel.com/docs/agent-resources/vercel-mcp) |
+Brand marks are Simple Icons CC0 artwork and remain their owners' trademarks.
 
-The catalog was adapted with [Synara's connector catalog](https://github.com/Emanuele-web04/synara/blob/ac736ccf4df532afbdb5b058fd327c85caed0834/packages/shared/src/mcpConnectors.ts) as a reference. Tot retains the [original Synara MIT notice](../public/assets/Synara-LICENSE.txt). Brand marks are Simple Icons CC0 artwork and remain their owners' trademarks.
-
-Focused fixture coverage runs with `node --test test/app-connections.test.ts test/app-connection-gateway.test.ts test/app-catalog.test.ts`. It covers validated state, exact grants, native-tool preservation, unsupported providers, cancelled/expired/replaced sign-ins, issuer/device/origin checks, refresh failure, disconnection races, catalog grouping and zero-fuzz backend patch application. These checks do not establish live vendor authentication or desktop/mobile visual acceptance.
+Focused fixture coverage runs with `node --test test/app-connections.test.ts test/app-connection-gateway.test.ts test/app-catalog.test.ts`. It covers validated state, exact grants, native-tool preservation, unsupported providers, cancelled/expired/replaced sign-ins, issuer/device/origin checks, refresh failure, disconnection races, saved connections after shortcut removal, and zero-fuzz backend patch application. These checks do not establish live vendor authentication or desktop/mobile visual acceptance.

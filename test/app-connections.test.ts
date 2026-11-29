@@ -144,30 +144,43 @@ function fixture(oauth = false) {
   };
 }
 
-test("new presets use current vendor endpoints without rewriting saved connections", async () => {
-  for (const [presetId, previous, current] of [
-    ["atlassian", "https://mcp.atlassian.com/v1/mcp", "https://mcp.atlassian.com/v2/mcp"],
-    ["netlify", "https://netlify-mcp.netlify.app/mcp", "https://mcp.netlify.com/mcp"],
-  ]) {
-    const f = fixture();
-    const existing = f.apps.create({ name: presetId, url: previous });
-    f.settings.set(
-      "app-connections-private-v1",
-      f.apps.saved().map((row) => ({ ...row, presetId })),
-    );
-    const saved = f.apps.saved();
-    const added = f.apps.create({ presetId });
-    assert.equal(added.url, current);
-    assert.equal(added.status, "disconnected");
-    assert.equal(added.presetId, presetId);
-    assert.deepEqual(f.apps.saved().filter((row) => row.id === existing.id), saved);
-    const view = await f.apps.view("https://tot.test/oauth/apps/callback");
-    assert.equal(view.connections.find((row) => row.id === existing.id)?.url, previous);
-    assert.equal(f.requests.length, 0);
-  }
+test("removing shortcuts keeps saved connections, sign-ins and grants intact", async () => {
+  const f = fixture(true);
+  const legacy = f.create();
+  const pending = await f.connect(legacy.id);
+  await f.apps.callback(
+    {
+      state: new URL(pending.authorizationUrl!).searchParams.get("state")!,
+      code: "fixture-code",
+      iss: "https://auth.test",
+    },
+    "device:one",
+    "https://tot.test/oauth/apps/callback",
+  );
+  await f.apps.grant(legacy.id, identity, true);
+  const saved = f.apps.saved().map((row) => ({ ...row, presetId: "linear" }));
+  f.settings.set("app-connections-private-v1", saved);
+
+  const view = await f.apps.view("https://tot.test/oauth/apps/callback");
+  assert.deepEqual(view.presets, []);
+  assert.equal(view.connections[0]?.presetId, "linear");
+  assert.equal(view.connections[0]?.url, legacy.url);
+  assert.equal(view.connections[0]?.status, "connected");
+  assert.deepEqual(view.connections[0]?.grants, [sessionKey(identity)]);
+  assert.throws(() => f.apps.create({ presetId: "linear" }), /add a service by URL/i);
+
+  const custom = f.apps.create({ name: "Another service", url: "https://another.test/mcp" });
+  assert.equal(custom.url, "https://another.test/mcp");
+  assert.equal(custom.status, "disconnected");
+  assert.equal(custom.presetId, null);
+  assert.deepEqual(f.apps.saved().filter((row) => row.id === legacy.id), saved);
+  const name = f.apps.tools(identity)[0]!.name;
+  assert.deepEqual((await f.apps.call(identity, name, {}, () => {})).content, [
+    { type: "text", text: "fixture item" },
+  ]);
 });
 
-test("presets never imply connection, and validated tools require an exact explicit session grant", async () => {
+test("validated tools require an exact explicit session grant", async () => {
   const f = fixture();
   assert.equal((await f.apps.view("https://tot.test/oauth/apps/callback")).connections.length, 0);
   const connection = f.create();
