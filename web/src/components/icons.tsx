@@ -49,6 +49,19 @@ import {
   GitBranch as GitBranchData,
   GitBranchIcon as GitBranchIconData,
   GitPullRequestIcon as GitPullRequestIconData,
+  Pdf02Icon as Pdf02IconData,
+  MinusSignIcon as MinusSignIconData,
+  FileCodeIcon as FileCodeIconData,
+  File01Icon as File01IconData,
+  Xls01Icon as Xls01IconData,
+  Doc01Icon as Doc01IconData,
+  Ppt01Icon as Ppt01IconData,
+  FileZipIcon as FileZipIconData,
+  MusicNote01Icon as MusicNote01IconData,
+  Video01Icon as Video01IconData,
+  Csv01Icon as Csv01IconData,
+  Image01Icon as Image01IconData,
+  Txt01Icon as Txt01IconData,
   GitPullRequestClosedIcon as GitPullRequestClosedIconData,
   GitPullRequestDraftIcon as GitPullRequestDraftIconData,
   GitMergeIcon as GitMergeIconData,
@@ -228,6 +241,19 @@ export const GitPullRequestDraftIcon = /* @__PURE__ */ icon(
 );
 export const GitMergeIcon = /* @__PURE__ */ icon(GitMergeIconData, "GitMergeIcon");
 export const GitCommitIcon = /* @__PURE__ */ icon(GitCommitIconData, "GitCommitIcon");
+export const MinusIcon = /* @__PURE__ */ icon(MinusSignIconData, "MinusIcon");
+export const Pdf02Icon = /* @__PURE__ */ icon(Pdf02IconData, "Pdf02Icon");
+export const FileCodeIcon = /* @__PURE__ */ icon(FileCodeIconData, "FileCodeIcon");
+export const File01Icon = /* @__PURE__ */ icon(File01IconData, "File01Icon");
+export const Xls01Icon = /* @__PURE__ */ icon(Xls01IconData, "Xls01Icon");
+export const Doc01Icon = /* @__PURE__ */ icon(Doc01IconData, "Doc01Icon");
+export const Ppt01Icon = /* @__PURE__ */ icon(Ppt01IconData, "Ppt01Icon");
+export const FileZipIcon = /* @__PURE__ */ icon(FileZipIconData, "FileZipIcon");
+export const MusicNote01Icon = /* @__PURE__ */ icon(MusicNote01IconData, "MusicNote01Icon");
+export const Video01Icon = /* @__PURE__ */ icon(Video01IconData, "Video01Icon");
+export const Csv01Icon = /* @__PURE__ */ icon(Csv01IconData, "Csv01Icon");
+export const Image01Icon = /* @__PURE__ */ icon(Image01IconData, "Image01Icon");
+export const Txt01Icon = /* @__PURE__ */ icon(Txt01IconData, "Txt01Icon");
 export const GlobeIcon = /* @__PURE__ */ icon(GlobeIconData, "GlobeIcon");
 export const HandIcon = /* @__PURE__ */ icon(HandIconData, "HandIcon");
 export const ImageIcon = /* @__PURE__ */ icon(ImageIconData, "ImageIcon");

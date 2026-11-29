@@ -17,6 +17,7 @@
   "test/project-pull-requests.test.ts",
   "test/github-pull-requests.test.ts",
   "test/tot-learns.test.ts",
+  "test/generated-images.test.ts",
   "test/project-overview.test.ts",
   "test/native-worker-continuation.test.ts",
   "test/native-project-dispatch.test.ts",

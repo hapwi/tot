@@ -1,5 +1,6 @@
 import { ImageView } from "@/components/chat-media";
 import { useChatAsset } from "@/hooks/use-chat-asset";
+import { FileCard } from "./file-preview";
 export { useChatAsset } from "@/hooks/use-chat-asset";
 
 export function ChatAttachment({
@@ -7,7 +8,7 @@ export function ChatAttachment({
   variant = "thumbnail",
 }: {
   variant?: "thumbnail" | "preview";
-  attachment: { id: string; name: string; mimeType: string; type: string };
+  attachment: { id: string; name: string; mimeType: string; type: string; sizeBytes?: number | null };
 }) {
   const { url, error } = useChatAsset({
     _tag: "attachment",
@@ -55,9 +56,10 @@ export function ChatAttachment({
         )}
       </div>
     );
+  if (!attachment.mimeType.startsWith("video/")) return <FileCard attachment={attachment} />;
   if (!url)
     return <span className="text-xs text-muted-foreground">{error ?? attachment.name}</span>;
-  return attachment.mimeType.startsWith("video/") ? (
+  return (
     <video
       src={url}
       controls
@@ -65,14 +67,5 @@ export function ChatAttachment({
       preload="metadata"
       className="max-h-96 max-w-full rounded-xl"
     />
-  ) : (
-    <a
-      href={url}
-      target="_blank"
-      rel="noreferrer"
-      className="inline-flex rounded-lg border px-3 py-2 text-sm underline underline-offset-4"
-    >
-      {attachment.name}
-    </a>
   );
 }

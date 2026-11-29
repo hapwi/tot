@@ -156,6 +156,15 @@ const tools = [
     ),
   },
   {
+    name: "tot_attach_file",
+    description:
+      "Give the user files you made, as cards they can open in Tot and download: PDF, Markdown, text, CSV/TSV, JSON, HTML, code, Word/Excel/PowerPoint (.docx/.xlsx/.pptx), ZIP, audio or video. Write the file in Tot's workspace first, then send 1–4 absolute paths (text up to 10 MiB, others up to 50 MiB). Use this whenever the user asks for a document, export, report or file; for screenshots and pictures use tot_attach_image. Confirm only files that posted.",
+    inputSchema: schema(
+      { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
+      ["paths"],
+    ),
+  },
+  {
     name: "tot_release_coverage",
     description:
       "Verify an exact accepted contribution commit and its native linked PR merge commits against an existing verified shipment. Retains partial release coverage without accepting remaining tests or held scope. Never infer inclusion from installed versions or merged PRs alone.",

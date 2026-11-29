@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attachGeneratedImages } from "../src/generated-images.ts";
+import { attachGeneratedFiles, attachGeneratedImages } from "../src/generated-images.ts";
 import type { ProofFile, ProofPost } from "../src/proof-attachments.ts";
 
 const PNG = Buffer.concat([
@@ -90,4 +90,31 @@ test("the image tool accepts saved browser captures from the bundled host", asyn
   );
   assert.equal((await attach([screenshot])).files, 1);
   assert.equal(posts[0]!.files[0]!.name, name);
+});
+
+test("Tot hands over workspace documents as file cards, never files outside its workspace", async (t) => {
+  const { directory, workspace, posts } = fixture(t);
+  const report = join(workspace, "output", "Quarterly report.docx");
+  const table = join(workspace, "output", "data.csv");
+  writeFileSync(report, Buffer.from("PK\u0003\u0004 a word document"));
+  writeFileSync(table, "name,total\nA,1\n");
+  const post: ProofPost = { post: async (input) => void posts.push(input) };
+  const attach = (paths: string[]) =>
+    attachGeneratedFiles({ paths, caption: "Your report." }, post, workspace, join(directory, "files"));
+  const result = await attach([report, table]);
+  assert.match(result.posted, /^tot-file:[0-9a-f]{40}$/);
+  assert.deepEqual(
+    posts[0]!.files.map((file) => [file.name, file.type, file.mimeType]),
+    [
+      ["Quarterly report.docx", "file", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      ["data.csv", "file", "text/csv"],
+    ],
+  );
+  assert.equal((await attach([report, table])).posted, result.posted, "A retry posts the same message");
+  const outside = join(directory, "elsewhere", "notes.md");
+  writeFileSync(outside, "# private");
+  await assert.rejects(attach([outside]), /outside Tot's workspace/);
+  const binary = join(workspace, "output", "tool.exe");
+  writeFileSync(binary, "MZ");
+  await assert.rejects(attach([binary]), /can't be shared/);
 });
