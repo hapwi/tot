@@ -89,7 +89,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 69);
+  assert.equal(policy.version, 70);
   assert.match(policy.text, /Text first, except weather cards/);
   assert.doesNotMatch(policy.text, /Use native cards for structured answers unless asked for text/);
   assert.match(policy.guides.browser, /one strong focal point/);

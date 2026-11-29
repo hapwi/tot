@@ -92,6 +92,7 @@ import {
 import { readResultPreview } from "./chat/result-previews.ts";
 import { StateProjector, StateFeed, pageLimit, nativeStateView } from "./state-feed.ts";
 import { GitHubPullRequests } from "./github-pull-requests.ts";
+import { projectBrief } from "./project-brief.ts";
 import { sendResponse } from "./http-response.ts";
 import { PreviewRequests } from "./preview-requests.ts";
 import { WorkArea } from "./work-area.ts";
@@ -121,7 +122,14 @@ import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow } from "./thread-window.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
-import { rememberFact, rememberedOwnerName } from "./personal-memory.ts";
+import {
+  correctFact,
+  forgetFromSettings,
+  forgetJournalEntry,
+  listMemory,
+  rememberFact,
+  rememberedOwnerName,
+} from "./personal-memory.ts";
 import { syncPullRequests } from "./pull-requests.ts";
 import { WorkerGateway } from "./worker-gateway.ts";
 import { TaskCheckVerifier } from "./task-checks.ts";
@@ -1844,6 +1852,10 @@ const server = createServer(async (req, res) => {
         void hapstackUpdates.check();
         return json(res, 202, hapstackUpdates.view());
       }
+      if (url.pathname === "/api/memory/fact") return json(res, 200, correctFact(store, input));
+      if (url.pathname === "/api/memory/forget") return json(res, 200, forgetFromSettings(store, input));
+      if (url.pathname === "/api/memory/journal/forget")
+        return json(res, 200, forgetJournalEntry(store, input));
       if (url.pathname === "/api/profile/name") {
         // A name set in Settings is an explicit correction: Tot's own guesses can't replace it,
         // but asking Tot in chat to use a different name still updates it.
@@ -2692,6 +2704,7 @@ const server = createServer(async (req, res) => {
       };
       if (url.pathname === "/api/workbench/changelogs")
         return json(res, 200, await projectChangelogs(store, projectId, options));
+      if (url.pathname === "/api/workbench/brief") return json(res, 200, projectBrief(store, projectId));
       if (url.pathname === "/api/workbench/github/pull-requests")
         return json(
           res,
@@ -2848,6 +2861,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { history: store.get("instruction-history") ?? [] });
     if (url.pathname === "/api/profile/name")
       return json(res, 200, { name: rememberedOwnerName(store) });
+    if (url.pathname === "/api/memory/facts") return json(res, 200, listMemory(store));
     if (url.pathname === "/api/memory/export") {
       const text = await exportPersonalMemory(store, {
         projectId: url.searchParams.get("projectId") ?? "__workspace__",

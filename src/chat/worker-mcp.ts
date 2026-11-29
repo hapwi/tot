@@ -86,6 +86,7 @@ import { defaultWorkerSelection, requestedModelSelection } from "./requested-pro
 import { withResolvedEffort } from "../shared/reasoning-effort.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
+import { workerMemoryBrief } from "../personal-memory.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { rememberNativePullRequests } from "./result-cards.ts";
@@ -1162,6 +1163,9 @@ export class WorkerMcp {
         initialized,
         worker.connection()?.owner === "tot",
       );
+      // A new worker starts knowing the user's preferences and this project's direction.
+      const memory = initialized ? "" : workerMemoryBrief(store, contract?.projectId);
+      if (memory) args.message = `${args.message}\n\n${memory}`;
     }
     applySpecialist(store, name, args);
     const key = requestKey;

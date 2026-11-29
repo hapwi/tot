@@ -917,6 +917,10 @@ export interface Settings {
     completedAt?: string | null;
     backend?: string;
   };
+  /** The last value of a fact the user forgot, so older messages cannot quietly teach it back. */
+  [key: `memory-forgotten:${string}`]: string | null;
+  /** A final reply whose <tot-facts> block was already applied to memory. */
+  [key: `memory-applied:${string}`]: boolean;
   [key: `message-source:${string}`]: {
     itemId: string;
     backend?: string;

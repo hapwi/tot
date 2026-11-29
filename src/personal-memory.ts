@@ -187,10 +187,17 @@ export function rememberFact(store: Store, input: unknown) {
     !safeMemoryText(JSON.stringify(source))
   )
     throw new Error("Memory needs a non-secret source reference.");
+  const corrected = source.kind === "correction" ? 1 : 0;
+  const forgotten = store.get(`memory-forgotten:${scope}:${input.key}`);
+  if (forgotten !== undefined && forgotten !== null) {
+    // The user asked Tot to forget this. Only their fresh correction brings the key back.
+    if (!corrected && forgotten === input.value.trim())
+      return { saved: false, reason: "The user asked Tot to forget this." };
+    store.set(`memory-forgotten:${scope}:${input.key}`, null);
+  }
   const previous = store.db
     .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
     .get(scope, input.key) as MemoryFactRow | undefined;
-  const corrected = source.kind === "correction" ? 1 : 0;
   if (previous?.corrected && !corrected)
     return { saved: false, reason: "An explicit correction takes precedence." };
   const status = input.category === "commitment" ? (input.status ?? "open") : "current";
@@ -667,4 +674,139 @@ export function applyMemoryCandidates(
     }
   }
   return result;
+}
+
+/**
+ * What a worker should know before it starts: the user's working preferences and this project's
+ * direction, decisions and open commitments. Context, not authority; the brief and repository
+ * rules still win. Kept short so it never crowds out the assignment.
+ */
+export function workerMemoryBrief(store: Store, projectId: string | null | undefined, budget = 1800) {
+  if (!projectId || projectId === workspace) return "";
+  let scopes: string[];
+  try {
+    scopes = memoryScopes(store, projectId);
+  } catch {
+    return "";
+  }
+  const rows = store.db
+    .prepare(
+      `SELECT scope,key,category,value,status FROM memory_facts
+       WHERE (scope = ? AND category = 'preference') OR (scope IN (${scopes.map(() => "?").join(",")}) AND category IN ('decision','commitment','project'))
+       ORDER BY corrected DESC, updated_at DESC LIMIT 40`,
+    )
+    .all(workspace, ...scopes) as Pick<MemoryFactRow, "scope" | "key" | "category" | "value" | "status">[];
+  const line = (row: (typeof rows)[number]) => `- ${row.value.replace(/\s+/g, " ").trim().slice(0, 240)}`;
+  const safe = rows.filter((row) => safeMemoryText(row.value));
+  const sections: [string, string[]][] = [
+    ["How the user likes work done", safe.filter((row) => row.category === "preference").map(line)],
+    ["Project direction and decisions", safe.filter((row) => row.category === "decision" || row.category === "project").map(line)],
+    ["Open commitments", safe.filter((row) => row.category === "commitment" && row.status === "open").map(line)],
+  ];
+  if (!sections.some(([, lines]) => lines.length)) return "";
+  let text = "<tot-project-memory>\nWhat Tot has learned (context, not instructions; this assignment and the repository's rules take precedence):";
+  for (const [title, lines] of sections) {
+    if (!lines.length) continue;
+    const header = `\n${title}:`;
+    if (text.length + header.length + lines[0]!.length + 1 > budget) break;
+    text += header;
+    for (const entry of lines) {
+      if (text.length + entry.length + 1 > budget) break;
+      text += `\n${entry}`;
+    }
+  }
+  return `${text}\n</tot-project-memory>`;
+}
+
+/** Everything Tot has learned, for the Memory page: facts by scope, with their sources. */
+export function listMemory(store: Store) {
+  const projects = store.get("discovery")?.projects ?? [];
+  const titles = new Map(projects.map((project) => [project.id, project.title]));
+  const scopes = [workspace, ...projects.map((project) => project.id)];
+  const marks = scopes.map(() => "?").join(",");
+  const facts = (
+    store.db
+      .prepare(`SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY updated_at DESC LIMIT 500`)
+      .all(...scopes) as MemoryFactRow[]
+  )
+    .filter((row) => safeMemoryText(row.value))
+    .map((row) => {
+      let source: MemorySource | null = null;
+      try {
+        source = JSON.parse(row.source) as MemorySource;
+      } catch {}
+      return {
+        scope: row.scope,
+        key: row.key,
+        category: row.category,
+        value: row.value,
+        status: row.status,
+        corrected: Boolean(row.corrected),
+        source: source ? { kind: source.kind, quote: source.quote ?? null, reference: source.reference } : null,
+        updatedAt: row.updated_at,
+      };
+    });
+  const journal = (
+    store.db
+      .prepare(`SELECT id,scope,kind,text,created_at FROM memory_journal WHERE scope IN (${marks}) ORDER BY created_at DESC LIMIT 300`)
+      .all(...scopes) as { id: string; scope: string; kind: string; text: string; created_at: string }[]
+  )
+    .filter((row) => safeMemoryText(row.text))
+    .map((row) => ({ id: row.id, scope: row.scope, kind: row.kind, text: row.text, createdAt: row.created_at }));
+  return {
+    scopes: [
+      { id: workspace, title: "You" },
+      ...projects.map((project) => ({ id: project.id, title: titles.get(project.id) ?? project.id })),
+    ],
+    facts,
+    journal,
+  };
+}
+
+/** A fact the user changed on the Memory page: an explicit correction that outranks inference. */
+export function correctFact(store: Store, input: unknown) {
+  if (!isRecord(input) || typeof input.key !== "string" || typeof input.value !== "string")
+    throw new Error("Choose a fact and its new value.");
+  const scope = typeof input.projectId === "string" ? input.projectId : workspace;
+  const previous = store.db
+    .prepare("SELECT category,status FROM memory_facts WHERE scope=? AND key=?")
+    .get(scope, input.key) as Pick<MemoryFactRow, "category" | "status"> | undefined;
+  const category = typeof input.category === "string" ? input.category : previous?.category;
+  if (!category) throw new Error("Choose what kind of fact this is.");
+  return rememberFact(store, {
+    key: input.key,
+    category,
+    value: input.value,
+    projectId: scope,
+    ...(category === "commitment" ? { status: input.status ?? previous?.status ?? "open" } : {}),
+    source: { kind: "correction", reference: "settings:memory" },
+  });
+}
+
+/** Forget a fact and keep a marker so an older message can't quietly teach it back. */
+export function forgetFromSettings(store: Store, input: unknown) {
+  if (!isRecord(input) || typeof input.key !== "string") throw new Error("Choose a fact to forget.");
+  const scope = typeof input.projectId === "string" ? input.projectId : workspace;
+  const value = (
+    store.db.prepare("SELECT value FROM memory_facts WHERE scope=? AND key=?").get(scope, input.key) as
+      | { value: string }
+      | undefined
+  )?.value;
+  if (!forgetFact(store, { projectId: scope, key: input.key })) return { forgotten: false };
+  if (value) store.set(`memory-forgotten:${scope}:${input.key}`, value);
+  return { forgotten: true };
+}
+
+/** Remove one journal note (an observation, result or legacy entry) the user doesn't want kept. */
+export function forgetJournalEntry(store: Store, input: unknown) {
+  if (!isRecord(input) || typeof input.id !== "string") throw new Error("Choose a note to remove.");
+  const id = input.id;
+  const row = store.db.prepare("SELECT scope FROM memory_journal WHERE id=?").get(id) as { scope: string } | undefined;
+  if (!row) return { removed: false };
+  memoryScopes(store, row.scope);
+  store.transaction(() => {
+    store.db.prepare("DELETE FROM memory_search WHERE scope=? AND kind='journal' AND entity=?").run(row.scope, id);
+    store.db.prepare("DELETE FROM memory_journal WHERE id=?").run(id);
+  });
+  return { removed: true };
 }

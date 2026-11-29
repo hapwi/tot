@@ -9,11 +9,13 @@ import { ProjectChangesView } from "./project-changes";
 import { ProjectFilesView } from "./project-files";
 import { ChangelogSurface } from "./changelog-surface";
 import { ProjectPullRequestsView } from "./project-pull-requests";
+import { ProjectBriefView } from "./project-brief";
 import { SurfaceState } from "./surface-state";
 import { WorkspacePicker } from "./workspace-target";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const views: { id: ProjectView; label: string }[] = [
+  { id: "brief", label: "Brief" },
   { id: "files", label: "Files" },
   { id: "changes", label: "Changes" },
   { id: "changelog", label: "Changelog" },
@@ -75,6 +77,8 @@ export function ProjectSurfaceView({
   const body =
     capabilities.status !== "ready" ? (
       <Unavailable capabilities={capabilities} onRetry={onRetryCapabilities} />
+    ) : surface.view === "brief" ? (
+      <ProjectBriefView key={project.id} projectId={project.id} onAsk={onReference} />
     ) : surface.view === "pull-requests" ? (
       capabilities.capabilities.pullRequests ? (
         <ProjectPullRequestsView key={project.id} projectId={project.id} />
@@ -134,7 +138,7 @@ export function ProjectSurfaceView({
               </TabsTrigger>
             ))}
           </TabsList>
-          {surface.view !== "pull-requests" && <div className="ml-auto flex max-w-full min-w-0 justify-end">
+          {surface.view !== "pull-requests" && surface.view !== "brief" && <div className="ml-auto flex max-w-full min-w-0 justify-end">
             <WorkspacePicker
               projectId={project.id}
               target={surface.target}

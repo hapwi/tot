@@ -14,6 +14,7 @@ import {
   SlidersHorizontalIcon,
   MaskTheaterIcon,
   SunIcon,
+  BrainIcon,
 } from "@/components/icons";
 
 import { getJson, post, relativeTime, type Preferences } from "@/lib/api";
@@ -52,6 +53,7 @@ import { usePreferences } from "@/components/preferences";
 import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
 import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { MemorySettings } from "@/components/memory-settings";
 import { TotChatSettings } from "@/components/tot-chat-settings";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -89,6 +91,7 @@ const BrowserLoginSettings = lazy(() =>
 
 export type SettingsTab =
   | "instructions"
+  | "memory"
   | "tot"
   | "providers"
   | "apps"
@@ -119,6 +122,12 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         keywords:
           "name nickname conversation detailed replies progress updates notifications instructions custom",
         icon: SlidersHorizontalIcon,
+      },
+      {
+        tab: "memory",
+        label: "Memory",
+        keywords: "memory learn learned remember preferences decisions facts forget direction",
+        icon: BrainIcon,
       },
       {
         tab: "tot",
@@ -326,6 +335,7 @@ export function SettingsDialog({
   const pages = (
     <>
       {page("instructions", <GeneralPage open={open} save={save} />)}
+      {page("memory", <MemorySettings active={open && tab === "memory"} />)}
       {page("tot", <AppearancePage refresh={refresh} save={save} />)}
       {page(
         "providers",
