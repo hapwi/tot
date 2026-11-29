@@ -1,24 +1,17 @@
-import { useMemo, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ArrowLeft, ChevronRight, File, Folder, ExternalLink, RefreshCw } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import type { ChangeTarget, FileSurface } from "@/lib/workbench";
 import { CHECKOUT } from "@/lib/workbench";
 import { workspaceQuery } from "@/lib/workbench";
 import { SurfaceHeader } from "./surface-header";
-import type { Project } from "@/lib/api";
+import { getJson, type Project } from "@/lib/api";
 import type { ProjectEntry, ProjectFile, ProjectFiles } from "@/lib/workbench-bridge";
 import { ResourceImage } from "@/hooks/use-resource-url";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
-import {
-  LoadError,
-  Loading,
-  Notice,
-  ReferenceButton,
-  RovingList,
-  SourceView,
-  useWorkbenchJson,
-} from "./code-view";
+import { LoadError, Loading, Notice, ReferenceButton, RovingList, SourceView } from "./code-view";
+import { useSurfaceActive } from "./surface-active";
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -37,6 +30,46 @@ const focusRing =
 
 const parentOf = (path: string) => path.split("/").slice(0, -1).join("/");
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const FILE_REFRESH_MS = 5000;
+
+function useLiveFileRequest<T>(url: string | null) {
+  const active = useSurfaceActive();
+  const [reloads, setReloads] = useState(0);
+  const [state, setState] = useState<{ key: string; data?: T; error?: string } | null>(null);
+  const key = url === null ? null : `${reloads}:${url}`;
+  useEffect(() => {
+    if (url === null || key === null || !active) return;
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const data = await getJson<T>(url, { signal: controller.signal });
+        if (!controller.signal.aborted) setState({ key, data });
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setState({ key, error: error instanceof Error ? error.message : "The request failed." });
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(refresh, FILE_REFRESH_MS);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [url, key, active]);
+  const current = key !== null && state?.key === key ? state : null;
+  return {
+    data: current?.data,
+    error: current?.error,
+    reload: () => setReloads((count) => count + 1),
+  };
+}
 
 /** The project tab already names the project, so the root shows no path until something is opened. */
 function Breadcrumb({
@@ -252,7 +285,7 @@ function Preview({
     return (
       <div className="min-h-0 flex-1 overflow-auto p-3">
         <ResourceImage
-          src={src}
+          src={data.revision ? `${src}&revision=${encodeURIComponent(data.revision)}` : src}
           alt={name}
           className="mx-auto max-h-[70vh] max-w-full object-contain"
         />
@@ -267,7 +300,7 @@ function Preview({
   );
 }
 
-type Loaded<T> = ReturnType<typeof useWorkbenchJson<T>>;
+type Loaded<T> = ReturnType<typeof useLiveFileRequest<T>>;
 
 function FolderPane({
   project,
@@ -393,10 +426,10 @@ export function ProjectFilesView({
 }) {
   const query = workspaceQuery(project.id, target);
   // Both stay mounted here so returning to a folder shows its last listing while it refreshes.
-  const listing = useWorkbenchJson<ProjectFiles>(
+  const listing = useLiveFileRequest<ProjectFiles>(
     file === null ? `/api/workbench/files?${query}&path=${encodeURIComponent(path)}` : null,
   );
-  const preview = useWorkbenchJson<ProjectFile>(
+  const preview = useLiveFileRequest<ProjectFile>(
     file !== null ? `/api/workbench/file?${query}&path=${encodeURIComponent(file)}` : null,
   );
   return (
@@ -438,7 +471,7 @@ export function FileSurfaceView({
   onReference: (text: string) => void;
   onClose: () => void;
 }) {
-  const preview = useWorkbenchJson<ProjectFile>(
+  const preview = useLiveFileRequest<ProjectFile>(
     project
       ? `/api/workbench/file?${workspaceQuery(project.id, surface.target)}&path=${encodeURIComponent(surface.path)}`
       : null,

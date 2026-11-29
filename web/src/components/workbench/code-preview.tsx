@@ -29,7 +29,18 @@ const highlighterOptions = {
 
 // Pierre owns row measurements. These rules constrain width without imposing row heights.
 const viewerCSS = `
-:host { --diffs-font-family: var(--font-mono); --diffs-font-size: 12px; --diffs-line-height: 20px; }
+:host {
+  --diffs-font-family: var(--font-mono);
+  --diffs-font-size: 12px;
+  --diffs-line-height: 20px;
+  --diffs-bg: var(--background);
+  --diffs-fg: var(--foreground);
+  --diffs-fg-number-override: var(--muted-foreground);
+  --diffs-bg-context-override: var(--background);
+  --diffs-bg-separator-override: var(--muted);
+  --diffs-addition-color-override: var(--tot-settled);
+  --diffs-deletion-color-override: var(--destructive);
+}
 [data-overflow="wrap"] { --diffs-code-grid: var(--diffs-grid-number-column-width) minmax(0, 1fr); }
 [data-overflow="wrap"] [data-line] { min-width: 0; overflow-wrap: anywhere; }
 `;
@@ -59,7 +70,7 @@ function sourceItem(path: string, text: string, rawDiff = false): CodeViewItem<u
 function diffItems(path: string, diff: string): CodeViewItem<undefined>[] {
   try {
     const files = parsePatchFiles(diff, { throwOnError: true }).flatMap((patch) => patch.files);
-    if (files.length)
+    if (files.some((file) => file.hunks.length))
       return files.map((fileDiff, index) => ({
         type: "diff",
         id: `${path}:${index}`,
@@ -96,8 +107,8 @@ export default function CodePreview(props: PreviewProps) {
       overflow: wrap ? "wrap" : "scroll",
       diffStyle: "unified",
       diffIndicators: "classic",
-      lineDiffType: "none",
-      hunkSeparators: "metadata",
+      lineDiffType: "word",
+      hunkSeparators: "line-info-basic",
       disableFileHeader: true,
       unsafeCSS: viewerCSS,
     }),

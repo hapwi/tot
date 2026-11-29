@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
+
 - Add new direct connections using the vendor's HTTPS MCP address. The built-in shortcuts are gone. Saved connections stay unchanged.
 - Include Tot's MIT license with the app and retain notices for the PDF viewer, Pierre Diffs, and browser filtering.
 

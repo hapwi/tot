@@ -64,9 +64,12 @@ test("project browser reads actual files and git changes and rejects escaped/sec
     ])
       await assert.rejects(() => projectFile(store, "p", path));
     await assert.rejects(() => projectFiles(store, "unknown"));
+    execFileSync("git", ["-C", root, "config", "diff.mnemonicPrefix", "true"]);
     const changes = await projectChanges(store, "p", "src/a.ts");
     assert.equal(changes.files.find((x) => x.path === "src/a.ts")?.status, "modified");
     assert.ok(typeof changes.diff === "string");
+    assert.match(changes.diff, /^diff --git a\/src\/a\.ts b\/src\/a\.ts$/m);
+    assert.match(changes.diff, /^-export const x = 1;$/m);
     assert.match(changes.diff, /\+export const x = 2/);
     // The owned-project import retains original IDs and a disabled local T3 catalog.
     const archive = "env-previous" as const;
