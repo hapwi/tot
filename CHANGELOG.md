@@ -2,23 +2,9 @@
 
 ## Unreleased
 
-- Project bot messages to Tot recover after a temporary interruption. Worker reports and project bot messages reuse the original delivery when retried, without duplicating messages or restarting stopped work.
-- Tot, project bots, and workers can recover earlier findings from their own conversations for follow-up questions, so they don’t have to repeat research they already reported.
-
-- Settled worker threads stay in history. Tot starts a fresh thread for new work and passes along the useful context and checks. Project bots keep local edits in view when choosing a checkout, and verified cleanup covers their delivered worker worktrees too.
-- Pull request watches keep reporting checks and merges when review comments are temporarily unavailable, and keep trying through connection outages.
-
-- Paired iPhones, browsers, and desktops recognize when another device starts updating their Tot host. Chat keeps its place through the restart and shows that it’s syncing until the conversation is ready.
-
-- Desktop updates show what Tot is doing during the restart and reopen chat only when the conversation has synced and is ready to display. If recovery takes longer, you can retry or open Tot when the host is back. On Linux, Tot finishes unpacking the update before taking the host offline.
-
-- The desktop and web `/` picker keeps your place when you move quickly between app references, projects, and personas. Arrow keys and Enter work without having to reopen it.
+- The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.
-
-- In desktop and web chat, the composer names the project bot you’re messaging. Its activity pill groups its workers underneath it and shows when someone needs your answer or approval.
-
-- Worker results load faster from long threads. Tot looks up the run directly instead of rereading the whole conversation.
 
 - On iPhone, the project bot and its workers share one activity pill. Tot Chat stays separate, and tapping the project pill shows each thread.
 
@@ -64,6 +50,20 @@
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
+
+## 0.67.0 candidate
+
+Tot keeps chat in place through host updates, makes project conversations clearer, and recovers earlier findings and interrupted handoffs.
+
+- Project bot messages to Tot recover after a temporary interruption. Worker reports and project bot messages reuse the original delivery when retried, without duplicating messages or restarting stopped work.
+- Tot, project bots, and workers can recover earlier findings from their own conversations for follow-up questions, so they don’t have to repeat research they already reported.
+- Settled worker threads stay in history. Tot starts a fresh thread for new work and passes along the useful context and checks. Project bots keep local edits in view when choosing a checkout, and verified cleanup covers their delivered worker worktrees too.
+- Pull request watches keep reporting checks and merges when review comments are temporarily unavailable, and keep trying through connection outages.
+- Paired browsers and desktops recognize when another device starts updating their Tot host. Chat keeps its place through the restart and shows that it’s syncing until the conversation is ready.
+- Desktop updates show what Tot is doing during the restart and reopen chat only when the conversation has synced and is ready to display. If recovery takes longer, you can retry or open Tot when the host is back. On Linux, Tot finishes unpacking the update before taking the host offline.
+- The desktop and web `/` picker keeps your place when you move quickly between app references, projects, and personas. Arrow keys and Enter work without having to reopen it.
+- In desktop and web chat, the composer names the project bot you’re messaging. Its activity pill groups its workers underneath it and shows when someone needs your answer or approval.
+- Worker results load faster from long threads. Tot looks up the run directly instead of rereading the whole conversation.
 
 ## 0.66.0 - 2026-11-28
 
