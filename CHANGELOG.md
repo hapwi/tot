@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tot steers follow-up instructions into the worker already doing the work. If the worker can’t take the instruction without interrupting its current work, Tot says so without queueing it.
+
+- When you ask Tot to switch a worker’s model, Tot keeps the original wording it needs to carry out the switch in the same thread and checkout.
+
 - Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.

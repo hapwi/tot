@@ -4081,6 +4081,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
 
+      if (
+        input.command.type === "message.dispatch" &&
+        input.command.deliveryIntent === "steer_or_start" &&
+        (steeringPolicy !== "active_steering" ||
+          session.providerSession.capabilities.turns.activeSteeringInterruptsTools === true)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: input.command.commandId,
+          commandType: input.command.type,
+          cause: "This worker's current provider cannot take steering without interrupting its work. Nothing was queued.",
+        });
+      }
       if (steeringPolicy === "active_steering") {
         const instanceChanged =
           input.projection.thread.providerInstanceId !== input.modelSelection.instanceId;
@@ -4840,7 +4852,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           dispatchMode = { type: "start_immediately" };
         } else if (
-          command.deliveryIntent === "auto" &&
+          (command.deliveryIntent === "auto" || command.deliveryIntent === "steer_or_start") &&
           (isNativeMaintenanceCommand(command) ||
             isGoalCommand(command) ||
             turn?.status !== "running" ||
@@ -5063,6 +5075,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           dispatchMode.type === "start_immediately" ||
           dispatchMode.type === "queue_after_active");
       if (shouldQueue) {
+        if (command.deliveryIntent === "steer_or_start") {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "This worker cannot take steering in its current state. Nothing was queued.",
+          });
+        }
         if (pendingMergeBackTransfers.length > 0) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,

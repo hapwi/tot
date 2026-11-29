@@ -131,7 +131,7 @@ export function isNativeMaintenanceCommand(message: {
 export function resolveMessageDispatchIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
-  deliveryIntent?: "auto" | "steer" | "restart",
+  deliveryIntent?: Extract<OrchestrationV2Command, { type: "message.dispatch" }>["deliveryIntent"],
 ): MessageDispatchMode {
   const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
   if (mode.type !== "steer_active") return mode;
@@ -139,7 +139,7 @@ export function resolveMessageDispatchIntent(
   const targetMessage = projection.messages.find((message) => message.id === target?.userMessageId);
   // A project handoff carries its original request's authority, not the incoming request's.
   const projectHandoff =
-    deliveryIntent === "auto" &&
+    (deliveryIntent === "auto" || deliveryIntent === "steer_or_start") &&
     (targetMessage?.delegatedCompletion !== undefined ||
       targetMessage?.notification?.source.kind === "delegated_task") &&
     projection.thread.id.startsWith("tot-project-bot:");
@@ -151,7 +151,7 @@ export function resolveMessageDispatchIntent(
 function resolveDeliveryIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
-  deliveryIntent?: "auto" | "steer" | "restart",
+  deliveryIntent?: Extract<OrchestrationV2Command, { type: "message.dispatch" }>["deliveryIntent"],
 ): MessageDispatchMode {
   if (deliveryIntent === undefined) return requestedMode;
 
@@ -163,7 +163,7 @@ function resolveDeliveryIntent(
       run.status === "waiting",
   );
   if (activeRun === undefined) return { type: "start_immediately" };
-  if (deliveryIntent === "steer") {
+  if (deliveryIntent === "steer" || deliveryIntent === "steer_or_start") {
     return { type: "steer_active", targetRunId: activeRun.id };
   }
   if (deliveryIntent === "restart") {

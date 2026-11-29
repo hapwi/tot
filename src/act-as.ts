@@ -541,6 +541,14 @@ export class ActAs {
           return { status: "handle_in_tot", delivered: false,
             message: `Handle this in Tot using ${tools}. No project handoff was sent.` };
       }
+      const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
+      const sourceInput = sourceWorkId ? this.store.get(`provider-input:${sourceWorkId}`) : undefined;
+      const workerControlEvidence =
+        persona.projectBot && !continuationId && sourceWorkId && evidence &&
+        sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId &&
+        this.store.all("work", "id=?", sourceWorkId)[0]?.request.includes(evidence)
+          ? evidence
+          : undefined;
       return this.delivery.send(
         persona.id,
         text(args.message, "The message", 20000),
@@ -551,7 +559,12 @@ export class ActAs {
             : automatic && sourceWorkId ? `specialist-route:${sourceWorkId}` : undefined,
         sourceWorkId,
         [],
-        { threadId, newThread: args.newThread === true, continuation: Boolean(continuationId) },
+        {
+          threadId,
+          newThread: args.newThread === true,
+          continuation: Boolean(continuationId),
+          ...(workerControlEvidence ? { workerControlEvidence } : {}),
+        },
       );
     }
     if (args.action === "get") return this.detail(args.id);

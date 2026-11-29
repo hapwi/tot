@@ -10,7 +10,7 @@ import { isRecord } from "../shared/json.ts";
 import { T3, listMcpTools } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
-import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
+import { coordinatorTool, projectRegistrationTool, withoutDeliveryMode } from "./tool-routing.ts";
 import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
@@ -215,7 +215,16 @@ export class NativeMcp {
     return [
       projectWorkersTool,
       projectWorkerControlTool,
-      ...catalog.filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name)),
+      ...catalog
+        .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
+        .map((tool) =>
+          tool.name === "t3_thread_send"
+            ? {
+                ...withoutDeliveryMode(tool),
+                description: "Steer the exact existing worker with only the changed instruction. If idle, continue it immediately. If it cannot accept in-place steering, report the refusal. Do not queue the instruction.",
+              }
+            : tool,
+        ),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
             worktreeCleanupTool,
@@ -947,10 +956,16 @@ export class NativeMcp {
               ...(isolation !== undefined ? { isolation } : {}),
               task: `${args.task.trim()}\n\nStay in the assigned checkout and follow its repository rules. If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
-          : followup && workflow && typeof args.message === "string"
-            ? { ...args, message: `${args.message}\n\n${workflow}` }
-            : workerReport
-              ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
+          : workerReport
+            ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
+            : name === "t3_thread_send"
+              ? {
+                  ...args,
+                  mode: "steer_or_start",
+                  ...(followup && workflow && typeof args.message === "string"
+                    ? { message: `${args.message}\n\n${workflow}` }
+                    : {}),
+                }
               : args;
       const start = () =>
         this.client(claims).rpc(
@@ -1734,8 +1749,10 @@ export class NativeMcp {
     applySpecialist(this.chat.store, name, forwarded);
     if (name === "delegate_task" && typeof forwarded.task === "string")
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
-    if (name === "t3_thread_send" && typeof forwarded.message === "string")
+    if (name === "t3_thread_send" && typeof forwarded.message === "string") {
+      forwarded.mode = "steer_or_start";
       forwarded.message += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
+    }
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);

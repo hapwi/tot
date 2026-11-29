@@ -58,7 +58,7 @@ import { projectTurnItemForDetail } from "./WireProjection.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
-export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
+export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart" | "steer_or_start";
 
 export interface ThreadManagementProvenance {
   readonly createdBy: OrchestrationV2Actor;
@@ -795,8 +795,9 @@ const make = Effect.gen(function* () {
         text: input.text,
         attachments: input.attachments,
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
-        ...(input.mode === "auto" && input.resumeRunId === undefined
-          ? { deliveryIntent: "auto" as const, preserveActiveModel: true }
+        ...(input.mode === "steer_or_start" ||
+        (input.mode === "auto" && input.resumeRunId === undefined)
+          ? { deliveryIntent: input.mode, preserveActiveModel: input.resumeRunId === undefined }
           : input.mode === "steer"
             ? { preserveActiveModel: true }
           : {}),

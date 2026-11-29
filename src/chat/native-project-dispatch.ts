@@ -147,7 +147,7 @@ export async function dispatchNativeProject(
       );
     checkMode(projection.thread.runtimeMode, projection.thread.interactionMode);
     const mode = args.mode ?? "auto";
-    if (!["auto", "queue", "steer", "restart"].includes(String(mode)))
+    if (!["auto", "queue", "steer", "restart", "steer_or_start"].includes(String(mode)))
       throw new Error("Choose auto, queue, steer or restart for the native follow-up.");
     const payload: Send = {
       projectId: projection.thread.projectId,

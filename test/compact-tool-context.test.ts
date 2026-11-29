@@ -143,9 +143,15 @@ test("private-child and project routing preserve input contracts and ownership r
   }
   const launch = projectTool({ ...tool, name: "t3_thread_launch" });
   assert.match(launch.description!, /normally get an isolated worktree/);
-  const followup = projectTool({ ...tool, name: "t3_thread_send" });
+  const send = {
+    ...tool,
+    name: "t3_thread_send",
+    inputSchema: { type: "object", properties: { threadId: { type: "string" }, mode: { enum: ["auto", "queue"] } } },
+  };
+  const followup = projectTool(send);
   assert.equal(followup.name, "worker_t3_thread_send");
-  assert.equal(followup.inputSchema, tool.inputSchema);
+  for (const routed of [followup, coordinatorTool(send)])
+    assert.deepEqual(routed.inputSchema?.properties, { threadId: { type: "string" } });
   assert.match(followup.description!, /only the changed instruction/);
 });
 
