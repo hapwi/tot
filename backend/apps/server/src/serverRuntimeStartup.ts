@@ -1,5 +1,6 @@
 import {
   CommandId,
+  DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
@@ -10,6 +11,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { holdTotUpdateWorker } from "./cloud/totUpdateHold.ts";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
@@ -17,6 +19,7 @@ import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -25,6 +28,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
@@ -40,6 +44,9 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import { syncLocalDefaultBranch } from "./vcs/DefaultBranchRef.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -537,6 +544,55 @@ const make = (options?: StartupOptions) =>
         ),
         forkParked,
       );
+
+      // T3 #43077 moved refresh out of client subscriptions for unviewed projects.
+      // Tot advances unused local refs without changing any project checkout.
+      const projects = yield* ProjectStore.ProjectStoreV2;
+      const background = yield* BackgroundPolicy.BackgroundPolicy;
+      const pulls = yield* PullRequestService.PullRequestService;
+      const inFlight = new Map<string, ReturnType<typeof syncLocalDefaultBranch>>();
+      const refreshDefaultBranches = (projectId?: ProjectId) =>
+        Effect.gen(function* () {
+          const registered = yield* projects.listShells(
+            projectId ? { projectIds: [projectId] } : undefined,
+          );
+          const roots = new Set(registered.map((project) => project.workspaceRoot));
+          yield* Effect.forEach(
+            roots,
+            (cwd) =>
+              Effect.tryPromise((signal) => {
+                const existing = inFlight.get(cwd);
+                if (existing && !projectId) return existing;
+                // A merge needs a fresh read even if a periodic check began before it landed.
+                const check = () => syncLocalDefaultBranch(cwd, signal);
+                const next = existing ? existing.then(check, check) : check();
+                const pending = next.finally(() => {
+                  if (inFlight.get(cwd) === pending) inFlight.delete(cwd);
+                });
+                inFlight.set(cwd, pending);
+                return pending;
+              }).pipe(
+                Effect.catch(() => Effect.logDebug("Could not sync unused default branch", { cwd })),
+              ),
+            { concurrency: 4, discard: true },
+          );
+        }).pipe(Effect.catch(() => Effect.logDebug("Could not load projects for default branch sync")));
+      const intervalSettings = serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
+        Effect.map(resolveServerBackgroundActivitySettings),
+      );
+      yield* Effect.gen(function* () {
+        const settings = yield* intervalSettings;
+        const interval = settings.automaticGitFetchInterval;
+        if (!Duration.isZero(interval)) {
+          const { hostPower } = yield* background.snapshot;
+          if (!BackgroundPolicy.isHostConstrained(hostPower, settings))
+            yield* refreshDefaultBranches();
+        }
+        yield* Effect.sleep(Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval);
+      }).pipe(Effect.forever, forkParked);
+      const merges = yield* pulls.subscribeMerges;
+      yield* Stream.runForEach(merges, (merge) => refreshDefaultBranches(merge.projectId)).pipe(forkParked);
 
       const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
         Effect.tap((summary) =>
