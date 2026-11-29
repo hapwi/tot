@@ -1,5 +1,5 @@
 // Generated from owned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.
-// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 ed2c9907b34c36a5936bf907f3122214cde71c947eb467e3926303360838d7b1.
+// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 01fa6f88042d9675bd2f9e062c14bc347fb1df01a29678fe03c747a2c588684c.
 import type { JsonValue } from "./json.ts";
 type ChatRecord0 = {
   [key: string]: unknown;
@@ -6337,6 +6337,26 @@ export type ChatInput46 = ChatRecord373;
 export type ChatOutput46 = null;
 export type ChatInput47 = Exclude<JsonValue, null>;
 export type ChatEvent47 = ChatRecord370;
+type ChatRecord375 = {
+  [key: string]: unknown;
+  taskId: string;
+  runId: string;
+  status:
+    | "preparing"
+    | "queued"
+    | "starting"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "interrupted"
+    | "failed"
+    | "cancelled"
+    | "rolled_back";
+  held: boolean;
+  ownsRun: boolean;
+};
+export type ChatInput49 = { [key: string]: unknown; threadId: string; taskIds: Array<string> };
+export type ChatOutput49 = Array<ChatRecord375>;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -6386,5 +6406,6 @@ export type ChatMethods = {
   "device.open": { input: ChatInput45; output: ChatOutput45; event: never };
   "device.close": { input: ChatInput46; output: ChatOutput46; event: never };
   subscribeDeviceState: { input: ChatInput47; output: void; event: ChatEvent47 };
+  "orchestration.handoffRuns": { input: ChatInput49; output: ChatOutput49; event: never };
   "device.installIosRuntime": { input: { hostId: string }; output: null; event: never };
 };

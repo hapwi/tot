@@ -66,6 +66,7 @@ const methods = [
   "device.close",
   "subscribeDeviceState",
   "device.installIosRuntime",
+  "orchestration.handoffRuns",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

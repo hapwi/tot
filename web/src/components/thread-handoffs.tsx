@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,6 +12,8 @@ import { LocalNavigationContext } from "@/lib/local-navigation";
 import { confirmedStop } from "@/lib/confirmed-stop";
 import { post } from "@/lib/api";
 import { useStoreSelector } from "@/state/selectors";
+import type { ChatRpc } from "@/lib/chat/rpc";
+import type { ChatMethods } from "../../../src/shared/chat-contracts.ts";
 import type { ChatSubagent } from "../../../src/chat/contracts.ts";
 
 const labels: Record<ChatSubagent["status"], string> = {
@@ -26,7 +28,15 @@ const labels: Record<ChatSubagent["status"], string> = {
 };
 const active = new Set(["pending", "running", "waiting"]);
 
+type Run = ChatMethods["orchestration.handoffRuns"]["output"][number];
+const runLabels: Record<Run["status"], string> = {
+  preparing: "Starting", starting: "Starting", queued: "Queued", running: "Running", waiting: "Waiting",
+  completed: "Complete", interrupted: "Stopped", cancelled: "Stopped", failed: "Failed", rolled_back: "Rolled back",
+};
+const liveStatus = (run: Run) => ["preparing", "starting", "running", "waiting"].includes(run.status);
+
 export function ThreadHandoffs({
+  rpc,
   environmentId,
   threadId,
   liveRunId,
@@ -34,6 +44,7 @@ export function ThreadHandoffs({
   tasks,
   canStop,
 }: {
+  rpc: ChatRpc;
   environmentId: string;
   threadId: string;
   liveRunId?: string;
@@ -48,9 +59,34 @@ export function ThreadHandoffs({
   const [notice, setNotice] = useState<string | null>(null);
   const liveAgents = useStoreSelector((state) => (open ? state.agents?.agents : undefined));
   const handoffs = tasks.filter((task) => task.origin === "app_owned").slice(-8);
-  const related = handoffs
-    .filter((task) => task.runId === runId && task.childThreadId && active.has(task.status))
-    .slice(-6);
+  const lookup = JSON.stringify(handoffs.filter((task) => active.has(task.status) || task.status === "idle").map((task) => task.id));
+  const [read, setRead] = useState<{ key: string; runs: Run[] } | null>(null);
+  const key = JSON.stringify([environmentId, threadId, lookup]);
+  useEffect(() => {
+    if (!open || lookup === "[]") return;
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const taskIds: string[] = JSON.parse(lookup);
+    const refresh = async () => {
+      try {
+        const runs = await rpc.request("orchestration.handoffRuns", { threadId, taskIds });
+        if (!current) return;
+        setRead({ key, runs });
+        if (runs.some((run) => liveStatus(run) || run.status === "queued") || runs.length < taskIds.length)
+          timer = setTimeout(refresh, 10000);
+      } catch {
+        if (current) setRead({ key, runs: [] });
+      }
+    };
+    void refresh();
+    return () => { current = false; clearTimeout(timer); };
+  }, [open, rpc, key, lookup, threadId]);
+  const runs = read?.key === key ? read.runs : undefined;
+  const canStopTask = (task: ChatSubagent) => {
+    const run = runs?.find((row) => row.taskId === task.id);
+    return active.has(task.status) && run?.ownsRun && liveStatus(run);
+  };
+  const related = handoffs.filter((task) => task.runId === runId && canStopTask(task)).slice(-6);
   const confirm = (exactRun: string, tasks?: ChatSubagent[]) => {
     setOpen(false);
     setNotice(null);
@@ -89,7 +125,7 @@ export function ThreadHandoffs({
   return (
     <>
       {handoffs.length > 0 && (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={(next) => { setRead(null); setOpen(next); }}>
           <PopoverTrigger asChild>
             <Button variant="ghost" size="xs">
               Handoffs · {handoffs.length}
@@ -107,10 +143,14 @@ export function ThreadHandoffs({
                 (agent) =>
                   agent.threadId === task.childThreadId && agent.environmentId === environmentId,
               );
-              const status =
-                active.has(task.status) && live?.attention
-                  ? "Waiting for you"
-                  : labels[task.status];
+              const run = runs?.find((row) => row.taskId === task.id);
+              let status = labels[task.status];
+              if (active.has(task.status) || task.status === "idle") {
+                if (!run) status = runs ? "Status unavailable" : "Checking…";
+                else if (run.status === "queued" && run.held) status = "On hold";
+                else if (liveStatus(run) && live?.runId === run.runId && live.attention) status = "Waiting for you";
+                else status = runLabels[run.status];
+              }
               return (
                 <details key={task.id} className="rounded-md border px-2.5 py-1.5">
                   <summary className="cursor-pointer text-xs">
@@ -146,7 +186,7 @@ export function ThreadHandoffs({
                         Open task
                       </Button>
                     )}
-                    {canStop && task.runId && task.childThreadId && active.has(task.status) && (
+                    {canStop && task.runId && task.childThreadId && canStopTask(task) && (
                       <Button
                         variant="ghost"
                         size="xs"
