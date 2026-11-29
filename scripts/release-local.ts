@@ -181,7 +181,6 @@ export async function localRelease(
         throw new Error(
           "This build already has a receipt. Preserve it; use upload or a separate clean build checkout.",
         );
-      if (target === "linux-x64") node("scripts/check-local.ts");
       execFileSync("npm", ["run", "build"], { env: environment, stdio: "inherit" });
       const native = existsSync("out/tot-chat-artifact.json")
         ? JSON.parse(readFileSync("out/tot-chat-artifact.json", "utf8"))
@@ -195,6 +194,8 @@ export async function localRelease(
         !existsSync(native.entry)
       )
         node("scripts/tot-chat-build.ts");
+      // The focused harness imports native backend code and needs its frozen dependencies.
+      if (target === "linux-x64") node("scripts/check-local.ts");
       node("scripts/desktop-build.ts", target);
       if (target === "linux-x64") node("scripts/release-build.ts");
       node("scripts/release-verify.ts", target);

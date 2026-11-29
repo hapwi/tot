@@ -133,7 +133,10 @@ export async function dispatchNativeProject(
     current();
     if (
       projection.thread.id !== args.threadId ||
-      projection.thread.projectId !== saved.projectId ||
+      projection.thread.projectId !== saved.projectId
+    )
+      throw new Error("The native follow-up no longer names its active, accepted project worker.");
+    if (
       projection.thread.archivedAt ||
       projection.thread.deletedAt ||
       projection.thread.settledAt ||

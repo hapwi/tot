@@ -204,4 +204,8 @@ test("native dispatch refuses a former caller, changed environment, project, acc
   other.target.thread.projectId = "another";
   await assert.rejects(other.invoke(), /accepted project worker/);
   assert.equal(other.calls.length, 1);
+  const settled = fixture(t, "t3_thread_send");
+  settled.target.thread.settledAt = "2026-11-28T00:00:00Z";
+  await assert.rejects(settled.invoke(), /closed or settled.*fresh project thread/);
+  assert.deepEqual(settled.calls.map((call) => call.tag), ["orchestration.getThreadProjection"]);
 });
