@@ -587,8 +587,10 @@ it.effect.each(["shutdown", "close"] as const)(
               }),
             );
           }
-          if (path === "/vendor/serve-sim/grid/api/start") capture ??= ++generation;
-          else if (path === `/vendor/serve-sim/helper/${deviceId}/stream-settings`) {
+          if (path === "/vendor/serve-sim/grid/api/start") {
+            booted = true;
+            capture ??= ++generation;
+          } else if (path === `/vendor/serve-sim/helper/${deviceId}/stream-settings`) {
             expect(capture).not.toBeNull();
             expect(request.method).toBe("PATCH");
             if (request.body._tag !== "Uint8Array") throw new Error("Missing stream settings");
@@ -608,8 +610,7 @@ it.effect.each(["shutdown", "close"] as const)(
           } else if (path === "/api/devices/shutdown") {
             // This route powers off without releasing serve-sim's cached capture.
             booted = false;
-          } else if (path === "/api/devices/boot") booted = true;
-          else throw new Error(`Unexpected hub path: ${path}`);
+          } else throw new Error(`Unexpected hub path: ${path}`);
           return HttpClientResponse.fromWeb(request, Response.json({ ok: true, id: deviceId }));
         }),
       );

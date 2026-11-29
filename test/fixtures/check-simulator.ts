@@ -45,10 +45,9 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(() => Reflect.deleteProperty(window, "VideoDecoder"));
-  const offers: Array<{ type: string; codec: string; sessionId: string }> = [];
+  let peerOffers = 0;
   await page.route(/\/helper\/sim-17\/webrtc\/offer\?hostId=ssh-mac$/, (route) => {
-    const { type, codec, sessionId } = route.request().postDataJSON();
-    offers.push({ type, codec, sessionId });
+    peerOffers++;
     return route.fulfill({ status: 503 });
   });
   let serveVideo = false;
@@ -163,12 +162,7 @@ try {
   await page.keyboard.press("A");
   const screenshotsBeforeCapture = screenshots.length;
   await page.getByRole("button", { name: "Attach screenshot to chat" }).click();
-  assert.equal(offers.length, 2);
-  for (const offer of offers) {
-    assert.equal(offer.type, "offer");
-    assert.equal(offer.codec, "h264");
-    assert.match(offer.sessionId, /^[a-f0-9]{24}$/);
-  }
+  assert.equal(peerOffers, 0);
   await page.waitForFunction(
     (size) => Number(document.body.dataset.captureSize) === size,
     nativePng.length,

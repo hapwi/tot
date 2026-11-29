@@ -365,7 +365,11 @@ class MjpegImage extends EventTarget {
   }
 }
 
-function recoveryFixture(platform: "ios" | "android" = "ios", preferMjpeg = true) {
+function recoveryFixture(
+  platform: "ios" | "android" = "ios",
+  preferMjpeg = true,
+  preferHttpVideo = false,
+) {
   vi.useFakeTimers();
   const sockets: Socket[] = [];
   class Socket {
@@ -439,6 +443,7 @@ function recoveryFixture(platform: "ios" | "android" = "ios", preferMjpeg = true
     {
       platform,
       preferMjpeg,
+      preferHttpVideo,
       deviceId: "test-device",
       access: {
         httpBase: "https://test/api/device-hub",
@@ -937,6 +942,30 @@ it("falls back when repeated AVCC connections only deliver a JPEG seed", async (
     await vi.advanceTimersByTimeAsync(15_000);
     expect(events.onMjpegFallback).toHaveBeenCalledTimes(1);
     expect(videoBodies).toHaveLength(2);
+    expect(sockets[0]!.close).not.toHaveBeenCalled();
+    imageReady();
+    expect(events.onStatus).toHaveBeenLastCalledWith("streaming", undefined);
+  } finally {
+    client.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("moves a proxied simulator from a seed-only AVCC feed to MJPEG at 2.5 seconds", async () => {
+  const { client, videoBodies, events, imageReady, sockets } = recoveryFixture("ios", false, true);
+  vi.stubGlobal("createImageBitmap", () =>
+    Promise.resolve({ width: 400, height: 800, close: vi.fn() }),
+  );
+  try {
+    client.start();
+    await vi.advanceTimersByTimeAsync(0);
+    videoBodies[0]!.enqueue(new Uint8Array(envelope(4, [1])));
+    await vi.advanceTimersByTimeAsync(2_499);
+    expect(events.onMjpegFallback).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events.onMjpegFallback).toHaveBeenCalledTimes(1);
+    expect(videoBodies).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
     imageReady();
     expect(events.onStatus).toHaveBeenLastCalledWith("streaming", undefined);

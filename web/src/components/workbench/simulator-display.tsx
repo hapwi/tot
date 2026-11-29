@@ -79,6 +79,7 @@ export function SimulatorDisplay({
       {
         platform: "ios",
         deviceId,
+        preferHttpVideo: true,
         access: { httpBase, wsBase: endpoint.href, query: { hostId }, credentials: true },
       },
       canvas.current,
