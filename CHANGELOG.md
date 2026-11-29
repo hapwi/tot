@@ -54,7 +54,9 @@
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
 
-## 0.69.1 candidate
+## 0.69.1 - 2026-11-29
+
+Published as [`v0.69.1`](https://github.com/hapwi/tot/releases/tag/v0.69.1) from `28607404213fa8ecaa183c7035703a1448e49e60`. GitHub release `462204954` was marked Latest stable with twelve verified assets.
 
 - Project bots assign edits, commands, previews and checks to worker threads. Main chat receives their updates as soon as the bot finishes writing them, including while a worker is still running.
 
