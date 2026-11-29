@@ -8,19 +8,6 @@
 
 - On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.
 
-- Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
-
-- Add new direct connections using the vendor's HTTPS MCP address. The built-in shortcuts are gone. Saved connections stay unchanged.
-- Include Tot's MIT license with the app and retain notices for the PDF viewer, Pierre Diffs, and browser filtering.
-
-- Project worker results appear separately from ordinary replies, including results from follow-up work sent to an already-running worker. Tot shows each result once after the current reply without waiting for the project bot to write a second summary.
-
-- Links clicked in the picture-in-picture thread open in Tot’s Browser without closing the work area.
-
-- The project pull request list shows GitHub author avatars and opens faster. Switching back to a recently viewed filter reuses its results.
-
-- Project bots can start several workers in one turn when parts of a request can progress independently. Follow-up corrections go to the worker handling that part.
-
 - On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.
 
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
@@ -74,6 +61,16 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.70.0 candidate
+
+- Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
+- Add new direct connections using the vendor's HTTPS MCP address. The built-in shortcuts are gone. Saved connections stay unchanged.
+- The app includes Tot’s MIT license and notices for the PDF viewer, file diffs, and browser filtering.
+- Project worker results appear separately from ordinary replies, including results from follow-up work sent to an already-running worker. Tot shows each result once after the current reply without waiting for the project bot to write a second summary.
+- Links clicked in the picture-in-picture thread open in Tot’s Browser without closing the work area.
+- The project pull request list shows GitHub author avatars and opens faster. Switching back to a recently viewed filter reuses its results.
+- Project bots can start several workers in one turn when parts of a request can progress independently. Follow-up corrections go to the worker handling that part.
 
 ## 0.69.1 - 2026-11-29
 
