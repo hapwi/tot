@@ -7,10 +7,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
@@ -25,6 +27,7 @@ import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -32,7 +35,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 
-it.effect("parks automatic pull until activation without delaying command readiness", () =>
+it.effect("parks automatic pull and merge refresh until activation without delaying command readiness", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const activation = yield* Deferred.make<void>();
@@ -40,6 +43,7 @@ it.effect("parks automatic pull until activation without delaying command readin
       const commitTrial = yield* Deferred.make<void>();
       const statusCalled = yield* Deferred.make<string>();
       const statusInterrupted = yield* Deferred.make<void>();
+      const mergeScope = yield* Deferred.make<ReadonlyArray<ProjectId>>();
       const cwd = "/auto-pull-project";
       const updatedAt = "2026-01-01T00:00:00.000Z";
       const snapshot = {
@@ -124,6 +128,17 @@ it.effect("parks automatic pull until activation without delaying command readin
           start: Effect.void,
           getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true }),
         }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          snapshot: Effect.succeed({ hostPower: { stale: true } } as never),
+        }),
+        Layer.mock(PullRequestService.PullRequestService)({
+          subscribeMerges: Effect.succeed(Stream.make({
+            projectId: snapshot.projects[0].id,
+            repository: "fixture/project",
+            number: 1,
+            mergedAt: updatedAt,
+          })),
+        }),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("auto-pull-environment"),
@@ -134,7 +149,10 @@ it.effect("parks automatic pull until activation without delaying command readin
           }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed(snapshot.projects),
+          listShells: (options) =>
+            options?.projectIds
+              ? Deferred.succeed(mergeScope, options.projectIds).pipe(Effect.as([]))
+              : Effect.succeed(snapshot.projects),
         }),
         Layer.mock(ProjectService.ProjectService)({ snapshot: Effect.succeed(snapshot) }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
@@ -177,11 +195,13 @@ it.effect("parks automatic pull until activation without delaying command readin
         yield* Effect.raceFirst(Deferred.await(prepared), Deferred.await(statusCalled));
         expect(yield* Deferred.isDone(activation)).toBe(false);
         expect(yield* Deferred.isDone(statusCalled)).toBe(false);
+        expect(yield* Deferred.isDone(mergeScope)).toBe(false);
         expect(yield* Deferred.isDone(prepared)).toBe(true);
 
         yield* Deferred.succeed(commitTrial, undefined);
         yield* Deferred.await(activation);
         expect(yield* Deferred.await(statusCalled)).toBe(cwd);
+        expect(yield* Deferred.await(mergeScope)).toEqual([snapshot.projects[0].id]);
         yield* startup.awaitCommandReady;
       }).pipe(
         Effect.provide(
