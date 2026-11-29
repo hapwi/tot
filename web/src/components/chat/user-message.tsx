@@ -13,6 +13,7 @@ import { ImageView } from "@/components/chat-media";
 import { Markdown } from "@/components/markdown";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { useDirectChat } from "./chat-context";
+import { FileCard } from "./file-preview";
 import { ChatAttachment } from "./assets";
 import { MessageTask } from "./message-extras";
 import { actAsNote, usePersonas } from "@/lib/act-as";
@@ -138,9 +139,7 @@ export const UserMessageRow = memo(function UserMessageRow({
                   />
                 </div>
               ) : (
-                <span key={attachment.id} className="text-xs text-muted-foreground">
-                  {attachment.name}
-                </span>
+                <FileCard key={attachment.id} attachment={{ ...attachment, type: "file" }} source={attachment.url} />
               ),
             )}
             {attachments.map((attachment) => (

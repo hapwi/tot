@@ -3,7 +3,6 @@ import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType, type 
 import {
   Csv01Icon,
   Doc01Icon,
-  DownloadIcon,
   File01Icon,
   FileCodeIcon,
   FileZipIcon,
@@ -31,6 +30,8 @@ import {
   previewable,
   type FileKind,
 } from "@/lib/file-kinds";
+import { useResource } from "@/hooks/use-resource-url";
+import { FileDownload } from "@/components/file-download";
 import { cn } from "@/lib/utils";
 
 const PdfPreview = lazy(() => import("./pdf-preview"));
@@ -72,7 +73,7 @@ export function FileTile({ kind, className }: { kind: FileKind; className?: stri
 }
 
 /** A file in the conversation: what it is at a glance, and one click to open it inside Tot. */
-export function FileCard({ attachment }: { attachment: FileAttachment }) {
+export function FileCard({ attachment, source, className }: { attachment: FileAttachment; source?: string; className?: string }) {
   const [open, setOpen] = useState(false);
   const kind = fileKind(attachment.name, attachment.mimeType);
   const size = formatBytes(attachment.sizeBytes);
@@ -82,7 +83,8 @@ export function FileCard({ attachment }: { attachment: FileAttachment }) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="group flex w-72 max-w-full items-center gap-3 rounded-xl border border-border bg-card p-2.5 pr-3.5 text-left shadow-xs transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        className={cn("group flex w-72 max-w-full items-center gap-3 rounded-xl border border-border bg-card p-2.5 pr-3.5 text-left shadow-xs transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
+        disabled={source === ""}
         aria-label={`Open ${attachment.name}`}
       >
         <FileTile kind={kind} />
@@ -97,7 +99,7 @@ export function FileCard({ attachment }: { attachment: FileAttachment }) {
           </span>
         </span>
       </button>
-      {open && <FilePreviewDialog attachment={attachment} onClose={() => setOpen(false)} />}
+      {open && <FilePreviewDialog attachment={attachment} source={source} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -129,8 +131,17 @@ function useFileBytes(url: string | null, kind: FileKind) {
   return state?.url === url ? state : null;
 }
 
-export function FilePreviewDialog({ attachment, onClose }: { attachment: FileAttachment; onClose: () => void }) {
-  const kind = fileKind(attachment.name, attachment.mimeType);
+type PreviewProps = { attachment: FileAttachment; onClose: () => void };
+export function FilePreviewDialog({ source, ...props }: PreviewProps & { source?: string }) {
+  return source === undefined ? <SignedFilePreview {...props} /> : <StoredFilePreview {...props} source={source} />;
+}
+
+function StoredFilePreview({ source, ...props }: PreviewProps & { source: string }) {
+  const resource = useResource(source);
+  return <PreviewWindow {...props} url={resource.url ?? null} downloadUrl={resource.url} urlError={resource.error} />;
+}
+
+function SignedFilePreview({ attachment, onClose }: PreviewProps) {
   const inline = useChatAsset({
     _tag: "attachment",
     attachmentId: attachment.id,
@@ -145,7 +156,14 @@ export function FilePreviewDialog({ attachment, onClose }: { attachment: FileAtt
     mimeType: attachment.mimeType,
     disposition: "attachment",
   });
-  const loaded = useFileBytes(inline.url, kind);
+  return <PreviewWindow attachment={attachment} onClose={onClose} url={inline.url} downloadUrl={download.url} urlError={inline.error} downloadError={download.error} />;
+}
+
+function PreviewWindow({ attachment, onClose, url, downloadUrl, urlError, downloadError }: PreviewProps & {
+  url: string | null; downloadUrl?: string | null; urlError?: string; downloadError?: string;
+}) {
+  const kind = fileKind(attachment.name, attachment.mimeType);
+  const loaded = useFileBytes(url, kind);
   const size = formatBytes(attachment.sizeBytes ?? loaded?.data?.bytes.byteLength);
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -161,27 +179,11 @@ export function FilePreviewDialog({ attachment, onClose }: { attachment: FileAtt
               {[kindLabel[kind], size].filter(Boolean).join(" · ")}
             </DialogDescription>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!download.url}
-            onClick={() => {
-              if (!download.url) return;
-              const link = document.createElement("a");
-              link.href = download.url;
-              link.download = attachment.name;
-              link.rel = "noopener";
-              document.body.append(link);
-              link.click();
-              link.remove();
-            }}
-          >
-            <DownloadIcon data-icon="inline-start" />
-            Download
-          </Button>
+          <FileDownload url={downloadUrl} name={attachment.name} />
         </div>
+        {downloadError && <p role="alert" className="px-4 text-xs text-destructive">Download unavailable</p>}
         <div className="min-h-0 flex-1 bg-background">
-          <PreviewBody attachment={attachment} kind={kind} url={inline.url} urlError={inline.error} loaded={loaded} />
+          <PreviewBody attachment={attachment} kind={kind} url={url} urlError={urlError} loaded={loaded} />
         </div>
       </DialogContent>
     </Dialog>

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { Maximize2Icon } from "@/components/icons";
 
 import type { VisualArtifact } from "@/lib/api";
+import { FileDownload } from "@/components/file-download";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -96,9 +97,11 @@ export function ImageView({
           >
             {actualSize ? "Fit image" : "Actual size"}
           </Button>
-          <a href={url} target="_blank" rel="noreferrer" className="text-sm underline">
-            Open original
-          </a>
+          {url && (URL.canParse(url, location.origin) && new URL(url, location.origin).origin === location.origin || url.startsWith("data:image/")) ? (
+            <FileDownload url={url} name={alt || "image"} />
+          ) : url && (
+            <a href={url} target="_blank" rel="noreferrer" className="text-sm underline">Open original</a>
+          )}
         </div>
       </DialogContent>
     </Dialog>

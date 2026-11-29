@@ -730,7 +730,7 @@ const server = createServer(async (req, res) => {
   res.setHeader("referrer-policy", "no-referrer");
   res.setHeader(
     "content-security-policy",
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
   if (!req.headers.host || !allowedHosts.has(req.headers.host))
     return json(res, 403, { error: "Unrecognized Tot host." });
