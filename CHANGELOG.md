@@ -51,7 +51,9 @@
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
-## 0.67.1 candidate
+## 0.67.1 - 2026-11-29
+
+Published as [`v0.67.1`](https://github.com/hapwi/tot/releases/tag/v0.67.1) from `d10117023dc5cfb112c520c193ffa070df0f0692`. GitHub release `462010130` was marked Latest stable with twelve verified assets.
 
 Tot Desktop restores chat more reliably after updates and keeps an unused local default branch up to date.
 
