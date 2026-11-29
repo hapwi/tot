@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The project pull request list shows GitHub author avatars and opens faster. Switching back to a recently viewed filter reuses its results.
+
 - Project bots can start several workers in one turn when parts of a request can progress independently. Follow-up corrections go to the worker handling that part.
 
 - On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.

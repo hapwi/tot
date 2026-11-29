@@ -15,7 +15,7 @@ export type CheckStatus = "success" | "failure" | "pending" | "skipped" | "neutr
 export type ReviewDecision = "approved" | "changes-requested" | "review-required" | null;
 export type MergeMethod = "squash" | "merge" | "rebase";
 
-export type Person = { login: string; name: string | null; bot: boolean };
+export type Person = { login: string; name: string | null; bot: boolean; avatarUrl: string | null };
 export type Check = {
   name: string;
   workflow: string | null;
@@ -130,12 +130,17 @@ const runGh: Run = (args, cwd, input) =>
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const count = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+function avatarUrl(value: unknown) {
+  const url = typeof value === "string" ? URL.parse(value) : null;
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : null;
+}
 const person = (value: unknown): Person | null =>
   isRecord(value) && typeof value.login === "string" && value.login
     ? {
         login: value.login,
         name: typeof value.name === "string" && value.name ? value.name : null,
-        bot: value.is_bot === true || value.login.endsWith("[bot]"),
+        bot: value.__typename === "Bot" || value.is_bot === true || value.login.endsWith("[bot]"),
+        avatarUrl: avatarUrl(value.avatarUrl),
       }
     : null;
 
@@ -205,6 +210,83 @@ export function summarizeChecks(runs: Check[]): ChecksSummary {
 const LIST_FIELDS =
   "number,title,url,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,mergedAt,closedAt,additions,deletions,reviewDecision,statusCheckRollup,labels";
 const DETAIL_FIELDS = `${LIST_FIELDS},body,headRefOid,changedFiles,files,commits,comments,reviews,latestReviews,reviewRequests,mergeable,mergeStateStatus`;
+
+const listFragment = `fragment Row on PullRequest {
+  number title url state isDraft headRefName baseRefName createdAt updatedAt mergedAt closedAt
+  additions deletions reviewDecision
+  author { __typename login avatarUrl(size: 64) ... on User { name } }
+  labels(first: 100) { nodes { name color } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+    __typename
+    ... on StatusContext { context state }
+    ... on CheckRun { name status conclusion checkSuite { workflowRun { workflow { name } } } }
+  } } } } } }
+}`;
+const listQuery = `query($owner: String!, $repo: String!, $limit: Int!, $states: [PullRequestState!]!) {
+  repository(owner: $owner, name: $repo) {
+    nameWithOwner
+    pullRequests(first: $limit, states: $states, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { ...Row }
+      pageInfo { hasNextPage }
+    }
+  }
+} ${listFragment}`;
+const searchQuery = `query($q: String!, $limit: Int!) {
+  search(query: $q, type: ISSUE_ADVANCED, first: $limit) {
+    nodes { ...Row }
+    pageInfo { hasNextPage }
+  }
+} ${listFragment}`;
+const statesByFilter: Record<PullRequestFilter, string[]> = {
+  open: ["OPEN"],
+  merged: ["MERGED"],
+  closed: ["CLOSED", "MERGED"],
+  all: ["OPEN", "CLOSED", "MERGED"],
+};
+
+const object = (value: unknown) => (isRecord(value) ? value : {});
+function nodes(value: unknown) {
+  const rows = object(value).nodes;
+  return Array.isArray(rows) ? rows.filter(isRecord) : [];
+}
+
+function listSummary(row: Record<string, unknown>) {
+  const commit = object(nodes(row.commits)[0]?.commit);
+  const checks = nodes(object(commit.statusCheckRollup).contexts).map((run) => ({
+    ...run,
+    workflowName: object(object(object(run.checkSuite).workflowRun).workflow).name,
+  }));
+  return summary({ ...row, labels: nodes(row.labels), statusCheckRollup: checks });
+}
+
+function listResult(repository: string, connection: unknown): PullRequestList {
+  const { nodes: rows, pageInfo } = object(connection);
+  const hasMore = object(pageInfo).hasNextPage;
+  if (!Array.isArray(rows) || typeof hasMore !== "boolean")
+    throw new GitHubError("GitHub returned an unreadable list.");
+  return {
+    repository,
+    pullRequests: rows.filter((row) => row !== null).map(listSummary),
+    hasMore,
+  };
+}
+
+function searchTerms(search: string, repository: string, state: PullRequestFilter) {
+  const stateSpecified = /(?:^|\s)(?:state:(?:open|closed)|is:(?:open|closed))(?=\s|$)/i.test(search);
+  const qualifier = !stateSpecified && (state === "open" || state === "closed") ? `state:${state}` : "";
+  return [`( ${search} )`, state === "merged" ? "is:merged" : "", `repo:${repository}`, qualifier, "type:pr"]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function repositoryError(error: unknown): never {
+  if (
+    error instanceof GitHubError &&
+    /no git remotes|not a git repository|none of the git remotes/i.test(error.message)
+  )
+    throw new GitHubError("This project has no GitHub remote.", 404);
+  throw error;
+}
 
 export function summary(value: unknown): PullRequestSummary {
   if (!isRecord(value) || typeof value.number !== "number")
@@ -386,9 +468,7 @@ export class GitHubPullRequests {
       })
       .catch((error: unknown) => {
         this.repositories.delete(root);
-        if (error instanceof GitHubError && /no git remotes|not a git repository|none of the git remotes/i.test(error.message))
-          throw new GitHubError("This project has no GitHub remote.", 404);
-        throw error;
+        repositoryError(error);
       });
     this.repositories.set(root, { at: Date.now(), value });
     return value;
@@ -399,33 +479,35 @@ export class GitHubPullRequests {
     options: { state?: string | null; search?: string | null; limit?: number },
   ): Promise<PullRequestList> {
     const root = await this.checkout(projectId);
-    const repo = await this.repository(root);
     const state = (["open", "merged", "closed", "all"] as const).find((s) => s === options.state) ?? "open";
-    const limit = Math.min(Math.max(options.limit ?? 30, 1), 100);
+    const requestedLimit = options.limit ?? 30;
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 100)
+      : 30;
     const search = (options.search ?? "").trim().slice(0, 200);
+    const args = ["api", "graphql", "-F", `limit=${limit}`];
+    if (search) {
+      const { nameWithOwner } = await this.repository(root);
+      const output = await this.run(
+        [...args, "-f", `query=${searchQuery}`, "-f", `q=${searchTerms(search, nameWithOwner, state)}`],
+        root,
+      );
+      return listResult(nameWithOwner, object(object(JSON.parse(output)).data).search);
+    }
     const output = await this.run(
       [
-        "pr",
-        "list",
-        "--repo",
-        repo.nameWithOwner,
-        "--state",
-        state,
-        "--limit",
-        String(limit + 1),
-        "--json",
-        LIST_FIELDS,
-        ...(search ? ["--search", search] : []),
+        ...args,
+        "-f", `query=${listQuery}`,
+        "-F", "owner={owner}",
+        "-F", "repo={repo}",
+        ...statesByFilter[state].flatMap((value) => ["-f", `states[]=${value}`]),
       ],
       root,
-    );
-    const rows = JSON.parse(output);
-    if (!Array.isArray(rows)) throw new GitHubError("GitHub returned an unreadable list.");
-    return {
-      repository: repo.nameWithOwner,
-      pullRequests: rows.slice(0, limit).map(summary),
-      hasMore: rows.length > limit,
-    };
+    ).catch(repositoryError);
+    const repo = object(object(object(JSON.parse(output)).data).repository);
+    if (typeof repo.nameWithOwner !== "string")
+      throw new GitHubError("This project has no GitHub repository.", 404);
+    return listResult(repo.nameWithOwner, repo.pullRequests);
   }
 
   async detail(projectId: string | null, value: unknown): Promise<PullRequestDetail> {
