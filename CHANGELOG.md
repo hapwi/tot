@@ -54,7 +54,9 @@
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
 
-## 0.68.0 candidate
+## 0.68.0 - 2026-11-29
+
+Published as [`v0.68.0`](https://github.com/hapwi/tot/releases/tag/v0.68.0) from `8cca6e731cfe9aa3cf18ddb6a150e28489dd2284`. GitHub release `462131025` was marked Latest stable with twelve verified assets.
 
 Tot starts learning how you work and where each project is heading, and project pull requests open inside the app.
 
