@@ -1,14 +1,14 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
-import { useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePersonas, type PersonaSummary, type PersonaWorkerSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
-import { MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
+import { LayersIcon, MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { useWarmThread } from "@/hooks/use-native-thread";
 import { ProviderIcon } from "@/components/provider-icon";
-import { AgentElapsed } from "@/components/agent-task";
+import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
 import { Spinner } from "@/components/ui/spinner";
 import type { Agent } from "@/lib/api";
 import { confirmedStop, preserveEditorFocus } from "@/lib/confirmed-stop";
@@ -123,6 +123,14 @@ export function BackgroundActivity() {
     [personas, agents, projectAgents, environmentId],
   );
   const background = rows.filter((row) => !row.id.startsWith("coordinator:"));
+  const owner = activityOwner(
+    foregroundWorking,
+    name,
+    sections.map(({ persona }) => persona),
+    background,
+    environmentId,
+  );
+
   const since =
     run &&
     projection?.messages.some((message) => message.id === run.userMessageId && message.notification)
@@ -131,8 +139,9 @@ export function BackgroundActivity() {
   return (
     <WorkingCard
       visible={foregroundWorking || sections.length > 0 || background.length > 0}
-      name={name}
-      label={`${name} is working`}
+      name={owner.name}
+      label={owner.label}
+      avatar={owner.avatar}
       attention={false}
       animate={animate}
       mood={mood}
@@ -177,6 +186,63 @@ export function BackgroundActivity() {
       )}
     </WorkingCard>
   );
+}
+
+function activityOwner(
+  foreground: boolean,
+  nickname: string,
+  personas: PersonaSummary[],
+  background: BackgroundActivityItem[],
+  environmentId?: string,
+) {
+  if (foreground) return { name: nickname, label: `${nickname} is working` };
+
+  const owners = new Map<string, { name: string; project: boolean; avatar: ReactNode }>();
+  const projectKey = (id: string, environment?: string | null) => JSON.stringify([environment, id]);
+  for (const persona of personas) {
+    const key =
+      persona.projectBot && persona.projectId
+        ? projectKey(persona.projectId, environmentId)
+        : `persona:${persona.id}`;
+    owners.set(key, {
+      name: persona.name,
+      project: Boolean(persona.projectBot),
+      avatar: <PersonaIcon persona={persona} className="size-4 shrink-0 rounded-sm" />,
+    });
+  }
+  for (const row of background) {
+    if (!row.project) continue;
+    const key = projectKey(row.project.id, row.agent?.environmentId ?? row.project.environmentId);
+    if (!owners.has(key))
+      owners.set(key, {
+        name: row.project.title,
+        project: true,
+        avatar: <ProjectFavicon project={row.project} className="size-4" />,
+      });
+  }
+  const knownOwners = [...owners.values()];
+  if (background.every((row) => row.project) && knownOwners.length) {
+    if (knownOwners.length === 1) {
+      const owner = knownOwners[0]!;
+      const name =
+        owner.project && owner.name.trim().toLowerCase() === nickname.trim().toLowerCase()
+          ? `${owner.name} project`
+          : owner.name;
+      return { name, label: `${name} is working`, avatar: owner.avatar };
+    }
+    if (knownOwners.every((owner) => owner.project)) {
+      return {
+        name: "project",
+        label: "Project activity",
+        avatar: <LayersIcon aria-hidden className="size-4" />,
+      };
+    }
+  }
+  return {
+    name: "current",
+    label: "Current activity",
+    avatar: <LayersIcon aria-hidden className="size-4" />,
+  };
 }
 
 const personaThreadRow =

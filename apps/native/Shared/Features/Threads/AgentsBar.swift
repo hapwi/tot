@@ -17,9 +17,25 @@ struct AgentsBar: View {
             ScrollView(.horizontal) {
                 Button { expanded = true } label: {
                     HStack(spacing: 8) {
-                        CompanionView(working: true).frame(width: 16, height: 16)
-                        Text("\(store.nickname) is working").font(.tot(.footnote))
+                        if store.coordinatorActivityLabel != nil {
+                            CompanionView(working: true).frame(width: 16, height: 16)
+                            Text("\(store.nickname) is working")
+                        } else if groups.count == 1, personas.isEmpty, let group = groups.first, let project = group.project {
+                            ProjectIconView(projectId: group.projectId, size: 16)
+                            let name = project.caseInsensitiveCompare(store.nickname) == .orderedSame ? "\(project) project" : project
+                            Text("\(name) is working")
+                        } else if groups.isEmpty, personas.count == 1, let persona = personas.first {
+                            let profile = store.personaProfiles[persona.id]
+                            PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                                        updatedAt: profile?.updatedAt ?? "", size: 16)
+                            Text("\(persona.name) is working")
+                        } else {
+                            Image(systemName: "square.stack").accessibilityHidden(true)
+                            Text(personas.isEmpty && !groups.isEmpty && groups.allSatisfy { $0.projectId != nil }
+                                 ? "Project activity" : "Current activity")
+                        }
                     }
+                    .font(.tot(.footnote))
                     .padding(.horizontal, 12).frame(minHeight: 36)
                     .glassEffect(.regular.interactive(), in: .capsule)
                     .frame(minHeight: 44).contentShape(.capsule)

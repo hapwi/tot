@@ -77,7 +77,7 @@ try {
     await page.route("**/api/act-as", (route) => route.fulfill({ json: {
       personas: [],
       projectBots: [{
-        id: "project-bot", name: "Fixture lead", projectBot: true,
+        id: "project-bot", name: "Tot", projectId: "tot-project", projectBot: true,
         threads: [{ threadId: "lead", title: "Lead conversation", waitingForWorkers: true }],
         workers: [
           { threadId: "build", title: "Build customer view", startedAt: at(2), status: "running", driverKind: "codex" },
@@ -85,12 +85,18 @@ try {
         ],
       }],
     } }));
-    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active");
-    const pill = page.getByRole("button", { name: "View Tot activity" });
-    await pill.getByText("Tot is working", { exact: true }).waitFor();
+    await page.route("**/api/project-icon?projectId=tot-project*", (route) => route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="8" fill="purple"/></svg>',
+    }));
+    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&project-only");
+    const pill = page.getByRole("button", { name: "View Tot project activity" });
+    await pill.getByText("Tot project is working", { exact: true }).waitFor();
+    assert.equal(await pill.locator("canvas").count(), 0, "the coordinator orb is absent");
+    await pill.locator("img").waitFor({ state: "visible" });
     assert.doesNotMatch(await pill.innerText(), /\d+m/);
     await pill.click();
-    const menu = page.getByRole("dialog", { name: "Tot activity" });
+    const menu = page.getByRole("dialog", { name: "Tot project activity" });
     await menu.getByText("Waiting for worker results", { exact: true }).waitFor();
     await menu.getByText("Project bot", { exact: true }).waitFor();
     const build = menu.getByRole("button", { name: /Build customer view/ });
@@ -103,8 +109,11 @@ try {
       return hovered && getComputedStyle(hovered).backgroundColor !== background;
     }, background);
     assert.match(await menu.getByRole("button", { name: /Review layout/ }).innerText(), /4m \d+s/);
+    assert.equal(await pill.locator("img").getAttribute("src"), await menu.getByRole("button", { name: /Project bot/ }).locator("img").getAttribute("src"));
+    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity");
+    await page.getByRole("button", { name: "View project activity", exact: true }).getByText("Project activity").waitFor();
     assert.deepEqual(errors, []);
-    console.log("PASS project bot waits and each worker has its own timer");
+    console.log("PASS project-owned activity uses its own name and icon, groups multiple projects and retains worker details");
   }
   const artifacts = resolve(process.env.TOT_ACTIVITY_FIXTURE_OUTPUT ?? "/tmp/tot-activity-cards");
   await mkdir(artifacts, { recursive: true });
