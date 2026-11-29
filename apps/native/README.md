@@ -10,6 +10,8 @@ The main screen contains the continuing conversation, paginated history, native 
 
 Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Copy `Config/Local.xcconfig.example` to the ignored `Config/Local.xcconfig` to select a development team. Do not commit credentials, pairing links, device IDs or local build products. Numeric bundle metadata is development metadata, not release evidence.
 
+The shared iPhone simulator uses the same `dev.tot.native` app identity for every revision so installing a new build replaces the old one without clearing its data. Use separate DerivedData paths or build numbers to distinguish test builds. Only override `TOT_IOS_SIMULATOR_BUNDLE_ID` on a dedicated simulator when a test explicitly needs isolated app data.
+
 Xcode’s “Bundle native resources” phase builds the shared orb, limits, thread and composer logic and theme palette using Node and the repository’s locked JavaScript dependencies. When Xcode runs on a separate Mac, build the resources in the checkout with `apps/native/Tools/build-panels.sh /absolute/output/directory`, copy that directory to the Mac, and pass `TOT_IOS_PREBUILT_PANELS=/absolute/copied/directory` to xcodebuild.
 
 On the Mac, from this directory:

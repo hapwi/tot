@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.
+
+- The iPhone simulator preview uses clearer video and switches feeds when the live picture stalls. While reconnecting, it can show a still image. The camera button captures the full-resolution screen.
+
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.

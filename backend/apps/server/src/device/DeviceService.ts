@@ -636,6 +636,50 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     }
   });
 
+  const attachIosStream = Effect.fn("DeviceService.attachIosStream")(function* (
+    ready: DeviceReadiness,
+    device: DeviceSummary,
+  ) {
+    // Booting the simulator does not attach a serve-sim capture session.
+    const prefix = `${ready.hub.origin}${vendorPrefix("ios")}`;
+    const attach = yield* HttpClientRequest.post(`${prefix}/grid/api/start`).pipe(
+      HttpClientRequest.bodyJson({ udid: device.id }),
+      Effect.mapError(
+        (cause) =>
+          new DeviceOperationError({ operation: "attach stream", reason: "invalid_payload", cause }),
+      ),
+      Effect.flatMap((request) =>
+        hubJson(ready.hub, request, HubActionResult, "attach stream", BOOT_TIMEOUT),
+      ),
+    );
+    if (!attach.ok) {
+      return yield* new DeviceOperationError({
+        operation: "attach stream",
+        reason: "hub_rejected",
+        cause: new Error(attach.error ?? "The Mac could not start screen capture."),
+      });
+    }
+
+    // Favor legible text over 60 fps at the simulator's native resolution.
+    // An older helper that cannot tune its encoder can still serve the preview.
+    yield* HttpClientRequest.patch(
+      `${prefix}/helper/${encodeURIComponent(device.id)}/stream-settings`,
+    ).pipe(
+      HttpClientRequest.bodyJson({
+        h264Bitrate: 12_000_000,
+        h264Fps: 30,
+        mjpegQuality: 0.9,
+        mjpegFps: 18,
+      }),
+      Effect.flatMap((request) => executeHub(ready.hub, request)),
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap((response) => response.text),
+      Effect.scoped,
+      Effect.timeout(Duration.seconds(3)),
+      Effect.ignore,
+    );
+  });
+
   /**
    * Android AVDs change id when they boot (AVD name to emulator serial), so the
    * returned id is authoritative.
@@ -666,22 +710,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         cause: result,
       });
     }
-    if (device.platform === "ios") {
-      // Booting alone does not attach a serve-sim helper; the grid start
-      // does both and is idempotent for a booted simulator.
-      yield* HttpClientRequest.post(
-        `${ready.hub.origin}${vendorPrefix("ios")}/grid/api/start`,
-      ).pipe(
-        HttpClientRequest.bodyJson({ udid: device.id }),
-        Effect.mapError(
-          (cause) =>
-            new DeviceOperationError({ operation: "boot", reason: "invalid_payload", cause }),
-        ),
-        Effect.flatMap((request) =>
-          hubJson(ready.hub, request, HubActionResult, "attach stream", BOOT_TIMEOUT),
-        ),
-      );
-    }
     return result.serial ?? result.id ?? device.id;
   });
 
@@ -706,6 +734,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         ],
       }));
       const bootedId = yield* boot(ready, device).pipe(
+        Effect.tap(() =>
+          booting.platform === "ios" ? attachIosStream(ready, booting) : Effect.void,
+        ),
         Effect.ensuring(
           publish((current) => ({
             ...current,
@@ -721,18 +752,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         return yield* new DeviceNotFoundError({ hostId: host.id, deviceId: bootedId });
       }
     } else if (device.platform === "ios" && device.booted) {
-      yield* HttpClientRequest.post(
-        `${ready.hub.origin}${vendorPrefix("ios")}/grid/api/start`,
-      ).pipe(
-        HttpClientRequest.bodyJson({ udid: device.id }),
-        Effect.mapError(
-          (cause) =>
-            new DeviceOperationError({ operation: "open", reason: "invalid_payload", cause }),
-        ),
-        Effect.flatMap((request) =>
-          hubJson(ready.hub, request, HubActionResult, "attach stream", BOOT_TIMEOUT),
-        ),
-      );
+      yield* attachIosStream(ready, device);
     }
     if (hosts.get(host.id) !== host)
       return yield* new DeviceHostUnavailableError({

@@ -19,7 +19,7 @@ def q(value):
 
 
 def settings(values):
-    return '{ ' + ' '.join(f'{key} = {value if value.replace("_", "").replace(".", "").isalnum() else q(value)};' for key, value in values.items()) + ' }'
+    return '{ ' + ' '.join(f'{key if key.replace("_", "").isalnum() else q(key)} = {value if value.replace("_", "").replace(".", "").isalnum() else q(value)};' for key, value in values.items()) + ' }'
 
 
 FILE_TYPES = {
@@ -116,7 +116,8 @@ for configuration in ('Debug', 'Release'):
     values = {'APPLICATION_EXTENSION_API_ONLY': 'YES', 'CODE_SIGN_STYLE': 'Automatic', 'SDKROOT': 'iphoneos',
               'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator', 'IPHONEOS_DEPLOYMENT_TARGET': '27.0',
               'TARGETED_DEVICE_FAMILY': '1', 'PRODUCT_NAME': widget, 'SKIP_INSTALL': 'YES',
-              'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID).projectwork', 'INFOPLIST_FILE': 'LiveActivity/Info.plist',
+              'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID).projectwork',
+              'PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]': '$(TOT_IOS_SIMULATOR_BUNDLE_ID).projectwork', 'INFOPLIST_FILE': 'LiveActivity/Info.plist',
               'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'}
     objects.append((config, f'{{ isa = XCBuildConfiguration; buildSettings = {settings(values)}; name = {configuration}; }}'))
 widget_config_list = ident('configlist', widget)
@@ -151,6 +152,7 @@ for name, platform in platforms.items():
         specific = {
             'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator',
             'INFOPLIST_FILE': 'iOS/Resources/Info.plist', 'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID)',
+            'PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]': '$(TOT_IOS_SIMULATOR_BUNDLE_ID)',
             'CODE_SIGN_ENTITLEMENTS': 'iOS/Tot.entitlements',
             'TARGETED_DEVICE_FAMILY': '1', 'SUPPORTS_MACCATALYST': 'NO',
             'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks',
@@ -200,7 +202,8 @@ for configuration in ('Debug', 'Release'):
     test_configs.append(config)
     values = {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator', 'IPHONEOS_DEPLOYMENT_TARGET': '27.0',
               'TARGETED_DEVICE_FAMILY': '1', 'GENERATE_INFOPLIST_FILE': 'YES', 'PRODUCT_NAME': 'TotUITests',
-              'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID).uitests', 'TEST_TARGET_NAME': 'Tot iOS', 'CODE_SIGN_STYLE': 'Automatic'}
+              'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID).uitests',
+              'PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]': '$(TOT_IOS_SIMULATOR_BUNDLE_ID).uitests', 'TEST_TARGET_NAME': 'Tot iOS', 'CODE_SIGN_STYLE': 'Automatic'}
     objects.append((config, f'{{ isa = XCBuildConfiguration; buildSettings = {settings(values)}; name = {configuration}; }}'))
 test_config_list = ident('configlist', 'UITests')
 objects.append((test_config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(test_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
