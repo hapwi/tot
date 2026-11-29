@@ -1,3 +1,4 @@
+import { changeMemory, memoryPage } from "./memory-settings.ts";
 import { associateRequest, ownerRequestId } from "./request-owner.ts";
 import { DeploymentCatchup } from "./deployment-catchup.ts";
 import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
@@ -1852,7 +1853,7 @@ const server = createServer(async (req, res) => {
         void hapstackUpdates.check();
         return json(res, 202, hapstackUpdates.view());
       }
-      if (url.pathname === "/api/memory/fact") return json(res, 200, correctFact(store, input));
+      if (url.pathname === "/api/memory/fact") return json(res, 200, isRecord(input) && input.action ? changeMemory(store, input) : correctFact(store, input));
       if (url.pathname === "/api/memory/forget") return json(res, 200, forgetFromSettings(store, input));
       if (url.pathname === "/api/memory/journal/forget")
         return json(res, 200, forgetJournalEntry(store, input));
@@ -2861,7 +2862,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { history: store.get("instruction-history") ?? [] });
     if (url.pathname === "/api/profile/name")
       return json(res, 200, { name: rememberedOwnerName(store) });
-    if (url.pathname === "/api/memory/facts") return json(res, 200, listMemory(store));
+    if (url.pathname === "/api/memory/facts") return json(res, 200, url.searchParams.has("view") ? memoryPage(store, url.searchParams) : listMemory(store));
     if (url.pathname === "/api/memory/export") {
       const text = await exportPersonalMemory(store, {
         projectId: url.searchParams.get("projectId") ?? "__workspace__",

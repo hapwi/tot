@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Memory now shows current facts, changes that need your review, and searchable history by project. You can confirm, archive or restore a fact and close a commitment. Tot and project workers use current decisions and preferences. Commitments linked to a specific request follow its outcome.
+
 - Handoffs shows the outcome of each worker run, including retries and held requests. Steering a running worker no longer adds a second handoff.
 
 - Preview a file as soon as you attach it, while it sends, or from an older conversation. Chat images and videos also have a Download button.

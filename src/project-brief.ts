@@ -20,7 +20,7 @@ export function projectBrief(store: Store, projectId: string | null) {
     store.db
       .prepare(
         `SELECT key,category,value,status,source,updated_at FROM memory_facts
-         WHERE scope=? AND category IN ('project','decision','commitment') ORDER BY corrected DESC, updated_at DESC LIMIT 60`,
+         WHERE scope=? AND status IN ('current','open') AND category IN ('project','decision','commitment') ORDER BY corrected DESC, updated_at DESC LIMIT 60`,
       )
       .all(projectId) as { key: string; category: string; value: string; status: string; source: string; updated_at: string }[]
   ).filter((row) => safeMemoryText(row.value));

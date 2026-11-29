@@ -1,266 +1,338 @@
-import { useEffect, useMemo, useState } from "react";
-
-import { BrainIcon, SearchIcon, XIcon } from "@/components/icons";
+import { useEffect, useState } from "react";
+import { BrainIcon, SearchIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingsEmpty, SettingsSection } from "@/components/settings-layout";
 import { SurfaceState } from "@/components/workbench/surface-state";
 import { getJson, post, relativeTime } from "@/lib/api";
-import { cn } from "@/lib/utils";
-import type { listMemory } from "../../../src/personal-memory";
+import type { memoryPage } from "../../../src/memory-settings";
 
-type Memory = ReturnType<typeof listMemory>;
-type Fact = Memory["facts"][number];
-type Note = Memory["journal"][number];
-
-const categoryLabel: Record<string, string> = {
+type Page = ReturnType<typeof memoryPage>;
+type Entry = Page["entries"][number];
+type View = "current" | "review" | "history";
+const labels: Record<string, string> = {
   profile: "About you",
-  preference: "Preference",
-  decision: "Decision",
-  commitment: "Commitment",
-  project: "Project fact",
+  preference: "Preferences",
+  decision: "Decisions",
+  project: "Project direction",
+  commitment: "Commitments",
+  result: "Worker results",
+  observation: "Observations",
+  unfinished: "Unfinished work",
 };
-const noteLabel: Record<string, string> = {
-  result: "Worker result",
-  observation: "Observation",
-  unfinished: "Unfinished",
-  decision: "Decision",
-  commitment: "Commitment",
-  project: "Project fact",
-  preference: "Preference",
-  profile: "About you",
+const tabs = { current: "Current", review: "Needs review", history: "History" };
+const empty = {
+  current: "No current memories here.",
+  review: "All caught up. Conflicting facts and project memories older than 90 days appear here.",
+  history: "Earlier versions, archived facts and work notes appear here.",
 };
 
-/** Everything Tot has learned, where it came from, and the controls to correct or forget it. */
-export function MemorySettings({ active }: { active: boolean }) {
-  const [memory, setMemory] = useState<Memory | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [reloads, setReloads] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    let current = true;
-    getJson<Memory>("/api/memory/facts")
-      .then((value) => current && setMemory(value))
-      .catch((failure: unknown) =>
-        current && setError(failure instanceof Error ? failure.message : "Memory couldn’t load."),
-      );
-    return () => {
-      current = false;
-    };
-  }, [active, reloads]);
-  const reload = () => setReloads((value) => value + 1);
-  const act = async (path: string, body: unknown) => {
-    setError(null);
+function Source({ source, date }: { source: Entry["source"]; date?: string }) {
+  date = source?.recordedAt ?? date;
+  const from = source?.reference.startsWith("settings:")
+    ? "Set in Settings"
+    : source?.kind === "correction"
+      ? "Your correction"
+      : source?.kind === "user"
+        ? "Your message"
+        : "Recorded by Tot";
+  return (
+    <div className="text-xs leading-relaxed text-muted-foreground">
+      {from}
+      {date && (
+        <>
+          {" "}
+          ·{" "}
+          <time dateTime={date} title={new Date(date).toLocaleString()}>
+            {relativeTime(date)}
+          </time>
+        </>
+      )}
+      {source?.confirmedAt && <> · Confirmed {relativeTime(source.confirmedAt)}</>}
+      {source?.quote && (
+        <details>
+          <summary className="cursor-pointer">Source message</summary>
+          <blockquote className="my-1 border-l-2 border-border pl-2 whitespace-pre-wrap">
+            {source.quote}
+          </blockquote>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function MemoryRow({
+  entry,
+  view,
+  mutate,
+}: {
+  entry: Entry;
+  view: View;
+  mutate: (entry: Entry, action: string, value?: string) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async (action: string, value?: string) => {
+    setBusy(true);
     try {
-      await post(path, body);
-      reload();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "That change wasn’t saved.");
+      if (await mutate(entry, action, value)) setDraft(null);
+    } finally {
+      setBusy(false);
     }
   };
-  const needle = query.trim().toLowerCase();
-  const scopes = useMemo(() => {
-    if (!memory) return [];
-    const match = (text: string) => !needle || text.toLowerCase().includes(needle);
-    return memory.scopes
-      .map((scope) => ({
-        ...scope,
-        facts: memory.facts.filter((fact) => fact.scope === scope.id && match(`${fact.value} ${fact.key}`)),
-        notes: memory.journal
-          .filter(
-            (note) =>
-              note.scope === scope.id &&
-              ["result", "observation", "unfinished"].includes(note.kind) &&
-              match(note.text),
-          )
-          .slice(0, 12),
-      }))
-      .filter((scope) => scope.facts.length || scope.notes.length);
-  }, [memory, needle]);
+  const action = (name: string, label: string) => (
+    <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={() => void run(name)}>
+      {label}
+    </Button>
+  );
+  const proposal = entry.status === "proposal";
+  const inactive = ["archived", "completed", "cancelled"].includes(entry.status);
+  return (
+    <li className="space-y-1.5 border-b border-border px-4 py-3 last:border-0">
+      {proposal && (
+        <div className="rounded-md bg-muted px-3 py-2">
+          <p className="text-xs text-muted-foreground">Currently remembered</p>
+          <p className="text-sm">{entry.currentValue}</p>
+          <Source source={entry.currentSource} />
+        </div>
+      )}
+      {proposal && <p className="text-xs text-muted-foreground">Suggested change</p>}
+      {draft === null ? (
+        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{entry.value}</p>
+      ) : (
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run("edit", draft.trim());
+          }}
+        >
+          <Input
+            aria-label="Memory text"
+            autoFocus
+            maxLength={3000}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <Button size="sm" disabled={busy || !draft.trim()}>
+            Save
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)}>
+            Cancel
+          </Button>
+        </form>
+      )}
+      <Source source={entry.source} date={entry.date} />
+      {inactive && <span className="text-xs capitalize text-muted-foreground">{entry.status}</span>}
+      {entry.status === "previous" && (
+        <span className="text-xs text-muted-foreground">Previous version</span>
+      )}
+      <div className="flex flex-wrap gap-1">
+        {proposal ? (
+          <>
+            {action("accept", "Use suggestion")}
+            {action("dismiss", "Keep current")}
+          </>
+        ) : view === "history" ? (
+          <>
+            {inactive && action("restore", "Restore")}
+            {(inactive || entry.status === "note") && action("forget", "Forget")}
+          </>
+        ) : (
+          <>
+            {view === "review" && action("confirm", "Still current")}
+            {draft === null && (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setDraft(entry.value)}
+              >
+                Edit
+              </Button>
+            )}
+            {entry.category === "commitment" &&
+              entry.status === "open" &&
+              action("complete", "Mark complete")}
+            {action("archive", "Archive")}
+            {action("forget", "Forget")}
+          </>
+        )}
+      </div>
+    </li>
+  );
+}
 
-  if (!memory && error) return <SurfaceState kind="error" message={error} onRetry={reload} />;
-  if (!memory) return <SurfaceState kind="loading" label="Loading memory…" />;
+export function MemorySettings({ active }: { active: boolean }) {
+  const [view, setView] = useState<View>("current");
+  const [scope, setScope] = useState("");
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [version, setVersion] = useState(0);
+  const [result, setResult] = useState<{ path: string; data: Page } | null>(null);
+  const [error, setError] = useState("");
+  const path =
+    "/api/memory/facts?" + new URLSearchParams({ view, scope, q: search, page: String(page) });
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(query.trim());
+      setPage(0);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query]);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    setError("");
+    getJson<Page>(path, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (!data.entries.length && page > 0) setPage(page - 1);
+        else setResult({ path, data });
+      })
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted)
+          setError(failure instanceof Error ? failure.message : "Memory couldn’t load.");
+      });
+    return () => controller.abort();
+  }, [active, path, page, version]);
+  const data = result?.path === path ? result.data : null;
+  const mutate = async (entry: Entry, action: string, value?: string) => {
+    try {
+      if (entry.status === "note") await post("/api/memory/journal/forget", { id: entry.id });
+      else
+        await post("/api/memory/fact", {
+          action,
+          value,
+          projectId: entry.scope,
+          key: entry.key,
+          id: entry.id,
+          date: entry.date,
+          previousValue: entry.value,
+          status: entry.status,
+        });
+      setVersion((n) => n + 1);
+      return true;
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "That change wasn’t saved.");
+      return false;
+    }
+  };
   return (
     <>
-      <p className="text-sm leading-relaxed text-muted-foreground">
-        Tot learns your preferences and each project’s direction from your conversations and from
-        finished work. Workers and project bots start with what’s relevant. Everything stays on this
-        host. Edit anything that’s wrong, or forget it.
-      </p>
-      <label className="flex h-9 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 text-sm focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1 rounded-lg bg-muted p-1">
+          {(Object.keys(tabs) as View[]).map((tab) => (
+            <Button
+              key={tab}
+              size="sm"
+              variant={view === tab ? "secondary" : "ghost"}
+              aria-pressed={view === tab}
+              onClick={() => {
+                setView(tab);
+                setPage(0);
+              }}
+            >
+              {tabs[tab]}
+            </Button>
+          ))}
+        </div>
+        <select
+          aria-label="Memory scope"
+          className="max-w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
+          value={scope}
+          onChange={(e) => {
+            setScope(e.target.value);
+            setPage(0);
+          }}
+        >
+          <option value="">All projects and you</option>
+          {result?.data.scopes.map((s) => (
+            <option value={s.id} key={s.id}>
+              {s.title}
+            </option>
+          ))}
+        </select>
+      </div>
+      <label className="flex h-9 items-center gap-2 rounded-lg border border-border px-3 focus-within:border-ring">
         <SearchIcon aria-hidden className="size-4 text-muted-foreground" />
         <input
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search what Tot remembers"
+          onChange={(e) => setQuery(e.target.value)}
           aria-label="Search memory"
-          className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
+          placeholder={view === "history" ? "Search memory history" : "Search memory"}
+          className="min-w-0 flex-1 bg-transparent text-sm outline-none"
         />
       </label>
       {error && (
-        <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {error}
-        </p>
+        <SurfaceState kind="error" message={error} onRetry={() => setVersion((n) => n + 1)} />
       )}
-      {scopes.length === 0 ? (
+      {!data && !error && <SurfaceState kind="loading" label="Loading memory…" />}
+      {data && !data.entries.length && (
         <SettingsEmpty
           icon={<BrainIcon />}
-          title={needle ? "Nothing matches" : "Nothing learned yet"}
-          description={
-            needle
-              ? "Try another word."
-              : "Tell Tot how you like work done, or what a project is aiming for, and it will show up here."
-          }
+          title={search ? "Nothing matches" : tabs[view]}
+          description={search ? "Try another word or project." : empty[view]}
         />
-      ) : (
-        scopes.map((scope) => (
-          <SettingsSection
-            key={scope.id}
-            title={scope.title}
-            description={scope.id === "__workspace__" ? "Shared with every project" : "Shared with this project’s bot and workers"}
-          >
-            <ul className="divide-y divide-border">
-              {scope.facts.map((fact) => (
-                <FactRow
-                  key={fact.key}
-                  fact={fact}
-                  onSave={(value) => act("/api/memory/fact", { projectId: fact.scope, key: fact.key, value })}
-                  onForget={() => act("/api/memory/forget", { projectId: fact.scope, key: fact.key })}
+      )}
+      {data?.scopes.map((s) => {
+        const entries = data.entries.filter((e) => e.scope === s.id);
+        if (!entries.length) return null;
+        return (
+          <SettingsSection key={s.id} title={s.title}>
+            {Array.from(new Set(entries.map((e) => e.category))).map((category) => {
+              const group = entries.filter((e) => e.category === category);
+              const row = (e: Entry) => (
+                <MemoryRow
+                  key={JSON.stringify([e.status, e.id, e.date])}
+                  entry={e}
+                  view={view}
+                  mutate={mutate}
                 />
-              ))}
-              {scope.notes.map((note) => (
-                <NoteRow key={note.id} note={note} onForget={() => act("/api/memory/journal/forget", { id: note.id })} />
-              ))}
-            </ul>
+              );
+              const compact = view === "current" && !search;
+              return (
+                <div key={category}>
+                  <h4 className="border-y border-border bg-muted/40 px-4 py-1.5 text-xs font-medium">
+                    {labels[category] ?? category}
+                  </h4>
+                  <ul>{(compact ? group.slice(0, 3) : group).map(row)}</ul>
+                  {compact && group.length > 3 && (
+                    <details className="px-4 py-2">
+                      <summary className="cursor-pointer text-xs text-muted-foreground">
+                        {group.length - 3} more
+                      </summary>
+                      <ul>{group.slice(3).map(row)}</ul>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
           </SettingsSection>
-        ))
+        );
+      })}
+      {data && (page > 0 || data.more) && (
+        <div className="flex items-center justify-center gap-3">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!page}
+            onClick={() => setPage((n) => n - 1)}
+          >
+            Previous
+          </Button>
+          <span className="text-xs text-muted-foreground">Page {page + 1}</span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!data.more}
+            onClick={() => setPage((n) => n + 1)}
+          >
+            Next
+          </Button>
+        </div>
       )}
     </>
-  );
-}
-
-function sourceText(fact: Fact) {
-  if (fact.source?.reference === "settings:memory" || fact.source?.reference === "settings:general")
-    return "Set by you in Settings";
-  if (fact.source?.kind === "correction") return fact.source.quote ? `You corrected: “${fact.source.quote}”` : "You corrected this";
-  if (fact.source?.kind === "user") return fact.source.quote ? `You said: “${fact.source.quote}”` : "From your messages";
-  return "Noted by Tot";
-}
-
-function FactRow({
-  fact,
-  onSave,
-  onForget,
-}: {
-  fact: Fact;
-  onSave: (value: string) => Promise<void>;
-  onForget: () => Promise<void>;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(fact.value);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => setValue(fact.value), [fact.value]);
-  const run = async (task: () => Promise<void>) => {
-    setBusy(true);
-    await task();
-    setBusy(false);
-    setEditing(false);
-  };
-  return (
-    <li className="group flex items-start gap-3 px-4 py-3">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            className={cn(
-              "rounded-full px-2 py-0.5 text-[10px] font-medium",
-              fact.category === "preference" || fact.category === "profile"
-                ? "bg-primary/10 text-primary"
-                : fact.category === "commitment"
-                  ? "bg-(--tot-waiting)/12 text-(--tot-waiting)"
-                  : "bg-muted text-muted-foreground",
-            )}
-          >
-            {categoryLabel[fact.category] ?? fact.category}
-          </span>
-          {fact.category === "commitment" && fact.status !== "open" && (
-            <span className="text-[10px] text-muted-foreground capitalize">{fact.status}</span>
-          )}
-        </div>
-        {editing ? (
-          <form
-            className="flex items-center gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (value.trim() && value.trim() !== fact.value) void run(() => onSave(value.trim()));
-              else setEditing(false);
-            }}
-          >
-            <Input
-              autoFocus
-              value={value}
-              maxLength={3000}
-              aria-label="Fact"
-              onChange={(event) => setValue(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  setValue(fact.value);
-                  setEditing(false);
-                }
-              }}
-            />
-            <Button type="submit" size="sm" disabled={busy}>
-              Save
-            </Button>
-          </form>
-        ) : (
-          <button
-            type="button"
-            className="text-left text-sm leading-relaxed text-foreground hover:underline decoration-muted-foreground/40 underline-offset-4"
-            title="Edit"
-            onClick={() => setEditing(true)}
-          >
-            {fact.value}
-          </button>
-        )}
-        <p className="truncate text-xs text-muted-foreground" title={sourceText(fact)}>
-          {sourceText(fact)} · {relativeTime(fact.updatedAt)}
-        </p>
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={`Forget ${fact.value}`}
-        title="Forget"
-        disabled={busy}
-        className="opacity-60 group-hover:opacity-100 focus-visible:opacity-100"
-        onClick={() => void run(onForget)}
-      >
-        <XIcon />
-      </Button>
-    </li>
-  );
-}
-
-function NoteRow({ note, onForget }: { note: Note; onForget: () => Promise<void> }) {
-  return (
-    <li className="group flex items-start gap-3 px-4 py-2.5">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="text-xs text-muted-foreground">
-          {noteLabel[note.kind] ?? note.kind} · {relativeTime(note.createdAt)}
-        </p>
-        <p className="line-clamp-3 text-sm leading-relaxed text-foreground/85">{note.text}</p>
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label="Remove this note"
-        title="Remove"
-        className="opacity-60 group-hover:opacity-100 focus-visible:opacity-100"
-        onClick={() => void onForget()}
-      >
-        <XIcon />
-      </Button>
-    </li>
   );
 }

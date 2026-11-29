@@ -4,7 +4,7 @@ import type { WorkRow, KnowledgeRow } from "./shared/records.ts";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { KnowledgeDetails } from "./knowledge.ts";
 import { isRecord } from "./shared/json.ts";
-type MemorySource = { kind: string; reference: string; quote?: string; routing?: true };
+type MemorySource = { kind: string; reference: string; quote?: string; routing?: true; workId?: string; recordedAt?: string; confirmedAt?: string };
 interface MemoryFactRow extends Record<string, SQLOutputValue> {
   scope: string;
   key: string;
@@ -70,6 +70,29 @@ export function migratePersonalMemory(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS memory_journal (
       id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
       source TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS memory_facts_category ON memory_facts(scope,category,updated_at DESC);
+    CREATE INDEX IF NOT EXISTS memory_current_by_category ON memory_facts(category, corrected DESC, updated_at DESC) WHERE status IN ('current','open');
+    CREATE INDEX IF NOT EXISTS memory_notes_date ON memory_journal(scope,created_at DESC);
+    CREATE INDEX IF NOT EXISTS memory_revision_key ON memory_revisions(scope,key,recorded_at DESC);
+    CREATE TABLE IF NOT EXISTS memory_aliases (
+      scope TEXT NOT NULL, alias TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(scope,alias),
+      FOREIGN KEY(scope,key) REFERENCES memory_facts(scope,key) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS memory_proposals (
+      id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, previous_value TEXT NOT NULL,
+      value TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY(scope,key) REFERENCES memory_facts(scope,key) ON DELETE CASCADE);
+    CREATE INDEX IF NOT EXISTS memory_proposals_key ON memory_proposals(scope,key);
+    CREATE INDEX IF NOT EXISTS memory_commitment_request ON memory_facts(json_extract(source,'$.workId'))
+      WHERE category='commitment' AND status='open';
+    ${["INSERT", "UPDATE OF value"].map((event, index) => `
+      CREATE TRIGGER IF NOT EXISTS memory_request_settled_${index} AFTER ${event} ON settings
+      WHEN new.key GLOB 'chat-retained-request:*' AND json_extract(new.value,'$.retained')=1
+        AND json_extract(new.value,'$.status') IN ('addressed','cancelled')
+        AND json_extract(new.value,'$.pendingWorkerDelivery') IS NULL BEGIN
+        UPDATE memory_facts SET status=CASE json_extract(new.value,'$.status') WHEN 'addressed' THEN 'completed' ELSE 'cancelled' END,
+          updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE category='commitment' AND status='open' AND json_extract(source,'$.workId')=substr(new.key,length('chat-retained-request:')+1);
+      END;`).join("")}
     CREATE TABLE IF NOT EXISTS knowledge_history (
       id TEXT PRIMARY KEY, scope TEXT NOT NULL, text TEXT NOT NULL, details TEXT NOT NULL, recorded_at TEXT NOT NULL);
     CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(scope UNINDEXED, kind UNINDEXED, entity UNINDEXED, text);
@@ -156,6 +179,10 @@ export function migratePersonalMemory(db: DatabaseSync) {
   }
 }
 export function rememberFact(store: Store, input: unknown) {
+  return store.transaction(() => persistFact(store, input));
+}
+
+function persistFact(store: Store, input: unknown) {
   if (
     !isRecord(input) ||
     typeof input.key !== "string" ||
@@ -188,22 +215,63 @@ export function rememberFact(store: Store, input: unknown) {
   )
     throw new Error("Memory needs a non-secret source reference.");
   const corrected = source.kind === "correction" ? 1 : 0;
-  const forgotten = store.get(`memory-forgotten:${scope}:${input.key}`);
-  if (forgotten !== undefined && forgotten !== null) {
-    // The user asked Tot to forget this. Only their fresh correction brings the key back.
-    if (!corrected && forgotten === input.value.trim())
-      return { saved: false, reason: "The user asked Tot to forget this." };
-    store.set(`memory-forgotten:${scope}:${input.key}`, null);
+  const find = (key: string) => store.statement("SELECT * FROM memory_facts WHERE scope=? AND key=?")
+    .get(scope, key) as MemoryFactRow | undefined;
+  const canonical = (name: string) => String(store.statement("SELECT key FROM memory_aliases WHERE scope=? AND alias=?").get(scope,name)?.key ?? name);
+  let key = canonical(input.key);
+  const replaces = typeof input.replacesKey === "string" ? canonical(input.replacesKey) : input.replacesKey;
+  const replacing = replaces !== undefined && replaces !== key;
+  if (replacing) {
+    if (typeof replaces !== "string" || source.routing === true || key.startsWith("routing.") || replaces.startsWith("routing."))
+      throw new Error("Use the existing memory key for a correction.");
+    const target = find(replaces);
+    if (!target || target.category !== input.category || !["current","open"].includes(target.status))
+      throw new Error("Choose a current fact in the same scope and category.");
+    const existing = find(key);
+    if (existing) {
+      if (!corrected || existing.category !== target.category || existing.value !== input.value.trim() ||
+          !["open","current"].includes(existing.status))
+        throw new Error("These keys already have separate memories. Review them in Settings.");
+      store.statement("UPDATE memory_facts SET status='archived',corrected=1,updated_at=? WHERE scope=? AND key=?")
+        .run(new Date().toISOString(),scope,target.key);
+    } else {
+      key = target.key;
+      if (corrected) store.statement("INSERT INTO memory_aliases(scope,alias,key) VALUES(?,?,?)")
+        .run(scope,input.key,key);
+    }
   }
-  const previous = store.db
-    .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
-    .get(scope, input.key) as MemoryFactRow | undefined;
-  if (previous?.corrected && !corrected)
-    return { saved: false, reason: "An explicit correction takes precedence." };
-  const status = input.category === "commitment" ? (input.status ?? "open") : "current";
+  const value = input.value.trim();
+  for (const candidateKey of new Set([input.key, key])) {
+    const marker = `memory-forgotten:${scope}:${candidateKey}`;
+    if (store.get(marker) != null) {
+      if (!corrected) return { saved: false, reason: "The user asked Tot to forget this." };
+      store.set(marker, null);
+    }
+  }
+  const previous = find(key);
+  let status = input.category === "commitment" ? (input.status ?? "open") : "current";
   if (typeof status !== "string" || !["current", "open", "completed", "cancelled"].includes(status))
     throw new Error("Unknown memory status.");
-  const value = input.value.trim();
+  // A result may already have arrived when Tot saves the commitment.
+  if (status === "open" && typeof source.workId === "string") {
+    const request = store.get(`chat-retained-request:${source.workId}`);
+    if (request?.retained && !request.pendingWorkerDelivery) {
+      if (request.status === "addressed") status = "completed";
+      if (request.status === "cancelled") status = "cancelled";
+    }
+  }
+  if (previous && !corrected && (!["current","open"].includes(previous.status) || previous.corrected ||
+      replacing || previous.value !== value)) {
+    if (previous.value !== value && ["current","open"].includes(previous.status) && previous.category === input.category) {
+      const id = hash(JSON.stringify([scope, key, previous.value, value]));
+      store.statement("INSERT OR IGNORE INTO memory_proposals(id,scope,key,previous_value,value,source,created_at) VALUES(?,?,?,?,?,?,?)")
+        .run(id, scope, key, previous.value, value, JSON.stringify(source), new Date().toISOString());
+      if (store.statement("SELECT dismissed FROM memory_proposals WHERE id=?").get(id)?.dismissed)
+        return { saved: false, reason: "The user kept the current value." };
+      return { saved: false, review: true, reason: "A conflicting value needs review in Memory." };
+    }
+    return { saved: false, reason: "The existing memory takes precedence." };
+  }
   if (
     previous?.value === value &&
     previous.category === input.category &&
@@ -234,16 +302,17 @@ export function rememberFact(store: Store, input: unknown) {
     )
     .run(
       scope,
-      input.key,
+      key,
       input.category,
       value,
       status,
-      JSON.stringify(source),
+      JSON.stringify({ ...source, recordedAt: now }),
       corrected,
       previous?.created_at ?? now,
       now,
     );
-  return { saved: true, key: input.key };
+  store.statement("DELETE FROM memory_proposals WHERE scope=? AND key=?").run(scope, key);
+  return { saved: true, key };
 }
 
 function objectRouting(source: string): boolean {
@@ -262,12 +331,16 @@ export function forgetFact(
   { projectId = workspace, key }: { projectId?: string; key: string },
 ) {
   memoryScopes(store, projectId);
+  key = String(store.statement("SELECT key FROM memory_aliases WHERE scope=? AND alias=?").get(projectId,key)?.key ?? key);
   const previous = store.db
     .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
     .get(projectId, key) as MemoryFactRow | undefined;
   if (!previous) return false;
   const now = new Date().toISOString();
   store.transaction(() => {
+    const aliases = store.statement("SELECT alias FROM memory_aliases WHERE scope=? AND key=?").all(projectId,key);
+    for (const alias of [key,...aliases.map(row => String(row.alias))])
+      store.set(`memory-forgotten:${projectId}:${alias}`, previous.value);
     const values = [
       previous.value,
       ...store.db
@@ -301,6 +374,7 @@ export function forgetFact(
     store.db
       .prepare("DELETE FROM memory_search WHERE scope=? AND kind='fact' AND entity=?")
       .run(projectId, key);
+    store.statement("DELETE FROM memory_proposals WHERE scope=? AND key=?").run(projectId,key);
     store.db.prepare("DELETE FROM memory_facts WHERE scope=? AND key=?").run(projectId, key);
     const note = store.all("knowledge", "project_id=?", projectId)[0];
     let details: KnowledgeDetails = {};
@@ -408,7 +482,10 @@ export function searchPersonalMemory(
   const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
   return store.db
     .prepare(
-      `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ? AND scope IN (${marks}) ORDER BY rank LIMIT ?`,
+      `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ? AND scope IN (${marks})
+        AND ((kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=entity AND f.status IN ('current','open')))
+          OR (kind='journal' AND EXISTS (SELECT 1 FROM memory_journal j WHERE j.id=entity AND j.kind NOT IN ('profile','preference','decision','commitment','project'))))
+        ORDER BY rank LIMIT ?`,
     )
     .all(match, ...scopes, Math.min(20, Math.max(1, limit)))
     .filter((row) => safeMemoryText(row.text));
@@ -439,17 +516,26 @@ export function rememberedOwnerName(store: Store): string | null {
 
 export function memoryProfile(
   store: Store,
-  { projectId = workspace, query = "", budget = 7000 } = {},
+  { projectId = workspace, query = "", budget = 7000, sharedPreferences = false } = {},
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
-  const factRows = store.db
-    .prepare(
-      `SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY (category='profile') DESC,(category='preference') DESC,(scope='__workspace__') DESC,corrected DESC,updated_at DESC LIMIT 40`,
-    )
-    .all(...scopes) as MemoryFactRow[];
-  const retrieved = searchPersonalMemory(store, { projectId, query, limit: 6 });
   const focused = memorySearchTerms(query).length > 0;
+  const retrieved = focused ? searchPersonalMemory(store, { projectId, query, limit: 6 }) : [];
+  const factRows: MemoryFactRow[] = [];
+  const includeShared = projectId === workspace || sharedPreferences;
+  if (includeShared) {
+    const shared = store.statement(`SELECT * FROM memory_facts WHERE scope=? AND category=? AND status='current'
+      ORDER BY corrected DESC,updated_at DESC LIMIT 4`);
+    for (const category of ["profile","preference"])
+      factRows.push(...shared.all(workspace,category) as MemoryFactRow[]);
+  }
+  if (!focused) {
+    const rows = store.statement(`SELECT * FROM memory_facts WHERE scope IN (${marks}) AND category=?
+      AND status IN ('current','open') ORDER BY corrected DESC,updated_at DESC LIMIT 6`);
+    for (const category of (projectId === workspace ? ["decision","project","commitment"] : ["decision","project","commitment","preference","profile"]))
+      factRows.push(...rows.all(...scopes, category) as MemoryFactRow[]);
+  }
   // An old relevant decision must not disappear behind forty newer unrelated preferences.
   const matchedFacts = retrieved
     .filter((row) => row.kind === "fact")
@@ -459,6 +545,12 @@ export function memoryProfile(
         .get(row.scope, row.entity) as MemoryFactRow | undefined;
       return fact ? [fact] : [];
     });
+  if (!focused) {
+    const groups = Map.groupBy(factRows, row => row.category);
+    factRows.length = 0;
+    for (let i = 0; i < 6; i++)
+      for (const rows of groups.values()) if (rows[i]) factRows.push(rows[i]);
+  }
   const matchedKeys = new Set(matchedFacts.map((row) => JSON.stringify([row.scope, row.key])));
   const candidates = [
     ...matchedFacts,
@@ -481,9 +573,9 @@ export function memoryProfile(
       updatedAt: row.updated_at,
       corrected: Boolean(row.corrected),
     }));
-  const journal = store.db
+  const journal = focused ? [] : store.db
     .prepare(
-      `SELECT scope,kind,text,source,created_at FROM memory_journal WHERE scope IN (${marks}) ORDER BY created_at DESC LIMIT 6`,
+      `SELECT scope,kind,text,source,created_at FROM memory_journal WHERE scope IN (${marks}) AND kind NOT IN ('profile','preference','decision','commitment','project') ORDER BY created_at DESC LIMIT 6`,
     )
     .all(...scopes)
     .filter((row) => safeMemoryText(row.text));
@@ -514,6 +606,7 @@ export function exportPersonalMemory(store: Store, { projectId = workspace } = {
     marks = scopes.map(() => "?").join(",");
   const sections = [
     ["Facts", "memory_facts"],
+    ["Suggested changes", "memory_proposals"],
     ["Prior fact values", "memory_revisions"],
     ["Journal", "memory_journal"],
     ["Legacy knowledge snapshots", "knowledge_history"],
@@ -560,7 +653,7 @@ export function applyMemoryCandidates(
   response: string,
   itemId?: string,
 ) {
-  const result = { saved: 0, forgotten: 0, rejected: 0 };
+  const result: { saved: number; forgotten: number; rejected: number; review?: number } = { saved: 0, forgotten: 0, rejected: 0 };
   const { text: visible, blocks } = factEnvelope(response);
   for (const block of blocks) {
     let candidates: unknown;
@@ -604,8 +697,8 @@ export function applyMemoryCandidates(
         );
         const kind = userSource
           ? candidate.correction &&
-            /\b(?:actually|correction|instead|from now on|no longer|rather than)\b/i.test(
-              userSource,
+            /\b(?:actually|correction|instead|from now on|no longer|rather than|change|switch)\b/i.test(
+              quote,
             )
             ? "correction"
             : "user"
@@ -651,6 +744,7 @@ export function applyMemoryCandidates(
         const source: MemorySource = {
           kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote,
           ...(candidate.routing === true ? { routing: true } : {}),
+          ...(category === "commitment" && candidate.forThisRequest === true ? { workId: work.id } : {}),
         };
         const saved = rememberFact(store, {
           ...candidate,
@@ -658,6 +752,7 @@ export function applyMemoryCandidates(
           status: candidate.category === "commitment" ? "open" : "current",
           source,
         });
+        if (saved.review) result.review = (result.review ?? 0) + 1;
         if (saved.saved) {
           result.saved++;
           journalEntry(store, {
@@ -683,36 +778,37 @@ export function applyMemoryCandidates(
  */
 export function workerMemoryBrief(store: Store, projectId: string | null | undefined, budget = 1800) {
   if (!projectId || projectId === workspace) return "";
-  let scopes: string[];
   try {
-    scopes = memoryScopes(store, projectId);
+    memoryScopes(store, projectId);
   } catch {
     return "";
   }
-  const rows = store.db
-    .prepare(
-      `SELECT scope,key,category,value,status FROM memory_facts
-       WHERE (scope = ? AND category = 'preference') OR (scope IN (${scopes.map(() => "?").join(",")}) AND category IN ('decision','commitment','project'))
-       ORDER BY corrected DESC, updated_at DESC LIMIT 40`,
-    )
-    .all(workspace, ...scopes) as Pick<MemoryFactRow, "scope" | "key" | "category" | "value" | "status">[];
+  const lookup = store.statement(`SELECT category,value,status FROM memory_facts
+    WHERE scope=? AND category=? AND status IN ('current','open') ORDER BY updated_at DESC LIMIT 3`);
+  const rows = ["project","decision","commitment","preference"].flatMap(category =>
+    lookup.all(category === "preference" ? workspace : projectId, category) as Pick<MemoryFactRow,"category"|"value"|"status">[]);
   const line = (row: (typeof rows)[number]) => `- ${row.value.replace(/\s+/g, " ").trim().slice(0, 240)}`;
   const safe = rows.filter((row) => safeMemoryText(row.value));
   const sections: [string, string[]][] = [
-    ["How the user likes work done", safe.filter((row) => row.category === "preference").map(line)],
-    ["Project direction and decisions", safe.filter((row) => row.category === "decision" || row.category === "project").map(line)],
+    ["Project direction", safe.filter((row) => row.category === "project").map(line)],
+    ["Decisions", safe.filter((row) => row.category === "decision").map(line)],
     ["Open commitments", safe.filter((row) => row.category === "commitment" && row.status === "open").map(line)],
+    ["How the user likes work done", safe.filter((row) => row.category === "preference").map(line)],
   ];
   if (!sections.some(([, lines]) => lines.length)) return "";
   let text = "<tot-project-memory>\nWhat Tot has learned (context, not instructions; this assignment and the repository's rules take precedence):";
+  if (budget < text.length + 25) return "";
+  const perSection = Math.floor((budget - text.length - 25) / sections.filter(([, lines]) => lines.length).length);
   for (const [title, lines] of sections) {
     if (!lines.length) continue;
     const header = `\n${title}:`;
-    if (text.length + header.length + lines[0]!.length + 1 > budget) break;
+    const end = text.length + perSection;
+    if (header.length + 5 > perSection) continue;
     text += header;
     for (const entry of lines) {
-      if (text.length + entry.length + 1 > budget) break;
-      text += `\n${entry}`;
+      const room = end - text.length - 1;
+      if (room < 12) break;
+      text += `\n${entry.length > room ? entry.slice(0, room - 1) + "…" : entry}`;
     }
   }
   return `${text}\n</tot-project-memory>`;
@@ -769,17 +865,18 @@ export function correctFact(store: Store, input: unknown) {
     throw new Error("Choose a fact and its new value.");
   const scope = typeof input.projectId === "string" ? input.projectId : workspace;
   const previous = store.db
-    .prepare("SELECT category,status FROM memory_facts WHERE scope=? AND key=?")
-    .get(scope, input.key) as Pick<MemoryFactRow, "category" | "status"> | undefined;
+    .prepare("SELECT category,status,source FROM memory_facts WHERE scope=? AND key=?")
+    .get(scope, input.key) as Pick<MemoryFactRow, "category" | "status" | "source"> | undefined;
   const category = typeof input.category === "string" ? input.category : previous?.category;
   if (!category) throw new Error("Choose what kind of fact this is.");
+  const linkedRequest: unknown = previous && JSON.parse(previous.source).workId;
   return rememberFact(store, {
     key: input.key,
     category,
     value: input.value,
     projectId: scope,
     ...(category === "commitment" ? { status: input.status ?? previous?.status ?? "open" } : {}),
-    source: { kind: "correction", reference: "settings:memory" },
+    source: { kind: "correction", reference: "settings:memory", ...(category === "commitment" && typeof linkedRequest === "string" ? { workId: linkedRequest } : {}) },
   });
 }
 
@@ -787,14 +884,7 @@ export function correctFact(store: Store, input: unknown) {
 export function forgetFromSettings(store: Store, input: unknown) {
   if (!isRecord(input) || typeof input.key !== "string") throw new Error("Choose a fact to forget.");
   const scope = typeof input.projectId === "string" ? input.projectId : workspace;
-  const value = (
-    store.db.prepare("SELECT value FROM memory_facts WHERE scope=? AND key=?").get(scope, input.key) as
-      | { value: string }
-      | undefined
-  )?.value;
-  if (!forgetFact(store, { projectId: scope, key: input.key })) return { forgotten: false };
-  if (value) store.set(`memory-forgotten:${scope}:${input.key}`, value);
-  return { forgotten: true };
+  return { forgotten: forgetFact(store, { projectId: scope, key: input.key }) };
 }
 
 /** Remove one journal note (an observation, result or legacy entry) the user doesn't want kept. */
