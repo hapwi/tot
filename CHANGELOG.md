@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clarified that the open-source readiness review applies to public distribution. Owner-authorized releases in the existing private repository follow the normal release process.
+
 - Project chat gives shorter answers to follow-ups, keeps finished worker assignments out of new requests, and distinguishes a paused action from other work still running.
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
