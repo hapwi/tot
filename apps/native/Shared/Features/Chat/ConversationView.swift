@@ -49,10 +49,10 @@ struct ConversationView: View {
                     }
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockViewport.visibleHeight = $0 }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { dockViewport.recordVisible($0) }
             .background {
                 Color.clear
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockViewport.restingHeight = $0 }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { dockViewport.recordUnobstructed($0) }
                     .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             .background { theme.background.ignoresSafeArea() }
@@ -118,15 +118,15 @@ struct ConversationView: View {
             // Keep the actual bottom visible as the composer resizes and replies gain height.
             // While reading history, leave size changes anchored to the reader instead.
             .defaultScrollAnchor(tail.following && !userScrolling ? .bottom : nil, for: .sizeChanges)
-            .onScrollGeometryChange(for: TranscriptEnd.self) { geometry in
-                TranscriptEnd(geometry)
+            .onScrollGeometryChange(for: TranscriptEnd.Changes.self) { geometry in
+                TranscriptEnd(geometry).changes(dragStart: dragStartOffset)
             } action: { previous, next in
-                tail.atEnd = next.atEnd
+                if tail.atEnd != next.atEnd { tail.atEnd = next.atEnd }
                 if next.atEnd {
-                    if !userScrolling { tail.following = true }
-                    returning = false
-                    if !rows.isEmpty { tail.landed = true }
-                } else if userScrolling, let dragStartOffset, next.offset < dragStartOffset - 2 {
+                    if !userScrolling, !tail.following { tail.following = true }
+                    if returning { returning = false }
+                    if !rows.isEmpty, !tail.landed { tail.landed = true }
+                } else if userScrolling, next.draggedIntoHistory, tail.following {
                     // Increasing the offset moves toward the latest message. Only a drag
                     // in the other direction should leave live follow and offer a jump back.
                     tail.following = false
@@ -232,9 +232,8 @@ struct ConversationView: View {
 
     private var composerDock: some View {
         let visibleHeight = dockViewport.visibleHeight
-        let restingHeight = dockViewport.restingHeight ?? visibleHeight
-        let lift = max(0, restingHeight - visibleHeight)
-        let travel = min(300, max(120, restingHeight * 0.38))
+        let lift = dockViewport.keyboardLift
+        let travel = min(300, max(120, dockViewport.restingHeight * 0.38))
         return VStack(spacing: 0) {
             Color.clear.frame(height: cardSlot)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -384,13 +383,25 @@ private struct TranscriptRowContent: View, Equatable {
     }
 }
 
-private struct TranscriptEnd: Equatable {
+private struct TranscriptEnd {
     static let rowSpacing: CGFloat = 16
     static let trailingSpace: CGFloat = 4
     let bottom: CGFloat
     let offset: CGFloat
     let viewportHeight: CGFloat
     let atEnd: Bool
+
+    struct Changes: Equatable {
+        let bottom: CGFloat
+        let viewportHeight: CGFloat
+        let atEnd: Bool
+        let draggedIntoHistory: Bool
+    }
+
+    func changes(dragStart: CGFloat?) -> Changes {
+        Changes(bottom: bottom, viewportHeight: viewportHeight, atEnd: atEnd,
+                draggedIntoHistory: dragStart.map { offset < $0 - 2 } ?? false)
+    }
 
     init(_ geometry: ScrollGeometry) {
         bottom = Self.bottom(height: geometry.contentSize.height, viewport: geometry.containerSize.height,
@@ -421,8 +432,37 @@ private struct TranscriptEnd: Equatable {
 
 /// These measurements shape the dock. SwiftUI's safe area positions it above the keyboard.
 @MainActor @Observable private final class ComposerDockViewport {
-    var visibleHeight: CGFloat = 640
-    var restingHeight: CGFloat?
+    private var visible = CGSize(width: 0, height: 640)
+    private var resting: CGSize?
+    @ObservationIgnored private var unobstructed: CGSize?
+
+    var visibleHeight: CGFloat { visible.height }
+    var restingHeight: CGFloat { resting?.height ?? visible.height }
+    var keyboardLift: CGFloat {
+        guard let resting, abs(resting.width - visible.width) <= 1 else { return 0 }
+        return max(0, resting.height - visible.height)
+    }
+
+    func recordVisible(_ size: CGSize) {
+        visible = size
+        updateRestingSize()
+    }
+
+    func recordUnobstructed(_ size: CGSize) {
+        unobstructed = size
+        updateRestingSize()
+    }
+
+    private func updateRestingSize() {
+        guard let unobstructed, abs(unobstructed.width - visible.width) <= 1 else { return }
+        if let resting, abs(resting.width - unobstructed.width) <= 1 {
+            // The keyboard-ignoring probe can overshoot at dismissal. At the same width,
+            // accept a new resting height only when the two viewports agree.
+            guard abs(visible.height - unobstructed.height) <= 1,
+                  abs(resting.height - unobstructed.height) > 1 else { return }
+        }
+        resting = unobstructed
+    }
 }
 
 private struct TranscriptJumpButton: View {

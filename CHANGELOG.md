@@ -49,7 +49,7 @@
 - On iPhone, new messages and replies stay in view without a separate scroll when you’re already at the bottom. Reading older messages keeps your place.
 - On iPhone, opening the keyboard keeps the latest message in view even after you scroll back down by hand.
 
-- On iPhone, the composer settles with the keyboard as it closes, and scrolling through the conversation does less work while replies stream.
+- On iPhone, the composer no longer briefly expands again as the keyboard closes. The conversation and worker threads do less work during scrolling.
 
 - On iPhone, streaming replies start sooner and plain text appears as it arrives. Result cards stay hidden until their data is ready.
 
