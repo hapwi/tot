@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { extname, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzip } from "node:zlib";
 import react from "@vitejs/plugin-react";
@@ -118,6 +118,21 @@ function companionAssets(): Plugin {
       if (building) buildSource = shellBuildSource(root);
       files.clear();
     },
+    generateBundle() {
+      const pdf = join(root, "node_modules/pdfjs-dist");
+      for (const directory of ["", "cmaps", "iccs", "standard_fonts", "wasm"]) {
+        for (const name of readdirSync(join(pdf, directory)).filter((name) =>
+          /^(LICENSE|NOTICE)(?:[_.-]|$)/i.test(name),
+        )) {
+          const path = directory ? `${directory}/${name}` : name;
+          this.emitFile({
+            type: "asset",
+            fileName: `licenses/pdfjs-dist/${path}`,
+            source: readFileSync(join(pdf, path)),
+          });
+        }
+      }
+    },
     writeBundle(_, bundle) {
       for (const name of Object.keys(bundle)) files.add(name);
     },
@@ -146,6 +161,8 @@ function companionAssets(): Plugin {
     },
     closeBundle() {
       if (!building || !buildSource) return;
+      cpSync(`${root}LICENSE`, `${output}/LICENSE`);
+      files.add("LICENSE");
       cpSync(`${root}web/src/lib/chat/LICENSE.t3`, `${output}/LICENSE.t3`);
       files.add("LICENSE.t3");
       cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`);

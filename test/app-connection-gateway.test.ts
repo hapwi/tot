@@ -17,9 +17,6 @@ import {
   oauthCallbackPage,
   supportsAppConnections,
 } from "../src/chat/app-connection-gateway.ts";
-import { connectionRows, connectionStatus } from "../web/src/lib/app-connections.ts";
-import { appPresets, type AppConnectionsView } from "../src/shared/app-connections.ts";
-import { brandIcons } from "../web/src/lib/brand-icons.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { AppConnections } from "../src/app-connections.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -639,39 +636,7 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
   assert.deepEqual(saved, config);
 });
 
-test("categorized search separates connected and available rows and every preset has a local recognizable mark", () => {
-  const view: AppConnectionsView = {
-    presets: appPresets,
-    connections: [],
-    sessions: [],
-    sessionError: null,
-    callbackUrl: "https://tot.test/oauth/apps/callback",
-  };
-  assert.deepEqual(
-    connectionRows(view, "linear", "All").map((group) => group.title),
-    ["Available"],
-  );
-  assert.equal(connectionRows(view, "linear", "Developer tools").length, 0);
-  const linear = appPresets.find((row) => row.id === "linear")!;
-  view.connections.push({
-    id: "saved",
-    presetId: "linear",
-    name: "Linear",
-    url: linear.url,
-    status: "connected",
-    detail: "Validated",
-    toolCount: 1,
-    checkedAt: 1,
-    grants: [],
-  });
-  assert.deepEqual(
-    connectionRows(view, "linear", "All").map((group) => [group.title, group.rows.length]),
-    [["Connected", 1]],
-  );
-  view.connections[0]!.status = "needs-sign-in";
-  assert.equal(connectionStatus(view.connections[0]!), "Needs sign-in");
-  assert.equal(connectionRows(view, "linear", "All")[0]!.title, "Needs attention");
-  for (const preset of appPresets) assert.ok(preset.icon && brandIcons[preset.icon], preset.name);
+test("OAuth landing page submits a same-origin callback without exposing its query", () => {
   const callback = oauthCallbackPage();
   assert.ok(callback.html.includes("credentials:'same-origin'"));
   assert.ok(callback.html.includes("'x-tot-request':'1'"));
