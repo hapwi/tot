@@ -2,11 +2,11 @@ import XCTest
 
 @MainActor
 final class ViewportTests: XCTestCase {
-    private func launch(result: Bool = false, completion: Bool = false, voicePreview: Bool = false) -> XCUIApplication {
+    private func launch(result: Bool = false, completion: Bool = false, voicePreview: Bool = false,
+                        voicePreviewText: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        // Microphone-free dictation stand-in (debug builds): Dictate shows the live-style waveform
-        // with synthetic levels; Cancel and Finish return to the editor without inserting text.
         if voicePreview { app.launchEnvironment["TOT_UI_VOICE_PREVIEW"] = "1" }
+        if let voicePreviewText { app.launchEnvironment["TOT_UI_VOICE_PREVIEW_TEXT"] = voicePreviewText }
         app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
         app.launchEnvironment["TOT_UI_RESULT_FIXTURE"] = result ? "1" : "0"
         app.launchEnvironment["TOT_UI_COMPLETION_FIXTURE"] = completion ? "1" : "0"
@@ -731,7 +731,11 @@ final class ViewportTests: XCTestCase {
         let stop = app.buttons["tot.stop"]
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         let stopFrame = stop.frame
-        app.buttons["tot.dictate"].tap()
+        let dictate = app.buttons["tot.dictate"]
+        XCTAssertTrue(dictate.isHittable)
+        XCTAssertEqual(dictate.frame.midY, stopFrame.midY, accuracy: 0.5)
+        XCTAssertEqual(dictate.frame.maxX, stopFrame.minX, accuracy: 1)
+        dictate.tap()
 
         let finish = app.buttons["tot.dictation.finish"]
         let waveform = app.descendants(matching: .any)["tot.dictation.waveform"]
@@ -742,6 +746,36 @@ final class ViewportTests: XCTestCase {
 
         app.buttons["tot.dictation.cancel"].tap()
         XCTAssertTrue(stop.waitForExistence(timeout: 2))
+        assertSameSlot(stop.frame, stopFrame, "Cancel restores Stop without ending the response")
+    }
+
+    func testFinishingDictationRestoresToolbarInPlace() {
+        continueAfterFailure = false
+        let app = launch(voicePreview: true, voicePreviewText: "dictated")
+        let editor = app.textViews["tot.composer"]
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Draft")
+        dismissKeyboard(app)
+
+        let model = app.buttons["tot.composer.model"]
+        let dictate = app.buttons["tot.dictate"]
+        let send = app.buttons["tot.send"]
+        XCTAssertTrue(model.isHittable && dictate.isHittable && send.isHittable)
+        let modelFrame = model.frame, dictateFrame = dictate.frame, sendFrame = send.frame
+        dictate.tap()
+
+        let finish = app.buttons["tot.dictation.finish"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 2))
+        assertSameSlot(finish.frame, sendFrame, "Finish stays in the primary slot")
+        finish.tap()
+
+        XCTAssertTrue(send.waitForExistence(timeout: 2))
+        XCTAssertEqual(editor.value as? String, "Draft dictated")
+        assertSameSlot(model.frame, modelFrame, "The model selector returns in its original slot")
+        assertSameSlot(dictate.frame, dictateFrame, "Dictate returns in its original slot")
+        assertSameSlot(send.frame, sendFrame, "Send returns in its original slot")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
     }
 
     /// Controls swapped into the same slot can report accessibility bounds that differ by a fraction

@@ -16,16 +16,22 @@ final class ComposerDictation {
     private var ownsAudioSession = false
     private var transcriber: SpeechTranscriber?
     private var insert: ((String) -> Void)?
-    private var completion: Animation?
+    #if DEBUG
+    private var previewText: String?
 
-    /// `completion` animates the transcript and the return to the editor as one transaction,
-    /// so the composer's height and the transcript inset move together.
-    func start(completion: Animation?, insert: @escaping (String) -> Void) {
+    func startPreview(text: String, insert: @escaping (String) -> Void) {
+        guard phase == .idle else { return }
+        self.insert = insert
+        previewText = text
+        phase = .recording
+    }
+    #endif
+
+    func start(insert: @escaping (String) -> Void) {
         guard phase == .idle else { return }
         let id = UUID()
         sessionID = id
         self.insert = insert
-        self.completion = completion
         notice = nil
         phase = .preparing
         operation = Task {
@@ -84,7 +90,15 @@ final class ComposerDictation {
         }
     }
 
-    func finish() { finish(emptyMessage: "No speech detected. Check the microphone and try again.") }
+    func finish() {
+        #if DEBUG
+        if let previewText {
+            complete(previewText)
+            return
+        }
+        #endif
+        finish(emptyMessage: "No speech detected. Check the microphone and try again.")
+    }
 
     func inputRouteChanged() {
         guard phase == .recording else { return }
@@ -108,16 +122,23 @@ final class ComposerDictation {
             do {
                 let text = try await Self.transcribe(url, with: module)
                 guard sessionID == id else { return }
-                withAnimation(completion) {
-                    if !text.isEmpty { insert?(text) }
-                    cancel()
-                }
+                complete(text)
                 if text.isEmpty { notice = emptyMessage }
             } catch {
                 guard sessionID == id, !Task.isCancelled else { return }
                 cancel()
                 notice = error.localizedDescription
             }
+        }
+    }
+
+    private func complete(_ text: String) {
+        // Reveal the draft and its controls in their final layout, without springing the toolbar into place.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if !text.isEmpty { insert?(text) }
+            cancel()
         }
     }
 
@@ -150,7 +171,9 @@ final class ComposerDictation {
         recordingURL = nil
         transcriber = nil
         insert = nil
-        completion = nil
+        #if DEBUG
+        previewText = nil
+        #endif
         phase = .idle
     }
 
