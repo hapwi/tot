@@ -80,12 +80,20 @@ test("private children sharing Tot's workspace receive an execution role rather 
     Object.values(totChatAdditionalContext(undefined, cwd, id))
       .map((v: any) => v.value)
       .join("");
-  for (const id of ["tot-chat:main", "tot-background:private"])
-    assert.equal(text(id, workspace), "COORDINATOR_ONLY_POLICY_SENTINEL");
+  const chatVoice = /Talk like a teammate who remembers what we're building/;
+  for (const id of ["tot-chat:main", "tot-background:private"]) {
+    const value = text(id, workspace);
+    assert.match(value, /^COORDINATOR_ONLY_POLICY_SENTINEL\n\n/);
+    assert.match(value, chatVoice);
+  }
+  const projectBot = text("tot-project-bot:example", "/projects/example");
+  assert.match(projectBot, chatVoice);
+  assert.doesNotMatch(projectBot, /COORDINATOR_ONLY_POLICY_SENTINEL/);
   for (const id of ["thread:delegated-task:child", "thread:delegated-task:nested-child"])
     for (const cwd of [workspace, undefined]) {
       const value = text(id, cwd);
       assert.doesNotMatch(value, /COORDINATOR_ONLY_POLICY_SENTINEL/);
+      assert.doesNotMatch(value, chatVoice);
       assert.match(value, /private execution worker, not its coordinator/);
       assert.match(value, /Perform the assigned task yourself/);
       assert.match(value, /Do not delegate again unless this assignment explicitly requests it/);

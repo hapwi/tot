@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- Tot’s chat guidance now calls for a direct correction when a later worker report contradicts an earlier status update.
-
-- Main and project chats share a more conversational voice when brainstorming, giving an opinion, or owning a mistake.
-
-- Clarified that the open-source readiness review applies to public distribution. Owner-authorized releases in the existing private repository follow the normal release process.
-
-- Project chat gives shorter answers to follow-ups, keeps finished worker assignments out of new requests, and distinguishes a paused action from other work still running.
-
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.
@@ -72,6 +64,12 @@
 
 ## 0.70.0 candidate
 
+Tot gives clearer answers in chat and keeps file previews up to date as you work.
+
+- Tot gives its take when you ask what it thinks and explores ideas with you in both main and project chat.
+- Project chat answers quick follow-ups directly. Status updates distinguish a step that has paused from work that's still running.
+- When a worker report changes what Tot knows, Tot leads with the correction and tells you where the work stands.
+- The open-source readiness review covers public distribution. Authorized private releases follow the regular release process.
 - Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
 - Add new direct connections using the vendor's HTTPS MCP address. The built-in shortcuts are gone. Saved connections stay unchanged.
 - The app includes Tot’s MIT license and notices for the PDF viewer, file diffs, and browser filtering.
