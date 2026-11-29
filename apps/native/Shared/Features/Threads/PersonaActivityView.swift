@@ -1,8 +1,7 @@
 import SwiftUI
 
-struct PersonaActivityView: View {
+struct PersonaActivityRows: View {
     @Environment(TotStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.conversationTheme) private var theme
     let persona: PersonaActivity
     let environment: String
@@ -17,7 +16,7 @@ struct PersonaActivityView: View {
         let references = threads.map { $0.reference(title: $0.title ?? persona.name, environment: environment) }
             + children.map(\.reference)
             + retained.map { WorkerReference(threadId: $0.id, environmentId: environment, title: $0.title, status: $0.status) }
-        List {
+        Group {
             if !threads.isEmpty {
                 Section {
                     ForEach(threads) { thread in
@@ -28,14 +27,14 @@ struct PersonaActivityView: View {
                         }
                         .listRowBackground(rowSurface)
                     }
-                } header: { Text("Conversations") }
+                } header: { Text(persona.name) }
             }
             if !children.isEmpty || !retained.isEmpty {
                 Section {
                     ForEach(children) { child in
                         NavigationLink(value: child.reference) {
                             threadLabel(child.title, status: child.attention == "approval" ? "Approval needed"
-                                        : child.attention == "question" ? "Needs your response" : child.status.capitalized)
+                                        : child.attention == "question" ? "Needs your response" : child.status.capitalized, detail: [child.model, child.reasoning?.effort].compactMap { $0 }.joined(separator: " · "))
                         }
                         .listRowBackground(rowSurface)
                     }
@@ -48,12 +47,6 @@ struct PersonaActivityView: View {
                 } header: { Text("Workers") }
             }
         }
-        .listStyle(.insetGrouped)
-        .phoneListSurface()
-        .navigationTitle(persona.name)
-        .inlineNavigationTitle()
-        .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .task(id: references.map(\.id)) {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
             for reference in references.prefix(4) { WorkerThreadCache.warm(reference, instance: instance, api: api) }
@@ -64,7 +57,7 @@ struct PersonaActivityView: View {
         theme.card.overlay(theme.foreground.opacity(0.055))
     }
 
-    private func threadLabel(_ title: String, status: String, bot: Bool = false) -> some View {
+    private func threadLabel(_ title: String, status: String, detail: String = "", bot: Bool = false) -> some View {
         let profile = store.personaProfiles[persona.id]
         let active = ["Running", "Working", "Starting"].contains(status)
         let waiting = ["Waiting for workers", "Approval needed", "Needs your response"].contains(status)
@@ -87,7 +80,7 @@ struct PersonaActivityView: View {
                         Circle().fill(waiting ? theme.waiting : theme.settled).frame(width: 5, height: 5)
                             .accessibilityHidden(true)
                     }
-                    Text(status).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    Text(detail.isEmpty ? status : "\(status) · \(detail)").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 }
             }
         }

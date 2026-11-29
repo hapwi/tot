@@ -32,15 +32,22 @@ export function SimulatorDisplay({
   deviceId,
   name,
   basePath,
+  hostFailure,
+  onCheckHost,
   onCapture,
 }: {
   hostId: string;
   deviceId: string;
   name: string;
   basePath: string;
+  hostFailure?: string;
+  onCheckHost: () => void;
   onCapture: (file: File) => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const lastFrame = useRef<HTMLCanvasElement>(null);
+  const wasLive = useRef(false);
+  const [hasFrame, setHasFrame] = useState(false);
   const fallback = useRef<HTMLImageElement>(null);
   const stream = useRef<DeviceStreamClient | null>(null);
   const pointer = useRef<number | null>(null);
@@ -86,6 +93,26 @@ export function SimulatorDisplay({
       canvas.current,
       {
         onStatus: (next, reason) => {
+          if (next !== "streaming" && wasLive.current) {
+            const source = fallback.current?.naturalWidth ? fallback.current : canvas.current;
+            const snapshot = lastFrame.current;
+            if (source && snapshot) {
+              snapshot.width =
+                source instanceof HTMLImageElement ? source.naturalWidth : source.width;
+              snapshot.height =
+                source instanceof HTMLImageElement ? source.naturalHeight : source.height;
+              const ctx = snapshot.getContext("2d");
+              if (ctx && snapshot.width && snapshot.height) {
+                try {
+                  ctx.drawImage(source, 0, 0);
+                  setHasFrame(true);
+                } catch {
+                  setHasFrame(false);
+                }
+              }
+            }
+          }
+          wasLive.current = next === "streaming";
           setStatus(next);
           setDetail(reason);
         },
@@ -94,6 +121,8 @@ export function SimulatorDisplay({
         onInputConnected: setInputReady,
         onUnauthorized: () => {
           setStatus("error");
+          setHasFrame(false);
+          wasLive.current = false;
           setDetail("Reconnect to Tot to view this simulator.");
         },
       },
@@ -142,7 +171,8 @@ export function SimulatorDisplay({
     };
   }, [basePath, deviceId, hostId, live, retry]);
 
-  const interactive = inputReady && live;
+  const stale = !live && Boolean(still || hasFrame);
+  const interactive = inputReady && live && !hostFailure;
   const sendPendingMove = () => {
     if (moveFrame.current === null) return;
     cancelAnimationFrame(moveFrame.current);
@@ -271,6 +301,13 @@ export function SimulatorDisplay({
               style={mediaStyle}
             />
           )}
+          <canvas
+            ref={lastFrame}
+            aria-hidden="true"
+            hidden={!hasFrame || live || Boolean(still)}
+            className="absolute top-1/2 left-1/2"
+            style={mediaStyle}
+          />
           {still && !live && (
             <img
               src={still}
@@ -279,24 +316,28 @@ export function SimulatorDisplay({
               className="absolute inset-0 h-full w-full object-contain"
             />
           )}
-          {status !== "streaming" && (
+          {(!live || hostFailure) && (
             <div
               role="status"
-              className={`absolute grid place-content-center gap-2 px-4 text-center text-sm text-white ${still ? "inset-x-2 bottom-2 rounded-xl bg-black/85 py-2" : "inset-0 bg-black/80"}`}
+              className={`absolute grid place-content-center gap-2 px-4 text-center text-sm text-white ${stale ? "inset-x-2 bottom-2 rounded-xl bg-black/85 py-2" : "inset-0 bg-black/80"}`}
             >
               <span>
-                {status === "error"
-                  ? detail || "Simulator screen is unavailable."
-                  : detail || "Connecting to the live screen…"}
-                {still && " Showing a still image."}
+                {hostFailure ||
+                  detail ||
+                  (status === "error"
+                    ? "Simulator screen is unavailable."
+                    : hasFrame
+                      ? "Reconnecting the screen stream…"
+                      : "Waiting for the first simulator frame…")}
+                {stale && " Showing the last screen image."}
               </span>
-              {status === "error" && (
+              {(status === "error" || hostFailure) && (
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => setRetry((value) => value + 1)}
+                  onClick={hostFailure ? onCheckHost : () => setRetry((value) => value + 1)}
                 >
-                  Reconnect
+                  {hostFailure ? "Check Mac connection" : "Reconnect"}
                 </Button>
               )}
             </div>

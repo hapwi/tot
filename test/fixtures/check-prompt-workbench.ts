@@ -304,15 +304,16 @@ try {
       assert.equal(await editor.getAttribute("placeholder"), "A suggestion for Tot");
 
       const activity = page.getByRole("button", {
-        name: "Approval needed in Calendar Studio. View project activity",
+        name: "View Tot activity",
       });
       await activity.waitFor();
       assert.equal(await activity.count(), 1);
       assert.equal(await page.locator(".tot-activity-card").count(), 0, "no duplicate worker pill");
       await activity.click();
-      const projectActivity = page.getByRole("dialog", { name: "Calendar Studio activity" });
+      const projectActivity = page.getByRole("dialog", { name: "Tot activity" });
       await projectActivity.getByRole("button", { name: /Calendar Studio Project bot/ }).waitFor();
       await projectActivity.getByText("2 workers", { exact: true }).waitFor();
+      await projectActivity.getByRole("button", { name: /Test reminders Working · claude-opus-5-5 · medium/ }).waitFor();
       assert.ok(
         await projectActivity.getByRole("button", { name: "Pause Test reminders" }).isEnabled(),
       );

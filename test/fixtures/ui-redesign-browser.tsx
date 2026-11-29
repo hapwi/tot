@@ -254,10 +254,6 @@ function Fixture() {
                           ]
                         : []
                     }
-                    animate={false}
-                    name="Tot"
-                    awaiting={false}
-                    mood="working"
                   />
                 </>
               )}

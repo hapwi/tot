@@ -65,6 +65,7 @@ export function WorkingCard({
   animate,
   mood,
   avatar,
+  children,
   startedAt,
 }: {
   startedAt?: string | null;
@@ -76,9 +77,14 @@ export function WorkingCard({
   mood: CompanionMood;
   /** Replaces Tot's companion, as for an Act As persona's card. */
   avatar?: ReactNode;
+  children?: (close: () => void) => ReactNode;
 }) {
   const { mounted, open } = useLingeringCard(visible, animate);
+  const [expanded, setExpanded] = useState(false);
   const since = useSteadyStart(visible, startedAt);
+  useLayoutEffect(() => {
+    if (!mounted) setExpanded(false);
+  }, [mounted]);
   if (!mounted) return null;
   return (
     <div
@@ -94,12 +100,12 @@ export function WorkingCard({
           aria-label={open ? `${name}: ${label}` : undefined}
           className="tot-card inline-flex h-7 rounded-lg"
         >
-          <Popover>
+          <Popover open={expanded} onOpenChange={setExpanded}>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 aria-label={`View ${name} activity`}
-                disabled={!open || since === null}
+                disabled={!open || (!children && since === null)}
                 className="inline-flex h-full items-center gap-1.5 rounded-lg pr-2.5 pl-[5px] text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {avatar ?? <Companion className="size-4 shrink-0" mood={mood} label={name} />}
@@ -114,7 +120,11 @@ export function WorkingCard({
                 </span>
               </button>
             </PopoverTrigger>
-            {since !== null && (
+            {children ? (
+              <PopoverContent side="top" align="start" aria-label={`${name} activity`} className="max-h-[min(24rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-2rem)] gap-2 overflow-y-auto p-2">
+                {children(() => setExpanded(false))}
+              </PopoverContent>
+            ) : since !== null && (
               <PopoverContent side="top" align="start" aria-label={`${name} activity`} className="w-auto flex-row items-center gap-4 px-3 py-2">
                 <span className="text-ui-xs">Time working</span>
                 <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />

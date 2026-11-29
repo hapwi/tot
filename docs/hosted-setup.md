@@ -14,7 +14,7 @@ Existing installations using `TOT_PUBLIC_ORIGIN` retain that configured address 
 
 ## Pair a device
 
-1. On the host, choose **Settings → Host & devices → Pair device**.
+1. On the host, choose **Settings → Connect my phone**. You can also open **Settings → Host & devices → Pair device**.
 2. Name the device, choose its access, and create a pairing link.
 3. Open the link in a browser on the other device, or paste it into the Tot desktop connection window. Confirm the device name and connect.
 

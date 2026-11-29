@@ -140,7 +140,7 @@ try {
   await wantedDevice.press("Enter");
   await picker.filter({ hasText: "iPhone 17 Pro" }).waitFor();
   await page.getByRole("button", { name: "Open", exact: true }).click();
-  await page.getByText("Showing a still image.", { exact: false }).waitFor();
+  await page.getByText("Showing the last screen image.", { exact: false }).waitFor();
   await page.getByRole("img", { name: "Last simulator screenshot" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Rotate" }).isDisabled(), true);
   serveVideo = true;

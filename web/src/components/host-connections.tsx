@@ -52,19 +52,23 @@ type Host = {
 export function HostConnections({
   onError,
   onboarding = false,
+  pairRequest = 0,
 }: {
   onError: (message: string) => void;
   onboarding?: boolean;
+  pairRequest?: number;
 }) {
-  return <HostConnectionsContent {...useHostConnectionsController({ onError, onboarding })} />;
+  return <HostConnectionsContent {...useHostConnectionsController({ onError, onboarding, pairRequest })} />;
 }
 
 function useHostConnectionsController({
   onError,
   onboarding = false,
+  pairRequest = 0,
 }: {
   onError: (message: string) => void;
   onboarding?: boolean;
+  pairRequest?: number;
 }) {
   const data = useSetting<Host>(settingsSources.machines, (error) => onError(error.message));
   const [label, setLabel] = useState("My device");
@@ -78,7 +82,8 @@ function useHostConnectionsController({
   const [busy, setBusy] = useState(false);
   const [invitation, setInvitation] = useState<PairingInvitation | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [pairing, setPairing] = useState(false);
+  const [pairing, setPairing] = useState(pairRequest > 0);
+  useEffect(() => { if (pairRequest > 0) setPairing(true); }, [pairRequest]);
   const [unpairing, setUnpairing] = useState(false);
   const [now, setNow] = useState(Date.now);
   const load = async () => {
@@ -315,7 +320,7 @@ function HostConnectionsContent(viewState: ReturnType<typeof useHostConnectionsC
         )}
       </SettingsSection>
 
-      <PairedDevicesSection viewState={viewState} />
+      <div className={viewState.pairing ? "order-first" : undefined}><PairedDevicesSection viewState={viewState} /></div>
 
       {!onboarding && (
         <SettingsSection title="Other Tot hosts">

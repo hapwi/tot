@@ -328,7 +328,7 @@ final class ViewportTests: XCTestCase {
         capture("native-thread-card-details")
         app.buttons["Done"].tap()
         app.buttons["Working"].tap()
-        XCTAssertFalse(app.descendants(matching: .any)["tot.coordinator-working"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["tot.coordinator-working"].exists, "Project work keeps the single activity button visible")
         capture("native-thread-and-project-cards")
     }
 

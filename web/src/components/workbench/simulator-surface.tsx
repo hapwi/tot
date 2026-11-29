@@ -513,6 +513,9 @@ export function SimulatorSurfaceView({
             deviceId={device.id}
             name={device.name}
             basePath={state.hubBasePath}
+            hostFailure={state.hostStatuses[device.hostId]?.status === "failed"
+              ? `Mac connection needs attention. ${state.hostStatuses[device.hostId]?.detail || "Check the simulator host in Setup."}` : undefined}
+            onCheckHost={() => { setSetup(true); void act("Checking Mac connection…", refresh); }}
             onCapture={onCapture}
           />
         )

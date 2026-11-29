@@ -51,7 +51,7 @@ struct OnboardingView: View {
                 .frame(width: 78, height: 78)
             Text(store.connection == nil ? "Connect to Tot" : "Reconnect to Tot")
                 .font(.tot(.largeTitle, weight: .medium))
-            Text("On your host, open Settings → Host & devices. Scan the QR code or paste the pairing link here.")
+            Text("On the computer running Tot, open Settings → Connect my phone, then choose Create pairing code. Scan that code here or paste the pairing link.")
                 .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

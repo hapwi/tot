@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct ConversationView: View {
+    @Environment(\.scenePhase) private var scene
+    @State private var lastVisibleRow: String?
+    @State private var restoredReadingKey: String?
+    @State private var readerTookControl = false
+    @State private var returnedSince: Date?
+    @State private var returnedAt = Date()
     @State private var sendMotion = MessageSendTransitionCoordinator()
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
@@ -30,6 +36,11 @@ struct ConversationView: View {
     var body: some View {
         transcript
             .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let returnedSince, readingKey == restoredReadingKey {
+                    ReturnSummary(since: returnedSince, until: returnedAt) { self.returnedSince = nil }
+                }
+            }
             .overlayPreferenceValue(TranscriptBoundsKey.self) { bounds in
                 if let dock = bounds.dock {
                     GeometryReader { surface in
@@ -56,7 +67,17 @@ struct ConversationView: View {
                     .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             .background { theme.background.ignoresSafeArea() }
-            .onDisappear { sendMotion.cancel() }
+            .onDisappear { saveReadingPosition(); sendMotion.cancel() }
+            .onChange(of: scene) { _, phase in
+                guard let key = readingKey else { return }
+                if phase == .background {
+                    saveReadingPosition()
+                    UserDefaults.standard.set(Date.now, forKey: key + ".left")
+                } else if phase == .active {
+                    returnedAt = .now
+                    returnedSince = UserDefaults.standard.object(forKey: key + ".left") as? Date
+                }
+            }
             .onChange(of: store.connection?.instanceId) { _, _ in sendMotion.cancel() }
             .onChange(of: reduceMotion) { _, reduced in if reduced { sendMotion.cancel() } }
             .sheet(item: $openWorker) { worker in
@@ -87,6 +108,11 @@ struct ConversationView: View {
                         VStack(spacing: 12) {
                             CompanionView().frame(width: 72, height: 72)
                             Text("What are we working on?").font(.tot(.title3, weight: .medium))
+                            if store.composerText.isEmpty, store.state?.discovery?.projects?.isEmpty == false {
+                                Button("Review recent project changes") {
+                                    store.composerText = "Summarize what changed in my projects this week, with evidence."
+                                }.buttonStyle(.bordered)
+                            }
                         }
                         .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
                     }
@@ -111,6 +137,11 @@ struct ConversationView: View {
             .accessibilityValue(ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1"
                 ? "rows=\(rows.count) last=\(rows.last?.id ?? "-") following=\(tail.following) atEnd=\(tail.atEnd) scrolling=\(userScrolling)" : "")
             #endif
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { visible in
+                guard !tail.following || userScrolling else { return }
+                let visibleIDs = Set(visible)
+                lastVisibleRow = rows.first { visibleIDs.contains($0.id) }?.id
+            }
             .scrollPosition($position, anchor: .bottom)
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -148,6 +179,7 @@ struct ConversationView: View {
                 // A drag always belongs to the reader, including one that interrupts a jump to latest.
                 if phase == .interacting {
                     sendMotion.cancel()
+                    readerTookControl = true
                     returning = false
                     tail.landed = true
                 }
@@ -172,6 +204,30 @@ struct ConversationView: View {
                     }
                 }
             }
+            .task(id: rows.isEmpty ? nil : readingKey.map { $0 + (store.phase == "Connected" && !store.restoredSnapshot ? ".live" : ".cached") }) {
+                guard let key = readingKey, !rows.isEmpty, restoredReadingKey != key else { return }
+                if let saved = UserDefaults.standard.string(forKey: key), !readerTookControl {
+                    while !store.conversationRows.contains(where: { $0.id == saved }) && store.hasOlder {
+                        guard store.phase == "Connected", !store.restoredSnapshot else { return }
+                        guard !readerTookControl, !Task.isCancelled, readingKey == key else { return }
+                        let count = store.conversationRows.count
+                        await store.loadOlder()
+                        if store.conversationRows.count <= count { break }
+                    }
+                    guard !Task.isCancelled, readingKey == key else { return }
+                    if !readerTookControl, let index = store.conversationRows.firstIndex(where: { $0.id == saved }) {
+                        tail.following = false
+                        tail.landed = true
+                        lastVisibleRow = saved
+                        firstDisplayedID = store.conversationRows[max(0, index - Self.historyBatch)].id
+                        await Task.yield()
+                        if !Task.isCancelled && !readerTookControl { proxy.scrollTo(saved, anchor: .top) }
+                    } else if store.restoredSnapshot && !readerTookControl { return }
+                }
+                restoredReadingKey = key
+                returnedAt = .now
+                returnedSince = UserDefaults.standard.object(forKey: key + ".left") as? Date
+            }
             .task(id: rows.isEmpty) {
                 // The native bottom anchor lands the reading copy. Reconnects and foregrounding
                 // must not issue a second scroll after it is already visible.
@@ -185,6 +241,7 @@ struct ConversationView: View {
                 // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
                 guard let target else { return }
                 store.jumpTarget = nil
+                readerTookControl = true
                 guard let index = allRows.firstIndex(where: { $0.id == target || $0.contains(message: target) }) else { return }
                 let row = allRows[index]
                 tail.following = false
@@ -212,7 +269,19 @@ struct ConversationView: View {
         }
     }
 
+    private var readingKey: String? {
+        guard let record = store.connection, let state = store.state, state.instanceId == record.instanceId else { return nil }
+        return "Tot.reader.\(record.instanceId).\(record.deviceId).\(state.coordinator?.session?.threadId ?? "conversation")"
+    }
+
+    private func saveReadingPosition() {
+        guard let key = readingKey, key == restoredReadingKey else { return }
+        if tail.following { UserDefaults.standard.removeObject(forKey: key) }
+        else if let lastVisibleRow { UserDefaults.standard.set(lastVisibleRow, forKey: key) }
+    }
+
     private func returnToLatest() {
+        readerTookControl = true
         returning = true
         userScrolling = false
         dragStartOffset = nil
@@ -346,7 +415,12 @@ struct ConversationView: View {
     private var connectionNotice: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).accessibilityHidden(true)
-            Text(store.hostUpdateTitle ?? String(localized: "Reconnecting to host"))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.hostUpdateTitle ?? String(localized: "Reconnecting to host"))
+                if store.hostUpdateTitle == nil, let synced = store.lastSynced {
+                    Text("Last synced \(synced.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary)
+                }
+            }
         }
         .font(.tot(.caption))
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -354,6 +428,45 @@ struct ConversationView: View {
         .allowsHitTesting(false)
     }
 
+}
+
+/// Show host-recorded worker results from the time the phone was away.
+private struct ReturnSummary: View {
+    @Environment(TotStore.self) private var store
+    let since: Date
+    let until: Date
+    let dismiss: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        let results = store.conversationRows.compactMap { row -> ChatMessage? in
+            guard case .workerResult(let message) = row,
+                  let date = NativeTimestampParser.parse(message.created_at),
+                  date > since, date <= until else { return nil }
+            return message
+        }
+        if !results.isEmpty {
+            HStack(alignment: .top) {
+                DisclosureGroup("While you were away · \(results.count)", isExpanded: $expanded) {
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            ForEach(results) { message in
+                                if let result = WorkerResult(message) {
+                                    Button("\(result.title) · \(result.status)") { store.jumpTarget = message.id; dismiss() }
+                                }
+                            }
+                            ForEach(store.projectActivity.flatMap(\.agents).filter(\.isExecuting)) { agent in
+                                Text("\(agent.title) · Running")
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 125)
+                }
+                Button("Dismiss", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
+            }
+            .font(.tot(.footnote)).padding(.horizontal).padding(.vertical, 6)
+            .background(.regularMaterial)
+        }
+    }
 }
 
 /// A streaming update should only rebuild the content of rows whose inputs actually changed.

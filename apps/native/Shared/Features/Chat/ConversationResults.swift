@@ -39,6 +39,15 @@ struct ConversationResults: View {
             }
             ForEach((store.state?.releases ?? []).filter { display.releases.contains($0.id) }) { release in
                 DisclosureGroup {
+                    if let repository = release.repositoryUrl?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased(),
+                       repository == "https://github.com/hapwi/tot" {
+                        if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                            LabeledContent("This app", value: "v\(version)")
+                        }
+                        if let version = store.state?.service?.version {
+                            LabeledContent("Connected Tot host", value: "v\(version)")
+                        }
+                    }
                     Text(release.summary).textSelection(.enabled)
                     ForEach(release.changes ?? [], id: \.self) { Text($0) }
                     ForEach(release.checks ?? [], id: \.self) { Label($0, systemImage: "checkmark.circle") }

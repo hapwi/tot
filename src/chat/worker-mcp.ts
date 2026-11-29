@@ -1010,7 +1010,7 @@ export class WorkerMcp {
           .map((id) => store.all("work", "id=?", id)[0]?.request ?? "")
           .find((text) => text.trim());
         args.modelSelection =
-          defaultWorkerSelection(store, request ?? "", catalog.providers) ??
+          defaultWorkerSelection(store, request ?? "", catalog.providers, projectId) ??
           chat.modelSelection(session.selection);
       }
       // Send a known effort so Tot can report what the worker runs with; T3 otherwise falls back

@@ -82,6 +82,8 @@ Object.assign(shell.getState(), {
               parentThreadId: projectBot.threadId,
               runId: "test-run",
               title: "Test reminders",
+              model: "claude-opus-5-5",
+              reasoning: { effort: "medium", label: "Medium" },
               status: "running",
             },
           ],

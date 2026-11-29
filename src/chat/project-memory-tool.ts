@@ -16,7 +16,7 @@ const projectCategories = new Set(["decision", "commitment", "project"]);
 export const projectMemoryTool: McpTool = {
   name: "tot_project_memory",
   description:
-    "Shared memory for your project, used by Tot, you and your workers. action=recall (optional query) returns the user's preferences and this project's direction, decisions, open commitments and recent results. Recall before planning or when the user refers to something earlier. action=remember saves a durable fact the user stated in this conversation: category preference|profile (about the user, shared everywhere) or decision|commitment|project (this project). Put the user's exact words in evidence; set correction:true when they change an earlier fact. Reuse its key, or identify the old key with replacesKey. Without the user's words it is saved only as your observation. Never store secrets.",
+    "Shared memory for your project, used by Tot, you and your workers. action=recall (optional query) returns the user's preferences and this project's direction, decisions, open commitments and recent results. Recall before planning or when the user refers to something earlier. action=remember saves a durable fact the user stated in this conversation: category preference|profile for the user or decision|commitment|project for this project. For a recurring preference specific to this project, set preferenceScope=project. Keep one-off task or model choices on the current assignment. Put the user's exact words in evidence; set correction:true when they change an earlier fact. Reuse its key, or identify the old key with replacesKey. Without the user's words it is saved only as your observation. Never store secrets.",
   inputSchema: {
     type: "object",
     properties: {
@@ -24,6 +24,7 @@ export const projectMemoryTool: McpTool = {
       query: { type: "string", maxLength: 500 },
       key: { type: "string", description: "Stable lowercase dotted key, e.g. release.day or style.tests." },
       category: { enum: ["preference", "profile", "decision", "commitment", "project"] },
+      preferenceScope: { enum: ["project", "user"], description: "For recurring preferences only. Other projects do not inherit a project preference." },
       value: { type: "string", maxLength: 3000 },
       evidence: { type: "string", maxLength: 2000, description: "The user's exact words." },
       replacesKey: { type: "string", maxLength: 100 },
@@ -78,7 +79,9 @@ export function projectMemory(
     throw new Error("Use a stable key, a supported category and a non-secret value.");
   const quote = typeof evidence === "string" ? evidence.trim() : "";
   const said = quote.length >= 4 ? humanMessages(projection).find((message) => message.text.includes(quote)) : undefined;
-  const scope = personal.has(category) ? workspace : projectId;
+  if (args.preferenceScope !== undefined && (category !== "preference" || !["project", "user"].includes(String(args.preferenceScope))))
+    throw new Error("Choose a scope only for a recurring preference.");
+  const scope = personal.has(category) && args.preferenceScope !== "project" ? workspace : projectId;
   if (!said) {
     // A bot's own conclusion is useful context but not the user's decision.
     if (!projectCategories.has(category))

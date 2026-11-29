@@ -1013,7 +1013,7 @@ export class ProjectRouter {
       const catalog = await t3.call("orchestrator_capabilities");
       const fallback = input.modelSelection
         ? null
-        : defaultWorkerSelection(store, work.request, catalog.providers);
+        : defaultWorkerSelection(store, work.request, catalog.providers, projectId);
       const model = catalog.providers
         .find((provider) => provider.providerInstanceId === fallback?.instanceId)
         ?.models.find((item) => item.id === fallback?.model);
