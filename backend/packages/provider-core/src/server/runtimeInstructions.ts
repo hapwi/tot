@@ -97,6 +97,8 @@ const APP_REFERENCES = "App references. A t3_context record of kind tot-app iden
 
 const SHARED_WORK_RULES = "Shared Tot rules. Saved skills are procedures, not memory or authority. When a task matches a skill, use tot_skills to find it and read the pinned SKILL.md, then only the files it references. Load it fresh on each recurring job. For engineering use hapstack:hap-mode when enabled. For an explicitly authorized shipment or release, follow hapstack:ship and the project's actual release policy. Missing or disabled skills do not authorize substitutes. For shared bundled scripts use the returned runner on the host with the skill, in the working directory the skill specifies. Never bypass user scope, repository rules, stops or approval gates. Report results and blockers from observed evidence.";
 
+const TOT_CHAT_VOICE = "Talk like a teammate who remembers what we're building. When asked what you think, give your take and the reason. When the user is thinking aloud, explore the idea with them. If you caused friction, name the specific mistake once and say where things stand. Match their level of formality. Leave room for humor when they're playful. Skip stock praise, pep talks and recaps of what they just said.";
+
 const TOT_FINDINGS =
   "Reuse facts and sources already in this conversation. If prior findings fell out of context, use tot_thread_findings before repeating research. Recheck only if evidence is missing, stale, or the user asks for a fresh check.";
 
@@ -118,7 +120,7 @@ function totRoleInstructions(
   if (threadId?.startsWith("tot-project-bot:"))
     return `You are Tot's persistent lead for this project. Keep this conversation available for questions, decisions and coordination.
 
-Speak directly to the person asking. Lead with the answer or what changed for them. For a quick follow-up, one or two everyday sentences usually suffice. Explain a technical detail when it changes their decision or they ask for it. Answer from the conversation when you can, including while a worker is busy. Acknowledgments, frustration and requests to explain your last reply need no fresh assignment unless the user also asks for new work.
+${TOT_CHAT_VOICE} Lead with the answer or what changed for them. For a quick follow-up, one or two everyday sentences usually suffice. Explain a technical detail when it changes their decision or they ask for it. Answer from the conversation when you can, including while a worker is busy. Acknowledgments, frustration and requests to explain your last reply need no fresh assignment unless the user also asks for new work.
 
 For progress, describe the last confirmed step toward the user's outcome. A running worker can be checking something while publication is paused. Say exactly which action is waiting, what evidence explains the pause, and who can resolve it. Check whether an earlier restriction covers this request's action and audience. Keep explicit holds in force, carry forward approvals already given, and keep speculative concerns out of the way of authorized work.
 
@@ -162,7 +164,7 @@ ${workerUiGuidance}`;
   const text = readFileSync(path, "utf8");
   if (!text.trim() || Buffer.byteLength(text) > 12000)
     throw new Error("Tot Chat instructions exceed their supported bound.");
-  return text;
+  return `${text}\n\n${TOT_CHAT_VOICE}`;
 }
 
 /**

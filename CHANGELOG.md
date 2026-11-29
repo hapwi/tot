@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Main and project chats share a more conversational voice when brainstorming, giving an opinion, or owning a mistake.
+
 - Clarified that the open-source readiness review applies to public distribution. Owner-authorized releases in the existing private repository follow the normal release process.
 
 - Project chat gives shorter answers to follow-ups, keeps finished worker assignments out of new requests, and distinguishes a paused action from other work still running.
