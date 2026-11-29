@@ -40,6 +40,7 @@ import {
   workerHapmodeGuidance,
   workerUiGuidance,
 } from "../hapstack-context.ts";
+import { workerMemoryBrief } from "../personal-memory.ts";
 import {
   projectBotBinding,
   projectBotOriginRun,
@@ -937,13 +938,14 @@ export class NativeMcp {
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
       const { timeoutMs: _wait, ...asyncArgs } = args;
+      const memory = delegate ? workerMemoryBrief(this.chat.store, projection.thread.projectId) : "";
       const forwarded =
         delegate && typeof args.task === "string"
           ? {
               ...asyncArgs,
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\nStay in the assigned checkout and follow its repository rules. If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}`,
+              task: `${args.task.trim()}\n\nStay in the assigned checkout and follow its repository rules. If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : followup && workflow && typeof args.message === "string"
             ? { ...args, message: `${args.message}\n\n${workflow}` }

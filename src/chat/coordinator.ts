@@ -13,6 +13,7 @@ import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
+import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
 import { resultPreviewView } from "./result-previews.ts";
@@ -84,7 +85,7 @@ import { normalizeReplyTarget, replyReference } from "../replies.ts";
 import { finishQueuedWork } from "../queue.ts";
 import { automationPaused, observeAutomationControl } from "./automation-pause.ts";
 import { adoptRestartedRun, pendingUpdateRun } from "./restart-ownership.ts";
-import { factEnvelope } from "../personal-memory.ts";
+import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
 import { rememberMedia } from "../artifacts.ts";
 import type { HtmlRenderReference } from "../shared/published-visual.ts";
 import {
@@ -2586,6 +2587,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     rememberMedia(this.store, id, text);
     if (!message.streaming) acknowledgeTaskReports(this.store, id);
     if (!message.streaming) this.update(work.id, { result: text });
+    // The reply's own <tot-facts> block is checked against the user's words and saved once.
+    if (!message.streaming && text !== message.text && !this.store.get(`memory-applied:${id}`)) {
+      this.store.set(`memory-applied:${id}`, true);
+      applyMemoryCandidates(this.store, work, message.text, message.id);
+    }
   }
   receiveActivity(value: ChatTurnItem, sequence: number) {
     if (
@@ -4098,6 +4104,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
+            ...(registeredPersona() && projectBot ? [projectMemoryTool] : []),
             ...(child
               ? []
               : [
@@ -4182,6 +4189,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             id: body.id,
             result: { content: [{ type: "text", text: JSON.stringify(value) }] },
           });
+        }
+        if (child && params.name === projectMemoryTool.name) {
+          if (!registeredPersona() || !projectBot || !childProjection)
+            throw new Error("Only an active project bot can use its project memory.");
+          assertInvocation();
+          result = projectMemory(
+            this.store,
+            childProjection,
+            (params.arguments ?? {}) as Record<string, unknown>,
+          );
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         if (child && params.name === personaRoutineTool.name) {
           if (!registeredPersona() || !childProjection)

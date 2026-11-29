@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Store, ReadStore } from "./store.ts";
+import { journalEntry } from "./personal-memory.ts";
 
 export const HANDOFF_FIELDS =
   'Handoff fields: summary is non-empty text; changedFiles, unfinished, decisions and risks are lists of strings. checks is a list of objects with command (the exact executed command, one line, at most 300 characters), result and optional note and evidenceItemId. result must be "passed", "failed" or "not-run"; put explanations in note, not result. evidenceItemId is the exact native command item.id (at most 1000 characters), never a tool-call ID or output chunk ID; omit it when unavailable and state the missing evidence. Tot independently verifies check exits. proof is a list of at most 8 exact posted IDs returned by tot_proof for this task, never paths, URLs, commit hashes, command IDs or handoff receipts. Use proof: [] when none were posted or tot_proof is unavailable; describe other evidence in summary or checks. Never invent proof or mark an unrun check passed. Limits: 20 checks, 50 changedFiles, 20 unfinished items, 8 decisions and 8 risks; keep notes and list entries within 300 characters and summary within 2000 characters.';
@@ -141,6 +142,7 @@ export function saveHandoff(
     if (!saved) store.set(key, receipt);
     store.set(runKey(ref), receiptId);
   });
+  if (!saved) learnFromHandoff(store, ref, handoff, receiptId);
   return { ...receipt, state: handoffState(store, receipt) };
 }
 /** The latest handoff saved for this exact run, if any. */
@@ -181,3 +183,31 @@ export const checkVerificationKey = (handoffId: string) =>
   `check-verification:${handoffId}` as const;
 export const handoffVerification = (store: ReadStore, handoffId: string) =>
   store.get<CheckVerification>(checkVerificationKey(handoffId));
+
+/**
+ * A finished worker result becomes project history Tot and later workers can draw on. It is
+ * labelled as the worker's report: its decisions are observations, not the user's decisions.
+ */
+function learnFromHandoff(
+  store: Store,
+  ref: { workId: string; threadId: string; runId: string },
+  handoff: WorkerHandoff,
+  receiptId: string,
+) {
+  const projectId = store.all("work", "id=?", ref.workId)[0]?.project_id;
+  if (!projectId || projectId === "__workspace__") return;
+  const source = { kind: "coordinator", reference: `worker-handoff:${receiptId}` };
+  const clip = (text: string, max: number) => text.replace(/\s+/g, " ").trim().slice(0, max);
+  const entries: [string, string][] = [
+    ["result", clip(handoff.summary, 600)],
+    ...(handoff.decisions ?? []).slice(0, 4).map((text): [string, string] => ["observation", `Worker decided: ${clip(text, 300)}`]),
+    ...handoff.unfinished.slice(0, 3).map((text): [string, string] => ["unfinished", clip(text, 300)]),
+  ];
+  try {
+    entries.forEach(([kind, text], index) => {
+      if (text) journalEntry(store, { id: `${receiptId}:${index}`, projectId, kind, text, source });
+    });
+  } catch {
+    // Memory is best effort: a project that left Tot's inventory keeps its handoff regardless.
+  }
+}
