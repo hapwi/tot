@@ -324,7 +324,8 @@ export async function appConnectionGateway(
           guard();
         }
         const value = sharedProjectWork(chat.store, actor, args);
-        if (args.action === "assign" && "clientRequestId" in value && typeof args.id === "string") {
+        if ("assignment" in value && value.assignment) {
+          const { assignment, clientRequestId } = value;
           const selection = run.modelSelection ?? thread.modelSelection;
           const target = args.target ?? {
             providerInstanceId: selection.instanceId,
@@ -360,7 +361,7 @@ export async function appConnectionGateway(
                 task.origin === "app_owned" &&
                 task.threadId === actor.threadId &&
                 !!task.childThreadId &&
-                contributorSlot(task.childThreadId) === value.clientRequestId,
+                contributorSlot(task.childThreadId) === clientRequestId,
             ) ?? [];
           if (matches.length > 1)
             throw new Error(
@@ -370,7 +371,7 @@ export async function appConnectionGateway(
           const prior = teamDispatch(
             chat.store,
             actor,
-            args.id,
+            assignment.id,
             session,
             target,
             match?.childThreadId ? { threadId: match.childThreadId, taskId: match.id } : undefined,
@@ -379,11 +380,12 @@ export async function appConnectionGateway(
             const launch = await native.rpc("tools/call", {
               name: "delegate_task",
               arguments: {
-                clientRequestId: value.clientRequestId,
+                clientRequestId,
                 target,
                 mode: "async",
                 isolation: "shared",
-                task: `Assignment ${args.id}: ${args.title}\nWork in this shared checkout through tot_shared_work. Read status for peer scopes, read your assigned files, save versions, then hand off the result and evidence. Integration belongs to the parent.`,
+                title: assignment.title.slice(0, 512),
+                task: `Assignment ${assignment.id}\nOwned paths: ${JSON.stringify(assignment.paths)}\n\n${assignment.brief}\n\nWork in this shared checkout through tot_shared_work. Read status for peer scopes, read your assigned files, save versions, then hand off the result and evidence. Integration belongs to the parent.`,
               },
             });
             const receipt = launch.structuredContent;
@@ -396,7 +398,7 @@ export async function appConnectionGateway(
               throw new Error(
                 "Contributor acceptance is unconfirmed. Inspect native tasks and retry the same assignment in this session.",
               );
-            teamDispatch(chat.store, actor, args.id, session, target, {
+            teamDispatch(chat.store, actor, assignment.id, session, target, {
               threadId: receipt.childThreadId,
               taskId: receipt.taskId,
             });

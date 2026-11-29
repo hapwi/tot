@@ -42,6 +42,7 @@ type FileDraft = DraftBase & { path: string; previous?: DraftBase[] };
 type Assignment = {
   id: string;
   title: string;
+  brief?: string; // Older assignments used their title as the entire brief.
   files: FileDraft[];
   status: "assigned" | "editing" | "ready" | "applying" | "integrated" | "withdrawn";
   threadId?: string;
@@ -153,7 +154,7 @@ function visible(board: Board) {
     ...board,
     directoryIdentity: undefined,
     index: undefined,
-    assignments: board.assignments.map(({ dispatchSession, ...task }) => ({
+    assignments: board.assignments.map(({ dispatchSession, brief: _brief, ...task }) => ({
       ...task,
       dispatch: task.threadId ? "accepted" : dispatchSession ? "unconfirmed" : "not-started",
       files: task.files.map((file) => ({
@@ -183,7 +184,7 @@ export function projectTeams(store: Store, environment: string, projectId: strin
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
   description:
-    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read returns a file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. No action commits or publishes.",
+    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. No action commits or publishes.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -208,7 +209,13 @@ export const sharedWorkTool: McpTool = {
         ],
       },
       id: { type: "string", description: "Stable assignment name, unique in this checkout." },
-      title: { type: "string" },
+      title: { type: "string", description: "Short assignment label." },
+      brief: {
+        type: "string",
+        maxLength: 64000,
+        description:
+          "Required for new assignments. Complete instructions delivered to the contributor, including exact outputs, constraints and acceptance checks.",
+      },
       target: {
         type: "object",
         description:
@@ -350,8 +357,15 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     const owner = board.owner === actor.threadId;
     if (action === "inspect") return snapshot(root, label(args.path, 240));
     if (action === "read") {
-      const task = taskOf(board),
-        file = task.files.find((entry) => entry.path === args.path);
+      const task = taskOf(board);
+      if (args.path === undefined)
+        return {
+          id: task.id,
+          title: task.title,
+          brief: task.brief ?? task.title,
+          paths: task.files.map((file) => file.path),
+        };
+      const file = task.files.find((entry) => entry.path === args.path);
       if (!file) throw new Error("Choose a file in this assignment.");
       const version = args.version === undefined ? lastBlob(file) : args.version;
       const history = [...(file.previous ?? []), file];
@@ -394,9 +408,13 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         throw new Error("Choose a stable assignment ID and 1–32 exact paths.");
       const paths = args.paths.map((path) => label(path, 240));
       const prior = board.assignments.find((item) => item.id === id);
+      const brief = prior && args.brief === undefined ? (prior.brief ?? prior.title) : args.brief;
+      if (typeof brief !== "string" || !brief.trim() || brief.length > 64000)
+        throw new Error("Provide the contributor's complete brief (up to 64,000 characters).");
       if (prior) {
         if (
           prior.title !== title ||
+          (prior.brief ?? prior.title) !== brief ||
           JSON.stringify(prior.files.map((f) => f.path)) !== JSON.stringify(paths)
         )
           throw new Error("That assignment ID already has a different scope.");
@@ -418,11 +436,11 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
           if (blob) store.set(`shared-work-blob:${blob}`, text);
           files.push({ path, base: blob, mode, versions: [] });
         }
-        board.assignments.push({ id, title, files, status: "assigned" });
+        board.assignments.push({ id, title, brief, files, status: "assigned" });
         save(board);
       }
       return {
-        ...visible(board),
+        assignment: { id, title, brief, paths },
         clientRequestId: contributorKey(board.owner, board.checkout, id),
       };
     }

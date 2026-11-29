@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Project teams can share an isolated checkout, see who owns each file and review proposed changes together. Handing off work saves it locally. The integration owner chooses when to apply it.
+- Project teams can share an isolated checkout, see who owns each file and review proposed changes together. Each contributor receives the full instructions behind its short assignment title. Handing off work saves it locally. The integration owner chooses when to apply it.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
 

@@ -283,6 +283,21 @@ test("process death after one file lands resumes the accepted handoff from disk"
   }
 });
 
+test("existing title-only assignments retain their original brief on replay", (t) => {
+  const f = setup(t);
+  f.assign("legacy", ["legacy.txt"]);
+  f.store.db.exec(
+    "UPDATE settings SET value=json_remove(value,'$.assignments[0].brief') WHERE key GLOB 'shared-project-work:*'",
+  );
+  const original = { id: "legacy", title: "Work on legacy", paths: ["legacy.txt"] };
+  const revision = f.revision();
+  const replay = f.lead("assign", original);
+  assert.ok("assignment" in replay);
+  assert.deepEqual(replay.assignment, { ...original, brief: original.title });
+  assert.equal(f.revision(), revision);
+  assert.deepEqual(f.call(f.worker("legacy"), { action: "read", id: "legacy" }), replay.assignment);
+});
+
 test("a team cannot adopt another checkout, worker, request key or pending dispatch", (t) => {
   const f = setup(t),
     id = "doc";
@@ -597,15 +612,20 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
   };
   assert.equal((await request(f.actor, lostArgs)).isError, true);
   assert.equal(f.status().assignments.find((a) => a.id === "lost")?.dispatch, "unconfirmed");
+  const { brief: lostBrief, ...retry } = lostArgs;
   const recovered = await request(
     f.actor,
-    lostArgs,
+    retry,
     "tot_shared_work",
     "tools/call",
     "replacement-credential",
   );
   assert.ok(!recovered.isError, JSON.stringify(recovered));
   assert.equal(f.status().assignments.find((a) => a.id === "lost")?.taskId, "task-lost");
+  assert.equal(
+    (await request(f.worker("lost"), { action: "read", id: "lost" })).structuredContent.brief,
+    lostBrief,
+  );
   assert.equal(nativeMutations, 3);
   supported = false;
   assert.equal((await request(a, { action: "status" })).isError, true);
