@@ -8,6 +8,10 @@ import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
+import type { ChatProjection } from "../src/chat/contracts.ts";
+import { workerResultLinks } from "../src/worker-facts.ts";
+import { workerUpdate } from "../web/src/lib/chat/worker-update.ts";
+import { timelineTurns } from "../web/src/lib/chat/turns.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import {
   nativeMessage,
@@ -22,6 +26,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
   store.set("project-bot-relay-started-at", projectRelayStart);
+  store.set("project-worker-result-started-at", projectRelayStart);
   actAs.save({ id: "reviewer", name: "Code Reviewer", instructions: "Review the requested code." });
   let dispatches = 0;
   const messages: {
@@ -61,11 +66,15 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       },
     ],
   ]);
-  const childResults = { subagents: [] as object[] };
+  const childResults = {
+    subagents: [] as object[],
+    contextTransfers: [] as ChatProjection["contextTransfers"][number][],
+  };
+  const mainSession = { id: "session", threadId: "thread", environmentId: "host", activeRunId: null as string | null };
   const shellWorkers: object[] = [];
   const main = {
     store,
-    session: () => ({ id: "session", threadId: "thread", environmentId: "host" }),
+    session: () => mainSession,
     requireSession: () => ({
       environmentId: "host",
       threadId: "thread",
@@ -160,6 +169,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     visuals,
     followThroughs,
     childResults,
+    mainSession,
     shellWorkers,
     projectThreads,
     projectionReads: () => projectionReads,
@@ -377,6 +387,107 @@ test("a late worker result reaches main chat once after the bot already replied"
   ]);
 });
 
+async function seedWorkerCompletion(f: ReturnType<typeof fixture>) {
+  const bot = ownedProjects(f);
+  const licensing = await f.threads.send(bot.id, "Check licensing.", "licensing", "licensing");
+  const threadId = licensing.threadId!;
+  const completedAt = "2026-11-29T10:17:59.456Z";
+  f.projection.runs.push(
+    nativeRun("licensing", threadId, "completed", { userMessageId: licensing.messageId! }),
+    nativeRun("handoff", threadId, "running", { ordinal: 2, userMessageId: "wake" }),
+  );
+  f.projection.messages.push(nativeMessage("wake", {
+    threadId, runId: "handoff", creationSource: "server", createdBy: "agent",
+    createdAt: "2026-11-29T10:17:59.511Z",
+    delegatedCompletion: { parentRunId: "licensing", generation: 1, taskIds: ["license-task"] },
+  }));
+  f.childResults.subagents.push({
+    id: "license-task", origin: "app_owned", runId: "licensing", threadId, childThreadId: "license-worker",
+    title: "Remove Synara notices", status: "completed", completedAt,
+    result: "Removed Synara notices locally. Release is on hold.",
+    completionWake: "always", completionDelivery: { state: "delivered" },
+  });
+  f.childResults.contextTransfers.push({
+    id: "worker-transfer", type: "subagent_result", sourceThreadId: "license-worker",
+    targetThreadId: threadId, targetRunId: "licensing", sourcePoint: { runId: "exact-worker-run" },
+    basePoint: null, sourceProviderInstanceId: null, targetProviderInstanceId: null, status: "consumed",
+    resolution: null, createdBy: "system", error: null, createdAt: completedAt,
+    updatedAt: completedAt, consumedAt: completedAt,
+  });
+  return { bot, threadId };
+}
+
+test("a worker completion follows an unrelated steered reply as one distinct result", async (t) => {
+  const f = fixture(t);
+  const { bot, threadId } = await seedWorkerCompletion(f);
+  const changes = await f.threads.send(bot.id, "Improve the Changes view.", "changes", "changes");
+  f.projection.messages.push(
+    nativeMessage("license-prose", {
+      threadId, runId: "handoff", role: "assistant", text: "The Synara notices were removed.",
+      createdAt: "2026-11-29T10:18:01.692Z",
+    }),
+    nativeMessage(changes.messageId!, {
+      threadId, runId: "handoff", createdAt: "2026-11-29T10:18:05.004Z",
+    }),
+  );
+  const check = () => (f.threads as unknown as { check(scope: Set<string>): Promise<void> }).check(new Set([threadId]));
+  await check();
+  assert.deepEqual([...f.replies], [], "do not relay a completion as progress during Changes");
+
+  f.projection.messages.push(nativeMessage("changes-reply", {
+    threadId, runId: "handoff", role: "assistant", text: "I included Changes in the design pass.",
+    createdAt: "2026-11-29T10:18:16.223Z",
+  }));
+  f.projection.runs[1]!.status = "completed";
+  await check();
+  f.restart();
+  await check();
+  await check();
+
+  const entries = [...f.replies.entries()];
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0]![1], `[[act-as:${bot.id}]]\n\nI included Changes in the design pass.`);
+  const [resultId, body] = entries[1]!;
+  assert.deepEqual(workerUpdate(resultId, body), {
+    title: "Calendar: Remove Synara notices",
+    failed: false, unreported: false,
+    summary: "Removed Synara notices locally. Release is on hold.",
+    result: "Removed Synara notices locally. Release is on hold.",
+    body: "> Removed Synara notices locally. Release is on hold.",
+  });
+  assert.deepEqual(workerResultLinks(f.store), [{
+    messageId: resultId, environmentId: "host", threadId: "license-worker",
+    runId: "exact-worker-run", title: "Calendar: Remove Synara notices",
+  }]);
+  assert.equal(f.recorded.filter((id) => id === resultId).length, 1);
+  const timeline = entries.map(([id, text]) => ({
+    kind: "message", key: id,
+    row: { item: { type: "assistant_message", messageId: id, text, streaming: false } },
+  })) as Parameters<typeof timelineTurns>[0];
+  const { marks } = timelineTurns(timeline);
+  assert.equal(marks.get(entries[0]![0])?.head, true);
+  assert.equal(marks.has(resultId), false, "the card is outside the ordinary reply group");
+});
+
+test("a ready worker result waits for the main reply but not for a second model reply", async (t) => {
+  const f = fixture(t);
+  const { threadId } = await seedWorkerCompletion(f);
+  const check = () => (f.threads as unknown as { check(scope: Set<string>): Promise<void> }).check(new Set([threadId]));
+  f.mainSession.activeRunId = "current-main-reply";
+  await check();
+  assert.deepEqual([...f.replies], []);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  f.mainSession.activeRunId = null;
+  f.store.set("chat-session:session", f.mainSession);
+  t.mock.timers.tick(100);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const entries = [...f.replies.entries()];
+  assert.deepEqual(entries.flatMap(([id, body]) => workerUpdate(id, body)?.result ?? []), [
+    "Removed Synara notices locally. Release is on hold.",
+  ]);
+  assert.equal(f.projection.runs[1]!.status, "running");
+});
+
 test("catch-up retains historical bot replies and publishes a new handoff after restart", async (t) => {
   const cutoff = "2026-11-23T03:12:00Z";
   const f = fixture(t, false, Date.parse(cutoff));
@@ -427,7 +538,11 @@ test("a finished worker update reaches main chat while the project bot's follow-
     runId: update.id, createdBy: "agent", creationSource: "server",
     delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: ["first-worker"] },
   }));
-  f.childResults.subagents.push(followup);
+  const sibling = {
+    id: "export", runId: parent.id, origin: "app_owned", status: "running",
+    completionWake: "always", completionDelivery: { state: "pending" },
+  };
+  f.childResults.subagents.push(followup, sibling);
   f.projection.turnItems.push({
     id: "reply", runId: update.id, type: "assistant_message", text: "The layout is ready. A worker is checking mobile.",
   });
@@ -454,6 +569,25 @@ test("a finished worker update reaches main chat while the project bot's follow-
   await check();
   assert.deepEqual(f.recorded.filter((id) => id.startsWith("act-as-reply:")), [
     "act-as-reply:update", "act-as-reply:final",
+  ]);
+  assert.equal(f.threads.working(bot.id), true);
+  assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), null);
+
+  sibling.status = "completed";
+  sibling.completionDelivery.state = "delivered";
+  const exportRun = nativeRun("export-ready", threadId, "completed", { userMessageId: "export-wake", ordinal: 4 });
+  f.projection.runs.push({ ...exportRun, userMessageId: "export-wake" });
+  f.projection.messages.push(nativeMessage("export-wake", {
+    runId: exportRun.id, createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: parent.id, generation: 2, taskIds: [sibling.id] },
+  }));
+  f.projection.turnItems.push({
+    id: "export-reply", runId: exportRun.id, type: "assistant_message", text: "The calendar export is ready.",
+  });
+  await check();
+  await check();
+  assert.deepEqual(f.recorded.filter((id) => id.startsWith("act-as-reply:")), [
+    "act-as-reply:update", "act-as-reply:final", "act-as-reply:export-ready",
   ]);
   assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), "completed");
   assert.equal(f.threads.working(bot.id), false);

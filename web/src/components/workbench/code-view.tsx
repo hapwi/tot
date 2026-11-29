@@ -17,16 +17,29 @@ const CodePreview = lazy(() => import("./code-preview"));
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
 /** Fetches JSON, ignoring any response that is not for the latest url. */
-export function useWorkbenchJson<T>(url: string | null) {
+export function useWorkbenchJson<T>(url: string | null, cacheForMs = 0) {
   const [reloads, setReloads] = useState(0);
   const [state, setState] = useState<{ key: string; data?: T; error?: string } | null>(null);
+  const cache = useRef<Map<string, { data: T; expires: number }> | null>(null);
   const key = url === null ? null : `${reloads}:${url}`;
   useEffect(() => {
     if (url === null || key === null) return;
+    if (cacheForMs > 0) {
+      const saved = cache.current?.get(url);
+      if (saved && saved.expires > Date.now()) {
+        setState({ key, data: saved.data });
+        return;
+      }
+    }
     let stale = false;
     getJson<T>(url)
       .then((data) => {
-        if (!stale) setState({ key, data });
+        if (stale) return;
+        if (cacheForMs > 0) {
+          cache.current ??= new Map();
+          cache.current.set(url, { data, expires: Date.now() + cacheForMs });
+        }
+        setState({ key, data });
       })
       .catch((error: unknown) => {
         if (!stale)
@@ -35,13 +48,16 @@ export function useWorkbenchJson<T>(url: string | null) {
     return () => {
       stale = true;
     };
-  }, [url, key]);
+  }, [url, key, cacheForMs]);
   const current = key !== null && state?.key === key ? state : null;
   return {
     data: current?.data,
     error: current?.error,
     loading: key !== null && !current,
-    reload: () => setReloads((count) => count + 1),
+    reload: () => {
+      if (url !== null) cache.current?.delete(url);
+      setReloads((count) => count + 1);
+    },
   };
 }
 

@@ -302,6 +302,7 @@ export interface ProjectionRecordFilter {
   readonly runIds?: ReadonlyArray<RunId>;
   /** Read only named delegated tasks, without loading the parent's accumulated task prompts. */
   readonly subagentIds?: ReadonlyArray<NodeId>;
+  readonly subagentResultTargetRunIds?: ReadonlyArray<RunId>;
   /** Status-only reads sort matching rows through the status index, rather than scanning history. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
@@ -3447,7 +3448,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_context_transfers
-            WHERE source_thread_id = ${threadId} OR target_thread_id = ${threadId}
+            WHERE (source_thread_id = ${threadId} OR target_thread_id = ${threadId})
+            ${filter?.subagentResultTargetRunIds === undefined ? sql`` : sql`
+              AND type = 'subagent_result' AND target_thread_id = ${threadId}
+              AND target_run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentResultTargetRunIds)}))
+            `}
             ORDER BY rowid ASC
           `
               : sql<PayloadRow>`
@@ -6585,6 +6590,8 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             runIds: filter?.runIds && new Set(filter.runIds),
             runStatuses: filter?.runStatuses && new Set(filter.runStatuses),
             subagentIds: filter?.subagentIds && new Set(filter.subagentIds),
+            subagentResultTargetRunIds: filter?.subagentResultTargetRunIds &&
+              new Set<RunId | null>(filter.subagentResultTargetRunIds),
             turnItemRunIds: filter?.turnItemRunIds && new Set(filter.turnItemRunIds),
             turnItemTypes: filter?.turnItemTypes && new Set(filter.turnItemTypes),
             turnItemStatuses: filter?.turnItemStatuses && new Set(filter.turnItemStatuses),
@@ -6608,6 +6615,10 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
               (membership.runStatuses === undefined || membership.runStatuses.has(row.status))),
             subagents: projection.subagents.filter(row =>
               membership.subagentIds === undefined || membership.subagentIds.has(row.id)),
+            contextTransfers: projection.contextTransfers.filter(row =>
+              membership.subagentResultTargetRunIds === undefined ||
+              (row.type === "subagent_result" && row.targetThreadId === threadId &&
+                membership.subagentResultTargetRunIds.has(row.targetRunId))),
             turnItems: projection.turnItems.filter(
               (row) =>
                 (membership.turnItemRunIds === undefined ||

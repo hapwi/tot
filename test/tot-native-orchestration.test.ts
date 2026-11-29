@@ -791,6 +791,8 @@ test("a project bot delegates in its project and keeps authority when the native
   const instructions = totChatApplicationInstructions(root, threadId);
   assert.match(instructions, /persistent lead for this project/);
   assert.match(instructions, /Steer the current unfinished worker/);
+  assert.match(instructions, /one async delegate_task per ready assignment in this turn/);
+  assert.match(instructions, /After dispatching all ready assignments/);
   assert.match(instructions, /A settled or merged worker is read-only history/);
   assert.match(instructions, /owning worker run the command or manage the preview/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
@@ -957,13 +959,44 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.deepEqual(f.nativeCalls.at(-1)?.arguments, args);
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
-  const independentDefault = await f.invoke(
-    "delegate_task",
-    { task: "Add an independent export for the calendar." },
-    claims,
-  );
-  assert.ok(!independentDefault.result.isError, JSON.stringify(independentDefault.result));
-  assert.equal(independentDefault.result.structuredContent.isolation, "worktree");
+  const jobs = [
+    { task: "Add a calendar export.", clientRequestId: "calendar-export" },
+    { task: "Add an independent print layout.", clientRequestId: "calendar-print" },
+  ];
+  const client = f.chat.nativeMcp.client(claims);
+  const invokeNative = client.rpc.bind(client);
+  const bothDispatched = Promise.withResolvers<void>();
+  const received = new Set<string>();
+  const parallelClient = {
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      const [method, input] = params;
+      if (method !== "tools/call" || !isRecord(input) || input.name !== "delegate_task")
+        return invokeNative(...params);
+      const args = input.arguments;
+      assert.ok(isRecord(args) && typeof args.clientRequestId === "string");
+      received.add(args.clientRequestId);
+      if (received.size === jobs.length) bothDispatched.resolve();
+      await bothDispatched.promise;
+      return {
+        content: [],
+        structuredContent: { ...args, status: "running", taskId: args.clientRequestId, childThreadId: args.clientRequestId + "-thread" },
+      };
+    },
+  };
+  const nativeClient = t.mock.method(f.chat.nativeMcp, "client", () => parallelClient as typeof client);
+  try {
+    const results = await Promise.all(jobs.map((job) => f.invoke("delegate_task", job, claims)));
+    for (const [index, response] of results.entries()) {
+      assert.ok(!response.result.isError, JSON.stringify(response.result));
+      const receipt = response.result.structuredContent;
+      assert.equal(receipt.taskId, jobs[index]!.clientRequestId);
+      assert.equal(receipt.isolation, "worktree");
+      assert.equal(receipt.mode, "async");
+      assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
+    }
+  } finally {
+    nativeClient.mock.restore();
+  }
   const correction = await f.invoke(
     "t3_thread_send",
     { threadId: "prior-thread", mode: "auto", message: "Keep the date visible on small screens." },

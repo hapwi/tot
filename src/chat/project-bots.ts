@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import type { Persona } from "../act-as.ts";
 import type { Store } from "../store.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
-import type { ChatProjection } from "./contracts.ts";
+import type { ChatMessage, ChatProjection } from "./contracts.ts";
 import { actingFor } from "../acting-for.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import { factMessageId, type ProjectWorkerResult } from "../worker-facts.ts";
 
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
@@ -112,6 +113,39 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
   });
 }
 
+export function projectWorkerResults(
+  projection: ChatProjection,
+  input: ChatMessage,
+  environmentId: string,
+  project: string,
+): ProjectWorkerResult[] {
+  const handoff = input.delegatedCompletion;
+  if (!handoff || input.creationSource !== "server" || input.createdBy !== "agent") return [];
+  const transfers = projection.contextTransfers ?? [];
+  return handoff.taskIds.flatMap((id) => {
+    const task = projection.subagents.find((item) => item.id === id);
+    if (
+      !task?.childThreadId || !task.completedAt || task.origin !== "app_owned" ||
+      task.threadId !== projection.thread.id || task.runId !== handoff.parentRunId ||
+      task.completionDelivery?.state === "disposed"
+    ) return [];
+    const { status, childThreadId: threadId } = task;
+    if (status !== "completed" && status !== "failed" && status !== "cancelled" && status !== "interrupted") return [];
+    // Completion writes the task and its source transfer together. A later run on the
+    // same worker thread must not be substituted for the run that produced this result.
+    const matching = transfers.filter((row) =>
+      row.type === "subagent_result" && row.status === "consumed" &&
+      row.sourceThreadId === threadId && row.targetThreadId === projection.thread.id &&
+      row.targetRunId === task.runId && row.createdAt === task.completedAt,
+    );
+    const runId = matching.length === 1 ? matching[0]?.sourcePoint.runId : undefined;
+    if (!runId) return [];
+    const messageId = factMessageId(JSON.stringify(["project-worker", environmentId, threadId, runId]));
+    const title = `${project}: ${task.title?.trim() || "Worker result"}`.replace(/\s+/g, " ");
+    return [{ messageId, environmentId, threadId, runId, title, status, text: task.result }];
+  });
+}
+
 /** A child-result run derives its authority from the actual originating input, not its result text. */
 export function projectBotOriginRun(projection: ChatProjection, runId: string) {
   const seen = new Set<string>();
@@ -151,10 +185,13 @@ export function projectBotBinding(
   // Native worker reports have a server-stamped sender. Derive their scope from
   // the exact accepted delegation, never from the report text or another live request.
   const input = projection.messages.find((message) => message.id === origin.userMessageId);
-  if (input?.createdBy !== "agent" || input.creationSource !== "mcp" || !input.senderThreadId)
+  if (input?.createdBy !== "agent" || !input.senderThreadId)
     return null;
   const source = input.notification?.source;
-  if (source?.kind === "delegated_task" && "taskIds" in source) {
+  if (
+    (input.creationSource === "server" || input.creationSource === "mcp") &&
+    source?.kind === "delegated_task" && "taskIds" in source
+  ) {
     const task = projection.subagents.find((candidate) =>
       candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
       candidate.threadId === target.threadId && candidate.childThreadId === input.senderThreadId,
@@ -164,6 +201,7 @@ export function projectBotBinding(
       return null;
     return projectBotBinding(store, environmentId, projection, parent.id);
   }
+  if (input.creationSource !== "mcp") return null;
   const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
   if (
     owner?.route !== "child" ||

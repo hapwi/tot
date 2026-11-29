@@ -153,7 +153,11 @@ it("queues a worker message with its exact assignment on the project bot", async
     const input = { threadId: botId, message: "Can you confirm the next step?", mode: "steer" as const };
     yield* service.sendToThread(makeScope(), input);
     expect(sent[0]).toMatchObject({
-      mode: "queue", senderThreadId: worker.id, text: input.message,
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "server",
+      senderThreadId: worker.id,
+      text: input.message,
       notification: { source: { kind: "delegated_task", taskIds: [taskId] } },
     });
     accepted = false;

@@ -31,6 +31,7 @@ const filters: { value: PullRequestFilter; label: string }[] = [
   { value: "all", label: "All" },
 ];
 const PAGE = 30;
+const FILTER_CACHE_MS = 30_000;
 
 /** Tot's own pull request browser: a list that opens each pull request inside the app. */
 export function ProjectPullRequestsView({ projectId }: { projectId: string }) {
@@ -79,15 +80,16 @@ function PullRequestListView({
   }, [draft, onSearch]);
   const query = new URLSearchParams({ projectId, state: filter, limit: String(limit) });
   if (search) query.set("search", search);
+  const resultKey = JSON.stringify([filter, search]);
   const { data, error, loading, reload } = useWorkbenchJson<PullRequestList>(
     active ? `/api/workbench/github/pull-requests?${query}` : null,
+    search || limit !== PAGE ? 0 : FILTER_CACHE_MS,
   );
-  // Keep the previous page on screen while a filter, search or "load more" refreshes it.
-  const [shown, setShown] = useState<PullRequestList | null>(null);
+  const [shown, setShown] = useState<{ key: string; list: PullRequestList } | null>(null);
   useEffect(() => {
-    if (data) setShown(data);
-  }, [data]);
-  const list = data ?? shown;
+    if (data) setShown({ key: resultKey, list: data });
+  }, [data, resultKey]);
+  const list = data ?? (loading && shown?.key === resultKey ? shown.list : null);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -141,7 +143,7 @@ function PullRequestListView({
           )}
         </label>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div aria-busy={loading} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         {error ? (
           <SurfaceState kind="error" message={error} onRetry={reload} />
         ) : !list ? (
@@ -209,7 +211,7 @@ function PullRequestRow({ pr, onOpen }: { pr: PullRequestSummary; onOpen: () => 
           ))}
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <Avatar login={pr.author?.login} className="size-4 text-[8px]" />
+          <Avatar login={pr.author?.login} avatarUrl={pr.author?.avatarUrl ?? null} className="size-4 text-[8px]" />
           <span className="truncate">
             #{pr.number} · {pr.author?.login ?? "unknown"} · {when}
           </span>

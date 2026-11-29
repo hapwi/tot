@@ -60,14 +60,21 @@ export function StatusPill({ status }: { status: PullRequestStatus }) {
   );
 }
 
-export function Avatar({ login, className }: { login: string | null | undefined; className?: string }) {
-  const [failed, setFailed] = useState(false);
+export function Avatar({ login, avatarUrl, className }: {
+  login: string | null | undefined;
+  avatarUrl?: string | null;
+  className?: string;
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const src = avatarUrl === undefined && login && !login.endsWith("[bot]")
+    ? `https://github.com/${encodeURIComponent(login)}.png?size=64`
+    : avatarUrl;
   const name = login ?? "?";
   const base = cn(
     "inline-flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-[10px] font-semibold uppercase text-muted-foreground ring-1 ring-border",
     className,
   );
-  if (!login || failed || login.endsWith("[bot]"))
+  if (!src || failedUrl === src)
     return (
       <span aria-hidden className={base}>
         {name.replace(/\[bot\]$/, "").slice(0, 2)}
@@ -76,11 +83,11 @@ export function Avatar({ login, className }: { login: string | null | undefined;
   return (
     <img
       alt=""
-      src={`https://github.com/${encodeURIComponent(login)}.png?size=64`}
-      className={base}
+      src={src}
+      className={cn(base, "object-cover")}
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFailedUrl(src)}
     />
   );
 }
