@@ -10,7 +10,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerThreads } from "./project-bots.ts";
+import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerResults, projectWorkerThreads } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 
@@ -21,9 +21,10 @@ import { prWatchNotice } from "./pr-watch-notice.ts";
 const FALLBACK_CHECK_MS = 5_000;
 const RELISTEN_MS = 3_000;
 const PROJECT_RELAY_START = "project-bot-relay-started-at";
+const PROJECT_RESULT_START = "project-worker-result-started-at";
 import { personaConsultationResults, personaHasConsultation } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
-import type { FactAttachment } from "../worker-facts.ts";
+import { projectWorkerResultText, type FactAttachment, type ProjectWorkerResult } from "../worker-facts.ts";
 import { isHtmlRenderTool } from "../shared/visual-tool.ts";
 import { publishedHtmlReference } from "../shared/published-visual.ts";
 import {
@@ -95,6 +96,8 @@ type Run = {
 };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
+type ProjectCompletion = { input: ChatMessage; results: ProjectWorkerResult[] };
+
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
@@ -161,6 +164,9 @@ export class PersonaThreads {
   private readonly main: T3ChatCoordinator;
   private readonly actAs: ActAs;
   private readonly projectRelayStart: number;
+  private readonly projectResultStart: number;
+  private readonly unsubscribe: () => void;
+  private deferredProjectResults = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private live: { client: T3ChatClient; closed: boolean } | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
@@ -188,12 +194,24 @@ export class PersonaThreads {
     // Set once on upgrade. Recover later results through subsequent restarts.
     this.projectRelayStart = main.store.get<number>(PROJECT_RELAY_START) ?? Date.now();
     main.store.set(PROJECT_RELAY_START, this.projectRelayStart);
+    this.projectResultStart = main.store.get<number>(PROJECT_RESULT_START) ?? Date.now();
+    main.store.set(PROJECT_RESULT_START, this.projectResultStart);
+    this.unsubscribe = main.store.subscribe((table, key) => {
+      if (table !== "settings" || !key?.startsWith("chat-session:") ||
+          !this.deferredProjectResults.size) return;
+      const session = this.main.session();
+      if (!session || key !== `chat-session:${session.id}` ||
+          session.activeInputId || session.activeRunId) return;
+      for (const threadId of this.deferredProjectResults) this.dirtyThreads.add(threadId);
+      this.checkSoon();
+    });
     if (this.pendingIds().length) this.watch();
     else if (this.hasBoundThreads()) this.listen();
   }
 
   close() {
     this.closed = true;
+    this.unsubscribe();
     this.dirtyThreads.clear();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -875,9 +893,9 @@ export class PersonaThreads {
   }
 
   private needsBackgroundRelay(thread: ShellThread) {
-    if (thread.activeRunId || thread.deletedAt) return false;
+    if (thread.deletedAt) return false;
     const owner = this.actAs.threadOwner(thread.id);
-    return Boolean(owner && (owner.projectBot || thread.pullRequests?.length));
+    return Boolean(owner && (owner.projectBot || (!thread.activeRunId && thread.pullRequests?.length)));
   }
 
   private liveProjectWorker(thread: ShellThread): LiveProjectWorker | undefined {
@@ -1000,8 +1018,7 @@ export class PersonaThreads {
                 if (this.needsBackgroundRelay(thread))
                   this.dirtyThreads.add(thread.id);
             } else if (item.kind === "thread.updated" && (
-              this.watchedThreads.has(item.thread.id) ||
-              this.needsBackgroundRelay(item.thread)
+              this.watchedThreads.has(item.thread.id) || this.needsBackgroundRelay(item.thread)
             )) {
               this.dirtyThreads.add(item.thread.id);
               if (item.thread.title) this.titles.set(item.thread.id, item.thread.title);
@@ -1061,7 +1078,7 @@ export class PersonaThreads {
           if (messages.length < 32) messages.push(pending.messageId);
           pendingProjectMessages.set(pending.threadId, messages);
         }
-      if (!ids.length && this.timer) {
+      if (!ids.length && !this.deferredProjectResults.size && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
         if (!this.hasBoundThreads()) this.stopListening();
@@ -1088,17 +1105,28 @@ export class PersonaThreads {
         }
         return projection;
       };
-      const projectThreads = new Set([...(updated ?? []), ...pendingProjectMessages.keys()]);
+      const projectCompletions = new Map<string, {
+        bot: Persona; projection: ChatProjection; completions: Map<string, ProjectCompletion>;
+      }>();
+      const projectThreads = new Set([
+        ...(updated ?? []), ...pendingProjectMessages.keys(), ...this.deferredProjectResults,
+      ]);
       for (const threadId of projectThreads) {
         if (this.closed) return;
         if (scope && !scope.has(threadId)) continue;
         const bot = this.actAs.threadOwner(threadId);
-        if (!bot) continue;
+        if (!bot) {
+          this.deferredProjectResults.delete(threadId);
+          continue;
+        }
         const projection = await read(threadId);
         if (projection?.thread?.id !== threadId || (bot.projectBot && projection.thread.projectId !== bot.projectId))
           continue;
-        if (bot.projectBot)
-          await this.relayCompletedWorkerResults(bot, projection);
+        if (bot.projectBot) {
+          const completions = this.projectCompletions(bot, projection);
+          projectCompletions.set(threadId, { bot, projection, completions });
+          await this.relayCompletedWorkerResults(bot, projection, completions);
+        }
         for (const message of projection.messages) {
           if (prWatchNotice(message))
             await this.main.relayPullRequestNotice(message, bot.id).catch(() => {});
@@ -1274,7 +1302,25 @@ export class PersonaThreads {
             run.id === observedRunId
               ? items
               : itemsOf(projection).filter((item) => item.runId === run!.id);
-          const replies = run.status === "rolled_back" ? [] : publicReplies(projection, outcomeItems, run.id);
+          const completion = projectCompletions.get(pending.threadId)?.completions.get(run.id);
+          const foreground = completion && projection.messages.find((message) =>
+            message.id === pending.messageId && message.runId === run!.id && message.createdBy === "user",
+          );
+          const deliveredResult = completion && !foreground
+            ? completion.results.findLast(({ messageId }) => this.projectResultDelivered(messageId))
+            : undefined;
+          // The handoff's prose belongs to the worker result, not to the later steered input.
+          // Only messages authored after that input can answer it.
+          const replies = run.status === "rolled_back" ? [] : publicReplies(projection, outcomeItems, run.id)
+            .filter((reply) => {
+              if (!completion) return true;
+              if (!foreground) return false;
+              const authored = projection.messages.find((message) => message.id === reply.messageId);
+              return authored && Date.parse(authored.createdAt) >= Date.parse(foreground.createdAt);
+            });
+          if (completion && !foreground &&
+              (!deliveredResult || completion.results.some(({ messageId }) => !this.projectResultDelivered(messageId))))
+            continue;
           // Both projections describe the same public message. Its turn item can arrive on a
           // later notification with a different ID. Honor older receipts keyed by the turn item.
           if (projectBot)
@@ -1359,7 +1405,13 @@ export class PersonaThreads {
           if (!visuals.ready) continue;
           // Earlier commentary is progress, not part of the completed outcome.
           const finalReply = replies.at(-1);
-          const reply = String(finalReply?.text ?? "").trim();
+          const hasSteer = completion && !foreground && projection.messages.some((message) =>
+            message.runId === run!.id && message.role === "user" && message.createdBy === "user",
+          );
+          const assessment = deliveredResult && !hasSteer
+            ? publicReplies(projection, outcomeItems, run.id).at(-1)?.text
+            : undefined;
+          const reply = String(finalReply?.text ?? assessment ?? deliveredResult?.text ?? "").trim();
           const alreadyPublished =
             run.status === "completed" &&
             Boolean(
@@ -1376,7 +1428,8 @@ export class PersonaThreads {
           const attachments = [...publicImages.values()].filter(
             (attachment) => !pending.attachmentIds?.includes(attachment.id),
           );
-          const workerUpdateDelivered = this.workerUpdateDelivered(run.id);
+          const workerUpdateDelivered = Boolean(deliveredResult) ||
+            (!completion && this.workerUpdateDelivered(run.id));
           const raw =
             run.status === "completed"
               ? reply || (publicImages.size || visuals.published ? "" : `${name} finished without a reply.`)
@@ -1390,9 +1443,9 @@ export class PersonaThreads {
             text,
             runId: run.id,
             messageId:
-              !workerUpdateDelivered && alreadyPublished && !attachments.length
+              deliveredResult?.messageId ?? (!workerUpdateDelivered && alreadyPublished && !attachments.length
                 ? `act-as-progress:${run.id}:${finalReply!.id}`
-                : `act-as-reply:${run.id}`,
+                : `act-as-reply:${run.id}`),
             delivered: false,
           };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
@@ -1457,6 +1510,8 @@ export class PersonaThreads {
           this.actAs.changed();
         }
       }
+      for (const { bot, projection, completions } of projectCompletions.values())
+        await this.relayProjectResults(bot, projection, completions);
     } finally {
       this.checking = false;
       if (!this.closed) {
@@ -1466,14 +1521,93 @@ export class PersonaThreads {
     }
   }
 
+  private projectResultDelivered(messageId: string) {
+    return Boolean(this.main.store.get(`project-worker-result:${messageId}`));
+  }
+
+  private projectCompletions(bot: Persona, projection: ChatProjection) {
+    const completions = new Map<string, ProjectCompletion>();
+    const session = this.main.session();
+    if (!session) return completions;
+    const pending = new Set(this.pending(bot.id).map(({ messageId }) => messageId));
+    for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
+      if (run.status === "rolled_back" || this.workerUpdateDelivered(run.id)) continue;
+      const input = projection.messages.find(({ id }) => id === run.userMessageId);
+      const handoff = input?.delegatedCompletion;
+      if (!input || !handoff || Date.parse(input.createdAt) < this.projectResultStart) continue;
+      const origin = projectBotOriginRun(projection, handoff.parentRunId);
+      const source = origin?.userMessageId;
+      if (!origin || !source || this.main.store.get(`stopped-run:${origin.id}`)) continue;
+      if (!pending.has(source) &&
+          !this.main.store.get(`act-as-result:${source}`) &&
+          !this.main.store.get(`act-as-outcome:${source}`)) continue;
+      if (this.main.store.get(`persona-request-kind:${projection.thread.id}:${source}`) === "routine" ||
+          projectBotBinding(this.main.store, session.environmentId, projection, run.id)?.stopped) continue;
+      const results = projectWorkerResults(projection, input, session.environmentId, bot.name);
+      if (results.length) completions.set(run.id, { input, results });
+    }
+    return completions;
+  }
+
+  private async relayProjectResults(
+    bot: Persona, projection: ChatProjection, completions: ReadonlyMap<string, ProjectCompletion>,
+  ) {
+    const { id: threadId } = projection.thread;
+    this.deferredProjectResults.delete(threadId);
+    const session = this.main.session();
+    if (!session || this.closed || !completions.size) return;
+    const activeReply = projection.runs.some((run) => ACTIVE.includes(run.status) &&
+      run.status !== "queued" && projection.messages.some((message) =>
+        message.role === "user" && message.createdBy === "user" && message.runId === run.id,
+      ));
+    const pending = new Set(this.pending(bot.id).map(({ messageId }) => messageId));
+    const mainBusy = () => {
+      const current = this.main.session();
+      return !current || current.id !== session.id || current.epoch !== session.epoch ||
+        Boolean(current.activeInputId || current.activeRunId);
+    };
+    for (const [botRunId, { input, results }] of completions) {
+      const steeredReplyPending = projection.messages.some((message) =>
+        message.runId === botRunId && message.role === "user" && message.createdBy === "user" &&
+        Date.parse(message.createdAt) >= Date.parse(input.createdAt) && pending.has(message.id),
+      );
+      for (const result of results) {
+        if (this.projectResultDelivered(result.messageId)) continue;
+        if (activeReply || steeredReplyPending || mainBusy()) {
+          this.deferredProjectResults.add(threadId);
+          this.watch();
+          return;
+        }
+        const { status, text, ...link } = result;
+        const shared = text
+          ? await this.main.terminals?.sharePreviewLinks(text, link.threadId, projection.thread.projectId) ?? text
+          : text;
+        const recorded = await this.main.recordFact({
+          messageId: link.messageId, text: projectWorkerResultText({ ...link, status, text: shared }), attempt: 1,
+        }, () => {
+          if (mainBusy() || this.closed) throw new Error("A reply is still in progress.");
+        }).catch(() => null);
+        if (!recorded) {
+          this.deferredProjectResults.add(threadId);
+          this.watch();
+          return;
+        }
+        this.main.store.set(`project-worker-result:${link.messageId}`, link);
+        this.dirtyThreads.add(threadId);
+      }
+    }
+  }
+
   /** Each native worker handoff can yield an update while the rest of the request is still active. */
-  private async relayCompletedWorkerResults(bot: Persona, projection: ChatProjection) {
+  private async relayCompletedWorkerResults(
+    bot: Persona, projection: ChatProjection, completions: ReadonlyMap<string, ProjectCompletion>,
+  ) {
     const { id, name } = bot;
     const session = this.main.session();
     if (!session) return;
     const pending = new Set(this.pending(id).map((item) => item.messageId));
     for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
-      if (run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
+      if (run.status !== "completed" || this.completedBeforeProjectRelay(run) || completions.has(run.id)) continue;
       const input = projection.messages.find((message) => message.id === run.userMessageId);
       if (!input?.delegatedCompletion || input.createdBy !== "agent" || input.creationSource !== "server")
         continue;

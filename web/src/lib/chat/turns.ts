@@ -5,6 +5,7 @@ import { internalBackgroundItem } from "./background-visibility.ts";
 import { taskMessage } from "../task-context.ts";
 import { stripReplyLink } from "./reply-context.ts";
 import { actAsReply } from "../persona-routing.ts";
+import { workerUpdate } from "./worker-update.ts";
 
 /** What Tot did across the runs of one turn, read from the projection rather than its replies. */
 export type TurnWork = {
@@ -83,6 +84,12 @@ export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["
       routine = null;
       turn = null;
       lastRun = null;
+    }
+    if (row.kind === "message" && row.row.item.type === "assistant_message" &&
+        workerUpdate(row.row.item.messageId, row.row.item.text)) {
+      turn = null;
+      lastRun = null;
+      continue;
     }
     const said = rowSpeaker(row);
     if (said !== undefined && said !== speaker) {
