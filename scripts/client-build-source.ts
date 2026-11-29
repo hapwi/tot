@@ -13,6 +13,7 @@ const shellInputs = [
   "scripts/source-build.ts",
   "scripts/client-build-source.ts",
   "vite.config.ts",
+  "LICENSE",
   "package.json",
   "package-lock.json",
 ];

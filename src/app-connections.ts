@@ -12,8 +12,8 @@ import {
 } from "@modelcontextprotocol/client";
 import { appConnectionFetch, appHttpsUrl } from "./app-connection-network.ts";
 import {
-  appPresets,
   sessionKey,
+  type AppConnectionsView,
   type AppConnectionView,
   type AppSession,
 } from "./shared/app-connections.ts";
@@ -142,7 +142,7 @@ export class AppConnections {
       grants: record.grants,
     };
   }
-  async view(callbackUrl: string) {
+  async view(callbackUrl: string): Promise<AppConnectionsView> {
     let sessions: AppSession[] = [],
       sessionError: string | null = null;
     try {
@@ -152,17 +152,16 @@ export class AppConnections {
     }
     return {
       connections: this.saved().map((row) => this.public(row)),
-      presets: appPresets,
+      presets: [],
       sessions,
       sessionError,
       callbackUrl,
     };
   }
   create(input: { presetId?: string; name?: string; url?: string }) {
-    const preset = appPresets.find((row) => row.id === input.presetId);
-    if (input.presetId && !preset) throw new Error("Unknown app preset.");
-    const url = appHttpsUrl(preset?.url ?? input.url ?? "").href;
-    const name = (preset?.name ?? input.name ?? "").trim();
+    if (input.presetId) throw new Error("Connection shortcuts are gone. Add a service by URL.");
+    const url = appHttpsUrl(input.url ?? "").href;
+    const name = (input.name ?? "").trim();
     if (!name || name.length > 80)
       throw new Error("Give this connection a name of 1 to 80 characters.");
     const records = this.saved();
@@ -173,7 +172,7 @@ export class AppConnections {
     const record: SavedConnection = {
       id: randomUUID(),
       generation: randomUUID(),
-      presetId: preset?.id ?? null,
+      presetId: null,
       name,
       url,
       status: "disconnected",

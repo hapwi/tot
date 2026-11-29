@@ -29,13 +29,14 @@ FILE_TYPES = {
 }
 
 shared_sources = sorted(p.relative_to(root).as_posix() for p in (root / 'Shared').rglob('*.swift'))
+tot_license = '../../LICENSE'
 activity_attributes = 'LiveActivity/ProjectWorkAttributes.swift'
 activity_files = [activity_attributes, 'LiveActivity/ProjectWorkWidget.swift', 'LiveActivity/Info.plist']
 platforms = {
     'iOS': {
         'target': 'Tot iOS',
         'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')) + [activity_attributes],
-        'resources': ['Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
+        'resources': [tot_license, 'Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
                       'Shared/Resources/Fonts/Inter-Regular.ttf', 'Shared/Resources/Fonts/Inter-Medium.ttf', 'Shared/Resources/Fonts/LICENSE.txt',
                       'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
         'plain': ['iOS/Resources/Info.plist', 'iOS/Tot.entitlements'],
@@ -55,11 +56,16 @@ objects.append((package_product, f'{{ isa = XCSwiftPackageProductDependency; pac
 objects.append((package_build, f'{{ isa = PBXBuildFile; productRef = {package_product}; }}'))
 file_ref = {path: ident('file', path) for path in all_files}
 for path in all_files:
+    if path == tot_license:
+        objects.append((file_ref[path], f'{{ isa = PBXFileReference; lastKnownFileType = text; path = {q(path)}; sourceTree = SOURCE_ROOT; }}'))
+        continue
     suffix = Path(path).suffix
     objects.append((file_ref[path], f'{{ isa = PBXFileReference; lastKnownFileType = {FILE_TYPES[suffix]}; path = {q(Path(path).name)}; sourceTree = "<group>"; }}'))
 
-group_children = {}
+group_children = {'': [tot_license]}
 for path in all_files:
+    if path == tot_license:
+        continue
     parts = Path(path).parts
     for depth in range(len(parts)):
         parent = '/'.join(parts[:depth])

@@ -4,6 +4,11 @@
 
 - On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.
 
+- Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
+
+- Add new direct connections using the vendor's HTTPS MCP address. The built-in shortcuts are gone. Saved connections stay unchanged.
+- Include Tot's MIT license with the app and retain notices for the PDF viewer, Pierre Diffs, and browser filtering.
+
 - Project worker results appear separately from ordinary replies. Tot shows each finished worker run once without waiting for the project bot to write a second summary.
 
 - Links clicked in the picture-in-picture thread open in Tot’s Browser without closing the work area.
@@ -63,6 +68,8 @@
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
+
+- Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
 ## 0.69.1 - 2026-11-29
 

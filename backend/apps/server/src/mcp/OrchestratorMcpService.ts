@@ -2720,7 +2720,7 @@ const make = Effect.gen(function* () {
             attachments: [],
             mode,
             createdBy: "agent",
-            creationSource: "mcp",
+            creationSource: workerTaskId === undefined ? "mcp" : "server",
           })
           .pipe(
             Effect.mapError((error) =>

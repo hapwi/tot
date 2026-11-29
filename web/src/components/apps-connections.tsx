@@ -125,25 +125,6 @@ function SharedConnections({ active }: { active: boolean }) {
               </Button>
             </form>
           </details>
-          <div className="flex flex-wrap gap-2">
-            {view.presets
-              .filter(
-                (preset) =>
-                  !preset.ownApp && !view.connections.some((row) => row.presetId === preset.id),
-              )
-              .map((preset) => (
-                <Button
-                  key={preset.id}
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    void action(() => post("/api/app-connections/create", { presetId: preset.id }))
-                  }
-                >
-                  Add {preset.name}
-                </Button>
-              ))}
-          </div>
           {view.connections.map((connection) => (
             <div key={connection.id} className="space-y-4 rounded-xl border border-border p-4">
               <p className="text-sm font-medium">{connection.name}</p>

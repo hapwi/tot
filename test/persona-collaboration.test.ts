@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
+import { bindActingFor } from "../src/acting-for.ts";
+import { projectBotBinding } from "../src/chat/project-bots.ts";
 import {
   PersonaCollaboration,
   personaConsultationResults,
@@ -105,6 +107,37 @@ function fixture(t: test.TestContext) {
     call,
   };
 }
+
+test("server-queued worker blockers retain only their accepted project request", (t) => {
+  const { store } = fixture(t);
+  const threadId = "tot-project-bot:project";
+  const workerId = "worker";
+  const parent = nativeRun("origin", threadId, "completed", { userMessageId: "request" });
+  const followUp = nativeRun("report", threadId, "running", {
+    ordinal: 2,
+    userMessageId: "report-input",
+  });
+  bindActingFor(store, {
+    threadId, messageId: "request", projectId: "project", environmentId: "native",
+    originId: "genuine-request", route: "persona", dispatch: "accepted",
+  });
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project" }),
+    runs: [parent, followUp],
+    subagents: [{
+      id: "task", runId: parent.id, threadId, childThreadId: workerId, origin: "app_owned",
+    }] as ChatProjection["subagents"],
+    messages: [nativeMessage("report-input", {
+      threadId, runId: followUp.id, createdBy: "agent", creationSource: "server",
+      senderThreadId: workerId,
+      notification: { source: { kind: "delegated_task", taskIds: ["task"] }, outcome: "updated", summary: "Worker message" },
+    })],
+  });
+  const owner = () => projectBotBinding(store, "native", projection, followUp.id)?.originId;
+  assert.equal(owner(), "genuine-request");
+  projection.messages[0]!.senderThreadId = "different-worker";
+  assert.equal(owner(), undefined);
+});
 
 test("persona discovery shares only names/jobs; consultation applies the saved peer skill and retains exact ownership", async (t) => {
   const f = fixture(t);

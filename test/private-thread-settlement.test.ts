@@ -233,7 +233,7 @@ test("a later private run cannot settle from an older retained result", async (t
   assert.equal(f.calls.length, 0);
 });
 
-test("a project thread settles after its retained request is addressed, without a second acceptance", async (t) => {
+test("a reported project result keeps its worker available until the user accepts the task", async (t) => {
   const f = fixture(t);
   const workId = "assignment";
   f.store.put("work", {
@@ -277,6 +277,19 @@ test("a project thread settles after its retained request is addressed, without 
       ...request,
       revision: 2,
       status: "addressed",
+    });
+    await f.service.flush();
+    assert.equal(f.calls.length, 0, "reporting the result is not worker closeout");
+
+    const { retainTaskIdentity } = await import("../src/task-identity.ts");
+    const { acceptTaskFromHost } = await import("../src/task-activity.ts");
+    retainTaskIdentity(f.store, workId);
+    acceptTaskFromHost(f.store, {
+      taskId: workId,
+      action: "accept",
+      requestId: "accept-preview",
+      reason: "User confirmed completion",
+      evidence: "The preview was reviewed and no follow-up remains",
     });
     await f.service.flush();
     assert.equal(f.calls.length, 1);

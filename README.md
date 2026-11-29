@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Tot Bot</h1>
-<p align="center"><strong>Your persistent head developer and project lead. Powered by T3 Code.</strong></p>
+<p align="center"><strong>Your persistent head developer and project lead.</strong></p>
 
 > **Early WIP.** Tot is in early, active development. Capabilities and setup may be incomplete and can change.
 
@@ -119,6 +119,10 @@ The current [installer source](scripts/install.sh) supports an explicit version 
 
 The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.md), and [hosted-interface](docs/hosted-setup.md) guides describe setup and its acceptance limits. Match instructions to your selected release and current scripts. A complete fresh-machine walkthrough, new-device pairing, and browser-download Mac quarantine acceptance were not verified for this README. Embedded browsing is desktop-only; host-side Files, Git, and shipment inspection of remote worker computers remains unavailable.
 
+## License
+
+[MIT](LICENSE) applies to Tot-owned code. Third-party code and assets keep their own terms and notices. See [licensing and packaged notices](docs/licensing.md).
+
 ## For developers
 
 Read the [product brief](docs/product-brief.md), [project ownership](docs/owned-projects.md), and [T3 source baseline](docs/t3-chat-baseline.md). Tot owns conversation, background coordination and project execution in separate threads of its pinned backend. T3 remains the read-only source reference; legacy external workers retain their original identities and gates.
@@ -150,7 +154,7 @@ Local use does not require a hosted frontend. [Optional hosted-interface setup](
 
 </details>
 
-The T3-derived backend source retains its [MIT license](backend/LICENSE). The bundled Hapstack guidance retains its [MIT license](vendor/hapstack/LICENSE). These attributions do not establish a license for the Tot application.
+Tot is a standalone app with its own backend derived from T3 Code. That source retains the [T3 Code MIT license](backend/LICENSE). The bundled Hapstack guidance retains its [MIT license](vendor/hapstack/LICENSE).
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and [image provenance](docs/images/README.md) for the fictional demo walkthrough.
 

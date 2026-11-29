@@ -185,10 +185,13 @@ export function projectBotBinding(
   // Native worker reports have a server-stamped sender. Derive their scope from
   // the exact accepted delegation, never from the report text or another live request.
   const input = projection.messages.find((message) => message.id === origin.userMessageId);
-  if (input?.createdBy !== "agent" || input.creationSource !== "mcp" || !input.senderThreadId)
+  if (input?.createdBy !== "agent" || !input.senderThreadId)
     return null;
   const source = input.notification?.source;
-  if (source?.kind === "delegated_task" && "taskIds" in source) {
+  if (
+    (input.creationSource === "server" || input.creationSource === "mcp") &&
+    source?.kind === "delegated_task" && "taskIds" in source
+  ) {
     const task = projection.subagents.find((candidate) =>
       candidate.id === source.taskIds[0] && candidate.origin === "app_owned" &&
       candidate.threadId === target.threadId && candidate.childThreadId === input.senderThreadId,
@@ -198,6 +201,7 @@ export function projectBotBinding(
       return null;
     return projectBotBinding(store, environmentId, projection, parent.id);
   }
+  if (input.creationSource !== "mcp") return null;
   const owner = actingFor(store, { environmentId, threadId: input.senderThreadId });
   if (
     owner?.route !== "child" ||

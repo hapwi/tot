@@ -135,11 +135,15 @@ export function resolveMessageDispatchIntent(
 ): MessageDispatchMode {
   const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
   if (mode.type !== "steer_active") return mode;
-  // Compaction and sign-out turns cannot take steering input. A message sent
-  // while one runs waits in the queue like any other follow-up.
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
   const targetMessage = projection.messages.find((message) => message.id === target?.userMessageId);
-  return targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage)
+  // A project handoff carries its original request's authority, not the incoming request's.
+  const projectHandoff =
+    deliveryIntent === "auto" &&
+    (targetMessage?.delegatedCompletion !== undefined ||
+      targetMessage?.notification?.source.kind === "delegated_task") &&
+    projection.thread.id.startsWith("tot-project-bot:");
+  return projectHandoff || (targetMessage !== undefined && isNativeMaintenanceCommand(targetMessage))
     ? { type: "queue_after_active" }
     : mode;
 }
