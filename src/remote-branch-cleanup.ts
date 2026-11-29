@@ -45,55 +45,57 @@ export async function cleanupRemoteBranch(
     ?.split("\t")[0];
   if (remoteHead && remoteHead !== expectedHead)
     throw new Error("Remote branch has new commits; retained.");
-  const pulls = JSON.parse(
-    await gh(
-      "pr",
-      "list",
-      "--state",
-      "merged",
-      "--head",
-      branch,
-      "--limit",
-      "100",
-      "--json",
-      "headRefOid,headRefName,baseRefName,isCrossRepository",
-    ),
-  );
-  if (
-    !pulls.some(
-      (pr: {
-        headRefOid: string;
-        headRefName: string;
-        baseRefName: string;
-        isCrossRepository: boolean;
-      }) =>
-        pr.headRefOid === expectedHead &&
-        pr.headRefName === branch &&
-        pr.baseRefName === main &&
-        pr.isCrossRepository === false,
-    )
-  )
-    throw new Error("No exact merged PR into the default branch verifies this remote head.");
-  for (const selector of ["--base", "--head"])
+  if (remoteHead) {
+    const pulls = JSON.parse(
+      await gh(
+        "pr",
+        "list",
+        "--state",
+        "merged",
+        "--head",
+        branch,
+        "--limit",
+        "100",
+        "--json",
+        "headRefOid,headRefName,baseRefName,isCrossRepository",
+      ),
+    );
     if (
-      // A malformed gh --json result must throw and abort deletion; the cleanup caller retains the branch.
-      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
-      JSON.parse(
-        await gh(
-          "pr",
-          "list",
-          "--state",
-          "open",
-          selector,
-          branch,
-          "--limit",
-          "1",
-          "--json",
-          "number",
-        ),
-      ).length
+      !pulls.some(
+        (pr: {
+          headRefOid: string;
+          headRefName: string;
+          baseRefName: string;
+          isCrossRepository: boolean;
+        }) =>
+          pr.headRefOid === expectedHead &&
+          pr.headRefName === branch &&
+          pr.baseRefName === main &&
+          pr.isCrossRepository === false,
+      )
     )
-      throw new Error("An open PR still uses this branch; retained.");
+      throw new Error("No exact merged PR into the default branch verifies this remote head.");
+    for (const selector of ["--base", "--head"])
+      if (
+        // A malformed gh --json result must throw and abort deletion; the cleanup caller retains the branch.
+        // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
+        JSON.parse(
+          await gh(
+            "pr",
+            "list",
+            "--state",
+            "open",
+            selector,
+            branch,
+            "--limit",
+            "1",
+            "--json",
+            "number",
+          ),
+        ).length
+      )
+        throw new Error("An open PR still uses this branch; retained.");
+  }
   const inventory = await git("worktree", "list", "--porcelain", "-z");
   if (inventory.split("\0").includes(`branch refs/heads/${branch}`))
     throw new Error("A checkout still uses this branch; retained.");
@@ -113,5 +115,5 @@ export async function cleanupRemoteBranch(
     );
   if ((await git("ls-remote", "--heads", "origin", `refs/heads/${branch}`)).trim())
     throw new Error("Remote ref removal is not confirmed.");
-  return { status: "removed", branch, expectedHead, repository: repo };
+  return { status: remoteHead ? "removed" : "absent", branch, expectedHead, repository: repo };
 }

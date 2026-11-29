@@ -126,12 +126,15 @@ test("automatic cleanup finds a settled project-bot child from a direct message 
 
 test("automatic remote closeout retries after restart without repeating successful local removal", async (t) => {
   const f = fixture(t);
+  f.result.entries[0]!.reason =
+    "Delivered checkout closed out; main checkout left as is (main checkout is on another branch).";
   f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
   const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
   let attempts = 0;
   const remove = async (target: typeof f.target) => {
     assert.deepEqual(target, f.target);
     if (++attempts === 1) throw new Error("GitHub unavailable");
+    return { status: "absent" };
   };
   const create = () =>
     new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, remove);
@@ -150,6 +153,10 @@ test("automatic remote closeout retries after restart without repeating successf
   assert.equal(attempts, 2);
   assert.equal(f.calls.length, 1, "local cleanup was already confirmed");
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
+  const final = f.store.get<{ reason: string }>("managed-closeout-worker-status:owned:thread")!;
+  assert.match(final.reason, /main checkout left as is/);
+  assert.match(final.reason, /No remote branch exists/);
+  assert.doesNotMatch(final.reason, /main synchronized/);
 });
 
 test("remote closeout rechecks native bindings and holds before deleting", async (t) => {

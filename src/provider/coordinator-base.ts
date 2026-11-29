@@ -497,6 +497,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         throw new Error("Choose the exact local project from worker_t3_project_list.");
       const status = await readProjectStatus(project.workspaceRoot, {
         localOnly: rawArgs.localOnly === true,
+        includeWorktrees: rawArgs.includeWorktrees === true,
         production: rawArgs.production === true,
       });
       return {

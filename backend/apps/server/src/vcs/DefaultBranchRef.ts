@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
-/** Advances an unused, existing default branch without changing any checkout or local commits. */
+/** Refreshes the default tracking ref and advances an unused local default without changing a checkout. */
 export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   // A server started from a worker's Git environment must still use this project's repository.
@@ -45,7 +45,6 @@ export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) 
     }),
   );
   if (!eligible.size) return "unavailable";
-  if ([...eligible].every((ref) => inventory.has(`branch ${ref}`))) return "checked-out";
   // Read the advertised default, not a cached origin/HEAD that can survive a branch rename.
   const advertised = await git("ls-remote", "--symref", "--", remote, "HEAD");
   const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
@@ -53,10 +52,8 @@ export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) 
   if (!branch || !tip) return "unavailable";
   const localRef = `refs/heads/${branch}`;
   const trackingRef = `refs/remotes/${remote}/${branch}`;
-  if (inventory.has(`branch ${localRef}`)) return "checked-out";
   if (!eligible.has(localRef)) return "unavailable";
 
-  const localTip = (await git("rev-parse", "--verify", localRef)).trim();
   const remoteTip = await git("rev-parse", "--verify", trackingRef).catch(() => "");
   const fetch = [
     "fetch",
@@ -70,6 +67,8 @@ export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) 
     "--",
   ];
   if (remoteTip.trim() !== tip) await git(...fetch, remote, `+${localRef}:${trackingRef}`);
+  if (inventory.has(`branch ${localRef}`)) return "checked-out";
+  const localTip = (await git("rev-parse", "--verify", localRef)).trim();
   const fetchedTip = (await git("rev-parse", "--verify", trackingRef)).trim();
   if (localTip === fetchedTip) return "current";
   const canFastForward = await git("merge-base", "--is-ancestor", localTip, fetchedTip).then(

@@ -20,6 +20,7 @@ import {
 } from "../src/hapstack-context.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
+import { buildRuntimeInstructions } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 
 test("the bundled pin gives workers readable skills and a commit-specific remote fallback", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-hapstack-pin-"));
@@ -357,9 +358,13 @@ test("retained worker pins remain visible without repeating full setup or adding
   assert.match(initial, /hap-mode\/SKILL.md/);
   assert.match(initial, /Tot is the user’s project lead/);
   assert.match(initial, /Perform only authorized delivery/);
+  assert.match(initial, /commit only the checked changes you own on the assigned branch, locally/);
+  assert.match(initial, /Explicit no-commit instructions/);
+  assert.match(initial, /never authorizes pushing/);
   const follow = workerWorkflowContext("Continue with this correction.", pin, pin, true);
   assert.match(follow, /Hapstack remains ON at pinned commit/);
   assert.match(follow, /Routine commands need no workflow/);
+  assert.match(follow, /scoped local commit or the exact reason/);
   assert.ok(!follow.includes("tot-workflow-context"));
   assert.equal(
     workerWorkflowContext(follow, pin, pin, true),
@@ -369,5 +374,33 @@ test("retained worker pins remain visible without repeating full setup or adding
   assert.equal(
     workerWorkflowContext("Check status.", { enabled: false }, { enabled: false }),
     "Check status.",
+  );
+  assert.match(
+    workerWorkflowContext("Continue locally.", { enabled: false }, { enabled: false }, true),
+    /scoped local commit or the exact reason/,
+  );
+});
+
+test("native project-bot children in a project get the handoff even without a dispatch prompt", (t) => {
+  const variables = {
+    TOT_CHAT_GATEWAY_URL: "http://127.0.0.1:1",
+    TOT_CHAT_INSTRUCTIONS_FILE: "/fixture/tot/instructions.txt",
+  };
+  for (const [key, value] of Object.entries(variables)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const worker = { harness: "Codex", threadId: "thread:delegated-task:example" };
+  assert.match(
+    buildRuntimeInstructions({ ...worker, workspace: "/fixture/project" }),
+    /commit only the checked changes you own/,
+  );
+  assert.doesNotMatch(
+    buildRuntimeInstructions({ ...worker, workspace: "/fixture/tot/workspace" }),
+    /commit only the checked changes you own/,
   );
 });
