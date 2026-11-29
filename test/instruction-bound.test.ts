@@ -49,6 +49,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /If search\/fetch is blocked or misses requested facts, open the source with tot_browser_open and inspect the rendered page in this turn/);
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   assert.match(text, /Reuse relevant facts, sources and tool results anywhere in this thread/);
+  assert.match(text, /Use tot_thread_findings if prior findings fell out of context/);
   assert.match(text, /Quick lookups need no preamble; announce only longer work/);
   assert.match(text, /Claim started only after tool acceptance/);
   assert.match(text, /After dispatch, report only a meaningful change or failure/);

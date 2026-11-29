@@ -1614,7 +1614,7 @@ test("child gateways expose native tools and scoped browser and terminal access"
       (name: string) =>
         (!name.startsWith("tot_") ||
           name.startsWith("tot_browser_") ||
-          ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry", "tot_skills"].includes(name)) &&
+          ["tot_terminal", "tot_shadcn_skill", "tot_shadcn_registry", "tot_skills", "tot_thread_findings"].includes(name)) &&
         !name.startsWith("worker_"),
     ),
   );
