@@ -62,7 +62,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.70.0 candidate
+## 0.70.0 - 2026-11-29
+
+Published as [`v0.70.0`](https://github.com/hapwi/tot/releases/tag/v0.70.0) from `915a103acaf795135f8ff4b1f127bd13583c7578`. GitHub release `462654657` was marked Latest stable with twelve verified assets.
 
 Tot gives clearer answers in chat and keeps file previews up to date as you work.
 
