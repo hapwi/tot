@@ -49,8 +49,8 @@ safeStorage.isEncryptionAvailable = () => false;
 safeStorage.isAsyncEncryptionAvailable = async () => false;
 dialog.showErrorBox = (title, message) => { console.error(title, message); app.exit(1); };
 let step = 'loading host';
-const timer = setTimeout(() => { console.error('Desktop entry timed out while ' + step); app.exit(1); }, 20000);
-let updateRequested = false;
+const timer = setTimeout(() => { console.error('Desktop entry timed out while ' + step); app.exit(1); }, 25000);
+let recoveryPhase = 'startup';
 let crashedContents;
 app.on('web-contents-created', (_event, contents) => {
   contents.on('did-finish-load', async () => {
@@ -58,8 +58,8 @@ app.on('web-contents-created', (_event, contents) => {
     try {
       const body = await contents.executeJavaScript('document.body.textContent');
       if (body !== 'Tot startup fixture') throw new Error('Unexpected desktop document.');
-      if (!updateRequested) {
-        updateRequested = true;
+      if (recoveryPhase === 'startup') {
+        recoveryPhase = 'acknowledge';
         step = 'triggering recovery';
         await contents.executeJavaScript(${JSON.stringify(triggerUpdate)});
         return;
@@ -83,12 +83,23 @@ app.on('web-contents-created', (_event, contents) => {
         }
         if (contents.backgroundThrottling)
           throw new Error('The covered conversation cannot be throttled during recovery.');
-        step = 'acknowledging the first chat frame';
-        const acknowledged = await contents.executeJavaScript(
-          'new Promise((resolve) => requestAnimationFrame(() => resolve(window.totDesktop.reportConversationReady())))',
-        );
-        if (!acknowledged || updateView() || !contents.backgroundThrottling)
-          throw new Error('The recovered document did not dismiss its update screen.');
+        if (recoveryPhase === 'acknowledge') {
+          step = 'acknowledging chat readiness';
+          const acknowledged = await contents.executeJavaScript('window.totDesktop.reportConversationReady()');
+          if (!acknowledged || updateView() || !contents.backgroundThrottling)
+            throw new Error('The recovered document did not dismiss its update screen.');
+          recoveryPhase = 'fallback';
+          await contents.executeJavaScript(${JSON.stringify(triggerUpdate)});
+          return;
+        }
+        // Reproduce a silent chat renderer. Verify Electron reveals the host page even
+        // if the renderer never sends its readiness signal, with no click or restart.
+        step = 'reopening without a chat signal';
+        const deadline = Date.now() + 10000;
+        while (updateView() && Date.now() < deadline)
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        if (updateView() || !contents.backgroundThrottling)
+          throw new Error('The loaded host stayed hidden after the chat deadline.');
         crashedContents = contents;
         step = 'recovering the renderer';
         process.kill(contents.getOSProcessId(), "SIGKILL");
@@ -117,7 +128,7 @@ await import(${JSON.stringify(pathToFileURL(join(desktop, "main.js")).href)});
         XDG_DATA_HOME: join(directory, "data"),
         TOT_DESKTOP_DEV_URL: origin,
       },
-      timeout: 30000,
+      timeout: 35000,
       killSignal: "SIGKILL",
       maxBuffer: 1024 * 1024,
     });

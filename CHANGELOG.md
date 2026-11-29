@@ -55,7 +55,7 @@
 
 Tot Desktop restores chat more reliably after updates and keeps an unused local default branch up to date.
 
-- Desktop updates keep chat loading while the update screen covers it. If the host is ready but chat still takes too long, Try again and Open Tot now appear sooner.
+- Desktop updates keep chat loading while the update screen covers it. If chat takes more than eight seconds after the host and page are ready, Tot opens anyway and finishes syncing in the app.
 - Tot keeps your local default branch current after merges and during background Git refreshes, even while you work on another branch. It leaves open checkouts and unmerged local commits untouched.
 
 ## 0.67.0 - 2026-11-29

@@ -43,13 +43,15 @@ export function updateRecovery({
 
   function render() {
     if (phase !== "restoring") return;
-    if (!waitingForReceipt && pageReady && chatReady) {
+    // A missing renderer signal is not a host failure. Once the correct document
+    // is open, never let the native view hide it indefinitely.
+    if (!waitingForReceipt && pageReady && (chatReady || expired)) {
       stop();
       hide();
     } else if (expired) {
       show({
         checking: false,
-        updateRecovery: pageReady && !waitingForReceipt ? "conversation" : "host",
+        updateRecovery: "host",
         canOpenApp: pageReady,
         error: pageReady ? undefined : error,
       });
@@ -109,7 +111,7 @@ export function updateRecovery({
       if (!phase) return hide();
       const restoredPage = !pageReady && !waitingForReceipt;
       pageReady = true;
-      if (phase === "restoring" && restoredPage && !expired && !chatReady)
+      if (phase === "restoring" && restoredPage && !chatReady)
         startTimeout(conversationTimeoutMs);
       render();
     },

@@ -124,8 +124,8 @@ test("a slow update has recovery actions and can automatically finish after timi
   screen.openApp();
   assert.equal(hidden, 0);
   screen.connected();
-  assert.equal(last?.updateRecovery, "conversation");
-  assert.equal(last?.canOpenApp, true);
+  assert.equal(last?.detail, "Restoring your conversation");
+  assert.equal(hidden, 0);
   assert.equal(screen.retry().reload, true);
   expire();
   assert.equal(last?.canOpenApp, false);
@@ -134,7 +134,7 @@ test("a slow update has recovery actions and can automatically finish after timi
   assert.equal(hidden, 1);
 });
 
-test("a ready host gets a short chat deadline and repeated readiness does not postpone Open Tot", () => {
+test("a ready host reopens automatically if chat never acknowledges the loaded page", () => {
   let expire!: () => void;
   let last: Parameters<Parameters<typeof updateRecovery>[0]["show"]>[0] | undefined;
   const delays: number[] = [];
@@ -154,9 +154,6 @@ test("a ready host gets a short chat deadline and repeated readiness does not po
   assert.deepEqual(delays, [45_000, 8_000]);
   assert.equal(last?.updating, true);
   expire();
-  assert.equal(last?.updateRecovery, "conversation");
-  assert.equal(last?.canOpenApp, true);
-  screen.openApp();
   assert.equal(hidden, 1);
   assert.equal(screen.restoring, false);
 });
