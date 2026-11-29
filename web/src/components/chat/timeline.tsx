@@ -515,10 +515,22 @@ export function DirectTimeline({
   const hostUpdate = useStoreSelector((shell) => (surface === "chat" ? shell.hostUpdate : null));
   const recoveringUpdate = hostUpdate?.request?.phase === "completed" ? hostUpdate : null;
   useEffect(() => {
-    if (desktopReady)
-      void desktopBridge()
-        ?.reportConversationReady?.()
-        .catch(() => {});
+    const report = desktopBridge()?.reportConversationReady;
+    if (!desktopReady || !report) return;
+    let cancelled = false;
+    let attempts = 0;
+    let retry: ReturnType<typeof setTimeout>;
+    const acknowledge = async () => {
+      const ready = await report().catch(() => false);
+      // Retry only this document's signal if Electron is still committing navigation.
+      if (!cancelled && ready === false && ++attempts < 4)
+        retry = setTimeout(() => void acknowledge(), 250);
+    };
+    void acknowledge();
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
   }, [desktopReady]);
   useEffect(() => {
     if (!recoveringUpdate) return;

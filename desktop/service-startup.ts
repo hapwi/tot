@@ -36,6 +36,9 @@ export function servicePage({
   };
   return {
     ready,
+    get needsLoad() {
+      return loadedRevision !== revision;
+    },
     // An updated client needs a fresh document. Wait for any earlier navigation before loading it;
     // overlapping Electron loadURL calls abort one another and can falsely fail a successful update.
     reload() {

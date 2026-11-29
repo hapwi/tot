@@ -124,14 +124,38 @@ test("a slow update has recovery actions and can automatically finish after timi
   screen.openApp();
   assert.equal(hidden, 0);
   screen.connected();
-  assert.equal(last?.updateRecovery, "conversation");
-  assert.equal(last?.canOpenApp, true);
+  assert.equal(last?.detail, "Restoring your conversation");
+  assert.equal(hidden, 0);
   assert.equal(screen.retry().reload, true);
   expire();
   assert.equal(last?.canOpenApp, false);
   screen.conversationReady();
   screen.connected();
   assert.equal(hidden, 1);
+});
+
+test("a ready host reopens automatically if chat never acknowledges the loaded page", () => {
+  let expire!: () => void;
+  let last: Parameters<Parameters<typeof updateRecovery>[0]["show"]>[0] | undefined;
+  const delays: number[] = [];
+  let hidden = 0;
+  const screen = updateRecovery({
+    show: (state) => (last = state),
+    hide: () => hidden++,
+    schedule: (next, delayMs) => {
+      expire = next;
+      delays.push(delayMs);
+      return () => {};
+    },
+  });
+  screen.restore();
+  screen.connected();
+  screen.connected();
+  assert.deepEqual(delays, [45_000, 8_000]);
+  assert.equal(last?.updating, true);
+  expire();
+  assert.equal(hidden, 1);
+  assert.equal(screen.restoring, false);
 });
 
 test("concurrent startup and recovery share one page load", async () => {
@@ -151,8 +175,10 @@ test("concurrent startup and recovery share one page load", async () => {
   await tick();
   assert.equal(page.ready(), startup);
   assert.equal(loads, 1);
+  assert.equal(page.needsLoad, true);
   finish();
   await startup;
+  assert.equal(page.needsLoad, false);
   await page.ready();
   assert.equal(loads, 1);
 });

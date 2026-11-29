@@ -144,7 +144,7 @@ export type PreviewBounds = {
   toolbar?: { inset: number; edge?: PreviewBounds["bounds"]; hideWindowControls?: boolean };
 };
 export type DesktopBridge = {
-  reportConversationReady?: () => Promise<void>;
+  reportConversationReady?: () => Promise<boolean | void>;
   observeHostUpdate?: (
     notice: import("../../../src/shared/host-update.ts").HostUpdateNotice | null,
   ) => Promise<void>;

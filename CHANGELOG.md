@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Tot keeps your local default branch current after merges and during background Git refreshes, even while you work on another branch. It leaves open checkouts and unmerged local commits untouched.
-
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.
@@ -52,6 +50,13 @@
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
+
+## 0.67.1 candidate
+
+Tot Desktop restores chat more reliably after updates and keeps an unused local default branch up to date.
+
+- Desktop updates keep chat loading while the update screen covers it. If chat takes more than eight seconds after the host and page are ready, Tot opens anyway and finishes syncing in the app.
+- Tot keeps your local default branch current after merges and during background Git refreshes, even while you work on another branch. It leaves open checkouts and unmerged local commits untouched.
 
 ## 0.67.0 - 2026-11-29
 
