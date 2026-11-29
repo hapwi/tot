@@ -1,4 +1,4 @@
-@pierre/diffs 1.5.2, The Pierre Computer Company.
+@pierre/diffs 1.6.4, The Pierre Computer Company.
 https://github.com/pierrecomputer/pierre
 Distributed under the Apache License 2.0.
 

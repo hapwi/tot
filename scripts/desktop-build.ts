@@ -262,6 +262,7 @@ await withBuildLock(root, target, async () => {
       ) + "\n",
     );
   }
+  await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
   await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
   if (platform === "darwin") {
     await cp(join(directory, "LICENSE"), join(resources, "Electron-LICENSE.txt"));

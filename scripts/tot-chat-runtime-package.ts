@@ -11,6 +11,7 @@ export async function packageRuntime(
   source: string,
   server: string,
   destination: string,
+  totLicense: string,
   target = { platform: String(process.platform), arch: String(process.arch) },
 ) {
   const { selectCliRuntimeExternalDependencies, isExternalCliDependency } = (await import(
@@ -24,6 +25,12 @@ export async function packageRuntime(
   const manifest = await readPackage(join(server, "package.json"));
   const roots = Object.keys(selectCliRuntimeExternalDependencies(manifest.dependencies));
   await mkdir(destination, { recursive: true });
+  await cp(totLicense, join(destination, "LICENSE"));
+  await cp(join(source, "LICENSE"), join(destination, "LICENSE.upstream"));
+  await cp(
+    join(server, "node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md"),
+    join(destination, "Claude-Agent-SDK-LICENSE.md"),
+  );
   await cp(join(server, "dist"), join(destination, "dist"), {
     recursive: true,
     verbatimSymlinks: true,

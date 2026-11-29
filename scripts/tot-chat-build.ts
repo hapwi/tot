@@ -71,7 +71,12 @@ await withBuildLock(root, "backend", async () => {
   if (backendSourceHash() !== patchHash)
     throw new Error("Backend sources changed during the build. Rebuild current sources.");
   try {
-    const dependencies = await packageRuntime(directory, server, distribution);
+    const dependencies = await packageRuntime(
+      directory,
+      server,
+      distribution,
+      join(root, "LICENSE"),
+    );
     await writeFile(
       join(distribution, "runtime-dependencies.json"),
       JSON.stringify(dependencies, null, 2) + "\n",
@@ -79,10 +84,6 @@ await withBuildLock(root, "backend", async () => {
     await writeFile(
       join(distribution, "package.json"),
       JSON.stringify({ name: "tot-chat-runtime", version, private: true, type: "module" }) + "\n",
-    );
-    await writeFile(
-      join(distribution, "LICENSE.upstream"),
-      await readFile(join(directory, "LICENSE")),
     );
     const files: Record<string, string> = {},
       links: Record<string, string> = {};
