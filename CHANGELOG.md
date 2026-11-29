@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.
+
 - Project worker results appear separately from ordinary replies. Tot shows each finished worker run once without waiting for the project bot to write a second summary.
 
 - Links clicked in the picture-in-picture thread open in Tot’s Browser without closing the work area.

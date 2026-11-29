@@ -29,8 +29,9 @@ struct UsageLimitsView: View {
                                         }
                                     }.padding(.vertical, 4).accessibilityElement(children: .combine)
                                 }
-                                if limits.canRedeem, let credits = account.credits, credits > 0, account.creditId != nil, !account.stale {
+                                if let credits = account.credits, credits > 0, account.creditId != nil, !account.stale {
                                     Button("Use a reset credit (\(credits) available)") { redeeming = account }
+                                        .disabled(!limits.canRedeem)
                                 }
                             } header: {
                                 HStack(alignment: .top, spacing: 8) {
