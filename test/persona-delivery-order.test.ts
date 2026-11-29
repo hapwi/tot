@@ -427,7 +427,11 @@ test("a finished worker update reaches main chat while the project bot's follow-
     runId: update.id, createdBy: "agent", creationSource: "server",
     delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: ["first-worker"] },
   }));
-  f.childResults.subagents.push(followup);
+  const sibling = {
+    id: "export", runId: parent.id, origin: "app_owned", status: "running",
+    completionWake: "always", completionDelivery: { state: "pending" },
+  };
+  f.childResults.subagents.push(followup, sibling);
   f.projection.turnItems.push({
     id: "reply", runId: update.id, type: "assistant_message", text: "The layout is ready. A worker is checking mobile.",
   });
@@ -454,6 +458,25 @@ test("a finished worker update reaches main chat while the project bot's follow-
   await check();
   assert.deepEqual(f.recorded.filter((id) => id.startsWith("act-as-reply:")), [
     "act-as-reply:update", "act-as-reply:final",
+  ]);
+  assert.equal(f.threads.working(bot.id), true);
+  assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), null);
+
+  sibling.status = "completed";
+  sibling.completionDelivery.state = "delivered";
+  const exportRun = nativeRun("export-ready", threadId, "completed", { userMessageId: "export-wake", ordinal: 4 });
+  f.projection.runs.push({ ...exportRun, userMessageId: "export-wake" });
+  f.projection.messages.push(nativeMessage("export-wake", {
+    runId: exportRun.id, createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { parentRunId: parent.id, generation: 2, taskIds: [sibling.id] },
+  }));
+  f.projection.turnItems.push({
+    id: "export-reply", runId: exportRun.id, type: "assistant_message", text: "The calendar export is ready.",
+  });
+  await check();
+  await check();
+  assert.deepEqual(f.recorded.filter((id) => id.startsWith("act-as-reply:")), [
+    "act-as-reply:update", "act-as-reply:final", "act-as-reply:export-ready",
   ]);
   assert.equal(f.store.get(`act-as-outcome:${request.messageId}`), "completed");
   assert.equal(f.threads.working(bot.id), false);
