@@ -51,7 +51,9 @@
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
-## 0.67.4 candidate
+## 0.67.4 - 2026-11-29
+
+Published as [`v0.67.4`](https://github.com/hapwi/tot/releases/tag/v0.67.4) from `4f84a574e4bf021defac63cf308437f3de3923bd`. GitHub release `462108179` was marked Latest stable with twelve verified assets.
 
 - After an update or restart, the desktop app no longer sits on an empty window while your conversation restores. Chat no longer waits for a full read of past replies before it appears, and "Loading conversation…" appears if restoring takes more than a moment.
 
