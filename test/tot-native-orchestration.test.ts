@@ -1004,7 +1004,7 @@ test("a project bot delegates in its project and keeps authority when the native
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "steer_or_start");
   assert.match((f.nativeCalls.at(-1)?.arguments as { message: string }).message, /Hapstack is ON.*hap-mode\/SKILL\.md/);
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
@@ -1252,17 +1252,16 @@ test("native worker controls pause, save Sol and resume the same thread without 
   t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
     if (method !== "orchestration.sendToThread") return request(method as never, input as never);
     assert.equal(input.threadId, threadId);
-    if (input.mode === "restart") {
-      assert.equal(input.targetRunId, first.id);
-      assert.deepEqual(input.modelSelection, alternate);
-      return { threadId, messageId: input.messageId, runId: "handed-off", delivery: "restarted", status: "running" };
-    }
     if (!input.resumeRunId) {
-      sentFollowups++;
-      assert.deepEqual(input.modelSelection, sol);
-      assert.equal(input.mode, "queue");
-      assert.equal(input.text, "Apply the current reference.");
-      return { threadId, messageId: input.messageId, runId: "queued-sol", delivery: "queued", status: "queued" };
+      assert.equal(input.mode, "restart");
+      assert.equal(input.targetRunId, first.id);
+      if (input.text === "Apply the current reference.") {
+        sentFollowups++;
+        assert.deepEqual(input.modelSelection, sol);
+      } else {
+        assert.deepEqual(input.modelSelection, alternate);
+      }
+      return { threadId, messageId: input.messageId, runId: "handed-off", delivery: "restarted", status: "running" };
     }
     assert.equal(input.resumeRunId, first.id);
     assert.deepEqual(input.resumeQueuedRunIds, ["queued-by-pause"]);
@@ -1290,7 +1289,7 @@ test("native worker controls pause, save Sol and resume the same thread without 
     modelSelection: sol, clientRequestId: "sol-follow-up", evidence: "Ask Grok to research this",
   };
   const accepted = await f.invoke("tot_worker_control", followUp);
-  assert.equal(JSON.parse(accepted.result.content[0].text).delivery, "queued");
+  assert.equal(JSON.parse(accepted.result.content[0].text).delivery, "restarted");
   await f.invoke("tot_worker_control", followUp);
   assert.equal(sentFollowups, 1);
   const handoff = await controlProjectWorker(f.chat, {
@@ -1299,6 +1298,10 @@ test("native worker controls pause, save Sol and resume the same thread without 
   });
   assert.equal("delivery" in handoff && handoff.delivery, "restarted");
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "handed-off" })?.originId, "input");
+  const modelOnly = await controlProjectWorker(f.chat, {
+    ...run, action: "set-model", modelSelection: alternate,
+  });
+  assert.equal("delivery" in modelOnly && modelOnly.delivery, "restarted");
   worker.runs[2]!.queueHeld = true;
   assert.equal((await controlProjectWorker(f.chat, { ...run, action: "pause" })).status, "paused");
   await controlProjectWorker(f.chat, { ...run, action: "set-model", modelSelection: sol });
@@ -1568,8 +1571,10 @@ test("a second request continues an existing private child and owns only that ch
   const sent = await f.invoke("t3_thread_send", {
     threadId: "child",
     message: "Also check pricing",
+    mode: "queue",
   });
   assert.notEqual(sent.result.isError, true, sent.result.content?.[0]?.text);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "steer_or_start");
   const { actingFor } = await import("../src/acting-for.ts");
   // No refocus was needed: the new run acts for the second request; the original delegation keeps its own.
   assert.equal(
@@ -1951,6 +1956,34 @@ test("persona handoff can recover with a quote from the current user message", a
   });
   assert.notEqual(accepted.result.isError, true, accepted.result.content[0].text);
   assert.equal(delivered.mock.callCount(), 1);
+});
+
+test("a rewritten project handoff retains its verified user wording for worker control", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", {
+    projects: [{ id: "project", title: "Calendar", workspaceRoot: f.directory }],
+  });
+  const delivered = t.mock.fn<NonNullable<typeof actAs.delivery>["send"]>(async () => ({
+    delivered: true, threadId: "tot-project-bot:calendar",
+  }));
+  actAs.delivery = { send: delivered, read: async () => ({ messages: [] }), working: () => false };
+  await actAs.command({
+    action: "send",
+    id: "project:project",
+    message: "Run the assigned investigation, preserving scope.",
+    evidence: "Ask Grok to research this",
+  }, "input");
+  assert.equal(delivered.mock.calls[0]?.arguments[5]?.workerControlEvidence, "Ask Grok to research this");
+  await actAs.command({
+    action: "send",
+    id: "project:project",
+    message: "Run the assigned investigation, preserving scope.",
+    evidence: "I authorize a different change",
+  }, "input");
+  assert.equal(delivered.mock.calls[1]?.arguments[5]?.workerControlEvidence, undefined);
 });
 
 test("the native Tot gateway routes an authorized specialist request and honors explicit choice", async (t) => {

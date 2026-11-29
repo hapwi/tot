@@ -121,6 +121,21 @@ it.each(["preparing", "starting", "waiting"] as const)(
   },
 );
 
+it("steers or starts worker instructions without falling back to provider queueing", () => {
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(dispatchProjection(), { type: "start_immediately" }, "steer_or_start"),
+    { type: "start_immediately" },
+  );
+  const projection = dispatchProjection(capabilities((current) => ({
+    ...current,
+    turns: { ...current.turns, supportsActiveSteering: false, supportsQueuedMessages: true },
+  })));
+  assert.deepEqual(
+    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "steer_or_start"),
+    { type: "steer_active", targetRunId: activeRunId },
+  );
+});
+
 it("targets the latest active run for explicit steer and restart intent", () => {
   const projection = dispatchProjection(baseCapabilities);
   assert.deepEqual(

@@ -155,7 +155,7 @@ test("a lost native response retains the same command, thread and input without 
 });
 
 test("native worker delivery retains queue, steer, restart and exact resume semantics", async (t) => {
-  for (const mode of ["auto", "queue", "steer", "restart"]) {
+  for (const mode of ["auto", "queue", "steer", "restart", "steer_or_start"]) {
     const f = fixture(t, "t3_thread_send");
     f.args.mode = mode;
     Object.assign(f.args, { resumeRunId: "original-run" });

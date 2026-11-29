@@ -2781,7 +2781,7 @@ export const OrchestrationV2Command = Schema.Union([
     manualContinuationOfRunId: Schema.optional(RunId),
     resumeQueuedRunIds: Schema.optional(Schema.Array(RunId)),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
-    deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+    deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart", "steer_or_start"])),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -3207,7 +3207,7 @@ export const OrchestrationV2ThreadSendInput = Schema.Struct({
   commandId: CommandId,
   messageId: MessageId,
   text: Schema.String,
-  mode: Schema.Literals(["auto", "queue", "steer", "restart"]),
+  mode: Schema.Literals(["auto", "queue", "steer", "restart", "steer_or_start"]),
   targetRunId: Schema.optional(RunId),
   resumeRunId: Schema.optional(RunId),
   resumeQueuedRunIds: Schema.optional(Schema.Array(RunId)),

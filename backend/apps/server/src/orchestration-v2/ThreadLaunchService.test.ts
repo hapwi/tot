@@ -743,6 +743,12 @@ it.effect("keeps native maintenance commands out of steering and restart message
           next: "Continue with the parser",
           mode: "steer_active",
         },
+        {
+          name: "strict-steer-compaction",
+          first: "/compact",
+          next: "Continue with the parser",
+          mode: "steer_active",
+        },
       ] as const) {
         const launched = yield* launches.launch(
           launchInput({
@@ -765,7 +771,17 @@ it.effect("keeps native maintenance commands out of steering and restart message
           text: scenario.next,
           attachments: [],
           dispatchMode: { type: scenario.mode, targetRunId: targetRun.id },
+          ...(scenario.name.startsWith("strict-") ? { deliveryIntent: "steer_or_start" as const } : {}),
         });
+        if (scenario.name.startsWith("strict-")) {
+          const failure = yield* dispatch.pipe(Effect.flip);
+          assert.include(String(failure.cause), "Nothing was queued.");
+          const after = yield* threads.getThreadProjection(launched.threadId);
+          assert.deepEqual(after.runs, before.runs);
+          assert.deepEqual(after.messages, before.messages);
+          assert.deepEqual(yield* outbox.listByCommandId(commandId), []);
+          continue;
+        }
         // A steer sent while a maintenance turn runs waits as a queued follow-up.
         if (scenario.name.startsWith("steer-")) {
           yield* dispatch;

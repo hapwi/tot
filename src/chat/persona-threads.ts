@@ -51,6 +51,7 @@ type ThreadOptions = {
   continuation?: boolean;
   context?: NonNullable<ChatMessage["context"]>;
   participants?: Persona[];
+  workerControlEvidence?: string;
 };
 type Pending = {
   threadId: string;
@@ -713,6 +714,9 @@ export class PersonaThreads {
             : briefed
               ? this.actAs.briefUpdate(persona)
               : this.actAs.brief(persona);
+      const workerControlEvidence = options.workerControlEvidence
+        ? `\n\nVerified original user excerpt. Use this exact text as tot_worker_control evidence for the requested worker change: ${JSON.stringify(options.workerControlEvidence)}`
+        : "";
       const peers = options.participants?.length
         ? `\n\nThe user attached these personas to this request: ${JSON.stringify(options.participants.map(({ id, name, description }) => ({ id, name, description })))}. Use tot_personas to bring them into the work while keeping this project's result in your thread.`
         : "";
@@ -732,6 +736,7 @@ export class PersonaThreads {
             workerContext +
             (persona.selfSource ? "Your registered checkout is the source for Tot itself (hapwi/tot). The running app is separately installed. Tot manages live routines and account usage in the main conversation.\n\n" : "") +
             text +
+            workerControlEvidence +
             peers,
           ...(options.context ? { context: options.context } : {}),
           attachments,
