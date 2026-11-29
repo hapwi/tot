@@ -1,3 +1,5 @@
+import { memoryPage, changeMemory } from "../src/memory-settings.ts";
+import { memoryProfile, applyMemoryCandidates } from "../src/personal-memory.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -136,4 +138,67 @@ test("finished worker results become project history and fill the brief", (t) =>
   const note = notes.find((entry) => entry.kind === "unfinished")!;
   assert.deepEqual(forgetJournalEntry(store, { id: note.id }), { removed: true });
   assert.ok(!projectBrief(store, "p").suggestions.includes("Cache invalidation on price edits"));
+});
+
+test("corrections retain their source and history, while current recall and worker briefs use only the replacement", t => {
+  const store = fixture(t);
+  const save = (text: string, key: string, extra = {}) => projectMemory(store, said(text), {
+    action: "remember", category: "decision", key, value: text, evidence: text, ...extra,
+  });
+  const page = (view: string, q = "") => memoryPage(store, new URLSearchParams({ view, q, scope: "p" }));
+  save("Use the Tuesday release window", "release.day");
+  save("Use Friday instead", "release.window", { correction: true, replacesKey: "release.day" });
+  assert.deepEqual(page("current").entries.map(e => e.value), ["Use Friday instead"]);
+  assert.equal(page("history", "Tuesday").entries[0]?.source?.quote, "Use the Tuesday release window");
+  assert.doesNotMatch(JSON.stringify(memoryProfile(store, { projectId: "p", query: "Tuesday" })), /Tuesday/);
+  save("Use Monday for releases", "release.window");
+  assert.equal(page("current").entries.length,1);
+  const suggestion = page("review").entries[0]!;
+  assert.equal(suggestion.currentSource?.quote, "Use Friday instead");
+  assert.equal(suggestion.source?.quote, "Use Monday for releases");
+  assert.doesNotMatch(workerMemoryBrief(store, "p"), /Monday/);
+  changeMemory(store, { action: "accept", projectId: "p", key: suggestion.key, id: suggestion.id });
+  assert.match(workerMemoryBrief(store, "p"), /Monday/);
+  const fact = page("current").entries[0]!;
+  const update = { projectId: "p", key: fact.key, date: fact.date, status: fact.status, previousValue: fact.value };
+  changeMemory(store, { ...update, action: "archive" });
+  assert.throws(() => changeMemory(store, { ...update, action: "edit", value: "stale edit" }), /changed/);
+  assert.equal(workerMemoryBrief(store, "p"), "");
+  assert.equal(page("history", "Monday").entries[0]?.status, "archived");
+  const archived = page("history","Monday").entries[0]!;
+  changeMemory(store, { ...update, action: "restore", status: archived.status, date: archived.date });
+  assert.match(workerMemoryBrief(store, "p"), /Monday/);
+});
+
+test("only the exact retained request closes a linked commitment, including late arrivals", t => {
+  const store = fixture(t);
+  const work = { id: "w1", project_id: "p", request: "Publish the report", run_id: "r1" };
+  const save = (key: string, linked: boolean) => applyMemoryCandidates(store, work,
+    "<tot-facts>" + JSON.stringify([{ category: "commitment", key, value: key, evidence: work.request, forThisRequest: linked }]) + "</tot-facts>");
+  save("report.this",true);
+  save("report.other",false);
+  const set = (workId: string, retained: boolean, pending = false) => store.set("chat-retained-request:" + workId,
+    { workId, retained, status: "addressed", ...(pending ? {pendingWorkerDelivery: { threadId: "t" }} : {}) });
+  set("w2",true); set("w1",false); set("w1",true,true);
+  assert.equal(fact(store,"p","report.this")?.status,"open");
+  set("w1",true);
+  save("report.late",true);
+  store.db.prepare("DELETE FROM settings WHERE key=?").run("chat-retained-request:w1");
+  assert.equal(fact(store,"p","report.this")?.status,"completed");
+  assert.equal(fact(store,"p","report.late")?.status,"completed");
+  assert.equal(fact(store,"p","report.other")?.status,"open");
+  assert.doesNotMatch(workerMemoryBrief(store,"p"),/report\.this|report\.late/);
+});
+
+test("review dates apply to project direction while enduring preferences remain current", t => {
+  const store = fixture(t);
+  for (const category of ["project","preference"]) rememberFact(store, { projectId: "p", category, key: category,
+    value: "Keep the old setting", source: {kind:"user",reference:"m"} });
+  store.db.exec("UPDATE memory_facts SET updated_at='2020-01-01'");
+  const page = () => memoryPage(store,new URLSearchParams({ view:"review",scope:"p" })).entries;
+  assert.deepEqual(page().map(e => e.key), ["project"]);
+  const e = page()[0]!;
+  changeMemory(store,{ projectId:e.scope,key:e.key,date:e.date,previousValue:e.value,status:e.status,action:"confirm" });
+  assert.equal(page().length,0);
+  assert.ok(memoryPage(store,new URLSearchParams({ view:"current" })).entries.find(e => e.key === "project")?.source?.confirmedAt);
 });

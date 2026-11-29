@@ -16,7 +16,7 @@ const projectCategories = new Set(["decision", "commitment", "project"]);
 export const projectMemoryTool: McpTool = {
   name: "tot_project_memory",
   description:
-    "Shared memory for your project, used by Tot, you and your workers. action=recall (optional query) returns the user's preferences and this project's direction, decisions, open commitments and recent results. Recall before planning or when the user refers to something earlier. action=remember saves a durable fact the user stated in this conversation: category preference|profile (about the user, shared everywhere) or decision|commitment|project (this project). Put the user's exact words in evidence; set correction:true when they change an earlier fact. Without the user's words it is saved only as your observation. Never store secrets.",
+    "Shared memory for your project, used by Tot, you and your workers. action=recall (optional query) returns the user's preferences and this project's direction, decisions, open commitments and recent results. Recall before planning or when the user refers to something earlier. action=remember saves a durable fact the user stated in this conversation: category preference|profile (about the user, shared everywhere) or decision|commitment|project (this project). Put the user's exact words in evidence; set correction:true when they change an earlier fact. Reuse its key, or identify the old key with replacesKey. Without the user's words it is saved only as your observation. Never store secrets.",
   inputSchema: {
     type: "object",
     properties: {
@@ -26,6 +26,7 @@ export const projectMemoryTool: McpTool = {
       category: { enum: ["preference", "profile", "decision", "commitment", "project"] },
       value: { type: "string", maxLength: 3000 },
       evidence: { type: "string", maxLength: 2000, description: "The user's exact words." },
+      replacesKey: { type: "string", maxLength: 100 },
       correction: { type: "boolean" },
     },
     required: ["action"],
@@ -62,7 +63,7 @@ export function projectMemory(
     throw new Error("This conversation is not bound to a project.");
   if (args.action === "recall") {
     const query = typeof args.query === "string" ? args.query : "";
-    return result(memoryProfile(store, { projectId, query, budget: 6000 }));
+    return result(memoryProfile(store, { projectId, query, budget: 6000, sharedPreferences: true }));
   }
   if (args.action !== "remember") throw new Error("Choose recall or remember.");
   const { key, category, value, evidence } = args;
@@ -92,13 +93,13 @@ export function projectMemory(
   }
   const correction =
     args.correction === true &&
-    /\b(?:actually|correction|instead|from now on|no longer|rather than|change|switch)\b/i.test(said.text);
+    /\b(?:actually|correction|instead|from now on|no longer|rather than|change|switch)\b/i.test(quote);
   const source = {
     kind: correction ? "correction" : "user",
     reference: `project-bot:${projection.thread.id}:${said.id}`,
     quote,
   };
-  const saved = rememberFact(store, { key, category, value, projectId: scope, source });
+  const saved = rememberFact(store, { key, replacesKey: args.replacesKey, category, value, projectId: scope, source });
   if (isRecord(saved) && saved.saved)
     journalEntry(store, { projectId: scope, kind: category, text: value.trim(), source });
   return result({ ...saved, scope: scope === workspace ? "user" : "project" });
