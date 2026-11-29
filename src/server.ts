@@ -2597,7 +2597,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/runtime/instructions") return json(res, 200, engine.instructions());
     if (url.pathname === "/api/state") {
-      await chatProvider.syncPublicFacts();
+      // Native clients read the conversation from its thread stream, so the first shell
+      // snapshot after a host restart must not wait on a full thread read. The backfill
+      // still lands through the state feed.
+      if (nativeView) void chatProvider.syncPublicFacts().catch(() => {});
+      else await chatProvider.syncPublicFacts();
       const snapshot = state(pageLimit(url.searchParams.get("messages")));
       return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot);
     }
