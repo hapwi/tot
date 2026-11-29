@@ -93,10 +93,19 @@ struct ComposerTextView: UIViewRepresentable {
         // Replacing the text resets typing attributes, so restore the kerning the sizing pass measures.
         if view.typingAttributes[.kern] as? Double != -0.15 { view.typingAttributes[.kern] = -0.15 }
         // Reasserting focus on every layout would reopen the keyboard after a transcript scroll.
-        if context.coordinator.requestedFocus != focused {
-            context.coordinator.requestedFocus = focused
-            if focused && editable && !view.isFirstResponder { view.becomeFirstResponder() }
-            else if !focused && view.isFirstResponder { view.resignFirstResponder() }
+        let coordinator = context.coordinator
+        if coordinator.requestedFocus != focused {
+            coordinator.requestedFocus = focused
+            if focused && editable && !view.isFirstResponder {
+                // Showing the keyboard changes the transcript's inset. Don't start that layout inside updateUIView.
+                DispatchQueue.main.async { [weak coordinator, weak view] in
+                    guard let coordinator, let view, coordinator.requestedFocus, coordinator.parent.focused,
+                          view.window != nil, view.isEditable, !view.isFirstResponder else { return }
+                    view.becomeFirstResponder()
+                }
+            } else if !focused && view.isFirstResponder {
+                view.resignFirstResponder()
+            }
         }
     }
 
