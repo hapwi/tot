@@ -64,7 +64,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.70.1 candidate
+## 0.70.1 - 2026-11-29
+
+Published as [`v0.70.1`](https://github.com/hapwi/tot/releases/tag/v0.70.1) from `6ce20c7505d8cdccdfe8fe8ff246c854e647022c`. GitHub release `462708523` was marked Latest stable with twelve verified assets.
 
 Tot’s iPhone simulator preview opens faster and responds more smoothly.
 
