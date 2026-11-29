@@ -9,7 +9,7 @@ export type AppPreset = {
   ownApp?: boolean;
 };
 
-// Catalog endpoints adapted from Synara ac736cc. See vendor/synara/LICENSE.
+// Synara ac736cc was a reference for the catalog endpoints.
 // A preset is discovery information, never evidence of a usable connection.
 export const appPresets: AppPreset[] = [
   {
