@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
+
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.
 
 - On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.

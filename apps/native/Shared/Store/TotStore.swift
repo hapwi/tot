@@ -169,6 +169,11 @@ final class TotStore {
             snapshot["coordinator"] = ["pending": pending, "workerResults": [["messageId": fact.sourceID, "environmentId": "fixture", "threadId": "fixture", "runId": "fixture"]]]
         }
         state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
+        if ProcessInfo.processInfo.environment["TOT_UI_SPEAKER_FIXTURE"] == "1" {
+            loadedPersonas = true
+            personaNames = ["scout": "Scout"]
+            personaProfiles = ["scout": PersonaProfile(id: "scout", name: "Scout", icon: nil, color: .indigo, updatedAt: "", projectId: nil)]
+        }
         rebuildConversation()
     }
 

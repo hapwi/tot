@@ -69,6 +69,38 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(composer.frame.maxY, restingBottom, accuracy: 2)
     }
 
+    func testHistorySpeakerOpensComposerWithoutMovingTranscript() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_UI_SPEAKER_FIXTURE"] = "1"
+        app.launch()
+        let transcript = app.scrollViews["tot.transcript"]
+        let composer = app.textViews["tot.composer"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+
+        transcript.swipeDown(velocity: .slow)
+        let jump = app.buttons["tot.jump-to-latest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        let speaker = try XCTUnwrap(stride(from: 18, through: 33, by: 3).map { index in
+            transcript.descendants(matching: .any)["tot.message.fixture-\(index)"].buttons["tot.persona.scout"]
+        }
+            .filter { $0.isHittable && $0.frame.minY > transcript.frame.minY + 30 && $0.frame.midY < app.frame.midY }
+            .min { $0.frame.minY < $1.frame.minY })
+        let speakerPosition = speaker.frame.minY
+        speaker.tap()
+
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let recipient = app.descendants(matching: .any).matching(identifier: "tot.persona.selected").firstMatch
+        XCTAssertEqual(recipient.label, "Attached persona Scout")
+        XCTAssertEqual(composer.label, "Message Scout")
+        XCTAssertEqual(speaker.frame.minY, speakerPosition, accuracy: 2)
+        XCTAssertTrue(jump.isHittable)
+        composer.typeText("Draft stays editable")
+        XCTAssertEqual(composer.value as? String, "Draft stays editable")
+    }
+
     func testSendReturnsToBottomAndStaysThereForFollowUp() {
         continueAfterFailure = false
         let app = launch()
