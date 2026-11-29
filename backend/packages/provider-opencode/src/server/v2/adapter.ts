@@ -52,7 +52,7 @@ import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { isTotProjectLead, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -2683,6 +2683,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       policy: RulesPolicy,
       appThreadId: string | null,
     ) {
+      if (appThreadId && isTotProjectLead(appThreadId)) {
+        const name = yield* mcpServerNameFor(appThreadId);
+        return [rule("*", "deny"), rule(`${name}_*`, "allow")];
+      }
       const plan = policy.interactionMode === "plan";
       const paths =
         policy.runtimeMode === "full-access" && !plan
@@ -2976,7 +2980,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (added) state.mcp = wanted;
       }
       const instructions = [
-        buildRuntimeInstructions({ harness: "OpenCode", model: turnInput.modelSelection.model, workspace: turnInput.runtimePolicy.cwd }),
+        buildRuntimeInstructions({ harness: "OpenCode", model: turnInput.modelSelection.model, workspace: turnInput.runtimePolicy.cwd, threadId: turnInput.threadId }),
         t3OrchestrationSystemPrompt(state.mcp !== undefined),
       ]
         .filter((part) => part !== undefined && part.length > 0)

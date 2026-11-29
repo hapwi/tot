@@ -64,7 +64,7 @@ import {
 } from "@t3tools/provider-core/server/nativeProtocolLogging";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { isTotProjectLead, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -959,6 +959,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const hasT3Mcp = mcpSession !== undefined && !connection.external;
+        const leadRules: PermissionRuleset | undefined = isTotProjectLead(input.threadId) ? [
+          { permission: "*", pattern: "*", action: "deny" },
+          ...(hasT3Mcp ? [{ permission: `${mcpSession.serverName ?? "t3-code"}_*`, pattern: "*", action: "allow" as const }] : []),
+        ] : undefined;
         const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(hasT3Mcp);
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
@@ -3007,10 +3011,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               // session.create leaves it unset (SessionPrompt.ensureTitle).
               const response = yield* sdkCall(
                 "session.create",
-                { permission: openCodePermissionRules(threadInput.runtimePolicy) },
+                { permission: leadRules ?? openCodePermissionRules(threadInput.runtimePolicy) },
                 () =>
                   client.session.create({
-                    permission: openCodePermissionRules(threadInput.runtimePolicy),
+                    permission: leadRules ?? openCodePermissionRules(threadInput.runtimePolicy),
                   }),
               );
               const nativeSession = unwrapData("session.create", response);
@@ -3050,6 +3054,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           resumeThread: (threadInput) =>
             Effect.gen(function* () {
               const sessionId = nativeThreadId(threadInput.providerThread);
+              if (leadRules) yield* sdkCall("session.update", { sessionID: sessionId }, () =>
+                client.session.update({ sessionID: sessionId, permission: leadRules }),
+              );
               const response = yield* sdkCall("session.get", { sessionID: sessionId }, () =>
                 client.session.get({ sessionID: sessionId }),
               );
@@ -3219,6 +3226,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               const systemPrompt = [
                 orchestrationSystemPrompt,
                 buildRuntimeInstructions({
+                  threadId: turnInput.threadId,
                   workspace: turnInput.runtimePolicy.cwd,
                   harness: "OpenCode",
                   model: turnInput.modelSelection.model,
@@ -3562,7 +3570,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
                   client.session.update({
                     sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy),
+                    permission: leadRules ?? openCodePermissionRules(input.runtimePolicy),
                   }),
                 );
                 retainedThread = {

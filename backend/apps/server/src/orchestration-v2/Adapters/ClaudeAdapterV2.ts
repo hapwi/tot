@@ -1,6 +1,6 @@
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
-import { isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
+import { isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   dynamicToolTitle,
@@ -1113,7 +1113,8 @@ export function makeClaudeQueryOptions(input: {
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
-  const selectedTools = input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const projectLead = isTotProjectLead(input.threadId);
+  const selectedTools = projectLead ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined
@@ -1199,7 +1200,7 @@ export function makeClaudeQueryOptions(input: {
         }) + (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
-    ...(coordinator
+    ...(projectLead ? { settingSources: [], strictMcpConfig: true } : coordinator
       ? {
           settingSources: [...TOT_COORDINATOR_CLAUDE_ISOLATION.settingSources],
           strictMcpConfig: TOT_COORDINATOR_CLAUDE_ISOLATION.strictMcpConfig,

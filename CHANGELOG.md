@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots assign edits, commands, previews and checks to worker threads. Main chat receives their updates as soon as the bot finishes writing them, including while a worker is still running.
+
 - On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.
 
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.

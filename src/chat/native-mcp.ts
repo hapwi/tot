@@ -1,6 +1,6 @@
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
-import { nativeToolAllowed, toolBoundaryMessage } from "../tool-boundaries.ts";
+import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
@@ -215,7 +215,7 @@ export class NativeMcp {
     return [
       projectWorkersTool,
       projectWorkerControlTool,
-      ...catalog.filter((tool) => tool.name !== "t3_thread_wait"),
+      ...catalog.filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name)),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
             worktreeCleanupTool,

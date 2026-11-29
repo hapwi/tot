@@ -350,10 +350,14 @@ test("a late worker result reaches main chat once after the bot already replied"
   const sent = await f.threads.send(bot.id, "Review the PR.", "review", "review");
   const threadId = sent.threadId!;
   const check = () => (f.threads as unknown as { check(scope: Set<string>): Promise<void> }).check(new Set([threadId]));
-  f.projection.runs.push({ ...nativeRun("initial", threadId, "completed", { ordinal: 1 }), userMessageId: sent.messageId! });
-  f.projection.turnItems.push({ id: "ack", runId: "initial", type: "assistant_message", text: "The review started." });
+  f.projection.runs.push({ ...nativeRun("initial", threadId, "running", { ordinal: 1 }), userMessageId: sent.messageId! });
+  f.projection.messages.push(nativeMessage("ack", { role: "assistant", runId: "initial", text: "The review started." }));
   await check();
-  assert.equal(f.replies.size, 1);
+  assert.deepEqual([...f.replies.keys()], ["act-as-progress:initial:ack"]);
+  f.projection.turnItems.push({ id: "provider-item", messageId: "ack", runId: "initial", type: "assistant_message", text: "The review started." });
+  await check();
+  f.projection.runs[0]!.status = "completed";
+  await check();
 
   f.restart();
   f.projection.runs.push({ ...nativeRun("result", threadId, "completed", { ordinal: 2 }), userMessageId: "wake" });
@@ -365,7 +369,7 @@ test("a late worker result reaches main chat once after the bot already replied"
   await check();
   await check();
   assert.deepEqual([...f.replies.entries()], [
-    ["act-as-reply:initial", `[[act-as:${bot.id}]]\n\nThe review started.`],
+    ["act-as-progress:initial:ack", `[[act-as:${bot.id}]]\n\nThe review started.`],
     ["act-as-reply:result", `[[act-as:${bot.id}]]\n\nThe review found three fixes.`],
   ]);
   assert.deepEqual(f.followThroughs.filter(({ runId }) => runId === "result"), [
@@ -495,7 +499,9 @@ test("a project bot remains responsible for detached work and relays its final r
     { threadId: "calendar-worker", title: "Update the calendar", status: "running", startedAt: null, driverKind: null },
   ]);
   assert.equal(f.threads.activity(bot.id).threads[0]?.waitingForWorkers, true);
-  assert.equal(f.replies.size, 0);
+  assert.deepEqual([...f.replies], [
+    ["act-as-progress:start:initial", `[[act-as:${bot.id}]]\n\nI've started the calendar work.`],
+  ]);
   const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
   assert.match(f.messages.at(-1)?.text ?? "", /Project worker assignments at dispatch.*\n.*"threadId":"calendar-worker"/);
   assert.doesNotMatch(f.messages.at(-1)?.text ?? "", /other-project-worker|settled-calendar-worker/);
@@ -515,7 +521,7 @@ test("a project bot remains responsible for detached work and relays its final r
   assert.equal(f.threads.working(bot.id), true);
   child.status = "completed";
   await check();
-  assert.equal(f.replies.size, 1, "wait for the native result turn to consume the result");
+  assert.equal(f.replies.size, 2, "wait for the native result turn to consume the result");
   assert.equal(f.threads.activity(bot.id).workers[0]?.status, "completed");
   f.restart();
   const result = nativeRun("result", threadId, "completed", { userMessageId: "wake", ordinal: 3 });
@@ -569,6 +575,7 @@ test("a project bot remains responsible for detached work and relays its final r
   assert.deepEqual(
     [...f.replies.values()],
     [
+      `[[act-as:${bot.id}]]\n\nI've started the calendar work.`,
       `[[act-as:${bot.id}]]\n\nThe worker is checking the calendar.`,
       `[[act-as:${bot.id}]]\n\nThe calendar changes passed verification.`,
     ],

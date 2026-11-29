@@ -1,3 +1,4 @@
+import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
 import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
@@ -4041,7 +4042,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       else if (body.method === "ping") result = {};
       else if (body.method === "tools/list") {
         let appTools =
-          child && !registeredPersona()
+          projectBot || (child && !registeredPersona())
             ? []
             : (this.appConnections?.tools({
                 environmentId: session.environmentId,
@@ -4081,7 +4082,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(!child || registeredPersona() ? [usageTool] : []),
             sharedSkillTool,
             ...(!consultation ? [threadFindingsTool] : []),
-            ...(!consultation ? [terminalTool, ...shadcnTools] : []),
+            ...(!consultation && !projectBot ? [terminalTool] : []),
+            ...(!consultation ? shadcnTools : []),
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
@@ -4123,6 +4125,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         };
       } else if (body.method === "tools/call") {
         const params = body.params;
+        if (projectBot && typeof params?.name === "string" &&
+            (projectBotExecutionTool(params.name) || params.name.startsWith("app_")))
+          throw new Error("Delegate project execution to the owning worker thread.");
         if (
           !params?.name ||
           (params.arguments != null && !isRecord(params.arguments))

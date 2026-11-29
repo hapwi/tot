@@ -10,6 +10,7 @@ import {
   T3_MCP_SERVER_NAME_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
+  T3_PI_PROJECT_LEAD_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 
@@ -248,6 +249,7 @@ export function buildPiRpcLaunch(input: {
   readonly extensionPath: string | undefined;
   readonly ephemeral?: boolean;
   readonly disableExtensions?: boolean;
+  readonly projectLead?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 }): {
@@ -257,8 +259,9 @@ export function buildPiRpcLaunch(input: {
 } {
   const hasT3Extension = input.disableExtensions !== true && input.extensionPath !== undefined;
   const hasT3Mcp = hasT3Extension && input.mcpSession !== undefined;
+  const restrictExtensions = input.disableExtensions === true || input.projectLead === true;
   const extensionSafeArgs =
-    input.disableExtensions === true
+    restrictExtensions
       ? withoutExplicitExtensions(input.launchArgs)
       : input.launchArgs;
   const launchArgs =
@@ -270,7 +273,7 @@ export function buildPiRpcLaunch(input: {
     ...launchArgs,
     // Restrictions follow user launch args so a configured --tools or
     // --extension cannot silently re-enable unattended text-generation code.
-    ...(input.disableExtensions === true ? ["--no-extensions"] : []),
+    ...(restrictExtensions ? ["--no-extensions"] : []),
     ...(input.disableTools === true ? ["--no-tools"] : []),
   ];
   if (
@@ -283,6 +286,7 @@ export function buildPiRpcLaunch(input: {
   const environment = { ...input.environment };
   // These values belong to the current T3 session. Never let a Pi child reuse
   // credentials inherited from the server or a parent provider process.
+  delete environment[T3_PI_PROJECT_LEAD_ENV];
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_MCP_SERVER_NAME_ENV];
@@ -292,6 +296,7 @@ export function buildPiRpcLaunch(input: {
     args,
     env: {
       ...environment,
+      ...(input.projectLead ? { [T3_PI_PROJECT_LEAD_ENV]: "1" } : {}),
       ...(hasT3Extension && input.extensionPath !== undefined
         ? { [T3_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
         : {}),

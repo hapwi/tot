@@ -1111,10 +1111,9 @@ export class PersonaThreads {
           const projection = await read(pending.threadId);
           if (this.closed) return;
           if (!projection) continue;
-          const previewProject = pending.threadId.startsWith("tot-project-bot:")
-            ? projection.thread.projectId
-            : undefined;
-          if (pending.threadId.startsWith("tot-project-bot:")) {
+          const projectBot = pending.threadId.startsWith("tot-project-bot:");
+          const previewProject = projectBot ? projection.thread.projectId : undefined;
+          if (projectBot) {
             const active = projection.runs.filter((item) => ACTIVE.includes(item.status) && item.status !== "queued");
             const workingRun = active.findLast((item) => !waitingForDelegation(item));
             const state = workingRun ? "working" : active.length ? "waiting" : "idle";
@@ -1185,7 +1184,7 @@ export class PersonaThreads {
             );
           const observedRunId = run.id;
           const observedRolledBack = run.status === "rolled_back";
-          if (pending.threadId.startsWith("tot-project-bot:")) {
+          if (projectBot) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             const family = new Set(projectBotRuns(projection, originId).map((member) => member.id));
             const workers = projection.subagents.flatMap((child) =>
@@ -1241,15 +1240,20 @@ export class PersonaThreads {
             );
             this.actAs.changed();
           }
+          let awaitingWorker = false;
           if (
-            (pending.threadId.startsWith("tot-project-bot:") ||
+            (projectBot ||
               personaHasConsultation(this.main, pending.threadId, pending.messageId)) &&
             terminalRunStatuses.has(run.status)
           ) {
             const outcome = projectBotOutcomeRun(projection, run.id);
-            if (!outcome) continue;
-            run = outcome;
-            if (pending.threadId.startsWith("tot-project-bot:") && this.completedBeforeProjectRelay(run)) {
+            if (!outcome) {
+              // Keep the request open for worker results, but publish the lead's dispatch
+              // acknowledgement even if its entire turn finished between projection reads.
+              if (!projectBot || run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
+              awaitingWorker = true;
+            } else run = outcome;
+            if (outcome && projectBot && this.completedBeforeProjectRelay(run)) {
               // Settle old outstanding records without republishing history to main chat.
               this.main.store.transaction(() => {
                 const key = `act-as-result:${pending.messageId}`;
@@ -1270,20 +1274,24 @@ export class PersonaThreads {
             run.id === observedRunId
               ? items
               : itemsOf(projection).filter((item) => item.runId === run!.id);
-          const replies =
-            run.status === "rolled_back" ? [] : publicReplies(projection, outcomeItems, run.id);
-          if (!terminalRunStatuses.has(run.status)) {
-            // Relay settled progress once another item follows it. The last message may be
-            // the final answer whose run-completed event has not arrived yet. Already-public
-            // images can be relayed immediately, without parsing private tool output.
-            for (const item of replies) {
+          const replies = run.status === "rolled_back" ? [] : publicReplies(projection, outcomeItems, run.id);
+          // Both projections describe the same public message. Its turn item can arrive on a
+          // later notification with a different ID. Honor older receipts keyed by the turn item.
+          if (projectBot)
+            for (const reply of replies)
+              if (reply.messageId && !(reply.id && pending.progressIds?.includes(reply.id)))
+                reply.id = reply.messageId;
+          if (awaitingWorker || !terminalRunStatuses.has(run.status)) {
+            // Project leads relay completed public text immediately. The final-result path
+            // reuses its receipt when the provider subsequently closes the run.
+            for (const item of awaitingWorker ? replies.slice(-1) : replies) {
               const attachments = item.attachments.filter(
                 (attachment) => !pending.attachmentIds?.includes(attachment.id),
               );
               const alreadyRelayed = item.id && pending.progressIds?.includes(item.id);
               if (
                 !item.id ||
-                (!attachments.length && (items.at(-1)?.id === item.id || alreadyRelayed))
+                (!attachments.length && (alreadyRelayed || (!projectBot && items.at(-1)?.id === item.id)))
               )
                 continue;
               const attachmentSuffix = alreadyRelayed
