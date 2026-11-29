@@ -17,6 +17,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { readHandoffRuns } from "./HandoffRuns.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -133,7 +135,7 @@ const layerTest = Layer.mergeAll(RuntimeLayer.layer, RuntimeLayer.layerEventSink
   ),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -1039,6 +1041,14 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         assert.equal(assignment?.runId, parentRunId);
         assert.equal(assignment?.status, "pending");
         assert.equal(assignment?.completionWake, "always");
+        const sql = yield* SqlClient.SqlClient;
+        const taskIds = [child.taskId, assignment!.id];
+        const rows = yield* readHandoffRuns(sql, { threadId: parentThreadId, taskIds });
+        assert.sameDeepMembers(rows, [
+          { taskId: child.taskId, runId: child.childRunId, status: "running", held: false, ownsRun: true },
+          { taskId: assignment!.id, runId: followup.id, status: "queued", held: false, ownsRun: true },
+        ]);
+        assert.deepEqual(yield* readHandoffRuns(sql, { threadId: child.childThreadId, taskIds }), []);
       }),
     );
     const outcomes = [

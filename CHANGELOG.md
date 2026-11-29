@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Handoffs shows the outcome of each worker run, including retries and held requests. Steering a running worker no longer adds a second handoff.
+
 - Preview a file as soon as you attach it, while it sends, or from an older conversation. Chat images and videos also have a Download button.
 
 - Files in the conversation show as cards with an icon and colour for their type, plus their kind and size. Clicking one opens it inside Tot instead of an external browser, where it couldn't open. PDFs render page by page with zoom. CSV and TSV files show as tables, Markdown and HTML have Preview and Source views, and code, JSON and text are syntax-highlighted. Images, audio and video play inline. Every file has a Download button. Word, Excel, PowerPoint and archive files offer a download instead of a preview.

@@ -440,6 +440,7 @@ export function NativeAgentThread({
               </span>
             )}
             <ThreadHandoffs
+              rpc={session.thread.rpc}
               environmentId={environmentId}
               threadId={agent.threadId}
               liveRunId={run?.id}

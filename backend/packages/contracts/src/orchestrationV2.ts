@@ -3085,6 +3085,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getThreadProjection: "orchestration.getThreadProjection",
   projectActivity: "orchestration.projectActivity",
+  handoffRuns: "orchestration.handoffRuns",
   getWorkflowScript: "orchestration.getWorkflowScript",
   stopWorkflow: "orchestration.stopWorkflow",
   getTurnItem: "orchestration.getTurnItem",
@@ -3614,6 +3615,19 @@ export const OrchestrationV2RpcSchemas = {
   getArchivedShellSnapshot: {
     input: Schema.Struct({}),
     output: OrchestrationV2ArchivedShellSnapshot,
+  },
+  handoffRuns: {
+    input: Schema.Struct({
+      threadId: ThreadId,
+      taskIds: Schema.Array(NodeId).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+    }),
+    output: Schema.Array(Schema.Struct({
+      taskId: NodeId,
+      runId: RunId,
+      status: OrchestrationV2RunStatus,
+      held: Schema.Boolean,
+      ownsRun: Schema.Boolean,
+    })),
   },
   projectActivity: {
     input: Schema.Struct({

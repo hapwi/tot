@@ -6988,6 +6988,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
       .at(-1);
     if (message?.runId == null) return;
+    // As in upstream T3, steering an existing attempt belongs to its existing assignment.
+    // Only a newly accepted run or attempt can settle a new handoff.
+    if (!pending.some((event) =>
+      (event.type === "run.created" && event.payload.id === message.runId) ||
+      (event.type === "run-attempt.created" && event.payload.runId === message.runId)
+    )) return;
     const child = yield* projectionStore.getThread(command.threadId);
     const parentThreadId = child.lineage.parentThreadId;
     if (
