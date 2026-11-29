@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After an update or restart, the desktop app no longer sits on an empty window while your conversation restores. Chat no longer waits for a full read of past replies before it appears, and "Loading conversation…" appears if restoring takes more than a moment.
+
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.

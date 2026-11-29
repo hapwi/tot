@@ -16,6 +16,7 @@ import {
   useMemo,
   useState,
   useRef,
+  type CSSProperties,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -310,15 +311,27 @@ const TimelineRow = memo(
 );
 
 /** Held back briefly, as T3 delays its loading status, so a quick cold read never flashes. */
-function WorkerHistoryLoading() {
+function HistoryLoading({
+  label,
+  className,
+  style,
+}: {
+  label: string;
+  className?: string;
+  style?: CSSProperties;
+}) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setShown(true), 400);
     return () => clearTimeout(timer);
   }, []);
   return (
-    <p role="status" className={cn("m-auto text-sm text-muted-foreground", !shown && "opacity-0")}>
-      Loading thread history…
+    <p
+      role="status"
+      className={cn("m-auto text-sm text-muted-foreground", !shown && "opacity-0", className)}
+      style={style}
+    >
+      {label}
     </p>
   );
 }
@@ -664,16 +677,18 @@ export function DirectTimeline({
           // end padding lets the newest message scroll clear above the composer.
           contentContainerStyle={{ paddingBottom: composerInset + 16 }}
         />
-      ) : state.error ? null : surface === "work-area" ? (
-        <WorkerHistoryLoading />
-      ) : (
-        <div
-          aria-hidden="true"
-          className="mx-auto mt-20 grid w-full max-w-[46rem] gap-2 px-5 sm:px-6"
-        >
-          <span className="h-2 w-2/5 rounded-full bg-muted/60" />
-          <span className="h-2 w-1/4 rounded-full bg-muted/60" />
-        </div>
+      ) : state.error ? null : (
+        <HistoryLoading
+          label={surface === "work-area" ? "Loading thread history…" : "Loading conversation…"}
+        />
+      )}
+      {state.projection && initializing && !showStart && !state.error && (
+        // The list stays mounted (invisible) to measure; never leave the window looking empty.
+        <HistoryLoading
+          label={surface === "work-area" ? "Loading thread history…" : "Loading conversation…"}
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          style={{ paddingBottom: composerInset }}
+        />
       )}
       {showJump && (
         <Button
