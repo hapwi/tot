@@ -51,10 +51,13 @@ try {
     offers.push({ type, codec, sessionId });
     return route.fulfill({ status: 503 });
   });
+  let serveVideo = false;
   await page.route(/\/stream\.mjpeg\?hostId=ssh-mac$/, (route) =>
-    route.fulfill({
-      contentType: "image/svg+xml",
-      body: `<svg xmlns="http://www.w3.org/2000/svg" width="393" height="852">
+    !serveVideo
+      ? route.fulfill({ status: 503 })
+      : route.fulfill({
+          contentType: "image/svg+xml",
+          body: `<svg xmlns="http://www.w3.org/2000/svg" width="393" height="852">
       <rect width="393" height="852" fill="#f0f0f5"/><text x="32" y="40" font-family="sans-serif" font-size="16">9:41</text>
       <rect x="138" y="14" width="118" height="34" rx="17" fill="#141418"/>
       <text x="25" y="113" font-family="sans-serif" font-weight="700" font-size="34">Settings</text>
@@ -67,8 +70,20 @@ try {
       </g>
       <rect x="132" y="835" width="128" height="6" rx="3" fill="#141418"/>
     </svg>`,
-    }),
+        }),
   );
+  const nativePng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGXsAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const screenshots: Array<{ method: string; format: string | null }> = [];
+  await page.route(/\/api\/screenshot\?hostId=ssh-mac&device=sim-17&format=png$/, (route) => {
+    screenshots.push({
+      method: route.request().method(),
+      format: new URL(route.request().url()).searchParams.get("format"),
+    });
+    return route.fulfill({ contentType: "image/png", body: nativePng });
+  });
   const outbound: number[] = [];
   await page.routeWebSocket(/\/helper\/ws\?device=sim-17&hostId=ssh-mac$/, (socket) => {
     const screen = (orientation: string) =>
@@ -98,7 +113,9 @@ try {
   await page.getByRole("button", { name: "Test & connect" }).click();
   await page.getByRole("alert").filter({ hasText: "Could not connect" }).waitFor();
   await alias.uncheck();
-  await page.getByRole("textbox", { name: "Mac’s Tailscale hostname" }).fill("example-mac.example.ts.net");
+  await page
+    .getByRole("textbox", { name: "Mac’s Tailscale hostname" })
+    .fill("example-mac.example.ts.net");
   await page.getByRole("textbox", { name: "Mac username" }).fill("mac-user");
   await page.getByRole("button", { name: "Test & connect" }).click();
   await page.getByRole("button", { name: "Install iOS runtime" }).click();
@@ -114,6 +131,11 @@ try {
   await wantedDevice.press("Enter");
   await picker.filter({ hasText: "iPhone 17 Pro" }).waitFor();
   await page.getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByText("Showing a still image.", { exact: false }).waitFor();
+  await page.getByRole("img", { name: "Last simulator screenshot" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Rotate" }).isDisabled(), true);
+  serveVideo = true;
+  await page.getByRole("button", { name: "Reconnect" }).click();
   await page
     .waitForFunction(
       () =>
@@ -139,10 +161,22 @@ try {
   );
   await display.click();
   await page.keyboard.press("A");
+  const screenshotsBeforeCapture = screenshots.length;
   await page.getByRole("button", { name: "Attach screenshot to chat" }).click();
-  assert.deepEqual(offers, [{ type: "offer", codec: "h264", sessionId: offers[0]?.sessionId }]);
-  assert.match(offers[0]!.sessionId, /^[a-f0-9]{24}$/);
-  await page.waitForFunction(() => Number(document.body.dataset.captureSize) > 0);
+  assert.equal(offers.length, 2);
+  for (const offer of offers) {
+    assert.equal(offer.type, "offer");
+    assert.equal(offer.codec, "h264");
+    assert.match(offer.sessionId, /^[a-f0-9]{24}$/);
+  }
+  await page.waitForFunction(
+    (size) => Number(document.body.dataset.captureSize) === size,
+    nativePng.length,
+  );
+  assert.ok(screenshotsBeforeCapture >= 1);
+  assert.deepEqual(screenshots.slice(screenshotsBeforeCapture), [
+    { method: "POST", format: "png" },
+  ]);
   await page.screenshot({ path: join(scratch, "narrow.png") });
   await page.setViewportSize({ width: 1120, height: 790 });
   await page.getByRole("button", { name: "Rotate" }).click();
@@ -160,7 +194,7 @@ try {
   await page.getByRole("tab", { name: "Simulator", exact: true }).waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   console.log(
-    `Simulator setup, screen, keyboard, touch, rotate, capture and close passed. Fixtures in ${scratch}`,
+    `Simulator setup, still fallback, reconnect, keyboard, touch, rotate, capture and close passed. Fixtures in ${scratch}`,
   );
 } finally {
   await browser.close();

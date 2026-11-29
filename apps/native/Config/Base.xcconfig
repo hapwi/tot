@@ -1,6 +1,8 @@
 // Defaults for local development builds. Copy Local.xcconfig.example to the git-ignored
 // Config/Local.xcconfig to choose the numeric bundle metadata and your Apple development team.
 TOT_IOS_BUNDLE_ID = dev.tot.native
+// Simulator builds replace each other in place, independently of device signing.
+TOT_IOS_SIMULATOR_BUNDLE_ID = dev.tot.native
 
 TOT_APP_VERSION = 0.6.0
 TOT_BUILD_NUMBER = 86

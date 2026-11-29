@@ -8,6 +8,25 @@ import {
 import { Button } from "@/components/ui/button";
 import { CameraIcon, SmartphoneIcon, RotateCwIcon } from "@/components/icons";
 
+async function captureSimulatorScreen(
+  endpoint: URL,
+  hostId: string,
+  deviceId: string,
+  signal: AbortSignal,
+) {
+  const url = new URL(`${endpoint.pathname}/vendor/serve-sim/api/screenshot`, endpoint);
+  url.search = new URLSearchParams({ hostId, device: deviceId, format: "png" }).toString();
+  const response = await fetch(url, {
+    method: "POST",
+    credentials: "include",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+  });
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("image/png")) {
+    throw new Error("The Mac couldn’t capture the simulator screen.");
+  }
+  return response.blob();
+}
+
 export function SimulatorDisplay({
   hostId,
   deviceId,
@@ -27,6 +46,11 @@ export function SimulatorDisplay({
   const pointer = useRef<number | null>(null);
   const point = useRef({ x: 0.5, y: 0.5 });
   const keys = useRef(new Map<string, KeyboardEvent>());
+  const captureRequest = useRef<AbortController | null>(null);
+  const screenshotEndpoint = useRef<URL | null>(null);
+  const [still, setStill] = useState<string>();
+  const [captureError, setCaptureError] = useState<string>();
+  const [capturing, setCapturing] = useState(false);
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState<DeviceStreamStatus>("connecting");
   const [detail, setDetail] = useState<string>();
@@ -42,12 +66,15 @@ export function SimulatorDisplay({
       setDetail("The live screen endpoint was not recognized.");
       return;
     }
+    screenshotEndpoint.current = new URL(endpoint);
     const httpBase = endpoint.href;
     endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
     setStatus("connecting");
     setDetail(undefined);
     setMjpeg(undefined);
     setInputReady(false);
+    setCapturing(false);
+    setCaptureError(undefined);
     const client = createDeviceStreamClient(
       {
         platform: "ios",
@@ -72,6 +99,8 @@ export function SimulatorDisplay({
     stream.current = client;
     client.start();
     return () => {
+      screenshotEndpoint.current = null;
+      captureRequest.current?.abort();
       if (pointer.current !== null) client.sendTouch("end", point.current.x, point.current.y);
       pointer.current = null;
       for (const key of keys.current.values()) client.sendKey(key, "up");
@@ -85,10 +114,35 @@ export function SimulatorDisplay({
     stream.current?.setMjpegImage(mjpeg ? fallback.current : null);
   }, [mjpeg, retry]);
 
+  const live = status === "streaming";
+  useEffect(() => {
+    const endpoint = screenshotEndpoint.current;
+    setStill(undefined);
+    if (!endpoint || live) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    const timer = window.setTimeout(
+      () => {
+        void captureSimulatorScreen(endpoint, hostId, deviceId, controller.signal)
+          .then((blob) => {
+            if (!controller.signal.aborted) setStill((url = URL.createObjectURL(blob)));
+          })
+          .catch(() => {});
+      },
+      status === "error" ? 0 : 1_500,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [basePath, deviceId, hostId, live, retry]);
+
+  const interactive = inputReady && live;
   const touch = (event: PointerEvent<HTMLDivElement>, phase: "begin" | "move" | "end") => {
     if (
       phase === "begin"
-        ? !inputReady || !event.isPrimary || event.button !== 0 || pointer.current !== null
+        ? !interactive || !event.isPrimary || event.button !== 0 || pointer.current !== null
         : pointer.current !== event.pointerId
     )
       return;
@@ -127,23 +181,25 @@ export function SimulatorDisplay({
     height: sideways ? `${100 * ratio}%` : "100%",
     transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
   };
-  const capture = () => {
-    const image = mjpeg ? fallback.current : canvas.current;
-    if (!image) return;
-    const width = "naturalWidth" in image ? image.naturalWidth : image.width;
-    const height = "naturalHeight" in image ? image.naturalHeight : image.height;
-    if (!width || !height) return;
-    const output = document.createElement("canvas");
-    output.width = sideways ? height : width;
-    output.height = sideways ? width : height;
-    const context = output.getContext("2d");
-    if (!context) return;
-    context.translate(output.width / 2, output.height / 2);
-    context.rotate((rotation * Math.PI) / 180);
-    context.drawImage(image, -width / 2, -height / 2);
-    output.toBlob((blob) => {
-      if (blob) onCapture(new File([blob], "ios-simulator.png", { type: "image/png" }));
-    });
+  const capture = async () => {
+    const endpoint = screenshotEndpoint.current;
+    if (!endpoint || capturing) return;
+    const controller = new AbortController();
+    captureRequest.current = controller;
+    setCapturing(true);
+    setCaptureError(undefined);
+    try {
+      const png = await captureSimulatorScreen(endpoint, hostId, deviceId, controller.signal);
+      if (!controller.signal.aborted)
+        onCapture(new File([png], "ios-simulator.png", { type: "image/png" }));
+    } catch {
+      if (!controller.signal.aborted) setCaptureError("Couldn’t take a screenshot. Try again.");
+    } finally {
+      if (captureRequest.current === controller) {
+        captureRequest.current = null;
+        if (!controller.signal.aborted) setCapturing(false);
+      }
+    }
   };
   return (
     <>
@@ -151,7 +207,7 @@ export function SimulatorDisplay({
         <div
           role="group"
           aria-label={`${name} simulator screen`}
-          tabIndex={inputReady ? 0 : -1}
+          tabIndex={interactive ? 0 : -1}
           style={{ aspectRatio: ratio, width: `min(100cqw, calc(100cqh * ${ratio}))` }}
           className="relative touch-none overflow-hidden rounded-[clamp(16px,3cqw,28px)] bg-black ring-1 ring-white/15 shadow-xl focus-visible:outline-2 focus-visible:outline-ring"
           onPointerDown={(event) => touch(event, "begin")}
@@ -163,7 +219,7 @@ export function SimulatorDisplay({
             stream.current?.sendTouch("end", point.current.x, point.current.y);
           }}
           onKeyDown={(event) => {
-            if (!inputReady || event.key === "Tab" || event.metaKey || event.ctrlKey) return;
+            if (!interactive || event.key === "Tab" || event.metaKey || event.ctrlKey) return;
             event.preventDefault();
             event.stopPropagation();
             keys.current.set(event.code, event.nativeEvent);
@@ -197,15 +253,24 @@ export function SimulatorDisplay({
               style={mediaStyle}
             />
           )}
+          {still && !live && (
+            <img
+              src={still}
+              alt="Last simulator screenshot"
+              draggable={false}
+              className="absolute inset-0 h-full w-full object-contain"
+            />
+          )}
           {status !== "streaming" && (
             <div
               role="status"
-              className="absolute inset-0 grid place-content-center gap-2 bg-black/80 px-4 text-center text-sm text-white"
+              className={`absolute grid place-content-center gap-2 px-4 text-center text-sm text-white ${still ? "inset-x-2 bottom-2 rounded-xl bg-black/85 py-2" : "inset-0 bg-black/80"}`}
             >
               <span>
                 {status === "error"
                   ? detail || "Simulator screen is unavailable."
-                  : "Connecting to the screen…"}
+                  : detail || "Connecting to the live screen…"}
+                {still && " Showing a still image."}
               </span>
               {status === "error" && (
                 <Button
@@ -224,7 +289,7 @@ export function SimulatorDisplay({
         <Button
           size="sm"
           variant="outline"
-          disabled={!inputReady}
+          disabled={!interactive}
           onClick={() => stream.current?.pressButton("home")}
         >
           <SmartphoneIcon /> Home
@@ -232,7 +297,7 @@ export function SimulatorDisplay({
         <Button
           size="sm"
           variant="outline"
-          disabled={!inputReady}
+          disabled={!interactive}
           onClick={() => stream.current?.rotate()}
         >
           <RotateCwIcon /> Rotate
@@ -242,11 +307,16 @@ export function SimulatorDisplay({
           variant="outline"
           title="Attach screenshot to chat"
           aria-label="Attach screenshot to chat"
-          disabled={status !== "streaming"}
-          onClick={capture}
+          disabled={capturing}
+          onClick={() => void capture()}
         >
           <CameraIcon />
         </Button>
+        {captureError && (
+          <span role="status" className="text-xs text-muted-foreground">
+            {captureError}
+          </span>
+        )}
       </div>
     </>
   );

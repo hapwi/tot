@@ -346,7 +346,8 @@ export function createDeviceStreamClient(
   let generation = 0;
   let decoderEpoch = 0;
   let frameTimer: ReturnType<typeof setTimeout> | null = null;
-  let videoReadTimer: ReturnType<typeof setTimeout> | null = null;
+  let armIosVideoWatchdog: (() => void) | undefined;
+  let avccRetries = 0;
   let mjpegImage: HTMLImageElement | null = null;
   let releaseImage: (() => void) | null = null;
   let videoGeneration = 0;
@@ -471,6 +472,7 @@ export function createDeviceStreamClient(
   const fallBackToMjpeg = () => {
     if (stopped || mjpeg) return;
     mjpeg = true;
+    triedIosFallback = true;
     controller?.abort();
     controller = null;
     closeDecoder();
@@ -543,6 +545,10 @@ export function createDeviceStreamClient(
             (platform !== "ios" || feedGeneration === videoGeneration)
           ) {
             decodedVideoGeneration = feedGeneration;
+            if (platform === "ios") {
+              avccRetries = 0;
+              armIosVideoWatchdog?.();
+            }
             paint(frame, frame.displayWidth, frame.displayHeight);
           }
         } finally {
@@ -650,6 +656,23 @@ export function createDeviceStreamClient(
       videoGeneration === feedGeneration &&
       controller === videoController;
     let retryDetail: string | undefined;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const armWatchdog = () => {
+      clearTimeout(watchdog);
+      // New network chunks or a JPEG seed do not prove the decoder is producing live frames.
+      watchdog = setTimeout(() => {
+        if (!isCurrent()) return;
+        retryDetail = "Device stream stopped receiving video. Reconnecting…";
+        videoController.abort();
+      }, FIRST_FRAME_TIMEOUT_MS);
+    };
+    const clearWatchdog = () => {
+      clearTimeout(watchdog);
+      if (armIosVideoWatchdog === armWatchdog) armIosVideoWatchdog = undefined;
+    };
+    armIosVideoWatchdog = armWatchdog;
+    armWatchdog();
+    videoController.signal.addEventListener("abort", clearWatchdog, { once: true });
     try {
       const response = await fetch(httpUrl(videoPath), {
         signal: videoController.signal,
@@ -668,21 +691,7 @@ export function createDeviceStreamClient(
       if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
       const reader = response.body.getReader();
       for (;;) {
-        // An AVCC body can stay open after its helper stops producing frames.
-        const timer = setTimeout(() => {
-          if (!isCurrent()) return;
-          retryDetail = "Device stream stopped receiving video. Reconnecting…";
-          videoController.abort();
-        }, FIRST_FRAME_TIMEOUT_MS);
-        videoReadTimer = timer;
-        let result: ReadableStreamReadResult<Uint8Array>;
-        try {
-          result = await reader.read();
-        } finally {
-          clearTimeout(timer);
-          if (videoReadTimer === timer) videoReadTimer = null;
-        }
-        const { done, value } = result;
+        const { done, value } = await reader.read();
         if (!isCurrent()) return;
         if (done) break;
         for (const chunk of demuxer.push(value)) {
@@ -708,8 +717,7 @@ export function createDeviceStreamClient(
               );
               if (!isCurrent()) return;
               if (!configured) {
-                await reader.cancel().catch(() => {});
-                if (!isCurrent()) return;
+                videoController.abort();
                 if (target.videoOnly)
                   setStatus(
                     "error",
@@ -732,9 +740,13 @@ export function createDeviceStreamClient(
       retryDetail ??= videoController.signal.aborted
         ? "Video decoder fell behind. Reconnecting…"
         : (cause as Error).message;
+    } finally {
+      videoController.signal.removeEventListener("abort", clearWatchdog);
+      clearWatchdog();
     }
     if (isCurrent()) {
-      if (!firstFrame && !target.videoOnly && !target.panelId) return startIosFallback();
+      if (!target.videoOnly && !target.panelId && (!firstFrame || avccRetries++ >= 1))
+        return startIosFallback();
       controller = null;
       videoController.abort();
       closeDecoder();
@@ -995,8 +1007,7 @@ export function createDeviceStreamClient(
     stopWebRtc?.();
     stopWebRtc = null;
     clearFrameTimer();
-    if (videoReadTimer !== null) clearTimeout(videoReadTimer);
-    videoReadTimer = null;
+    avccRetries = 0;
     releaseImage?.();
     releaseImage = null;
     mjpegImage = null;

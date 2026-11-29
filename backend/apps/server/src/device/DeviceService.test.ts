@@ -588,7 +588,17 @@ it.effect.each(["shutdown", "close"] as const)(
             );
           }
           if (path === "/vendor/serve-sim/grid/api/start") capture ??= ++generation;
-          else if (path === "/vendor/serve-sim/grid/api/shutdown") {
+          else if (path === `/vendor/serve-sim/helper/${deviceId}/stream-settings`) {
+            expect(capture).not.toBeNull();
+            expect(request.method).toBe("PATCH");
+            if (request.body._tag !== "Uint8Array") throw new Error("Missing stream settings");
+            expect(decodeJson(new TextDecoder().decode(request.body.body))).toEqual({
+              h264Bitrate: 12_000_000,
+              h264Fps: 30,
+              mjpegQuality: 0.9,
+              mjpegFps: 18,
+            });
+          } else if (path === "/vendor/serve-sim/grid/api/shutdown") {
             if (request.body._tag !== "Uint8Array") throw new Error("Missing shutdown body");
             expect(decodeJson(new TextDecoder().decode(request.body.body))).toEqual({
               udid: deviceId,
