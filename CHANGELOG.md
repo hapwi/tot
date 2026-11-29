@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
+
 - Project worker results appear separately from ordinary replies. Tot shows each finished worker run once without waiting for the project bot to write a second summary.
 
 - Links clicked in the picture-in-picture thread open in Tot’s Browser without closing the work area.

@@ -492,6 +492,8 @@ export async function projectChanges(
           "--no-textconv",
           "--no-color",
           "--unified=3",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
           ...range,
           "--",
           ...new Set(
