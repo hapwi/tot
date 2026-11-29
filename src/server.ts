@@ -91,6 +91,7 @@ import {
 } from "./workbench.ts";
 import { readResultPreview } from "./chat/result-previews.ts";
 import { StateProjector, StateFeed, pageLimit, nativeStateView } from "./state-feed.ts";
+import { GitHubPullRequests } from "./github-pull-requests.ts";
 import { sendResponse } from "./http-response.ts";
 import { PreviewRequests } from "./preview-requests.ts";
 import { WorkArea } from "./work-area.ts";
@@ -242,6 +243,7 @@ const connections = new Connections(store, { ownedProjects: true });
 const t3 = connections.worker;
 const projectRouter = new ProjectRouter(store, t3);
 const workArea = new WorkArea(store, t3, origin);
+const githubPullRequests = new GitHubPullRequests(store);
 const previewRequests = new PreviewRequests(workArea);
 const coordinatorSourceForAction = (record: CoordinatorBinding) =>
   coordinatorSource(store, t3, record).verify();
@@ -2262,6 +2264,16 @@ const server = createServer(async (req, res) => {
         notify(["work"]);
         return json(res, 200, receipt);
       }
+      if (url.pathname === "/api/workbench/github/pull-request/action")
+        return json(
+          res,
+          200,
+          await githubPullRequests.act(
+            typeof input.projectId === "string" ? input.projectId : null,
+            input.number,
+            input,
+          ),
+        );
       if (url.pathname === "/api/workbench/client") {
         if (input.browserClientId !== undefined)
           desktopBrowsers.client(input.browserClientId, access);
@@ -2665,6 +2677,20 @@ const server = createServer(async (req, res) => {
       };
       if (url.pathname === "/api/workbench/changelogs")
         return json(res, 200, await projectChangelogs(store, projectId, options));
+      if (url.pathname === "/api/workbench/github/pull-requests")
+        return json(
+          res,
+          200,
+          await githubPullRequests.list(projectId, {
+            state: url.searchParams.get("state"),
+            search: url.searchParams.get("search"),
+            limit: Number(url.searchParams.get("limit") ?? 30),
+          }),
+        );
+      if (url.pathname === "/api/workbench/github/pull-request")
+        return json(res, 200, await githubPullRequests.detail(projectId, url.searchParams.get("number")));
+      if (url.pathname === "/api/workbench/github/pull-request/diff")
+        return json(res, 200, await githubPullRequests.diff(projectId, url.searchParams.get("number")));
       if (url.pathname === "/api/workbench/pull-requests") {
         if (!projectId || t3.connection()?.owner !== "tot")
           return json(res, 400, { error: "Choose a project already added to Tot." });

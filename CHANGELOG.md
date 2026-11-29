@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Project pull requests now open inside Tot. Each project's Pull requests view lists open, merged and closed PRs with search, checks, review state and size. Opening one shows its description and conversation, changed files with full diffs, checks and commits. From there you can comment, approve or request changes, mark it ready, close it, or merge it. A merge only goes through if nobody has pushed since you opened the PR. Tot reads and acts through the GitHub CLI sign-in on the host.
+
+- Tot removes a finished worker's leftover checkout and its local branch when that work already lives on another pushed branch. This happens, for example, when several worker branches are combined into one pull request. Work that exists only on the local branch is still kept.
+
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.

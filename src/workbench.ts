@@ -114,7 +114,7 @@ export function relativePath(value = "") {
     fail("This path is outside the project browser’s allowed files.", 403);
   return parts.join("/");
 }
-function authorizedProject(store: WorkbenchStore, projectId: string | null) {
+export function authorizedProject(store: WorkbenchStore, projectId: string | null) {
   const connection = store.get("connection"),
     discovery = store.get("discovery");
   const project = discovery?.projects?.find((project) => project.id === projectId);

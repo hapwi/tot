@@ -986,7 +986,19 @@ const make = Effect.gen(function* () {
                 }
                 return false;
               }).pipe(Effect.orElseSucceed(() => false));
-              if (!contained) return keep("no verified merged delivery contains this checkout tip");
+              // Work folded into another pushed branch (e.g. several worker branches carried by one
+              // PR) is safe on the remote; keeping this checkout only leaves a stale copy behind.
+              const carried = contained || (yield* Effect.gen(function* () {
+                yield* git.execute({ operation: "StorageCleanup.fetchCarryingBranches", cwd: project.workspaceRoot,
+                  args: ["fetch", "--no-tags", remote] });
+                const refs = yield* git.execute({ operation: "StorageCleanup.findCarryingBranches", cwd: project.workspaceRoot,
+                  args: ["for-each-ref", "--format=%(refname)", "--contains", head.commitSha, `refs/remotes/${remote}/`],
+                  allowNonZeroExit: true });
+                if (refs.exitCode !== 0) return false;
+                const own = new Set([`refs/remotes/${remote}/${target.branch}`, `refs/remotes/${remote}/HEAD`]);
+                return refs.stdout.split("\n").map((ref) => ref.trim()).some((ref) => ref && !own.has(ref));
+              }).pipe(Effect.orElseSucceed(() => false)));
+              if (!carried) return keep("no verified merged delivery contains this checkout tip");
             }
           }
         }

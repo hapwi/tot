@@ -15,6 +15,7 @@
   "test/managed-worktree-cleanup.test.ts",
   "test/remote-branch-cleanup.test.ts",
   "test/project-pull-requests.test.ts",
+  "test/github-pull-requests.test.ts",
   "test/project-overview.test.ts",
   "test/native-worker-continuation.test.ts",
   "test/native-project-dispatch.test.ts",
