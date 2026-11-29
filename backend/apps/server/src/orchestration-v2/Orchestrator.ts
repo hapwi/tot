@@ -6971,6 +6971,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const recordSubagentFollowup = Effect.fnUntraced(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    child: OrchestrationV2AppThread,
   ) {
     if (
       command.scheduledTaskId !== undefined ||
@@ -6979,6 +6980,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.createdBy !== "user" && command.creationSource !== "mcp")
     )
       return;
+    const parentThreadId = child.lineage.parentThreadId;
+    if (
+      child.lineage.relationshipToParent !== "subagent" ||
+      parentThreadId === null ||
+      (command.createdBy !== "user" && command.senderThreadId !== parentThreadId)
+    )
+      return;
+    const projectBotFollowup =
+      parentThreadId.startsWith("tot-project-bot:") &&
+      command.creationSource === "mcp" &&
+      command.senderThreadId === parentThreadId;
     const pending = yield* Ref.get(events);
     const message = pending
       .flatMap((event) =>
@@ -6988,20 +7000,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
       .at(-1);
     if (message?.runId == null) return;
-    // As in upstream T3, steering an existing attempt belongs to its existing assignment.
-    // Only a newly accepted run or attempt can settle a new handoff.
-    if (!pending.some((event) =>
-      (event.type === "run.created" && event.payload.id === message.runId) ||
-      (event.type === "run-attempt.created" && event.payload.runId === message.runId)
-    )) return;
-    const child = yield* projectionStore.getThread(command.threadId);
-    const parentThreadId = child.lineage.parentThreadId;
-    if (
-      child.lineage.relationshipToParent !== "subagent" ||
-      parentThreadId === null ||
-      (command.createdBy !== "user" && command.senderThreadId !== parentThreadId)
-    )
-      return;
+    const startsAttempt = pending.some(
+      (event) =>
+        (event.type === "run.created" && event.payload.id === message.runId) ||
+        (event.type === "run-attempt.created" && event.payload.runId === message.runId),
+    );
+    if (!startsAttempt && !projectBotFollowup) return;
     const recoverySourceId = command.usageLimitContinuationOfRunId;
     const childRuns = recoverySourceId === undefined
       ? undefined
@@ -7030,14 +7034,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.id === (recoverySource?.delegatedTaskId ??
           (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined)),
     );
-    // A project lead can queue another deliverable on the same worker while the
-    // original assignment is running. The new child run needs its own result
-    // delivery to the lead turn which accepted this follow-up.
-    const projectBotFollowup =
-      parentThreadId.startsWith("tot-project-bot:") &&
-      command.creationSource === "mcp" &&
-      command.senderThreadId === parentThreadId;
-    if (original === undefined || (original.result === null && !projectBotFollowup && !recoverySource)) return;
+    if (original === undefined) return;
+    if (original.result === null) {
+      // Until the original task settles, it owns steers even without a run-level task ID.
+      if (!startsAttempt || (!projectBotFollowup && recoverySource === undefined)) return;
+    }
     // An automatic retry belongs to the assignment that failed, even if the
     // lead has handled an unrelated request while waiting for the reset.
     const owner = recoverySource
@@ -11118,7 +11119,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         yield* dispatchMessage(command, events, effects);
-        yield* recordSubagentFollowup(command, events).pipe(mapDispatchError(command));
+        yield* recordSubagentFollowup(command, events, thread).pipe(mapDispatchError(command));
         break;
       }
       case "notification.delivery.accept":
