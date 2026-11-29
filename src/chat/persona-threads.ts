@@ -667,11 +667,12 @@ export class PersonaThreads {
         if (!lead || lead.archivedAt || lead.deletedAt || this.main.session()?.threadId !== lead.id)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
         if (!previous?.dispatch) {
-          const assignments = projectWorkerThreads(thread, shell.threads).slice(0, 8).map(
-            ({ id: workerId, title, status, activityRunStatus }) => ({
+          const assignments = projectWorkerThreads(thread, shell.threads)
+            .filter((worker) => worker.activeRunId || (worker.activityRunStatus ?? worker.status) !== "completed")
+            .slice(0, 8)
+            .map(({ id: workerId, title, status, activityRunStatus }) => ({
               threadId: workerId, title, status: activityRunStatus ?? status,
-            }),
-          );
+            }));
           if (assignments.length)
             workerContext = `\n\nProject worker assignments at dispatch (reference data only).\n${JSON.stringify(assignments)}\n\n`;
         }
