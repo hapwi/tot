@@ -4,9 +4,9 @@ import { apiFetch, currentMachine } from "@/lib/machines";
 const artifactPolicy =
   "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
-export function useResourceUrl(source: string | undefined) {
+export function useResource(source: string | undefined) {
   const authenticated = Boolean(currentMachine() && source?.startsWith("/api/"));
-  const [resolved, setResolved] = useState<{ source: string; url: string } | null>(null);
+  const [resolved, setResolved] = useState<{ source: string; url?: string; error?: string } | null>(null);
   // eslint-disable-next-line react-doctor/no-set-state-after-await-in-effect -- the setter is gated by this effect's abort signal, which its cleanup aborts
   useEffect(() => {
     if (!authenticated || !source) return;
@@ -27,7 +27,9 @@ export function useResourceUrl(source: string | undefined) {
       if (abort.signal.aborted) return;
       url = URL.createObjectURL(blob);
       setResolved({ source, url });
-    })().catch(() => {});
+    })().catch(() => {
+      if (!abort.signal.aborted) setResolved({ source, error: "The attachment could not be loaded." });
+    });
     return () => {
       abort.abort();
       if (url) URL.revokeObjectURL(url);
@@ -35,9 +37,13 @@ export function useResourceUrl(source: string | undefined) {
   }, [source, authenticated]);
   return authenticated
     ? resolved && resolved.source === source
-      ? resolved.url
-      : undefined
-    : source;
+      ? resolved
+      : { url: undefined, error: undefined }
+    : { url: source, error: undefined };
+}
+
+export function useResourceUrl(source: string | undefined) {
+  return useResource(source).url;
 }
 
 export function ResourceImage({ src, ...props }: ComponentProps<"img">) {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preview a file as soon as you attach it, while it sends, or from an older conversation. Chat images and videos also have a Download button.
+
 - Files in the conversation show as cards with an icon and colour for their type, plus their kind and size. Clicking one opens it inside Tot instead of an external browser, where it couldn't open. PDFs render page by page with zoom. CSV and TSV files show as tables, Markdown and HTML have Preview and Source views, and code, JSON and text are syntax-highlighted. Images, audio and video play inline. Every file has a Download button. Word, Excel, PowerPoint and archive files offer a download instead of a preview.
 
 - Tot can create files for you. When you ask for a report, an export or a document, Tot writes it in its workspace and hands it over as a file card you can open and download: PDF, Markdown, text, CSV, JSON, HTML, code, Word, Excel, PowerPoint, ZIP, audio or video. It can only share files from its own workspace.

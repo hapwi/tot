@@ -1,3 +1,8 @@
+import { useState } from "react";
+import { FilePreviewDialog, FileTile } from "@/components/chat/file-preview";
+import { fileKind } from "@/lib/file-kinds";
+import { localAttachment } from "@/lib/chat/attachment-draft";
+import type { NativeDraftPhoto } from "@/lib/chat/draft";
 import { FileTextIcon, RotateCwIcon, XIcon } from "@/components/icons";
 
 import type { Photo } from "@/lib/api";
@@ -145,6 +150,10 @@ export function ComposerImage({ item, removeDisabled, onRemove, onRetry }: Attac
 /** Files read as cards: type tile, name and size or live status, so they never pass for images. */
 export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }: AttachmentProps) {
   const detail = fileDetail(item);
+  const [open, setOpen] = useState(false);
+  const photo = localAttachment(item);
+  const nativeId = (item.photo as NativeDraftPhoto | undefined)?.nativeAttachmentId;
+  const attachment = { ...photo, id: nativeId ?? photo.id, type: "file" };
   return (
     <div
       data-slot="composer-file"
@@ -159,13 +168,13 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }
           item.error && "text-destructive",
         )}
       >
-        {item.uploading ? <Spinner className="size-4" /> : <FileTextIcon className="size-4" />}
+        {item.uploading ? <Spinner className="size-4" /> : <FileTile kind={fileKind(item.name, photo.mimeType)} className="size-8 [&_svg]:size-4" />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
-        {onOpen ? (
+        {onOpen || photo.url || nativeId ? (
           <button
             type="button"
-            onClick={onOpen}
+            onClick={onOpen ?? (() => setOpen(true))}
             aria-label={`View ${item.name}`}
             className="truncate rounded-sm text-left text-ui font-medium text-foreground underline-offset-2 outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
           >
@@ -210,6 +219,7 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }
         </Button>
       </span>
       <UploadProgress item={item} />
+      {open && <FilePreviewDialog attachment={attachment} source={nativeId ? undefined : photo.url} onClose={() => setOpen(false)} />}
     </div>
   );
 }

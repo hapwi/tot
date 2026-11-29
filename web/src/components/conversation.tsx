@@ -1,5 +1,5 @@
 import { MessageTimestamp } from "./chat/message-timestamp";
-import { ResourceLink } from "@/hooks/use-resource-url";
+import { FileCard } from "@/components/chat/file-preview";
 import { probe } from "@/lib/profile-probe";
 import {
   memo,
@@ -19,7 +19,6 @@ import {
   ArrowDownIcon,
   BrainIcon,
   CopyIcon,
-  PaperclipIcon,
   TerminalIcon,
   WrenchIcon,
 } from "@/components/icons";
@@ -55,7 +54,6 @@ import {
 import { buildRows, type Row } from "@/lib/chat/conversation-rows";
 import { chatActivityLabel, chatActivityPhase, type ChatActivityPhase } from "@/lib/chat-activity";
 import { WorkLogList, WorkLogRow } from "@/components/work-log";
-import { Attachment, AttachmentMedia, AttachmentTrigger } from "@/components/ui/attachment";
 
 function rowUnchanged(a: Row, b: Row) {
   if (a.kind !== b.kind || a.key !== b.key) return false;
@@ -911,25 +909,7 @@ function MessageAttachments({
     >
       {message.photos.map((photo) =>
         photo.type === "file" ? (
-          <Attachment
-            key={photo.id}
-            orientation="vertical"
-            size="sm"
-            className={cn(highlighted && highlightRing)}
-          >
-            <AttachmentMedia variant="icon">
-              <PaperclipIcon />
-            </AttachmentMedia>
-            <span className="max-w-48 truncate px-2 py-1 text-xs">{photo.name}</span>
-            <AttachmentTrigger asChild>
-              <ResourceLink
-                href={photo.url}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Open ${photo.name}`}
-              />
-            </AttachmentTrigger>
-          </Attachment>
+          <FileCard key={photo.id} attachment={{ ...photo, type: "file" }} source={photo.url} className={cn(highlighted && highlightRing)} />
         ) : (
           <ChatImage
             key={photo.id}
