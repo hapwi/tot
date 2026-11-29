@@ -2,23 +2,7 @@
 
 ## Unreleased
 
-- Tot learns as you work. When you mention a preference, a decision, a commitment or where a project is heading, Tot saves it without asking, in the main chat and in project bot conversations. Facts come only from your own words. Tot's own conclusions are labelled as observations.
-
-- Project bots and the workers they start now begin with what Tot has learned: how you like work done, plus that project's direction, decisions and open commitments. Your assignment and the repository's rules still take precedence.
-
-- Finished worker results are added to the project's history. The worker's own decisions and anything left unfinished are labelled as the worker's.
-
-- Settings → Memory shows everything Tot has learned, about you and about each project, with where each fact came from. You can edit any fact, which counts as a correction, or forget it. Tot won't quietly relearn a forgotten fact from older messages.
-
-- Each project has a new **Brief** tab. It shows the project's direction and decisions, work in progress, suggested next steps, recent results, the pages and visuals Tot made for the project, and observed token use. Suggestions only start work when you choose **Ask Tot**.
-
 - On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.
-
-- Settings → General has a **Your name** field showing what Tot calls you. Tot still asks once when you first chat. You can change your name here or in chat at any time, and a name you set yourself isn't overwritten by Tot's guesses.
-
-- Project pull requests now open inside Tot. Each project's Pull requests view lists open, merged and closed PRs with search, checks, review state and size. Opening one shows its description and conversation, changed files with full diffs, checks and commits. From there you can comment, approve or request changes, mark it ready, close it, or merge it. A merge only goes through if nobody has pushed since you opened the PR. Tot reads and acts through the GitHub CLI sign-in on the host.
-
-- Tot removes a finished worker's leftover checkout and its local branch when that work already lives on another pushed branch. This happens, for example, when several worker branches are combined into one pull request. Work that exists only on the local branch is still kept.
 
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
@@ -68,6 +52,27 @@
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
+
+
+## 0.68.0 candidate
+
+Tot starts learning how you work and where each project is heading, and project pull requests open inside the app.
+
+- Tot learns as you work. When you mention a preference, a decision, a commitment or where a project is heading, Tot saves it without asking, in the main chat and in project bot conversations. Facts come only from your own words. Tot's own conclusions are labelled as observations.
+
+- Project bots and the workers they start now begin with what Tot has learned: how you like work done, plus that project's direction, decisions and open commitments. Your assignment and the repository's rules still take precedence.
+
+- Finished worker results are added to the project's history. The worker's own decisions and anything left unfinished are labelled as the worker's.
+
+- Settings → Memory shows everything Tot has learned, about you and about each project, with where each fact came from. You can edit any fact, which counts as a correction, or forget it. Tot won't quietly relearn a forgotten fact from older messages.
+
+- Each project has a new **Brief** tab. It shows the project's direction and decisions, work in progress, suggested next steps, recent results, the pages and visuals Tot made for the project, and observed token use. Suggestions only start work when you choose **Ask Tot**.
+
+- Settings → General has a **Your name** field showing what Tot calls you. Tot still asks once when you first chat. You can change your name here or in chat at any time, and a name you set yourself isn't overwritten by Tot's guesses.
+
+- Project pull requests now open inside Tot. Each project's Pull requests view lists open, merged and closed PRs with search, checks, review state and size. Opening one shows its description and conversation, changed files with full diffs, checks and commits. From there you can comment, approve or request changes, mark it ready, close it, or merge it. A merge only goes through if nobody has pushed since you opened the PR. Tot reads and acts through the GitHub CLI sign-in on the host.
+
+- Tot removes a finished worker's leftover checkout and its local branch when that work already lives on another pushed branch. This happens, for example, when several worker branches are combined into one pull request. Work that exists only on the local branch is still kept.
 
 ## 0.67.4 - 2026-11-29
 
