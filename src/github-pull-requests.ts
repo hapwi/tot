@@ -1,0 +1,532 @@
+import { execFile } from "node:child_process";
+import { realpath } from "node:fs/promises";
+import { isRecord } from "./shared/json.ts";
+import { authorizedProject } from "./workbench.ts";
+import type { Store } from "./store.ts";
+
+/**
+ * Tot's own pull request reader, run against a project's checkout with the host's GitHub CLI
+ * sign-in. It never goes through the bundled T3 backend.
+ */
+
+export type PullRequestFilter = "open" | "merged" | "closed" | "all";
+export type PullRequestStatus = "open" | "draft" | "merged" | "closed";
+export type CheckStatus = "success" | "failure" | "pending" | "skipped" | "neutral";
+export type ReviewDecision = "approved" | "changes-requested" | "review-required" | null;
+export type MergeMethod = "squash" | "merge" | "rebase";
+
+export type Person = { login: string; name: string | null; bot: boolean };
+export type Check = {
+  name: string;
+  workflow: string | null;
+  status: CheckStatus;
+  url: string | null;
+  description: string | null;
+};
+export type ChecksSummary = { total: number; passed: number; failed: number; pending: number };
+
+export type PullRequestSummary = {
+  number: number;
+  title: string;
+  url: string;
+  status: PullRequestStatus;
+  author: Person | null;
+  headBranch: string;
+  baseBranch: string;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  closedAt: string | null;
+  additions: number;
+  deletions: number;
+  review: ReviewDecision;
+  checks: ChecksSummary;
+  labels: { name: string; color: string | null }[];
+};
+
+export type TimelineEntry =
+  | { kind: "comment"; id: string; author: Person | null; body: string; at: string; url: string | null }
+  | {
+      kind: "review";
+      id: string;
+      author: Person | null;
+      body: string;
+      at: string;
+      state: "approved" | "changes-requested" | "commented" | "dismissed";
+    }
+  | { kind: "commit"; id: string; author: string | null; headline: string; at: string };
+
+export type PullRequestDetail = PullRequestSummary & {
+  repository: string;
+  body: string;
+  headSha: string;
+  changedFiles: number;
+  files: { path: string; additions: number; deletions: number }[];
+  checkRuns: Check[];
+  commits: { sha: string; headline: string; author: string | null; at: string }[];
+  timeline: TimelineEntry[];
+  reviewers: { login: string; state: string | null }[];
+  mergeable: "mergeable" | "conflicting" | "unknown";
+  mergeState: string | null;
+  canWrite: boolean;
+  mergeMethods: MergeMethod[];
+};
+
+export type PullRequestList = {
+  repository: string;
+  pullRequests: PullRequestSummary[];
+  hasMore: boolean;
+};
+
+export type PullRequestAction =
+  | { action: "comment"; body: string }
+  | { action: "approve"; body?: string }
+  | { action: "request-changes"; body: string }
+  | { action: "merge"; method: MergeMethod; headSha: string }
+  | { action: "ready" | "draft" | "close" | "reopen" };
+
+type Run = (args: string[], cwd: string, input?: string) => Promise<string>;
+
+class GitHubError extends Error {
+  status: number;
+  constructor(message: string, status = 502) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const runGh: Run = (args, cwd, input) =>
+  new Promise((resolve, reject) => {
+    const child = execFile(
+      "gh",
+      args,
+      {
+        cwd,
+        timeout: 45_000,
+        maxBuffer: 24 * 1024 * 1024,
+        env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+      },
+      (error, stdout, stderr) => {
+        if (!error) return resolve(stdout);
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT")
+          return reject(
+            new GitHubError(
+              "GitHub CLI isn’t installed on the Tot host. Install gh and run gh auth login.",
+              503,
+            ),
+          );
+        const detail = String(stderr || error.message).trim().split("\n").slice(-3).join(" ");
+        if (/auth login|not logged|authentication/i.test(detail))
+          return reject(
+            new GitHubError("Sign in to GitHub on the Tot host with gh auth login.", 503),
+          );
+        reject(new GitHubError(detail || "GitHub didn’t answer.", 502));
+      },
+    );
+    if (input !== undefined) child.stdin?.end(input);
+  });
+
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+const count = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+const person = (value: unknown): Person | null =>
+  isRecord(value) && typeof value.login === "string" && value.login
+    ? {
+        login: value.login,
+        name: typeof value.name === "string" && value.name ? value.name : null,
+        bot: value.is_bot === true || value.login.endsWith("[bot]"),
+      }
+    : null;
+
+function status(value: Record<string, unknown>): PullRequestStatus {
+  const state = text(value.state).toUpperCase();
+  if (state === "MERGED") return "merged";
+  if (state === "CLOSED") return "closed";
+  return value.isDraft === true ? "draft" : "open";
+}
+
+function review(value: unknown): ReviewDecision {
+  if (value === "APPROVED") return "approved";
+  if (value === "CHANGES_REQUESTED") return "changes-requested";
+  if (value === "REVIEW_REQUIRED") return "review-required";
+  return null;
+}
+
+export function checkRuns(value: unknown): Check[] {
+  if (!Array.isArray(value)) return [];
+  const runs = value.filter(isRecord).map((entry): Check => {
+    if (entry.__typename === "StatusContext") {
+      const state = text(entry.state).toUpperCase();
+      return {
+        name: text(entry.context) || "Status",
+        workflow: null,
+        status:
+          state === "SUCCESS"
+            ? "success"
+            : state === "FAILURE" || state === "ERROR"
+              ? "failure"
+              : "pending",
+        url: text(entry.targetUrl) || null,
+        description: text(entry.description) || null,
+      };
+    }
+    const conclusion = text(entry.conclusion).toUpperCase();
+    const done = text(entry.status).toUpperCase() === "COMPLETED";
+    return {
+      name: text(entry.name) || "Check",
+      workflow: text(entry.workflowName) || null,
+      status: !done
+        ? "pending"
+        : conclusion === "SUCCESS"
+          ? "success"
+          : conclusion === "SKIPPED"
+            ? "skipped"
+            : conclusion === "NEUTRAL"
+              ? "neutral"
+              : "failure",
+      url: text(entry.detailsUrl) || null,
+      description: null,
+    };
+  });
+  // Re-runs report every attempt; keep the latest result for each check name.
+  return [...new Map(runs.map((run) => [`${run.workflow ?? ""}/${run.name}`, run])).values()];
+}
+
+export function summarizeChecks(runs: Check[]): ChecksSummary {
+  return {
+    total: runs.length,
+    passed: runs.filter((run) => ["success", "skipped", "neutral"].includes(run.status)).length,
+    failed: runs.filter((run) => run.status === "failure").length,
+    pending: runs.filter((run) => run.status === "pending").length,
+  };
+}
+
+const LIST_FIELDS =
+  "number,title,url,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,mergedAt,closedAt,additions,deletions,reviewDecision,statusCheckRollup,labels";
+const DETAIL_FIELDS = `${LIST_FIELDS},body,headRefOid,changedFiles,files,commits,comments,reviews,latestReviews,reviewRequests,mergeable,mergeStateStatus`;
+
+export function summary(value: unknown): PullRequestSummary {
+  if (!isRecord(value) || typeof value.number !== "number")
+    throw new GitHubError("GitHub returned an unreadable pull request.");
+  return {
+    number: value.number,
+    title: text(value.title),
+    url: text(value.url),
+    status: status(value),
+    author: person(value.author),
+    headBranch: text(value.headRefName),
+    baseBranch: text(value.baseRefName),
+    createdAt: text(value.createdAt),
+    updatedAt: text(value.updatedAt),
+    mergedAt: text(value.mergedAt) || null,
+    closedAt: text(value.closedAt) || null,
+    additions: count(value.additions),
+    deletions: count(value.deletions),
+    review: review(value.reviewDecision),
+    checks: summarizeChecks(checkRuns(value.statusCheckRollup)),
+    labels: Array.isArray(value.labels)
+      ? value.labels
+          .filter(isRecord)
+          .map((label) => ({ name: text(label.name), color: text(label.color) || null }))
+          .filter((label) => label.name)
+      : [],
+  };
+}
+
+const reviewState = (value: unknown) =>
+  value === "APPROVED"
+    ? ("approved" as const)
+    : value === "CHANGES_REQUESTED"
+      ? ("changes-requested" as const)
+      : value === "DISMISSED"
+        ? ("dismissed" as const)
+        : ("commented" as const);
+
+export function detail(
+  value: unknown,
+  repository: { nameWithOwner: string; canWrite: boolean; mergeMethods: MergeMethod[] },
+): PullRequestDetail {
+  if (!isRecord(value)) throw new GitHubError("GitHub returned an unreadable pull request.");
+  const runs = checkRuns(value.statusCheckRollup);
+  const commits = (Array.isArray(value.commits) ? value.commits : [])
+    .filter(isRecord)
+    .map((commit) => ({
+      sha: text(commit.oid),
+      headline: text(commit.messageHeadline),
+      author: Array.isArray(commit.authors)
+        ? (commit.authors.filter(isRecord).map((a) => text(a.login) || text(a.name))[0] ?? null)
+        : null,
+      at: text(commit.committedDate) || text(commit.authoredDate),
+    }))
+    .filter((commit) => commit.sha);
+  const comments: TimelineEntry[] = (Array.isArray(value.comments) ? value.comments : [])
+    .filter(isRecord)
+    .map((comment) => ({
+      kind: "comment" as const,
+      id: text(comment.id) || text(comment.url),
+      author: person(comment.author),
+      body: text(comment.body),
+      at: text(comment.createdAt),
+      url: text(comment.url) || null,
+    }));
+  const reviews: TimelineEntry[] = (Array.isArray(value.reviews) ? value.reviews : [])
+    .filter(isRecord)
+    // An empty "commented" review is only the wrapper around inline comments.
+    .filter((entry) => text(entry.body).trim() || reviewState(entry.state) !== "commented")
+    .map((entry) => ({
+      kind: "review" as const,
+      id: text(entry.id) || `${text(entry.submittedAt)}:${text((entry.author as { login?: string })?.login)}`,
+      author: person(entry.author),
+      body: text(entry.body),
+      at: text(entry.submittedAt),
+      state: reviewState(entry.state),
+    }));
+  const timeline = [
+    ...comments,
+    ...reviews,
+    ...commits.map((commit) => ({
+      kind: "commit" as const,
+      id: commit.sha,
+      author: commit.author,
+      headline: commit.headline,
+      at: commit.at,
+    })),
+  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const latest = new Map<string, string | null>();
+  for (const request of Array.isArray(value.reviewRequests) ? value.reviewRequests : [])
+    if (isRecord(request)) {
+      const login = text(request.login) || text(request.name) || text(request.slug);
+      if (login) latest.set(login, null);
+    }
+  for (const entry of Array.isArray(value.latestReviews) ? value.latestReviews : [])
+    if (isRecord(entry) && person(entry.author))
+      latest.set(person(entry.author)!.login, reviewState(entry.state));
+  const mergeable = text(value.mergeable).toUpperCase();
+  return {
+    ...summary(value),
+    repository: repository.nameWithOwner,
+    body: text(value.body),
+    headSha: text(value.headRefOid),
+    changedFiles: count(value.changedFiles),
+    files: (Array.isArray(value.files) ? value.files : [])
+      .filter(isRecord)
+      .map((file) => ({
+        path: text(file.path),
+        additions: count(file.additions),
+        deletions: count(file.deletions),
+      }))
+      .filter((file) => file.path),
+    checkRuns: runs,
+    commits,
+    timeline,
+    reviewers: [...latest].map(([login, state]) => ({ login, state })),
+    mergeable:
+      mergeable === "MERGEABLE" ? "mergeable" : mergeable === "CONFLICTING" ? "conflicting" : "unknown",
+    mergeState: text(value.mergeStateStatus) || null,
+    canWrite: repository.canWrite,
+    mergeMethods: repository.mergeMethods,
+  };
+}
+
+const number = (value: unknown) => {
+  const parsed = typeof value === "string" ? Number(value) : value;
+  if (typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed < 1)
+    throw new GitHubError("Choose a pull request number.", 400);
+  return parsed;
+};
+
+export class GitHubPullRequests {
+  private repositories = new Map<
+    string,
+    { at: number; value: Promise<{ nameWithOwner: string; canWrite: boolean; mergeMethods: MergeMethod[] }> }
+  >();
+  private store: Pick<Store, "get">;
+  private run: Run;
+
+  constructor(store: Pick<Store, "get">, run: Run = runGh) {
+    this.store = store;
+    this.run = run;
+  }
+
+  private async checkout(projectId: string | null) {
+    const project = authorizedProject(this.store, projectId);
+    try {
+      return await realpath(project.workspaceRoot);
+    } catch {
+      throw new GitHubError("This project is not available on the Tot host.", 404);
+    }
+  }
+
+  private repository(root: string) {
+    const cached = this.repositories.get(root);
+    if (cached && Date.now() - cached.at < 10 * 60_000) return cached.value;
+    const value = this.run(
+      [
+        "repo",
+        "view",
+        "--json",
+        "nameWithOwner,viewerPermission,mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed",
+      ],
+      root,
+    )
+      .then((output) => {
+        const repo = JSON.parse(output);
+        if (!isRecord(repo) || typeof repo.nameWithOwner !== "string")
+          throw new GitHubError("This project has no GitHub repository.", 404);
+        const methods: MergeMethod[] = [];
+        if (repo.squashMergeAllowed !== false) methods.push("squash");
+        if (repo.mergeCommitAllowed !== false) methods.push("merge");
+        if (repo.rebaseMergeAllowed !== false) methods.push("rebase");
+        return {
+          nameWithOwner: repo.nameWithOwner,
+          canWrite: ["ADMIN", "MAINTAIN", "WRITE"].includes(text(repo.viewerPermission)),
+          mergeMethods: methods,
+        };
+      })
+      .catch((error: unknown) => {
+        this.repositories.delete(root);
+        if (error instanceof GitHubError && /no git remotes|not a git repository|none of the git remotes/i.test(error.message))
+          throw new GitHubError("This project has no GitHub remote.", 404);
+        throw error;
+      });
+    this.repositories.set(root, { at: Date.now(), value });
+    return value;
+  }
+
+  async list(
+    projectId: string | null,
+    options: { state?: string | null; search?: string | null; limit?: number },
+  ): Promise<PullRequestList> {
+    const root = await this.checkout(projectId);
+    const repo = await this.repository(root);
+    const state = (["open", "merged", "closed", "all"] as const).find((s) => s === options.state) ?? "open";
+    const limit = Math.min(Math.max(options.limit ?? 30, 1), 100);
+    const search = (options.search ?? "").trim().slice(0, 200);
+    const output = await this.run(
+      [
+        "pr",
+        "list",
+        "--repo",
+        repo.nameWithOwner,
+        "--state",
+        state,
+        "--limit",
+        String(limit + 1),
+        "--json",
+        LIST_FIELDS,
+        ...(search ? ["--search", search] : []),
+      ],
+      root,
+    );
+    const rows = JSON.parse(output);
+    if (!Array.isArray(rows)) throw new GitHubError("GitHub returned an unreadable list.");
+    return {
+      repository: repo.nameWithOwner,
+      pullRequests: rows.slice(0, limit).map(summary),
+      hasMore: rows.length > limit,
+    };
+  }
+
+  async detail(projectId: string | null, value: unknown): Promise<PullRequestDetail> {
+    const root = await this.checkout(projectId);
+    const repo = await this.repository(root);
+    const output = await this.run(
+      ["pr", "view", String(number(value)), "--repo", repo.nameWithOwner, "--json", DETAIL_FIELDS],
+      root,
+    );
+    return detail(JSON.parse(output), repo);
+  }
+
+  async diff(projectId: string | null, value: unknown) {
+    const root = await this.checkout(projectId);
+    const repo = await this.repository(root);
+    const patch = await this.run(
+      ["pr", "diff", String(number(value)), "--repo", repo.nameWithOwner, "--color", "never"],
+      root,
+    ).catch((error: unknown) => {
+      if (error instanceof GitHubError && /too large|exceeded|maximum/i.test(error.message))
+        throw new GitHubError("This diff is too large for GitHub to send. Open it on GitHub.", 413);
+      throw error;
+    });
+    return { patch };
+  }
+
+  async act(projectId: string | null, value: unknown, input: unknown) {
+    const root = await this.checkout(projectId);
+    const repo = await this.repository(root);
+    if (!repo.canWrite)
+      throw new GitHubError("Your GitHub account can’t change pull requests in this repository.", 403);
+    const target = String(number(value));
+    const action = parseAction(input);
+    const base = ["--repo", repo.nameWithOwner];
+    switch (action.action) {
+      case "comment":
+        await this.run(["pr", "comment", target, ...base, "--body-file", "-"], root, action.body);
+        break;
+      case "approve":
+        await this.run(
+          ["pr", "review", target, ...base, "--approve", "--body-file", "-"],
+          root,
+          action.body ?? "",
+        );
+        break;
+      case "request-changes":
+        await this.run(
+          ["pr", "review", target, ...base, "--request-changes", "--body-file", "-"],
+          root,
+          action.body,
+        );
+        break;
+      case "merge":
+        if (!repo.mergeMethods.includes(action.method))
+          throw new GitHubError("This repository doesn’t allow that merge method.", 400);
+        // Merge exactly the commit that was on screen; a newer push needs another look.
+        await this.run(
+          ["pr", "merge", target, ...base, `--${action.method}`, "--match-head-commit", action.headSha],
+          root,
+        );
+        break;
+      case "ready":
+        await this.run(["pr", "ready", target, ...base], root);
+        break;
+      case "draft":
+        await this.run(["pr", "ready", target, ...base, "--undo"], root);
+        break;
+      case "close":
+        await this.run(["pr", "close", target, ...base], root);
+        break;
+      case "reopen":
+        await this.run(["pr", "reopen", target, ...base], root);
+        break;
+    }
+    return this.detail(projectId, target);
+  }
+}
+
+export function parseAction(input: unknown): PullRequestAction {
+  if (!isRecord(input)) throw new GitHubError("Choose a pull request action.", 400);
+  const body = typeof input.body === "string" ? input.body : "";
+  if (body.length > 65_536) throw new GitHubError("That comment is too long.", 400);
+  switch (input.action) {
+    case "comment":
+    case "request-changes":
+      if (!body.trim()) throw new GitHubError("Write a comment first.", 400);
+      return { action: input.action, body };
+    case "approve":
+      return { action: "approve", body };
+    case "merge":
+      if (!["squash", "merge", "rebase"].includes(String(input.method)))
+        throw new GitHubError("Choose a merge method.", 400);
+      if (typeof input.headSha !== "string" || !/^[a-f0-9]{40}$/.test(input.headSha))
+        throw new GitHubError("Reload the pull request before merging.", 400);
+      return { action: "merge", method: input.method as MergeMethod, headSha: input.headSha };
+    case "ready":
+    case "draft":
+    case "close":
+    case "reopen":
+      return { action: input.action };
+    default:
+      throw new GitHubError("Choose a pull request action.", 400);
+  }
+}

@@ -1985,7 +1985,7 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
   })),
 );
 
-it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(
+it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "failed-active", "failed-input", "idle-session", "shared-idle", "running", "input", "dirty", "untracked", "untracked-policy", "ignored", "ignored-default", "ignored-generated", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -2044,7 +2044,7 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       state: scenario === "discard-open" ? "open" : "merged", headRef: "feature", baseRef: "main",
       headSha: scenario === "discard-wrong-head" ? "b".repeat(40) : head, updatedAt: null, repositoryKey: null,
     });
-    const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"].includes(scenario);
+    const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced", "carried"].includes(scenario);
     if (newWork) {
       yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "unmerged\n");
       yield* f.command(f.worktree, ["commit", "-am", "unmerged work"]);
@@ -2059,6 +2059,8 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
         headSha: scenario === "squash-wrong-head" ? "b".repeat(40) : expectedHead });
     }
     if (scenario === "squash-main-advanced") yield* f.command(f.repo, ["commit", "--allow-empty", "-m", "later main work"]);
+    // Another pushed branch (one PR carrying several worker branches) already holds this work.
+    if (scenario === "carried") yield* f.command(f.repo, ["branch", "carrier", expectedHead]);
     if (scenario === "late-edit") f.editBeforeRemoval();
     if (scenario === "late-ref") f.moveRefBeforeDeletion();
     const primaryHead = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
@@ -2067,7 +2069,7 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
       deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) as [ThreadId, ...ThreadId[]] : [root.id],
       ...(scenario.startsWith("discard-") ? { discardLocalChanges: true } : {}) });
-    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "archived-handoff", "ignored-default", "ignored-generated", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
+    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "archived-handoff", "ignored-default", "ignored-generated", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced", "carried"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
     expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");

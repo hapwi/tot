@@ -49,6 +49,10 @@ import {
   GitBranch as GitBranchData,
   GitBranchIcon as GitBranchIconData,
   GitPullRequestIcon as GitPullRequestIconData,
+  GitPullRequestClosedIcon as GitPullRequestClosedIconData,
+  GitPullRequestDraftIcon as GitPullRequestDraftIconData,
+  GitMergeIcon as GitMergeIconData,
+  GitCommitIcon as GitCommitIconData,
   GlobeIcon as GlobeIconData,
   HandIcon as HandIconData,
   ImageIcon as ImageIconData,
@@ -214,6 +218,16 @@ export const GitPullRequestIcon = /* @__PURE__ */ icon(
   GitPullRequestIconData,
   "GitPullRequestIcon",
 );
+export const GitPullRequestClosedIcon = /* @__PURE__ */ icon(
+  GitPullRequestClosedIconData,
+  "GitPullRequestClosedIcon",
+);
+export const GitPullRequestDraftIcon = /* @__PURE__ */ icon(
+  GitPullRequestDraftIconData,
+  "GitPullRequestDraftIcon",
+);
+export const GitMergeIcon = /* @__PURE__ */ icon(GitMergeIconData, "GitMergeIcon");
+export const GitCommitIcon = /* @__PURE__ */ icon(GitCommitIconData, "GitCommitIcon");
 export const GlobeIcon = /* @__PURE__ */ icon(GlobeIconData, "GlobeIcon");
 export const HandIcon = /* @__PURE__ */ icon(HandIconData, "HandIcon");
 export const ImageIcon = /* @__PURE__ */ icon(ImageIconData, "ImageIcon");
