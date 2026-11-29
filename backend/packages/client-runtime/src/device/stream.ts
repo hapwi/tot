@@ -84,6 +84,8 @@ export interface DeviceStreamTarget {
   readonly access: DeviceHubAccess;
   /** Native iOS WebViews can use MJPEG without cross-origin fetch or secure-context support. */
   readonly preferMjpeg?: boolean;
+  /** The viewer only has a proxied HTTP route to the simulator host. */
+  readonly preferHttpVideo?: boolean;
   readonly panelId?: 1 | 3;
   readonly videoOnly?: boolean;
 }
@@ -92,6 +94,8 @@ export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appS
 
 const RETRY_DELAY_MS = 1_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
+const PROXY_AVCC_START_MS = 2_500;
+const PROXY_VIDEO_STALL_MS = 5_000;
 const MJPEG_FRAME_CHECK_MS = 250;
 const FRAME_DURATION_US = 16_667;
 const SEMU_MAGIC = 0x53454d55;
@@ -324,6 +328,7 @@ export function createDeviceStreamClient(
   const httpUrl = (path: string) =>
     withDeviceHubQuery(`${access.httpBase}${vendor}${path}`, access);
   const wsUrl = (path: string) => withDeviceHubQuery(`${access.wsBase}${vendor}${path}`, access);
+  const preferHttpVideo = platform === "ios" && target.preferHttpVideo;
   const useWebCodecs = isWebCodecsSupported() && !(platform === "ios" && target.preferMjpeg);
 
   let stopped = true;
@@ -406,7 +411,7 @@ export function createDeviceStreamClient(
     events.onStatus("error", detail);
   };
 
-  const connecting = (detail?: string) => {
+  const connecting = (detail?: string, timeout = FIRST_FRAME_TIMEOUT_MS) => {
     firstFrame = false;
     if (frameTimer === null) {
       frameTimer = setTimeout(
@@ -415,7 +420,7 @@ export function createDeviceStreamClient(
             startIosFallback();
           } else fail("No video received from the device. Reconnect to try again.");
         },
-        FIRST_FRAME_TIMEOUT_MS,
+        timeout,
       );
     }
     setStatus("connecting", detail);
@@ -477,7 +482,10 @@ export function createDeviceStreamClient(
     controller = null;
     closeDecoder();
     clearFrameTimer();
-    connecting();
+    connecting(
+      preferHttpVideo ? "Trying another live feed…" : undefined,
+      preferHttpVideo ? PROXY_VIDEO_STALL_MS : FIRST_FRAME_TIMEOUT_MS,
+    );
     events.onMjpegFallback(mjpegUrl());
     if (!releaseImage) observeMjpegImage();
   };
@@ -492,7 +500,7 @@ export function createDeviceStreamClient(
     controller = null;
     closeDecoder();
     clearFrameTimer();
-    if (target.preferMjpeg) return fallBackToMjpeg();
+    if (target.preferMjpeg || preferHttpVideo) return fallBackToMjpeg();
     connecting("Trying another video connection…");
     stopWebRtc = startIosWebRtc({
       url: (action) => httpUrl(`/helper/${device}/webrtc/${action}`),
@@ -660,11 +668,16 @@ export function createDeviceStreamClient(
     const armWatchdog = () => {
       clearTimeout(watchdog);
       // New network chunks or a JPEG seed do not prove the decoder is producing live frames.
+      const timeout = !preferHttpVideo
+        ? FIRST_FRAME_TIMEOUT_MS
+        : decodedVideoGeneration === feedGeneration
+          ? PROXY_VIDEO_STALL_MS
+          : PROXY_AVCC_START_MS;
       watchdog = setTimeout(() => {
         if (!isCurrent()) return;
         retryDetail = "Device stream stopped receiving video. Reconnecting…";
         videoController.abort();
-      }, FIRST_FRAME_TIMEOUT_MS);
+      }, timeout);
     };
     const clearWatchdog = () => {
       clearTimeout(watchdog);
@@ -745,7 +758,8 @@ export function createDeviceStreamClient(
       clearWatchdog();
     }
     if (isCurrent()) {
-      if (!target.videoOnly && !target.panelId && (!firstFrame || avccRetries++ >= 1))
+      const onlySeed = preferHttpVideo && decodedVideoGeneration !== feedGeneration;
+      if (!target.videoOnly && !target.panelId && (!firstFrame || onlySeed || avccRetries++ >= 1))
         return startIosFallback();
       controller = null;
       videoController.abort();
@@ -979,7 +993,7 @@ export function createDeviceStreamClient(
     configuring = false;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
-    connecting();
+    connecting(undefined, preferHttpVideo ? PROXY_AVCC_START_MS : FIRST_FRAME_TIMEOUT_MS);
     if (platform === "ios") {
       if (!target.videoOnly) void connectIosInput();
       if (useWebCodecs) void readIosVideo();

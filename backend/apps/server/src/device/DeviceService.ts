@@ -636,11 +636,28 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     }
   });
 
+  const bootFailure = (
+    ready: DeviceReadiness,
+    device: DeviceSummary,
+    diagnostic: string,
+    cause: unknown,
+  ) =>
+    new DeviceBootError({
+      hostId: ready.hostId,
+      deviceId: device.id,
+      reason: /insufficient.*(?:disk|space)|not enough.*(?:disk|space)|no space left/i.test(diagnostic)
+        ? "disk_space"
+        : /timed? out|timeout/i.test(diagnostic)
+          ? "timeout"
+          : "launch_failed",
+      cause,
+    });
+
   const attachIosStream = Effect.fn("DeviceService.attachIosStream")(function* (
     ready: DeviceReadiness,
     device: DeviceSummary,
   ) {
-    // Booting the simulator does not attach a serve-sim capture session.
+    // The grid start endpoint both boots the simulator and attaches capture.
     const prefix = `${ready.hub.origin}${vendorPrefix("ios")}`;
     const attach = yield* HttpClientRequest.post(`${prefix}/grid/api/start`).pipe(
       HttpClientRequest.bodyJson({ udid: device.id }),
@@ -648,11 +665,26 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         (cause) =>
           new DeviceOperationError({ operation: "attach stream", reason: "invalid_payload", cause }),
       ),
-      Effect.flatMap((request) =>
-        hubJson(ready.hub, request, HubActionResult, "attach stream", BOOT_TIMEOUT),
+      Effect.flatMap((request) => executeHub(ready.hub, request)),
+      // The hub includes a boot diagnostic in its non-2xx JSON response.
+      Effect.flatMap((response) =>
+        HttpClientResponse.schemaBodyJson(HubActionResult)(response).pipe(
+          Effect.map((result) => ({
+            ...result,
+            ok: result.ok && response.status >= 200 && response.status < 300,
+          })),
+        ),
+      ),
+      Effect.scoped,
+      Effect.timeout(BOOT_TIMEOUT),
+      Effect.mapError((cause) =>
+        device.booted
+          ? new DeviceOperationError({ operation: "attach stream", reason: "request_failed", cause })
+          : bootFailure(ready, device, String(cause), cause),
       ),
     );
     if (!attach.ok) {
+      if (!device.booted) return yield* bootFailure(ready, device, attach.error ?? "", attach);
       return yield* new DeviceOperationError({
         operation: "attach stream",
         reason: "hub_rejected",
@@ -696,20 +728,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       ),
       Effect.flatMap((request) => hubJson(ready.hub, request, HubActionResult, "boot", BOOT_TIMEOUT)),
     );
-    if (!result.ok) {
-      return yield* new DeviceBootError({
-        hostId: ready.hostId,
-        deviceId: device.id,
-        reason: /insufficient.*(?:disk|space)|not enough.*(?:disk|space)|no space left/i.test(
-          result.error ?? "",
-        )
-          ? "disk_space"
-          : /timed? out|timeout/i.test(result.error ?? "")
-            ? "timeout"
-            : "launch_failed",
-        cause: result,
-      });
-    }
+    if (!result.ok) return yield* bootFailure(ready, device, result.error ?? "", result);
     return result.serial ?? result.id ?? device.id;
   });
 
@@ -733,10 +752,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           booting,
         ],
       }));
-      const bootedId = yield* boot(ready, device).pipe(
-        Effect.tap(() =>
-          booting.platform === "ios" ? attachIosStream(ready, booting) : Effect.void,
-        ),
+      const bootedId = yield* (device.platform === "ios"
+        ? attachIosStream(ready, device).pipe(Effect.as(device.id))
+        : boot(ready, device)
+      ).pipe(
         Effect.ensuring(
           publish((current) => ({
             ...current,
