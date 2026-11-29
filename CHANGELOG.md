@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project chat gives shorter answers to follow-ups, keeps finished worker assignments out of new requests, and distinguishes a paused action from other work still running.
+
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.

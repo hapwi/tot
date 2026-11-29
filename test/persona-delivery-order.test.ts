@@ -623,6 +623,7 @@ test("a project bot remains responsible for detached work and relays its final r
   f.childResults.subagents.push(child);
   f.shellWorkers.push(
     { id: child.childThreadId, title: child.title, projectId: "calendar", status: "running", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
+    { id: "finished-calendar-worker", title: "Earlier work", projectId: "calendar", status: "completed", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
     { id: "other-project-worker", title: "Unrelated", projectId: "shop", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
     { id: "settled-calendar-worker", title: "Settled work", projectId: "calendar", settledOverride: "settled", lineage: { parentThreadId: threadId, relationshipToParent: "subagent" } },
   );
@@ -638,7 +639,7 @@ test("a project bot remains responsible for detached work and relays its final r
   ]);
   const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
   assert.match(f.messages.at(-1)?.text ?? "", /Project worker assignments at dispatch.*\n.*"threadId":"calendar-worker"/);
-  assert.doesNotMatch(f.messages.at(-1)?.text ?? "", /other-project-worker|settled-calendar-worker/);
+  assert.doesNotMatch(f.messages.at(-1)?.text ?? "", /other-project-worker|settled-calendar-worker|finished-calendar-worker/);
   const statusRun = nativeRun("status-run", threadId, "completed", {
     userMessageId: status.messageId!,
     ordinal: 2,
