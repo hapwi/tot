@@ -1,5 +1,6 @@
 import { useContext, type ReactNode } from "react";
 import { LocalNavigationContext } from "@/lib/local-navigation";
+import { isComposerOverlay } from "@/lib/composer-overlay";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { mobileWorkbenchQuery } from "@/lib/workbench";
 
@@ -23,7 +24,7 @@ export function LocalBrowserLink({
       className={className}
       onClick={(event) => {
         if (
-          !mobile &&
+          (!mobile || isComposerOverlay()) &&
           navigation?.browser &&
           /^https?:\/\//i.test(href) &&
           event.button === 0 &&

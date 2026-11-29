@@ -4,6 +4,8 @@
 
 - Project worker results appear separately from ordinary replies. Tot shows each finished worker run once without waiting for the project bot to write a second summary.
 
+- Links clicked in the picture-in-picture thread open in Tot’s Browser without closing the work area.
+
 - The project pull request list shows GitHub author avatars and opens faster. Switching back to a recently viewed filter reuses its results.
 
 - Project bots can start several workers in one turn when parts of a request can progress independently. Follow-up corrections go to the worker handling that part.
