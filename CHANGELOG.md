@@ -64,7 +64,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.71.1 candidate
+## 0.71.1 - 2026-11-29
+
+Published as [`v0.71.1`](https://github.com/hapwi/tot/releases/tag/v0.71.1) from `59ca3518de877a0639a5eccdefad008174e42f0d`. GitHub release `462747505` was marked Latest stable with twelve verified assets.
 
 - When a project is working, the composer shows the project’s name and icon. A project named Tot appears as “Tot project” so you can tell it apart from the assistant.
 
