@@ -198,6 +198,20 @@ export interface WorkerResultLink {
   runId: string;
   title?: string;
 }
+export type ProjectWorkerResult = WorkerResultLink & {
+  title: string;
+  status: "completed" | "failed" | "cancelled" | "interrupted";
+  text: string | null;
+};
+
+export function projectWorkerResultText(result: ProjectWorkerResult) {
+  const completed = result.status === "completed";
+  const text = result.text?.trim() || (completed
+    ? "The worker finished without a written result."
+    : `The worker run was ${result.status}.`);
+  return `**Worker update** · Run ${completed ? "completed" : "failed"} · ${result.title}\n\n${quote(text)}\n\n_Reported by the worker._`;
+}
+
 export function workerResultLinks(store: Store, limit = 100): WorkerResultLink[] {
   return (
     store.db
@@ -206,18 +220,23 @@ export function workerResultLinks(store: Store, limit = 100): WorkerResultLink[]
           json_extract(value,'$.event.environmentId') AS environmentId,
           json_extract(value,'$.event.threadId') AS threadId,
           json_extract(value,'$.event.runId') AS runId,
-          json_extract(value,'$.event.workId') AS workId
+          json_extract(value,'$.event.workId') AS workId, NULL AS title, rowid AS stamp
         FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='visible'
-        ORDER BY rowid DESC LIMIT ?`,
+        UNION ALL
+        SELECT json_extract(value,'$.messageId'), json_extract(value,'$.environmentId'),
+          json_extract(value,'$.threadId'), json_extract(value,'$.runId'), NULL,
+          json_extract(value,'$.title'), rowid
+        FROM settings WHERE key GLOB 'project-worker-result:tot-fact:*'
+        ORDER BY stamp DESC LIMIT ?`,
       )
       .all(limit) as Array<Partial<WorkerResultLink> & { workId?: string }>
-  ).flatMap(({ messageId, environmentId, threadId, runId, workId }) => {
+  ).flatMap(({ messageId, environmentId, threadId, runId, workId, title: savedTitle }) => {
     if (!messageId || !environmentId || !threadId || !runId) return [];
     const ref = { environmentId, threadId, runId };
     const worker = workId ? acceptedRun(store, workId, ref, { allowReportFallback: false }) : null;
     const title = workId
       ? reportTitle(store, workId, worker?.title, worker?.projectTitle)
-      : undefined;
+      : savedTitle;
     return [{ messageId, ...ref, ...(title ? { title } : {}) }];
   });
 }

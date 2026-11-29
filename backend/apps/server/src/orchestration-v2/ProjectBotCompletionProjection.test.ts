@@ -19,11 +19,15 @@ it("recovers an old pending request and its exact completed worker after the his
   const parent = { id: "old-parent", ordinal: 1, userMessageId: input.id };
   const report = { id: "report-run", ordinal: 2, userMessageId: wake.id };
   const task = { id: "exact-task", runId: parent.id, status: "completed", result: "Verified in the preview." };
+  const transfer = {
+    id: "result-transfer", sourceThreadId: "calendar-worker", sourcePoint: { runId: "worker-run" },
+  };
   const bounded = {
     thread: { id: threadId },
     runs: [],
     messages: [message("new-unrelated-input", "new-run")],
     subagents: [],
+    contextTransfers: [],
   } as unknown as OrchestrationV2ThreadProjection;
   const calls: string[] = [];
   const read: ThreadManagementServiceShape["getThreadRecords"] = (id, fields, filter) => {
@@ -44,7 +48,10 @@ it("recovers an old pending request and its exact completed worker after the his
     if (fields.includes("subagents")) {
       expect(filter?.subagentIds).toEqual([task.id]);
       expect(filter?.runIds).toEqual([parent.id, report.id]);
-      return Effect.succeed({ ...bounded, runs: [parent, report], subagents: [task] } as unknown as OrchestrationV2ThreadProjection);
+      expect(filter?.subagentResultTargetRunIds).toEqual([parent.id]);
+      return Effect.succeed({
+        ...bounded, runs: [parent, report], subagents: [task], contextTransfers: [transfer],
+      } as unknown as OrchestrationV2ThreadProjection);
     }
     if (filter?.messageRoles?.includes("assistant"))
       return Effect.succeed({ ...bounded, messages: [reply] });
@@ -55,6 +62,7 @@ it("recovers an old pending request and its exact completed worker after the his
   const restored = await Effect.runPromise(includeProjectBotCompletions(bounded, bounded, read, [input.id], true));
   expect(restored.runs).toEqual([parent, report]);
   expect(restored.subagents).toEqual([task]);
+  expect(restored.contextTransfers).toEqual([transfer]);
   expect(restored.messages).toContainEqual(reply);
   expect(restored.messages).toContainEqual(input);
   expect(restored.messages).toContainEqual(wake);

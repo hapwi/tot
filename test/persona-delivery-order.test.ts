@@ -11,6 +11,7 @@ import { projectBotBinding } from "../src/chat/project-bots.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 import { workerResultLinks } from "../src/worker-facts.ts";
 import { workerUpdate } from "../web/src/lib/chat/worker-update.ts";
+import { timelineTurns } from "../web/src/lib/chat/turns.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import {
   nativeMessage,
@@ -450,7 +451,7 @@ test("a worker completion follows an unrelated steered reply as one distinct res
   assert.deepEqual(workerUpdate(resultId, body), {
     title: "Calendar: Remove Synara notices",
     failed: false, unreported: false,
-    summary: "Removed Synara notices locally.",
+    summary: "Removed Synara notices locally. Release is on hold.",
     result: "Removed Synara notices locally. Release is on hold.",
     body: "> Removed Synara notices locally. Release is on hold.",
   });
@@ -459,6 +460,13 @@ test("a worker completion follows an unrelated steered reply as one distinct res
     runId: "exact-worker-run", title: "Calendar: Remove Synara notices",
   }]);
   assert.equal(f.recorded.filter((id) => id === resultId).length, 1);
+  const timeline = entries.map(([id, text]) => ({
+    kind: "message", key: id,
+    row: { item: { type: "assistant_message", messageId: id, text, streaming: false } },
+  })) as Parameters<typeof timelineTurns>[0];
+  const { marks } = timelineTurns(timeline);
+  assert.equal(marks.get(entries[0]![0])?.head, true);
+  assert.equal(marks.has(resultId), false, "the card is outside the ordinary reply group");
 });
 
 test("a ready worker result waits for the main reply but not for a second model reply", async (t) => {
@@ -468,8 +476,11 @@ test("a ready worker result waits for the main reply but not for a second model 
   f.mainSession.activeRunId = "current-main-reply";
   await check();
   assert.deepEqual([...f.replies], []);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   f.mainSession.activeRunId = null;
-  await check();
+  f.store.set("chat-session:session", f.mainSession);
+  t.mock.timers.tick(100);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const entries = [...f.replies.entries()];
   assert.deepEqual(entries.flatMap(([id, body]) => workerUpdate(id, body)?.result ?? []), [
     "Removed Synara notices locally. Release is on hold.",

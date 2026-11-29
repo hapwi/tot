@@ -74,7 +74,12 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
   ])];
   const subagentIds = [...new Set(deliveries.flatMap((message) => message.delegatedCompletion?.taskIds ?? []))];
   const [records, replies] = yield* Effect.all([
-    readRecords(threadId, ["runs", "subagents"], { runIds, subagentIds }),
+    readRecords(threadId, ["runs", "subagents", "contextTransfers"], {
+      runIds, subagentIds,
+      subagentResultTargetRunIds: [...new Set(deliveries.flatMap((message) =>
+        message.delegatedCompletion ? [message.delegatedCompletion.parentRunId] : []
+      ))],
+    }),
     readRecords(threadId, ["messages"], {
       messageRoles: ["assistant"],
       messageRunIds: runIds,
@@ -102,6 +107,7 @@ export const includeProjectBotCompletions = Effect.fn("includeProjectBotCompleti
     ...bounded,
     runs: merge(bounded.runs, records.runs).sort((a, b) => a.ordinal - b.ordinal),
     subagents: merge(bounded.subagents, [...reportTasks, ...records.subagents]),
+    contextTransfers: merge(bounded.contextTransfers, records.contextTransfers),
     messages: merge(bounded.messages, [...anchors, ...inputs, ...recentDeliveries, ...deliveries, ...latestReplies.values()])
       .sort(byTime),
   };
