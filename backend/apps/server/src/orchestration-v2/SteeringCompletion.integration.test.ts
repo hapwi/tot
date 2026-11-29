@@ -418,6 +418,7 @@ const composerSelection = {
 const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (
   name: string,
   canRestart = false,
+  projectBotThreadId?: ThreadId,
 ) {
   const cwd = yield* checkpointWorkspace(name);
   const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
@@ -513,12 +514,12 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerSingle(adapter),
-    { runEffectWorker: false },
+    { runEffectWorker: false, runContinuationWorker: projectBotThreadId !== undefined },
   );
   const startFirstTurn = Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-    const threadId = ThreadId.make(`thread:${name}`);
+    const threadId = projectBotThreadId ?? ThreadId.make(`thread:${name}`);
     yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make("create"),
@@ -559,6 +560,200 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   });
   return { events, started, steered, layer, startFirstTurn };
 });
+
+it.effect("delivers a project follow-up steered into an unassigned worker run once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { events, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        "steered-worker-follow-up",
+        false,
+        ThreadId.make("tot-project-bot:steered-worker-follow-up"),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const parentThreadId = yield* startFirstTurn;
+        const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+        const lead = parent.runs[0]!;
+        const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(predicate),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+        const startsRunning = () =>
+          watch(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          );
+        const finish = Effect.fnUntraced(function* (threadId: ThreadId, result: string) {
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const run = projection.runs.find((row) => row.status === "running")!;
+          const turn = projection.providerTurns.find(
+            (row) => row.runAttemptId === run.activeAttemptId,
+          )!;
+          const now = yield* DateTime.now;
+          const terminal = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === run.id &&
+              event.payload.status === "waiting",
+          );
+          yield* Queue.offer(events, {
+            type: "message.updated",
+            driver,
+            message: {
+              id: MessageId.make(`reply:${run.id}`),
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              role: "assistant",
+              text: result,
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: { ...turn, status: "completed", completedAt: now },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: run.ordinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(terminal);
+          yield* worker.drain();
+          yield* orchestrator.recoverDelegatedTasks;
+        });
+        const childStarted = yield* startsRunning();
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make("delegate-original"),
+          parentThreadId,
+          parentRunId: lead.id,
+          parentNodeId: lead.rootNodeId!,
+          task: "Check the license.",
+          modelSelection: runSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        yield* worker.drain();
+        yield* Fiber.join(childStarted);
+        const original = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+        const threadId = original.childThreadId!;
+        const send = Effect.fnUntraced(function* (text: string, fromLead: boolean) {
+          const messageId = MessageId.make(text);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            threadId,
+            messageId,
+            commandId: CommandId.make(text),
+            text,
+            attachments: [],
+            deliveryIntent: "auto",
+            preserveActiveModel: true,
+            dispatchMode: { type: "start_immediately" },
+            ...(fromLead
+              ? { senderThreadId: parentThreadId, createdBy: "agent", creationSource: "mcp" }
+              : { createdBy: "user", creationSource: "web" }),
+          });
+          const child = yield* orchestrator.getThreadProjection(threadId);
+          const message = child.messages.find((row) => row.id === messageId);
+          return child.runs.find((row) => row.id === message?.runId)!;
+        });
+        yield* send("Check the notice too.", true);
+        yield* worker.drain();
+        yield* finish(threadId, "The license and notice match.");
+        const before = yield* orchestrator.getThreadProjection(parentThreadId);
+        assert.lengthOf(before.subagents, 1);
+        assert.equal(before.subagents[0]?.result, "The license and notice match.");
+
+        const monitorStarted = yield* startsRunning();
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("monitor"),
+          threadId,
+          messageId: MessageId.make("monitor"),
+          text: "A monitor updated.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "updated",
+            summary: "Monitor updated",
+          },
+        });
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        yield* Fiber.join(monitorStarted);
+        const ordinary = yield* send("Keep going.", false);
+        assert.equal(ordinary.userMessageId, "monitor");
+        assert.isUndefined(ordinary.delegatedTaskId);
+        const followup = yield* send("Verify the iPhone layout.", true);
+        assert.equal(followup.id, ordinary.id);
+        const clarification = yield* send("Include landscape.", true);
+        assert.equal(clarification.id, ordinary.id);
+        assert.equal(clarification.delegatedTaskId, followup.delegatedTaskId);
+        yield* worker.drain();
+        assert.deepEqual(steered, [
+          "Check the notice too.",
+          "Keep going.",
+          "Verify the iPhone layout.",
+          "Include landscape.",
+        ]);
+        const wakeQueued = yield* watch(
+          (event) =>
+            event.type === "run.created" &&
+            event.threadId === parentThreadId &&
+            event.payload.status === "queued",
+        );
+        yield* finish(threadId, "The iPhone layout works in landscape.");
+        yield* orchestrator.recoverDelegatedTasks;
+        const completed = yield* orchestrator.getThreadProjection(parentThreadId);
+        assert.sameDeepMembers(
+          completed.subagents.map((task) => task.result),
+          ["The license and notice match.", "The iPhone layout works in landscape."],
+        );
+        const assignment = completed.subagents.find((task) => task.id !== original.id)!;
+        assert.equal(followup.delegatedTaskId, assignment.id);
+        assert.deepEqual(
+          completed.contextTransfers
+            .filter(
+              (transfer) =>
+                transfer.type === "subagent_result" && transfer.sourcePoint.runId === followup.id,
+            )
+            .map((transfer) => transfer.targetRunId),
+          [lead.id],
+        );
+        yield* Fiber.join(wakeQueued);
+        const after = yield* orchestrator.getThreadProjection(parentThreadId);
+        assert.equal(after.runs.find((run) => run.id === lead.id)?.status, "running");
+        const wakes = after.messages.filter((message) =>
+          message.delegatedCompletion?.taskIds.includes(assignment.id),
+        );
+        assert.deepEqual(
+          wakes.map((wake) => after.runs.find((run) => run.id === wake.runId)?.status),
+          ["queued"],
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
+);
 
 it.effect.each([{ canRestart: false }, { canRestart: true }])(
   "steers a changed turn-scoped selection into the running turn (canRestart=$canRestart)",
