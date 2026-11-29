@@ -73,10 +73,12 @@ struct WorkerThreadView: View {
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(following && !userScrolling ? .bottom : nil, for: .sizeChanges)
-        .onScrollGeometryChange(for: WorkerScrollEnd.self, of: WorkerScrollEnd.init) { _, next in
+        .onScrollGeometryChange(for: WorkerScrollEnd.Changes.self) { geometry in
+            WorkerScrollEnd(geometry).changes(dragStart: dragStart)
+        } action: { _, next in
             if atEnd != next.atEnd { atEnd = next.atEnd }
-            if next.atEnd && !userScrolling { following = true }
-            else if !next.atEnd, userScrolling, let dragStart, next.offset < dragStart - 2 {
+            if next.atEnd && !userScrolling && !following { following = true }
+            else if !next.atEnd, userScrolling, next.draggedIntoHistory, following {
                 following = false
             }
         }
@@ -425,9 +427,18 @@ struct WorkerThreadView: View {
     }
 }
 
-private struct WorkerScrollEnd: Equatable {
+private struct WorkerScrollEnd {
     let offset: CGFloat
     let atEnd: Bool
+
+    struct Changes: Equatable {
+        let atEnd: Bool
+        let draggedIntoHistory: Bool
+    }
+
+    func changes(dragStart: CGFloat?) -> Changes {
+        Changes(atEnd: atEnd, draggedIntoHistory: dragStart.map { offset < $0 - 2 } ?? false)
+    }
 
     init(_ geometry: ScrollGeometry) {
         let bottom = max(-geometry.contentInsets.top,
