@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.
+
 - On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.
 
 - Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.

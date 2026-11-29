@@ -27,8 +27,6 @@ struct ComposerView: View {
     @State private var caretRequest: ComposerTextView.CaretRequest?
     /// Desktop `dismissedSlash`: the "/" token, by position and query, the person closed.
     @State private var dismissedSlash: String?
-    /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
-    @State private var previewVoice = false
     let sendMotion: MessageSendTransitionCoordinator
     var maxEditorLines: CGFloat = 7
     var keyboardExpansion: CGFloat = 0
@@ -69,7 +67,7 @@ struct ComposerView: View {
 
     private var morphProgress: CGFloat { ComposerInputLayout.morphProgress(at: expansion) }
 
-    private var voicePhase: ComposerDictation.Phase { previewVoice ? .recording : dictation.phase }
+    private var voicePhase: ComposerDictation.Phase { dictation.phase }
     private var voiceActive: Bool { voicePhase != .idle }
     /// Scoped to the waveform and the voice controls. Starting or ending dictation never animates
     /// the composer's frame, the transcript inset or the transcript's scrolling.
@@ -77,14 +75,9 @@ struct ComposerView: View {
         reduceMotion ? nil : voiceActive ? .smooth(duration: 0.3) : .smooth(duration: 0.22)
     }
 
-    private func cancelVoice() {
-        previewVoice = false
-        dictation.cancel()
-    }
-
     var body: some View {
         composerSurface
-        .onDisappear { cancelVoice() }
+        .onDisappear { dictation.cancel() }
         .task {
             // After the first frame, never on the send tap.
             await Task.yield()
@@ -92,12 +85,12 @@ struct ComposerView: View {
             UserMessageTextCache.prewarm()
         }
         .onChange(of: scene) { _, phase in
-            if phase == .background { cancelVoice(); sendMotion.cancel() }
+            if phase == .background { dictation.cancel(); sendMotion.cancel() }
         }
-        .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
-        .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
+        .onChange(of: store.connection?.instanceId) { _, _ in dictation.cancel() }
+        .onChange(of: editable) { _, allowed in if !allowed { dictation.cancel() } }
         .onChange(of: store.draft.text) { _, _ in
-            if voiceActive { cancelVoice() }
+            if voiceActive { dictation.cancel() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
             if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -228,11 +221,12 @@ struct ComposerView: View {
         @Bindable var composer = store
         let recipientLabel = store.composerRecipientName.map { "Message \($0)" }
         let progress = morphProgress
+        let hasDictationSlot = !emptyInput || offersStop
         let compactLines = min(3, maxEditorLines)
         // Focus can end before the software keyboard reaches its resting position.
         let lineLimit = compactLines + (maxEditorLines - compactLines)
             * (focused ? 1 : ComposerInputLayout.morphProgress(at: keyboardExpansion))
-        return ComposerInputLayout(progress: progress, actionsWidth: !emptyInput ? 88 : 44) {
+        return ComposerInputLayout(progress: progress, actionsWidth: hasDictationSlot ? 88 : 44) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -268,13 +262,13 @@ struct ComposerView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
-                previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
+                Self.voicePreviewEnabled ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
             })
                 .animation(voiceAnimation, value: voiceActive)
                 .allowsHitTesting(false)
                 .zIndex(-1)
             ZStack {
-                if !emptyInput && !voiceActive {
+                if hasDictationSlot && !voiceActive {
                     Button(action: beginVoice) {
                         Image(systemName: "waveform")
                             .font(.system(size: 15, weight: .semibold))
@@ -282,7 +276,7 @@ struct ComposerView: View {
                             .frame(width: 44, height: 44).contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Continue dictating")
+                    .accessibilityLabel(emptyInput ? "Dictate message" : "Continue dictating")
                     .accessibilityIdentifier("tot.dictate")
                     .disabled(!canDictate)
                     .transition(.identity)
@@ -614,6 +608,7 @@ struct ComposerView: View {
             }
             .buttonStyle(.plain).layoutPriority(-1)
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
+            .accessibilityIdentifier("tot.composer.model")
             Spacer(minLength: 0)
         }
     }
@@ -627,7 +622,7 @@ struct ComposerView: View {
     }
 
     private var attachmentControl: some View {
-        let cancelAction: (() -> Void)? = voiceActive ? { cancelVoice() } : nil
+        let cancelAction: (() -> Void)? = voiceActive ? { dictation.cancel() } : nil
         // Loading older messages doesn't prevent editing or attaching to the current draft.
         return AttachmentMenuButton(enabled: editable && !store.uploading && store.draft.pending == nil,
                                     uploading: store.uploading, cancel: cancelAction) { action in
@@ -643,30 +638,37 @@ struct ComposerView: View {
         store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.draft.photos.isEmpty
     }
 
+    private var offersStop: Bool {
+        emptyInput && (store.canStop || store.awaitingStopTarget)
+    }
+
     private var canDictate: Bool {
         editable && store.draft.pending == nil && !store.uploading && !store.sending
     }
 
     private func beginVoice() {
         guard canDictate, !voiceActive else { return }
-        if Self.voicePreviewEnabled {
-            previewVoice = true
-            return
-        }
         let original = store.composerText
         let host = store.connection?.instanceId
-        dictation.start(completion: reduceMotion ? nil : .smooth(duration: 0.28)) { text in
+        let insert: (String) -> Void = { text in
             guard store.connection?.instanceId == host, store.composerText == original, editable else { return }
             let separator = original.last.map { $0.isWhitespace ? "" : " " } ?? ""
             let draft = original + separator + text
             store.composerText = draft
             place(caret: draft.utf16.count, requestFocus: false)
         }
+        #if DEBUG
+        if Self.voicePreviewEnabled {
+            dictation.startPreview(text: ProcessInfo.processInfo.environment["TOT_UI_VOICE_PREVIEW_TEXT"] ?? "", insert: insert)
+            return
+        }
+        #endif
+        dictation.start(insert: insert)
     }
 
     private var submissionControl: some View {
         let submitting = store.sending || store.draft.pending != nil
-        let stop = !voiceActive && emptyInput && (store.canStop || store.awaitingStopTarget)
+        let stop = !voiceActive && offersStop
         let voice = voiceActive || (!stop && emptyInput && !store.uploading && !submitting)
         let enabled = stop ? store.canStop : voiceActive ? voicePhase == .recording
             : voice ? canDictate : store.canSend && store.composerNotice == nil && !store.busy
@@ -703,7 +705,6 @@ struct ComposerView: View {
             }
             switch voicePhase {
             case .idle: beginVoice()
-            case .recording where previewVoice: previewVoice = false
             case .recording: dictation.finish()
             case .preparing, .transcribing: break
             }
