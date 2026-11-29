@@ -3,7 +3,10 @@ import type { Store } from "./store.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { workerUiGuidance } from "../backend/packages/shared/src/totProjectGuidance.ts";
+import {
+  localGitHandoffGuidance,
+  workerUiGuidance,
+} from "../backend/packages/shared/src/totProjectGuidance.ts";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 const workerRole =
@@ -12,7 +15,7 @@ export { workerUiGuidance };
 const externalDelivery =
   "Tot owns delivery. Do not commit, push, release, settle threads or clean up worktrees.";
 const ownedDelivery =
-  "Keep the assigned branch. Perform only authorized delivery and report its evidence. Leave worktree cleanup to Tot.";
+  `Keep the assigned branch. Perform only authorized delivery and report its evidence. Leave worktree cleanup to Tot. ${localGitHandoffGuidance}`;
 const bundled: HapstackBundle = {
   ...JSON.parse(readFileSync(join(root, "SOURCE.json"), "utf8")),
   root,
@@ -84,10 +87,17 @@ export function workerWorkflowContext(
         initialized.bundle.commit === workflow.bundle.commit &&
         initialized.bundle.entryPath === workflow.bundle.entryPath));
   if (same) {
-    if (!workflow.enabled) return message;
+    const localHandoff = owned
+      ? "If this changes code, hand off the verified scoped local commit or the exact reason it must stay uncommitted. Preserve unrelated files and existing approval gates."
+      : null;
     // Follow-ups stay short; the full pinned-only rule with its exact path went out on first contact.
-    const reminder = `For engineering changes, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Routine commands need no workflow.`;
-    return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
+    const reminder = workflow.enabled
+      ? `For engineering changes, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Routine commands need no workflow.`
+      : null;
+    return [reminder, localHandoff].reduce(
+      (text, line) => (!line || text.includes(line) ? text : `${text}\n\n${line}`),
+      message,
+    );
   }
   return `${message}\n\n<tot-workflow-context>\n${workerHapmodeGuidance(workflow)}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUiGuidance}`;
 }

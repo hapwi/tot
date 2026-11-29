@@ -9,13 +9,17 @@ const commitPattern = /^[a-f0-9]{40,64}$/;
 export const projectStatusTool = {
   name: "tot_project_status",
   description:
-    "Check the current registered local checkout and its remote. GitHub PRs here are a five-item sample. Use tot_pull_requests for PR inventories and historical merge reports. Set production when asked what shipped or is live to check releases and production deployment records. Returned deployment metadata verifies a commit, while live feature settings need their own read when they matter.",
+    "Check the registered checkout, local default branch and its remote. Set includeWorktrees for cleanup or local-work audits. GitHub PRs here are a five-item sample. Use tot_pull_requests for PR inventories and historical merge reports. Set production when asked what shipped or is live to check releases and production deployment records. Returned deployment metadata verifies a commit, while live feature settings need their own read when they matter.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     properties: {
       projectId: { type: "string", description: "Exact Tot project ID from worker_t3_project_list." },
       localOnly: { type: "boolean", description: "Use only when the question is solely about local changes." },
+      includeWorktrees: {
+        type: "boolean",
+        description: "Read Git status in each linked checkout for a local-work or cleanup audit. Dirty files alone do not prove an active owner.",
+      },
       production: { type: "boolean", description: "Check publication and production when asked what shipped or is live." },
     },
     required: ["projectId"],
@@ -24,7 +28,7 @@ export const projectStatusTool = {
 
 export async function readProjectStatus(
   cwd: string,
-  options: { localOnly?: boolean; production?: boolean } = {},
+  options: { localOnly?: boolean; production?: boolean; includeWorktrees?: boolean } = {},
 ) {
   const env = {
     ...commandEnvironment(),
@@ -33,9 +37,9 @@ export async function readProjectStatus(
     GIT_ALLOW_PROTOCOL: "file:git:http:https:ssh",
     GH_PROMPT_DISABLED: "1",
   };
-  async function read(bin: "git" | "gh", args: string[]) {
+  async function read(bin: "git" | "gh", args: string[], directory = cwd) {
     try {
-      const { stdout } = await execute(bin, args, { cwd, env, timeout: 8_000, maxBuffer: 256_000 });
+      const { stdout } = await execute(bin, args, { cwd: directory, env, timeout: 8_000, maxBuffer: 256_000 });
       return stdout;
     } catch {
       // Command errors can contain credential-bearing remote addresses. Return only scoped results.
@@ -48,21 +52,59 @@ export async function readProjectStatus(
     catch { return null; }
   }
   const git = (...args: string[]) => read("git", args);
+  const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=normal"];
   const [workingTree, head, branch, worktrees, commits] = await Promise.all([
-    git("status", "--porcelain=v1", "-z", "--untracked-files=normal"),
+    git(...statusArgs),
     git("rev-parse", "--verify", "HEAD"),
     git("symbolic-ref", "--quiet", "--short", "HEAD"),
-    git("worktree", "list", "--porcelain"),
+    git("worktree", "list", "--porcelain", "-z"),
     git("log", "-5", "--format=%H%x09%cs%x09%s"),
   ]);
+  const inventory =
+    worktrees?.split("\0\0").flatMap((record) => {
+      const [location, ...fields] = record.split("\0");
+      if (!location?.startsWith("worktree ")) return [];
+      const field = (prefix: string) =>
+        fields.find((value) => value.startsWith(prefix))?.slice(prefix.length) ?? null;
+      return [{
+        path: location.slice("worktree ".length),
+        branch: field("branch refs/heads/"),
+        commit: field("HEAD "),
+        prunable: fields.some((value) => value === "prunable" || value.startsWith("prunable ")),
+      }];
+    }) ?? null;
   const checkout = workingTree === null ? null : {
     commit: head?.trim() ?? null,
     branch: branch?.trim() ?? null,
     clean: workingTree.length === 0,
-    worktreeCount: worktrees?.match(/^worktree /gm)?.length ?? null,
+    worktreeCount: inventory?.length ?? null,
     recentCommits: commits?.trim().split("\n").filter(Boolean) ?? [],
   };
-  const local = { checkedAt: new Date().toISOString(), checkout };
+  const worktreeStatus: Array<NonNullable<typeof inventory>[number] & { clean: boolean | null }> = [];
+  // Bound concurrent reads on large projects. Report what wasn't inspected instead of implying
+  // an omitted or unreachable worktree is clean.
+  const limit = 32;
+  if (options.includeWorktrees && inventory) {
+    for (let offset = 0; offset < Math.min(inventory.length, limit); offset += 4) {
+      const batch = await Promise.all(inventory.slice(offset, offset + 4).map(async (entry) => {
+        const status = entry.prunable
+          ? null
+          : entry.path === cwd
+            ? workingTree
+            : await read("git", statusArgs, entry.path);
+        return { ...entry, clean: status === null ? null : status.length === 0 };
+      }));
+      worktreeStatus.push(...batch);
+    }
+  }
+  const local = {
+    checkedAt: new Date().toISOString(),
+    checkout,
+    ...(options.includeWorktrees && {
+      worktrees: inventory ? worktreeStatus : null,
+      worktreesNotInspected: inventory ? Math.max(0, inventory.length - limit) : null,
+    }),
+  };
   if (!checkout || options.localOnly) return local;
 
   const remotes = (await git("remote"))?.trim().split("\n").filter(Boolean) ?? [];
@@ -84,7 +126,20 @@ export async function readProjectStatus(
       return ref && commitPattern.test(ref.target.oid) ? { branch: ref.name, commit: ref.target.oid } : null;
     })
     : null;
-  const result = { ...local, remoteName, remote, matchesRemote: remote && head ? remote.commit === head.trim() : null };
+  const localDefault = remote
+    ? (await git("rev-parse", "--verify", `refs/heads/${remote.branch}`))?.trim() ?? null
+    : null;
+  const result = {
+    ...local,
+    remoteName,
+    remote,
+    matchesRemote: remote && head ? remote.commit === head.trim() : null,
+    localDefault: remote && {
+      branch: remote.branch,
+      commit: localDefault,
+      matchesRemote: localDefault ? localDefault === remote.commit : null,
+    },
+  };
   if (!github) return result;
 
   const fields = "number,title,url,mergedAt,mergeCommit,isDraft";

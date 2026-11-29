@@ -69,12 +69,13 @@ test("an unused tracked default advances without switching or changing dirty fil
   assert.equal(await syncLocalDefaultBranch(f.workspace), "current");
 });
 
-test("a default branch checked out elsewhere stays put and catches up after it is released", async (t) => {
+test("tracking updates while the default checkout stays put and the branch catches up after release", async (t) => {
   const f = fixture(t);
   const checkout = join(f.directory, "default-worktree");
   f.git(f.workspace, "worktree", "add", checkout, "trunk");
   const tip = f.advance();
   assert.equal(await syncLocalDefaultBranch(f.workspace), "checked-out");
+  assert.equal(f.git(f.workspace, "rev-parse", "origin/trunk"), tip);
   assert.equal(f.git(checkout, "rev-parse", "HEAD"), f.initial);
   assert.equal(readFileSync(join(checkout, "shared.txt"), "utf8"), "initial");
   f.git(f.workspace, "worktree", "remove", checkout);

@@ -11,7 +11,7 @@ import {
   recordedCleanupWorkers,
   projectBotCleanupOwners,
 } from "./managed-worktree-cleanup.ts";
-import { errorMessage } from "./shared/json.ts";
+import { errorMessage, isRecord } from "./shared/json.ts";
 
 type Target = import("./shared/managed-worktree-cleanup.ts").ManagedWorktreeCleanup;
 type Pending = { environmentId: string; target: Target };
@@ -20,6 +20,7 @@ type Receipt = {
   reason: string;
   checkedAt: number;
   localRemoved?: boolean;
+  localReason?: string;
   /** Consecutive checks that kept the checkout for the same reason. */
   repeats?: number;
 };
@@ -231,7 +232,10 @@ export class MergedWorktreeCleanup {
       let receipt: Receipt;
       try {
         const entry = previous?.localRemoved
-          ? { outcome: "removed" as const, reason: "Delivered checkout closed out." }
+          ? {
+              outcome: "removed" as const,
+              reason: previous.localReason ?? "Delivered checkout closed out.",
+            }
           : (await cleanupManagedWorktree(store, target)).entries.find(
               (entry) => entry.path === target.path,
             );
@@ -242,6 +246,7 @@ export class MergedWorktreeCleanup {
           localRemoved: entry?.outcome === "removed",
         };
         if (receipt.localRemoved) {
+          receipt.localReason = receipt.reason;
           // Persist native success before the network call so a remote retry never repeats removal.
           store.set(key, {
             ...receipt,
@@ -250,12 +255,15 @@ export class MergedWorktreeCleanup {
             target,
           });
           try {
-            await this.removeRemote(target);
-            receipt.reason =
-              "Delivered worktree and local/remote branches removed; main synchronized.";
+            const remote = await this.removeRemote(target);
+            receipt.reason = `${receipt.localReason} ${
+              isRecord(remote) && remote.status === "absent"
+                ? "No remote branch exists."
+                : "Remote branch cleanup complete."
+            }`;
           } catch (error) {
             receipt.outcome = "kept";
-            receipt.reason = `Worktree removed; remote branch retained: ${errorMessage(error)}`;
+            receipt.reason = `Worktree removed; remote branch retained: ${errorMessage(error)}. ${receipt.localReason}`;
           }
         }
       } catch (error) {

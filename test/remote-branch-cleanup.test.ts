@@ -24,6 +24,7 @@ for (const scenario of [
     const run = async (command: string, args: string[]) => {
       calls.push([command, ...args]);
       if (command === "gh") {
+        assert.notEqual(scenario, "absent", "a never-pushed branch needs no PR lookup");
         if (args.includes("merged"))
           return JSON.stringify(
             scenario === "unmerged"
@@ -69,7 +70,8 @@ for (const scenario of [
         },
         run,
       );
-    if (["remove", "absent"].includes(scenario)) assert.equal((await action()).status, "removed");
+    if (scenario === "absent") assert.equal((await action()).status, "absent");
+    else if (scenario === "remove") assert.equal((await action()).status, "removed");
     else await assert.rejects(action());
     assert.equal(
       calls.filter((call) => call.includes("push")).length,

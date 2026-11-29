@@ -1,5 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off - instruction files are read, hashed and resolved synchronously while building provider launch settings.
-import { briefingGuidance, CHAT_PRESENTATION_GUIDE, HTML_RENDER_DESIGN_GUIDE, workerUiGuidance } from "../../../shared/src/totProjectGuidance.ts";
+import {
+  briefingGuidance,
+  CHAT_PRESENTATION_GUIDE,
+  HTML_RENDER_DESIGN_GUIDE,
+  localGitHandoffGuidance,
+  workerUiGuidance,
+} from "../../../shared/src/totProjectGuidance.ts";
 import { TOT_RESULT_CARD_GUIDANCE } from "../../../shared/src/totResultCard.ts";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -120,6 +126,8 @@ Compare the worker's report with the original request and related follow-ups. Fo
 
 ${worktreeGuidance}
 
+${localGitHandoffGuidance} Ask implementation workers for this handoff and reconcile missing commits or leftover files with the current owner before calling the work complete or integrated.
+
 ${briefingGuidance}
 
 ${workerUiGuidance}`;
@@ -129,10 +137,16 @@ ${workerUiGuidance}`;
     threadId &&
     !/^(tot-chat|tot-background):/.test(threadId) &&
     (threadId.startsWith("thread:delegated-task:") || isTotConversationWorkspace(workspace))
-  )
-    return "You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with your available native tools, including authorized shell/SSH. Do not delegate again unless this assignment explicitly requests it. Main-chat instructions to hand work away do not apply to you. A missing coordinator tool does not mean your own shell is missing: try the bounded authorized operation before reporting a tool or connection failure. Follow applicable skills and repository rules. Preserve approval modes, stops and scope; never change settings to obtain access. Report verified results or specific blockers to the parent.";
+  ) {
+    // Native delegate_task also creates project workers with this ID prefix. The bound project
+    // checkout, not the ID, determines whether local implementation handoff guidance applies.
+    const gitHandoff = workspace && !isTotConversationWorkspace(workspace)
+      ? ` ${localGitHandoffGuidance}`
+      : "";
+    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with your available native tools, including authorized shell/SSH. Do not delegate again unless this assignment explicitly requests it. Main-chat instructions to hand work away do not apply to you. A missing coordinator tool does not mean your own shell is missing: try the bounded authorized operation before reporting a tool or connection failure. Follow applicable skills and repository rules. Preserve approval modes, stops and scope; never change settings to obtain access. Report verified results or specific blockers to the parent.${gitHandoff}`;
+  }
   if (!isTotConversationWorkspace(workspace))
-    return "You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; never delegate project execution to a separate T3 application. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping.";
+    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; never delegate project execution to a separate T3 application. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
   const path = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
   if (!path) throw new Error("Tot Chat requires its bounded identity instructions.");
   const text = readFileSync(path, "utf8");
