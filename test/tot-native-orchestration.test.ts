@@ -573,7 +573,7 @@ test("private setup children register projects without a browser session, retain
   assert.equal(f.nativeCalls.length, 2);
 });
 
-test("a project bot attaches a browser screenshot to the requesting chat in the same call", async (t) => {
+test("project leads delegate screenshot capture and their workers can attach the requested image", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
@@ -614,6 +614,23 @@ test("a project bot attaches a browser screenshot to the requesting chat in the 
     }),
   );
   const claims = { threadId, runtimeProviderSessionId: "bot-session" };
+  const listed = await f.invoke(undefined, {}, claims);
+  assert.ok(!listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_screenshot"));
+  assert.equal((await f.invoke("tot_browser_screenshot", { tabId: "preview" }, claims)).result.isError, true);
+  const workerId = "calendar-worker";
+  const workerRun = "calendar-worker-run";
+  bindActingFor(f.store, {
+    environmentId: "native", originId: "input", dispatch: "worker-assignment",
+    threadId: workerId, runId: workerRun, route: "child", projectId: "project",
+  });
+  const worker = nativeProjection({
+    thread: nativeThread(workerId, { projectId: "project" }),
+    runs: [nativeRun(workerRun, workerId, "running")],
+  });
+  const call = (name: string, args: Record<string, unknown>) => f.chat.nativeMcp.projectBrowserCall(
+    { nativeAuthorizationHeader: "fixture", threadId: workerId }, worker, name, { ...args, browserComputer: "workerHost" },
+    () => {}, async () => {}, workerRun,
+  );
   const captures = browserScreenshotDirectory(f.directory);
   const screenshotPath = join(captures, "browser-screenshot-preview-a1-abcdef12.png");
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -622,11 +639,11 @@ test("a project bot attaches a browser screenshot to the requesting chat in the 
   let stopDuringCapture = false;
   f.chat.nativeMcp.browsers = {
     ownsCreatedTab: (device: string | null, owner: string, tabId: string) =>
-      device === null && owner === threadId && tabId === "preview",
+      device === null && owner === workerId && tabId === "preview",
     callHost: async (owner: string, tool: string, input: unknown) => {
-      assert.equal(owner, threadId);
+      assert.equal(owner, workerId);
       assert.equal(tool, "preview_snapshot");
-      if (stopDuringCapture) f.store.set("stopped-run:bot-run", true);
+      if (stopDuringCapture) f.store.set(`stopped-run:${workerRun}`, true);
       if (isRecord(input) && input.save === true)
         assert.deepEqual(input, { tabId: "preview", save: true, includeImage: false });
       return { structuredContent: { screenshotPath }, content: [] };
@@ -655,29 +672,24 @@ test("a project bot attaches a browser screenshot to the requesting chat in the 
     facts.push(input);
     return {};
   });
-  const listed = await f.invoke(undefined, {}, claims);
-  assert.ok(
-    listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_screenshot"),
-  );
-  const inspection = await f.invoke("tot_browser_snapshot", { tabId: "preview" }, claims);
-  assert.notEqual(inspection.result.isError, true, JSON.stringify(inspection.result.content));
+  const inspection = await call("tot_browser_snapshot", { tabId: "preview" });
+  assert.notEqual(inspection.isError, true);
   assert.equal(upload.mock.callCount(), 0);
   const screenshot = { tabId: "preview", caption: "Payments" };
-  const published = await f.invoke("tot_browser_screenshot", screenshot, claims);
+  const published = await call("tot_browser_screenshot", screenshot);
   assert.equal(
-    published.result.structuredContent?.attached,
+    published.structuredContent?.attached,
     true,
-    JSON.stringify(published.result.content),
+    JSON.stringify(published.content),
   );
   assert.equal(facts.length, 1);
   assert.equal(facts[0].threadId, f.session.threadId);
-  assert.equal(facts[0].text, `[[act-as:${bot.id}]]\n\nPayments`);
+  assert.equal(facts[0].text, "Payments");
   assert.deepEqual(facts[0].attachments, [attachment]);
-  assert.equal(published.result.structuredContent.messageId, facts[0].messageId);
+  assert.equal(published.structuredContent.messageId, facts[0].messageId);
 
   stopDuringCapture = true;
-  const stopped = await f.invoke("tot_browser_screenshot", screenshot, claims);
-  assert.equal(stopped.result.isError, true);
+  await assert.rejects(call("tot_browser_screenshot", screenshot), /stopped/);
   assert.equal(upload.mock.callCount(), 1);
   assert.equal(facts.length, 1);
 });
@@ -780,7 +792,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /persistent lead for this project/);
   assert.match(instructions, /Steer the current unfinished worker/);
   assert.match(instructions, /A settled or merged worker is read-only history/);
-  assert.match(instructions, /restart development servers directly with tot_terminal/);
+  assert.match(instructions, /owning worker run the command or manage the preview/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
@@ -830,13 +842,15 @@ test("a project bot delegates in its project and keeps authority when the native
     action: "start", command: "npm run dev", name: "Preview",
   }, claims);
   const started = await startTerminal();
-  assert.ok(!started.result.isError, JSON.stringify(started.result));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_terminal"));
+  assert.equal(started.result.isError, true);
+  assert.match(started.result.content[0].text, /owning worker/);
   f.store.set("stop:direct-main", true);
   assert.equal((await startTerminal()).result.isError, true);
   f.store.delete("stop:direct-main");
   botRun.status = "completed";
   assert.equal((await startTerminal()).result.isError, true);
-  assert.equal(starts, 1);
+  assert.equal(starts, 0);
   botRun.status = "running";
   project.runs.pop();
   botRun.userMessageId = "wake-message";

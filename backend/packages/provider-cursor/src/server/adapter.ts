@@ -55,6 +55,7 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationPromptForFirstRun } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
+  isTotProjectLead,
   buildRuntimeInstructions,
   isTotCoordinatorRuntime,
 } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -323,12 +324,13 @@ export function makeCursorAgentOptions(input: {
   return {
     model: cursorSdkModelSelection(input.modelSelection),
     name: `T3 Code ${input.threadId}`,
+    ...(isTotProjectLead(input.threadId) ? { tools: ["mcp"] } : {}),
     mode: input.runtimePolicy.interactionMode === "plan" ? "plan" : "agent",
     ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
     local: {
       ...(input.runtimePolicy.cwd === null ? {} : { cwd: input.runtimePolicy.cwd }),
       autoReview: policy.autoReview,
-      settingSources: isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId)
+      settingSources: isTotProjectLead(input.threadId) || isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId)
         ? [...TOT_COORDINATOR_CURSOR_SETTING_SOURCES]
         : [...CURSOR_AGENT_SETTING_SOURCES],
       sandboxOptions: {
@@ -2198,7 +2200,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               detail: "Cursor turn requires non-empty text or attachments.",
             });
           }
-          const text = `${userText}\n\n${buildRuntimeInstructions({ harness: "Cursor", model: turnInput.modelSelection.model, workspace: turnInput.runtimePolicy.cwd })}`;
+          const text = `${userText}\n\n${buildRuntimeInstructions({ harness: "Cursor", model: turnInput.modelSelection.model, workspace: turnInput.runtimePolicy.cwd, threadId: turnInput.threadId })}`;
           return images.length === 0
             ? text
             : ({

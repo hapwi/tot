@@ -41,6 +41,7 @@ interface GrokAcpRuntimeInput extends Omit<
   "authMethodId" | "clientCapabilities" | "spawn"
 > {
   readonly grokSettings: GrokAcpRuntimeGrokSettings | null | undefined;
+  readonly projectLead?: boolean;
   readonly environment?: NodeJS.ProcessEnv;
   readonly runtimeMode?: RuntimeMode;
 }
@@ -78,11 +79,12 @@ export function buildGrokAcpSpawnInput(
   cwd: string,
   environment?: NodeJS.ProcessEnv,
   runtimeMode?: RuntimeMode,
+  projectLead = false,
 ): AcpSessionRuntime.AcpSpawnInput {
   const isolatedHome = grokCoordinatorHome(cwd, environment);
   return {
     command: grokSettings?.binaryPath || "grok",
-    args: [...grokAcpSpawnArgs(runtimeMode)],
+    args: [...(projectLead ? ["--tools", ""] : []), ...grokAcpSpawnArgs(runtimeMode)],
     cwd,
     env: {
       ...environment,
@@ -216,6 +218,7 @@ export const makeGrokAcpRuntime = (
           input.cwd,
           input.environment,
           input.runtimeMode,
+          input.projectLead,
         ),
         authMethodId: resolveGrokAuthMethodId(input.environment),
         cancelMeta: { ...input.cancelMeta, ...GROK_ACP_CANCEL_META },

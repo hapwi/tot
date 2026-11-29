@@ -230,6 +230,7 @@ export function makeGrokAcpAdapterFlavor(
 ): AcpAdapterV2Flavor {
   return {
     driver: GROK_PROVIDER,
+    supportsProjectLead: true,
     runtimeHarness: "Grok",
     capabilities: GrokProviderCapabilitiesV2,
     interruptPromptOnCancel: false,

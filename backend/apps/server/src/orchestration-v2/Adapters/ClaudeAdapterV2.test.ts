@@ -216,6 +216,24 @@ function makeClaudeTestTurnInput(input: {
 }
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
+  it("restricts project leads to supplied MCP servers when resuming", () => {
+    const previous = process.env.TOT_CHAT_GATEWAY_URL;
+    process.env.TOT_CHAT_GATEWAY_URL = "http://tot.test";
+    try {
+      const build = (threadId: string) => ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION, nativeThreadId: "native-thread", threadId,
+        resume: true, cwd: "/workspace",
+      });
+      const lead = build("tot-project-bot:calendar");
+      assert.deepEqual(lead.tools, []);
+      assert.isTrue(lead.strictMcpConfig);
+      assert.notDeepEqual(build("calendar-worker").tools, []);
+    } finally {
+      if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+      else process.env.TOT_CHAT_GATEWAY_URL = previous;
+    }
+  });
+
   it.each([false, true])("requests thinking summaries with resume=%s", (resume) => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,

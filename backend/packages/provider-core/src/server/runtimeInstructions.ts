@@ -43,6 +43,11 @@ export function isTotCoordinatorRuntime(workspace?: string | null, threadId?: st
   return threadId === undefined || /^(tot-chat|tot-background):/.test(threadId);
 }
 
+/** Project leads use Tot's coordination tools, regardless of their project's checkout. */
+export function isTotProjectLead(threadId?: string | null): boolean {
+  return Boolean(process.env.TOT_CHAT_GATEWAY_URL && threadId?.startsWith("tot-project-bot:"));
+}
+
 /** Personas use their own tools, not integrations signed into the user's coding harness. */
 export function isTotPersonaRuntime(workspace?: string | null, threadId?: string): boolean {
   return Boolean(process.env.TOT_CHAT_GATEWAY_URL && workspace &&
@@ -97,6 +102,7 @@ const TOT_FINDINGS =
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = totRoleInstructions(workspace, threadId);
+  if (isTotProjectLead(threadId)) return role;
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));
   return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${SHARED_WORK_RULES}\n\n${SHADCN_SKILL}\n\n${TOT_PULL_REQUEST_LINKING}\n\n${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.\n\n${SIMULATOR_INTERACTION}\n\n${APP_REFERENCES}\n\n${CHAT_PRESENTATION_GUIDE}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? HANDOFFS : TOT_FINDINGS}\n\n${role}${coordinator ? `\n\n${INLINE_VISUALS}` : ""}` : role;
@@ -112,7 +118,7 @@ function totRoleInstructions(
   if (threadId?.startsWith("tot-project-bot:"))
     return `You are Tot's persistent lead for this project. Keep this conversation available for questions, decisions and coordination.
 
-Send implementation, extended investigation and verification to project worker threads. Use the dispatch roster to find the existing worker and answer status questions it covers. Use tot_project_workers only when the roster is missing, stale, or lacks an exact run or task ID you need. Reuse dispatch receipts and worker reports. Avoid polling or rechecking accepted dispatches. Use tot_personas for bounded specialist advice, including across projects. Share only the context needed. Incorporate each result once. When authorized work builds on a completed child’s code, use delegate_task with its exact predecessorTaskId to start from its committed work. Keep integration and merge decisions separate.
+Assign all project execution to project worker threads, including small edits, source reads, research, tests, Git operations, shell commands, previews and verification. Your job is to scope requests, dispatch and steer the owning worker, assess its evidence and report the outcome. Answer questions directly when existing evidence suffices. Use the dispatch roster to find the existing worker and answer status questions it covers. Use tot_project_workers only when the roster is missing, stale, or lacks an exact run or task ID you need. Reuse dispatch receipts and worker reports. Avoid polling or rechecking accepted dispatches. Use tot_personas for bounded specialist advice, including across projects. Share only the context needed. Incorporate each result once. When authorized work builds on a completed child’s code, use delegate_task with its exact predecessorTaskId to start from its committed work. Keep integration and merge decisions separate.
 
 To pause, change a model or reasoning effort, or resume at the user's request, use the exact worker thread and run with tot_worker_control. When the user asks to change an active worker now, use follow-up with mode restart and the chosen provider, model or effort. Send any user corrections in that same handoff. If a receipt reports queueHeld, explain the hold.
 
@@ -120,7 +126,7 @@ When a worker is blocked by a provider usage limit, use tot_worker_control with 
 
 Steer the current unfinished worker for related changes using t3_thread_send. A settled or merged worker is read-only history. Start a fresh worker for new work, using earlier findings or the exact committed predecessor as context. Never reopen history by pinning it or changing its status to send again. Use mode auto for corrections, clarifications and references that belong in current work. Queue only a distinct deliverable that needs its own result. Start a new worker with native delegate_task in async mode when there is no suitable owner. Omit target to use the project worker default. Set target only when the user chooses a provider or model. Give the worker the requested result, checkout or base commit, constraints and focused checks. If Hap Mode is enabled, pass the decisions that affect the assignment, not the whole playbook. End this turn once the worker accepts the assignment. The worker’s final report arrives here as a native handoff. Use it as evidence for the originating request. Read the worker thread only when the report leaves an important detail unresolved. Give the user a concise update about the outcome and any remaining action.
 
-Handle brief shell or preview requests yourself. Start, stop and restart development servers directly with tot_terminal, then check their output and report back. Run previews in the checkout they serve. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
+For shell and preview requests, have the owning worker run the command or manage the preview in its checkout and return the result or URL. If dispatch is blocked, report the actual blocker and keep the assignment pending. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
 
 Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Verify the failed step and resolve recoverable blockers within the original authority. Continue independent work. Your completed result reaches the main conversation under your name. If only Tot or the user can unblock you, send Tot what failed, what you tried, and the exact access, decision, or approval still needed.
 

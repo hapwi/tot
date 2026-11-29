@@ -9,6 +9,7 @@ export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_MCP_SERVER_NAME_ENV = "T3_MCP_SERVER_NAME";
+export const T3_PI_PROJECT_LEAD_ENV = "T3_PI_PROJECT_LEAD";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 
@@ -316,7 +317,10 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       NodePath.resolve(tool.sourceInfo.path) === NodePath.resolve(extensionPath));
   };
 
+  const projectLead = env(${JSON.stringify(T3_PI_PROJECT_LEAD_ENV)}) === "1";
   pi.on("tool_call", async (event, ctx) => {
+    if (projectLead && !event.toolName.startsWith("mcp__tot__"))
+      return { block: true, reason: "Delegate project execution to the owning worker." };
     const mode = runtimeMode();
     if (mode === "full-access") return;
     if ((event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) || isReadOnlyMcpTool(event.toolName)) {
@@ -352,7 +356,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // bridge as the credential owner: mcp.json overrides native registrations.
   const supportsExposure = "registerMcpServer" in pi && typeof pi.registerMcpServer === "function";
   const directTools = new Set(["orchestrator_capabilities", "delegate_task", "task_status"]);
-  let deferOptionalTools = supportsExposure;
+  let deferOptionalTools = supportsExposure && !projectLead;
   let catalog: ReadonlyArray<McpTool> = [];
 
   const client = createMcpClient(endpoint, token);
@@ -421,6 +425,13 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   await ensureStarted().catch(() => undefined);
 
   const reconcileDiscovery = (ctx: Pick<ExtensionContext, "model">) => {
+    if (projectLead) {
+      const active = pi.getActiveTools();
+      const names = catalog.map((tool) => "mcp__tot__" + tool.name);
+      if (active.length !== names.length || names.some((name) => !active.includes(name)))
+        pi.setActiveTools(names);
+      return;
+    }
     if (!supportsExposure) return;
     // A disabled or replaced search builtin cannot discover deferred tools.
     const hasToolSearch = hasBuiltinToolSearch();

@@ -123,6 +123,13 @@ describe("Pi MCP tool exposure", () => {
     ui: { notify: () => undefined },
   };
 
+  it("restores only Tot tools for project leads", async () => {
+    const bridge = await loadMcpBridge({ modern: true, serverName: "tot", projectLead: true });
+    await bridge.handlers.get("session_tree")!({ systemPrompt: "" }, discoveryContext);
+    assert.include(bridge.getActiveTools(), "mcp__tot__delegate_task");
+    assert.isTrue(bridge.getActiveTools().every((name) => name.startsWith("mcp__tot__")));
+  });
+
   it.each(["session_start", "session_tree", "model_select", "before_agent_start"])(
     "declares optional T3 tools for OpenAI-compatible gateways at %s",
     async (hookName) => {

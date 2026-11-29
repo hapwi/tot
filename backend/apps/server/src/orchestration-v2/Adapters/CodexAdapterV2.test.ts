@@ -415,6 +415,14 @@ describe("CodexAdapterV2 runtime policy", () => {
         const persona = yield* build("tot-persona:day-planner", "/tmp/tot-persona-policy/workspace");
         assert.equal(persona.approvalPolicy, "on-request");
         assert.equal(persona.sandboxPolicy?.type, "readOnly");
+        const lead = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-lead", threadId: "tot-project-bot:calendar",
+          codexInput: [{ type: "text", text: "Update the calendar." }],
+          runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: "/tmp/other-project" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        });
+        assert.equal(lead.approvalPolicy, "never");
+        assert.equal(lead.sandboxPolicy?.type, "readOnly");
         const unrelated = yield* build("project-worker", "/tmp/other-project");
         assert.equal(unrelated.approvalPolicy, "untrusted");
         const explicit = yield* build("tot-persona:day-planner", "/tmp/tot-persona-policy/workspace", "never");
