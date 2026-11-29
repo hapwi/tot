@@ -1994,6 +1994,7 @@ async function start() {
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
+      backgroundThrottling: false,
     },
   });
   const presentWindow = rememberWindowState(window, windowStateFile, {
@@ -2075,7 +2076,6 @@ async function start() {
     if (new URL(url).origin !== origin) event.preventDefault();
   });
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  let documentNavigating = false;
   ipcMain.handle("tot:desktop", async (event, request: DesktopRequest) => {
     if (!window) throw new Error("The Tot window has closed.");
     const caller = event.sender;
@@ -2083,9 +2083,8 @@ async function start() {
     trustedSender(event, overlayCaller ? composerView!.webContents : window.webContents, origin);
     switch (request.action) {
       case "conversation-ready":
-        if (overlayCaller || documentNavigating) return false;
-        updateScreen.conversationReady();
-        return true;
+        // Older host interfaces still send this. The app no longer waits for it.
+        return !overlayCaller;
       case "fleet-host-update": {
         if (overlayCaller || hostingHere || remoteUpdateRunning) return;
         const notice = request.notice === null ? null : readHostUpdateNotice(request.notice);
@@ -2346,7 +2345,14 @@ async function start() {
         );
         if (!matches) console.info("Using the connected host’s matching Tot interface.");
       }
-      if (!desktopWindow.isDestroyed()) await desktopWindow.loadURL(origin);
+      if (desktopWindow.isDestroyed()) return;
+      await desktopWindow.loadURL(origin);
+      if (!desktopWindow.isDestroyed()) {
+        desktopWindow.webContents.backgroundThrottling = true;
+        // Like T3's did-finish-load fallback, a loaded page must be shown even
+        // when Electron never emits ready-to-show on Linux.
+        presentWindow();
+      }
     },
     closed: () => desktopWindow.isDestroyed(),
   });
@@ -2373,6 +2379,7 @@ async function start() {
   let missed = 0;
   const watchService = () => {
     if (desktopWindow.isDestroyed() || preparingAppUpdate) return;
+    clearTimeout(monitor);
     monitor = setTimeout(async () => {
       if (preparingAppUpdate) return;
       try {
@@ -2386,7 +2393,8 @@ async function start() {
             void loadService();
             return;
           }
-          watchService();
+          if (updateScreen.awaitingReceipt) void loadService();
+          else watchService();
           return;
         }
       } catch {}
@@ -2401,6 +2409,18 @@ async function start() {
   const recovery = serviceRecovery({
     ready: async () => {
       await page.ready();
+      if (updateScreen.awaitingReceipt) {
+        const view = await hostUpdateTransportForConnection().catch(() => null);
+        if (
+          view &&
+          (view.request?.phase !== "completed" ||
+            (view.backendVersion === view.request.version &&
+              view.appVersion === view.request.version))
+        ) {
+          const notice = readHostUpdateNotice(view);
+          if (notice) observeFleetUpdate(notice);
+        }
+      }
       if (!desktopWindow.isDestroyed()) {
         updateChecks.ready();
         watchService();
@@ -2409,17 +2429,18 @@ async function start() {
     show: (state) => {
       updateScreen.connection(state);
     },
-    hide: () => updateScreen.connected(),
+    hide: () => {
+      if (!page.needsLoad) updateScreen.connected();
+    },
     closed: () => desktopWindow.isDestroyed(),
   });
   const serviceScreen = createServiceScreen(desktopWindow, {
     origin,
     ready: presentWindow,
     retry: () => {
-      if (updateScreen.retry().reload) page.failed();
+      updateScreen.retry();
       void loadService(true);
     },
-    openApp: () => updateScreen.openApp(),
     change: changeConnection,
     ...(process.platform === "darwin" && new URL(origin).hostname.endsWith(".ts.net")
       ? {
@@ -2431,20 +2452,12 @@ async function start() {
     hidden: syncComposerOverlay,
   });
   connectionScreen = serviceScreen;
-  const letChatRender = (enabled: boolean) => {
-    const contents = desktopWindow.webContents;
-    if (!contents.isDestroyed() && contents.backgroundThrottling === enabled)
-      contents.backgroundThrottling = !enabled;
-  };
   const updateScreen = updateRecovery({
     show: (state) => {
-      // Chromium must keep laying out chat while the separate update view covers it.
-      letChatRender(updateScreen.restoring);
       serviceScreen.show(state);
       syncComposerOverlay();
     },
     hide: () => {
-      letChatRender(false);
       serviceScreen.hide();
     },
   });
@@ -2488,13 +2501,6 @@ async function start() {
     serviceScreen.close();
     if (connectionScreen === serviceScreen) connectionScreen = null;
   });
-  desktopWindow.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) {
-      documentNavigating = true;
-      updateScreen.navigation();
-    }
-  });
-  desktopWindow.webContents.on("did-navigate", () => (documentNavigating = false));
   desktopWindow.webContents.on("did-fail-load", (_event, code, _description, url, mainFrame) => {
     if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) {
       page.failed();

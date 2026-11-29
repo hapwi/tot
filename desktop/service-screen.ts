@@ -13,7 +13,6 @@ export function createServiceScreen(
   options: {
     origin: string;
     retry: () => void;
-    openApp: () => void;
     change: () => Promise<void>;
     openTailscale?: () => Promise<void>;
     hidden: () => void;
@@ -62,7 +61,6 @@ export function createServiceScreen(
     if (action === undefined) return state;
     if (!shown || state.updating) return;
     if (action === "retry") options.retry();
-    else if (action === "open-app" && state.canOpenApp) options.openApp();
     else if (action === "change") await options.change();
     else if (action === "tailscale" && options.openTailscale) {
       try {

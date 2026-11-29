@@ -146,7 +146,6 @@ const MessageItem = memo(function MessageItem({
   stack?: Stack;
 }) {
   const session = useDirectChat()!;
-  const store = useTotStore();
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
   const { text, visibleText, attachments, personaId } = messageContent(item, source);
   const streaming = item.type === "assistant_message" && item.streaming;
@@ -340,6 +339,7 @@ export function DirectTimeline({
   onError: (message: string) => void;
 }) {
   const session = useDirectChat()!;
+  const store = useTotStore();
   const state = useDirectChatState();
   const hydratingShell = useStoreSelector(
     (shell) => surface === "chat" && Boolean(shell.meta?.harnessPending) && !shell.error,
@@ -504,9 +504,8 @@ export function DirectTimeline({
     }
   }
   const showStart = deriveDirectTimelineShowStart(emptyState, state, rows);
-  // Let Electron reveal chat only after this commit, including the list's initial positioning.
-  // An empty synchronized thread presents its welcome view without mounting the list.
-  const desktopReady =
+  // Older desktops still use this signal. The current desktop opens at page load.
+  const conversationReady =
     surface === "chat" &&
     state.status === "live" &&
     !!state.projection &&
@@ -516,7 +515,7 @@ export function DirectTimeline({
   const recoveringUpdate = hostUpdate?.request?.phase === "completed" ? hostUpdate : null;
   useEffect(() => {
     const report = desktopBridge()?.reportConversationReady;
-    if (!desktopReady || !report) return;
+    if (!conversationReady || !report) return;
     let cancelled = false;
     let attempts = 0;
     let retry: ReturnType<typeof setTimeout>;
@@ -531,18 +530,18 @@ export function DirectTimeline({
       cancelled = true;
       clearTimeout(retry);
     };
-  }, [desktopReady]);
+  }, [conversationReady]);
   useEffect(() => {
     if (!recoveringUpdate) return;
     let current = true;
     void session.thread.resume().then(() => {
-      if (current && desktopReady && session.thread.getState().status === "live")
+      if (current && conversationReady && session.thread.getState().status === "live")
         store.finishHostUpdate(recoveringUpdate);
     });
     return () => {
       current = false;
     };
-  }, [recoveringUpdate, desktopReady, session, store]);
+  }, [recoveringUpdate, conversationReady, session, store]);
   const stacks = useMemo(() => resultStacks(rows), [rows]);
   const projectionRuns = state.projection?.runs;
   // Tot's own conversation reads as turns; project threads in the work area keep their full log.

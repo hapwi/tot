@@ -101,28 +101,16 @@ test("updating shows a short stage, honest indeterminate progress and no address
   assert.doesNotMatch(screen.visibleText(), /127\.0\.0\.1|4317|private\/path/);
 });
 
-test("post-update sync has distinct copy and a way into the app if chat is slow", () => {
+test("a slow host update offers retry and keeps connection details available", () => {
   const screen = mount();
-  screen.render({ ...local, updating: true, detail: "Restoring your conversation" });
-  assert.equal(screen.get("stage-label").textContent, "Restoring your conversation");
-  assert.match(screen.get("hint").textContent, /host is ready/);
-  assert.equal(screen.get("open-app").hidden, true);
+  screen.render({ ...local, updating: true, detail: "Waiting for the updated host" });
+  assert.equal(screen.get("stage-label").textContent, "Waiting for the updated host");
+  assert.match(screen.get("hint").textContent, /updated host is ready/);
   screen.render({ ...local, checking: false, updateRecovery: "host" });
   assert.equal(screen.get("title").textContent, "The update is taking longer");
-  assert.equal(screen.get("open-app").hidden, true);
-  screen.render({
-    ...local,
-    checking: false,
-    updateRecovery: "conversation",
-    canOpenApp: true,
-    canOpenTailscale: true,
-  });
-  assert.equal(screen.get("title").textContent, "Your conversation is taking longer");
-  assert.equal(screen.get("open-app").hidden, false);
   assert.equal(screen.get("retry").disabled, false);
-  assert.equal(screen.get("tailscale").hidden, true);
-  assert.equal(screen.get("change").hidden, true);
-  assert.equal(screen.get("details").hidden, true);
+  assert.equal(screen.get("change").disabled, false);
+  assert.equal(screen.get("details").hidden, false);
 });
 
 test("a measured percentage becomes determinate progress", () => {

@@ -19,6 +19,7 @@ import { WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
+  Component,
   lazy,
   useCallback,
   useEffect,
@@ -29,6 +30,7 @@ import {
   useState,
   type ContextType,
   type Dispatch,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
@@ -142,8 +144,10 @@ export function App() {
   const store = useCreateTotStore();
   return (
     <TotStoreContext.Provider value={store}>
-      <AppGate />
-      {!composerOverlayMode && <FleetUpdateStatus />}
+      <StartupBoundary>
+        <AppGate />
+        {!composerOverlayMode && <FleetUpdateStatus />}
+      </StartupBoundary>
     </TotStoreContext.Provider>
   );
 }
@@ -190,9 +194,8 @@ function AppGate() {
         {error ? (
           <StartupFailure error={error} />
         ) : (
-          // Like T3's boot shell: the themed page alone, so no placeholder paints before the real shell.
-          <p role="status" className="sr-only">
-            Loading Tot
+          <p role="status" className="text-sm text-muted-foreground">
+            Opening Tot…
           </p>
         )}
       </div>
@@ -206,6 +209,24 @@ function AppGate() {
       </TooltipProvider>
     </PreferencesProvider>
   );
+}
+
+class StartupBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    if (composerOverlayMode) return null;
+    return (
+      <div className="flex h-dvh items-center justify-center p-6">
+        <StartupFailure error="The interface stopped unexpectedly. Your conversation is saved on the host." />
+      </div>
+    );
+  }
 }
 
 /** Tot could not load: say so plainly, give the one next step, keep the raw cause secondary. */

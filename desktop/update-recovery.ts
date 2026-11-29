@@ -9,12 +9,10 @@ type Screen = Omit<ServiceScreenState, "origin" | "canOpenTailscale" | "error"> 
   error?: string;
 };
 
-const conversationDetail = "Restoring your conversation";
 const hostDetail = "Waiting for the updated host";
 const hostTimeoutMs = 45_000;
-const conversationTimeoutMs = 8_000;
 
-/** A verified host, an open document and a usable conversation are separate milestones. */
+/** Only the verified host and its loaded page gate native recovery. Chat restores inside the page. */
 export function updateRecovery({
   show,
   hide,
@@ -28,9 +26,7 @@ export function updateRecovery({
   schedule?: (expire: () => void, delayMs: number) => () => void;
 }) {
   let phase: "installing" | "restoring" | null = null;
-  let pageReady = false;
   let waitingForReceipt = false;
-  let chatReady = false;
   let expired = false;
   let error: string | undefined;
   let cancelTimeout: (() => void) | undefined;
@@ -43,23 +39,17 @@ export function updateRecovery({
 
   function render() {
     if (phase !== "restoring") return;
-    // A missing renderer signal is not a host failure. Once the correct document
-    // is open, never let the native view hide it indefinitely.
-    if (!waitingForReceipt && pageReady && (chatReady || expired)) {
-      stop();
-      hide();
-    } else if (expired) {
+    if (expired) {
       show({
         checking: false,
         updateRecovery: "host",
-        canOpenApp: pageReady,
-        error: pageReady ? undefined : error,
+        error,
       });
     } else {
       show({
         checking: true,
         updating: true,
-        detail: pageReady && !waitingForReceipt ? conversationDetail : hostDetail,
+        detail: hostDetail,
       });
     }
   }
@@ -77,8 +67,8 @@ export function updateRecovery({
     get active() {
       return phase !== null;
     },
-    get restoring() {
-      return phase === "restoring";
+    get awaitingReceipt() {
+      return phase === "restoring" && waitingForReceipt;
     },
     install(detail: string) {
       stop();
@@ -88,45 +78,25 @@ export function updateRecovery({
     restore(awaitReceipt = false) {
       phase = "restoring";
       waitingForReceipt = awaitReceipt;
-      pageReady = chatReady = false;
       error = undefined;
       startTimeout(hostTimeoutMs);
-      render();
-    },
-    navigation() {
-      pageReady = chatReady = false;
-    },
-    conversationReady() {
-      chatReady = true;
       render();
     },
     connection(state: Pick<Screen, "checking" | "error">) {
       if (!phase) return show(state);
       if (phase !== "restoring") return;
-      pageReady = false;
       if (state.error) error = state.error;
       render();
     },
     connected() {
-      if (!phase) return hide();
-      const restoredPage = !pageReady && !waitingForReceipt;
-      pageReady = true;
-      if (phase === "restoring" && restoredPage && !chatReady)
-        startTimeout(conversationTimeoutMs);
-      render();
-    },
-    retry() {
-      if (phase !== "restoring") return { reload: false };
-      const reload = pageReady && !waitingForReceipt;
-      if (reload) pageReady = chatReady = false;
-      startTimeout(hostTimeoutMs);
-      render();
-      return { reload };
-    },
-    openApp() {
-      if (phase !== "restoring" || !expired || !pageReady) return;
+      if (phase === "installing" || (phase === "restoring" && waitingForReceipt)) return;
       stop();
       hide();
+    },
+    retry() {
+      if (phase !== "restoring") return;
+      startTimeout(hostTimeoutMs);
+      render();
     },
     stop,
   };

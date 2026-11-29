@@ -41,19 +41,16 @@ test("a reachable host cannot dismiss a fleet update before it verifies the rece
   });
   screen.restore(true);
   screen.connected();
-  screen.conversationReady();
   assert.equal(hidden, false);
   screen.restore();
-  screen.connected();
   assert.equal(hidden, false);
-  screen.conversationReady();
+  screen.connected();
   assert.equal(hidden, true);
 });
 
-test("an update masks the planned outage, then waits for the new document's conversation", async () => {
+test("an update masks the planned outage and reveals the loaded page without a chat signal", async () => {
   const states: string[] = [];
   let loads = 0;
-  let finishChat!: () => void;
   let available = false;
   const screen = updateRecovery({
     show: (state) => states.push(state.detail ?? state.error ?? "connection"),
@@ -65,8 +62,6 @@ test("an update masks the planned outage, then waits for the new document's conv
     },
     load: async () => {
       loads++;
-      screen.navigation();
-      finishChat = screen.conversationReady;
     },
     closed: () => false,
   });
@@ -77,41 +72,31 @@ test("an update masks the planned outage, then waits for the new document's conv
     closed: () => false,
   });
   screen.install("Installing");
-  screen.conversationReady(); // Acknowledgement from the old document is not enough.
+  screen.connected();
+  assert.ok(!states.includes("hidden"));
   screen.restore();
   const pending = recovery.recover();
   await tick();
   assert.ok(!states.includes("offline"));
+  assert.ok(!states.includes("hidden"));
   available = true;
   assert.equal(recovery.retry(), pending);
   await pending;
   assert.equal(loads, 1);
-  assert.equal(states.at(-1), "Restoring your conversation");
-  assert.ok(!states.includes("hidden"));
-  finishChat();
   assert.equal(states.at(-1), "hidden");
+  assert.equal(screen.active, false);
   recovery.close();
 });
 
-test("an acknowledgement before the document finishes loading does not get lost", () => {
-  let hidden = 0;
-  const screen = updateRecovery({ show: () => {}, hide: () => hidden++ });
-  screen.restore();
-  screen.navigation();
-  screen.conversationReady();
-  assert.equal(hidden, 0);
-  screen.connected();
-  assert.equal(hidden, 1);
-});
-
-test("a slow update has recovery actions and can automatically finish after timing out", () => {
+test("a slow host update offers retry without dismissing the verified-page requirement", () => {
   let expire!: () => void;
   let last: Parameters<Parameters<typeof updateRecovery>[0]["show"]>[0] | undefined;
   let hidden = 0;
   const screen = updateRecovery({
     show: (state) => (last = state),
     hide: () => hidden++,
-    schedule: (fn) => {
+    schedule: (fn, delay) => {
+      assert.equal(delay, 45_000);
       expire = fn;
       return () => {};
     },
@@ -120,42 +105,12 @@ test("a slow update has recovery actions and can automatically finish after timi
   screen.connection({ checking: false, error: "offline" });
   expire();
   assert.equal(last?.updateRecovery, "host");
-  assert.equal(last?.canOpenApp, false);
-  screen.openApp();
+  assert.equal(last?.error, "offline");
   assert.equal(hidden, 0);
-  screen.connected();
-  assert.equal(last?.detail, "Restoring your conversation");
-  assert.equal(hidden, 0);
-  assert.equal(screen.retry().reload, true);
-  expire();
-  assert.equal(last?.canOpenApp, false);
-  screen.conversationReady();
+  screen.retry();
+  assert.equal(last?.detail, "Waiting for the updated host");
   screen.connected();
   assert.equal(hidden, 1);
-});
-
-test("a ready host reopens automatically if chat never acknowledges the loaded page", () => {
-  let expire!: () => void;
-  let last: Parameters<Parameters<typeof updateRecovery>[0]["show"]>[0] | undefined;
-  const delays: number[] = [];
-  let hidden = 0;
-  const screen = updateRecovery({
-    show: (state) => (last = state),
-    hide: () => hidden++,
-    schedule: (next, delayMs) => {
-      expire = next;
-      delays.push(delayMs);
-      return () => {};
-    },
-  });
-  screen.restore();
-  screen.connected();
-  screen.connected();
-  assert.deepEqual(delays, [45_000, 8_000]);
-  assert.equal(last?.updating, true);
-  expire();
-  assert.equal(hidden, 1);
-  assert.equal(screen.restoring, false);
 });
 
 test("concurrent startup and recovery share one page load", async () => {

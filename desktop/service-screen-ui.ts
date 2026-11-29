@@ -15,7 +15,6 @@ const updateStages: Record<string, string> = {
   "Installing the update": "Installing the update",
   "Restarting your Tot host": "Restarting your Tot host",
   "Waiting for the updated host": "Waiting for the updated host",
-  "Restoring your conversation": "Restoring your conversation",
 };
 
 const showProgress = (label: string, percent?: number) => {
@@ -54,13 +53,8 @@ const render = (state: ServiceScreenState) => {
     hint =
       stage === "Restoring the previous version"
         ? "The update didn’t finish, so Tot is going back to the version you had."
-        : stage === "Restoring your conversation"
-          ? "Your host is ready. Tot is syncing chat and restoring your place."
-          : "Tot will reopen when your conversation is ready.";
+        : "Tot will reopen when the updated host is ready.";
     showProgress(stage, state.progress);
-  } else if (state.updateRecovery === "conversation") {
-    title = "Your conversation is taking longer";
-    hint = "The host is back. You can keep waiting, retry, or open Tot now.";
   } else if (state.updateRecovery === "host") {
     title = "The update is taking longer";
     hint = "Tot is still checking whether your host finished restarting.";
@@ -87,25 +81,20 @@ const render = (state: ServiceScreenState) => {
   element("progress").hidden = failed;
   element("recovery").hidden = !failed;
   element("status").textContent =
-    state.updateRecovery === "conversation"
-      ? "Waiting for chat to finish syncing…"
-      : state.updateRecovery === "host"
-        ? "Trying to reconnect automatically…"
-        : state.checking
-          ? "Checking again…"
-          : "Couldn’t connect. Trying again shortly.";
+    state.updateRecovery === "host"
+      ? "Trying to reconnect automatically…"
+      : state.checking
+        ? "Checking again…"
+        : "Couldn’t connect. Trying again shortly.";
   const retry = element<HTMLButtonElement>("retry");
   retry.disabled = !failed || state.checking;
   retry.textContent = state.checking ? "Checking…" : "Try again";
-  const needsHost = state.updateRecovery !== "conversation";
-  retry.classList.toggle("primary", !state.canOpenTailscale || !needsHost);
-  element<HTMLButtonElement>("change").disabled = !failed || !needsHost;
-  element("change").hidden = !needsHost;
-  element("tailscale").hidden = !failed || !needsHost || !state.canOpenTailscale;
-  element("open-app").hidden = !state.canOpenApp;
-  element("details").hidden = !failed || !needsHost;
+  retry.classList.toggle("primary", !state.canOpenTailscale);
+  element<HTMLButtonElement>("change").disabled = !failed;
+  element("tailscale").hidden = !failed || !state.canOpenTailscale;
+  element("details").hidden = !failed;
   element("error").textContent =
-    failed && needsHost
+    failed
       ? [`Address: ${address.host}`, state.error].filter(Boolean).join("\n\n")
       : "";
 };
@@ -117,7 +106,7 @@ bridge.subscribe((state) => {
 void bridge.read().then((state) => {
   if (!pushed) render(state);
 });
-const act = async (action: "retry" | "change" | "tailscale" | "open-app") => {
+const act = async (action: "retry" | "change" | "tailscale") => {
   try {
     await bridge.action(action);
   } catch {
@@ -127,5 +116,4 @@ const act = async (action: "retry" | "change" | "tailscale" | "open-app") => {
 element("retry").addEventListener("click", () => void act("retry"));
 element("change").addEventListener("click", () => void act("change"));
 element("tailscale").addEventListener("click", () => void act("tailscale"));
-element("open-app").addEventListener("click", () => void act("open-app"));
 window.addEventListener("online", () => void act("retry"));

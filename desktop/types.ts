@@ -103,15 +103,14 @@ export type ServiceScreenState = {
   updating?: boolean;
   detail?: string;
   progress?: number;
-  updateRecovery?: "host" | "conversation";
-  canOpenApp?: boolean;
+  updateRecovery?: "host";
 };
 declare global {
   interface Window {
     totConnection: ConnectionBridge;
     totServiceScreen: {
       read: () => Promise<ServiceScreenState>;
-      action: (action: "retry" | "change" | "tailscale" | "open-app") => Promise<void>;
+      action: (action: "retry" | "change" | "tailscale") => Promise<void>;
       subscribe: (callback: (state: ServiceScreenState) => void) => () => void;
     };
   }
