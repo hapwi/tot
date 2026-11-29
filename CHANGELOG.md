@@ -62,6 +62,8 @@
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
 
+- Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
 ## 0.69.1 - 2026-11-29
 
 Published as [`v0.69.1`](https://github.com/hapwi/tot/releases/tag/v0.69.1) from `28607404213fa8ecaa183c7035703a1448e49e60`. GitHub release `462204954` was marked Latest stable with twelve verified assets.
