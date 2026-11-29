@@ -54,7 +54,9 @@
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
 
-## 0.69.0 candidate
+## 0.69.0 - 2026-11-29
+
+Published as [`v0.69.0`](https://github.com/hapwi/tot/releases/tag/v0.69.0) from `e9d2b2f910e474fa0be93ee996d795af88138b19`. GitHub release `462166311` was marked Latest stable with twelve verified assets.
 
 Tot can preview and deliver files in chat, keep project memory current, and explain when your Claude timer will run.
 
