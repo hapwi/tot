@@ -44,6 +44,7 @@ export function SimulatorDisplay({
   const fallback = useRef<HTMLImageElement>(null);
   const stream = useRef<DeviceStreamClient | null>(null);
   const pointer = useRef<number | null>(null);
+  const moveFrame = useRef<number | null>(null);
   const point = useRef({ x: 0.5, y: 0.5 });
   const keys = useRef(new Map<string, KeyboardEvent>());
   const captureRequest = useRef<AbortController | null>(null);
@@ -102,6 +103,8 @@ export function SimulatorDisplay({
     return () => {
       screenshotEndpoint.current = null;
       captureRequest.current?.abort();
+      if (moveFrame.current !== null) cancelAnimationFrame(moveFrame.current);
+      moveFrame.current = null;
       if (pointer.current !== null) client.sendTouch("end", point.current.x, point.current.y);
       pointer.current = null;
       for (const key of keys.current.values()) client.sendKey(key, "up");
@@ -140,6 +143,12 @@ export function SimulatorDisplay({
   }, [basePath, deviceId, hostId, live, retry]);
 
   const interactive = inputReady && live;
+  const sendPendingMove = () => {
+    if (moveFrame.current === null) return;
+    cancelAnimationFrame(moveFrame.current);
+    moveFrame.current = null;
+    stream.current?.sendTouch("move", point.current.x, point.current.y);
+  };
   const touch = (event: PointerEvent<HTMLDivElement>, phase: "begin" | "move" | "end") => {
     if (
       phase === "begin"
@@ -149,11 +158,18 @@ export function SimulatorDisplay({
       return;
     const bounds = event.currentTarget.getBoundingClientRect();
     if (bounds.width <= 0 || bounds.height <= 0) return;
+    if (phase === "end") sendPendingMove();
     const clamp = (value: number) => Math.max(0, Math.min(1, value));
     point.current = {
       x: clamp((event.clientX - bounds.left) / bounds.width),
       y: clamp((event.clientY - bounds.top) / bounds.height),
     };
+    if (phase === "move") {
+      // Keep only the newest position between paints. Down, the final move,
+      // and up still reach the device in order even for a very short swipe.
+      moveFrame.current ??= requestAnimationFrame(sendPendingMove);
+      return;
+    }
     if (phase === "begin") {
       event.currentTarget.focus();
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -216,6 +232,7 @@ export function SimulatorDisplay({
           onPointerUp={(event) => touch(event, "end")}
           onLostPointerCapture={(event) => {
             if (pointer.current !== event.pointerId) return;
+            sendPendingMove();
             pointer.current = null;
             stream.current?.sendTouch("end", point.current.x, point.current.y);
           }}

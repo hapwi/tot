@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
@@ -84,6 +85,8 @@ try {
     return route.fulfill({ contentType: "image/png", body: nativePng });
   });
   const outbound: number[] = [];
+  const swipe = Promise.withResolvers<void>();
+  const touches: Array<{ type: string; x: number; y: number }> = [];
   await page.routeWebSocket(/\/helper\/ws\?device=sim-17&hostId=ssh-mac$/, (socket) => {
     const screen = (orientation: string) =>
       socket.send(
@@ -97,6 +100,13 @@ try {
     socket.onMessage((message) => {
       if (typeof message === "string") return;
       outbound.push(message[0]!);
+      if (message[0] === 0x03) {
+        const touch = JSON.parse(
+          Buffer.from(message.subarray(1)).toString("utf8"),
+        ) as (typeof touches)[number];
+        touches.push(touch);
+        if (touch.type === "end") swipe.resolve();
+      }
       if (message[0] === 0x07) screen("landscape_left");
     });
   });
@@ -158,7 +168,41 @@ try {
       portrait.x >= 0 &&
       portrait.x + portrait.width <= 360,
   );
-  await display.click();
+  await display.evaluate((screen) =>
+    screen.addEventListener(
+      "pointerdown",
+      (event) => {
+        screen.dataset.testPointer = String(event.pointerId);
+      },
+      { once: true },
+    ),
+  );
+  await page.mouse.move(portrait.x + portrait.width / 2, portrait.y + portrait.height / 2);
+  await page.mouse.down();
+  await display.evaluate((screen) => {
+    const bounds = screen.getBoundingClientRect();
+    for (let i = 1; i <= 40; i++) {
+      screen.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          buttons: 1,
+          pointerId: Number(screen.dataset.testPointer),
+          clientX: bounds.x + bounds.width * (0.5 + i * 0.005),
+          clientY: bounds.y + bounds.height / 2,
+        }),
+      );
+    }
+  });
+  await page.mouse.up();
+  await Promise.race([
+    swipe.promise,
+    delay(3_000, undefined, { ref: false }).then(() => assert.fail("Swipe did not finish")),
+  ]);
+  assert.deepEqual(
+    touches.map((position) => position.type),
+    ["begin", "move", "end"],
+  );
+  assert.ok(Math.abs(touches[1]!.x - 0.7) < 0.01);
   await page.keyboard.press("A");
   const screenshotsBeforeCapture = screenshots.length;
   await page.getByRole("button", { name: "Attach screenshot to chat" }).click();
