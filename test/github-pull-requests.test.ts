@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkRuns, detail, parseAction, summarizeChecks, summary } from "../src/github-pull-requests.ts";
+import { checkRuns, detail, GitHubPullRequests, parseAction, summarizeChecks, summary } from "../src/github-pull-requests.ts";
 
 const base = {
   number: 7,
@@ -43,6 +43,58 @@ test("summaries distinguish draft, merged and closed pull requests", () => {
   assert.equal(summary({ ...base, state: "MERGED" }).status, "merged");
   assert.equal(summary({ ...base, state: "CLOSED" }).status, "closed");
   assert.equal(summary(base).review, "approved");
+});
+
+test("only usable provider avatar URLs are passed through", () => {
+  const avatarUrl = "https://avatars.githubusercontent.com/u/123?v=4";
+  assert.deepEqual(summary({ ...base, author: { login: "checks[bot]", __typename: "Bot", avatarUrl } }).author,
+    { login: "checks[bot]", name: null, bot: true, avatarUrl });
+  assert.equal(summary(base).author?.avatarUrl, null);
+  assert.equal(summary({ ...base, author: { ...base.author, avatarUrl: "http://example.test/avatar" } }).author?.avatarUrl, null);
+  assert.equal(summary({ ...base, author: null }).author, null);
+});
+
+test("list queries keep GitHub state filters, pagination and provider author metadata", async () => {
+  type ReaderStore = ConstructorParameters<typeof GitHubPullRequests>[0];
+  const store = {
+    get: (key: string) => key === "connection"
+      ? { environmentId: "local", endpoint: "http://127.0.0.1:4318" }
+      : key === "discovery"
+        ? { environmentId: "local", projects: [{ id: "test", workspaceRoot: process.cwd() }] }
+        : undefined,
+  } as ReaderStore;
+  const calls: string[][] = [];
+  const avatarUrl = "https://avatars.githubusercontent.com/u/123";
+  const connection = { pageInfo: { hasNextPage: true }, nodes: [{
+    ...base,
+    author: { ...base.author, avatarUrl },
+    labels: { nodes: base.labels },
+    commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
+      { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+    ] } } } }] },
+  }] };
+  const reader = new GitHubPullRequests(store, async (args) => {
+    calls.push(args);
+    if (args[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r" });
+    if (args.some((arg) => arg.startsWith("q="))) return JSON.stringify({ data: { search: connection } });
+    return JSON.stringify({ data: { repository: { nameWithOwner: "o/r", pullRequests: connection } } });
+  });
+  const filters = { open: ["OPEN"], merged: ["MERGED"], closed: ["CLOSED", "MERGED"], all: ["OPEN", "CLOSED", "MERGED"] };
+  for (const [state, states] of Object.entries(filters)) {
+    const list = await reader.list("test", { state, limit: 100 });
+    const args = calls.at(-1)!;
+    assert.deepEqual(args.slice(0, 4), ["api", "graphql", "-F", "limit=100"]);
+    assert.deepEqual(args.filter((arg) => arg.startsWith("states[]=")), states.map((value) => `states[]=${value}`));
+    assert.equal(list.repository, "o/r");
+    assert.equal(list.hasMore, true);
+    assert.equal(list.pullRequests[0]?.author?.avatarUrl, avatarUrl);
+    assert.deepEqual(list.pullRequests[0]?.labels, base.labels);
+    assert.deepEqual(list.pullRequests[0]?.checks, { total: 1, passed: 1, failed: 0, pending: 0 });
+  }
+  assert.equal(calls.length, 4);
+  const list = await reader.list("test", { state: "merged", search: "notification" });
+  assert.equal(list.pullRequests[0]?.author?.avatarUrl, avatarUrl);
+  assert.ok(calls.at(-1)?.includes("q=( notification ) is:merged repo:o/r type:pr"));
 });
 
 test("the conversation orders comments, reviews and commits and skips empty review wrappers", () => {
