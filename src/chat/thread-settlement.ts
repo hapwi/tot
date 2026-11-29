@@ -97,14 +97,6 @@ export class PrivateThreadSettlement {
       .all())
       this.enqueue(String(row.key));
     this.enqueue("background");
-    for (const row of this.store.db
-      .prepare(
-        "SELECT json_extract(value, '$.workId') AS id FROM settings WHERE key GLOB 'chat-retained-request:*' AND json_extract(value, '$.retained') = 1 AND json_extract(value, '$.status') = 'addressed'",
-      )
-      .all()) {
-      if (typeof row.id === "string" && this.store.get(`workers:${row.id}`, []).length)
-        this.enqueue(`task-user-acceptance:${ownerRequestId(this.store, row.id)}`);
-    }
   }
   close() {
     this.closed = true;
@@ -148,6 +140,12 @@ export class PrivateThreadSettlement {
     const row = this.store.get(`chat-retained-request:${id}`);
     return row?.retained === true && row.status === "addressed" && !row.pendingWorkerDelivery;
   }
+  private closeoutAuthorized(id: string) {
+    return (
+      Boolean(userTaskAcceptance(this.store, id)) ||
+      taskLifecycle(this.store, id)?.status === "shipped"
+    );
+  }
   taskClear(id: string) {
     const rows = taskRows(this.store, id);
     return (
@@ -170,7 +168,8 @@ export class PrivateThreadSettlement {
     if (!main) return;
     if (key.startsWith("task-user-acceptance:") || key.startsWith("task-lifecycle:")) {
       const id = key.slice(key.indexOf(":") + 1);
-      if (!this.taskClear(id)) return;
+      // Addressing the chat request does not release its worker's checkout or ownership.
+      if (!this.closeoutAuthorized(id) || !this.taskClear(id)) return;
       for (const row of taskRows(this.store, id))
         for (const worker of this.store.get(`workers:${row.id}`, [])) {
           if (
@@ -180,6 +179,7 @@ export class PrivateThreadSettlement {
           )
             continue;
           const clear = () =>
+            this.closeoutAuthorized(id) &&
             this.taskClear(id) &&
             this.store
               .all("work")

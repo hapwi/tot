@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
+  NodeId,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ThreadProjection,
   ProviderInstanceId,
@@ -142,6 +143,33 @@ it("targets the latest active run for explicit steer and restart intent", () => 
     ),
     { type: "start_immediately" },
   );
+});
+
+it("keeps a new project request out of a worker handoff turn", () => {
+  const projection = dispatchProjection(baseCapabilities);
+  const projectBot = {
+    ...projection,
+    thread: { ...projection.thread, id: ThreadId.make("tot-project-bot:policy-test") },
+  };
+  const handoff = {
+    ...projectBot,
+    messages: [
+      {
+        ...projectBot.messages[0]!,
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        delegatedCompletion: {
+          parentRunId: RunId.make("finished"),
+          generation: 1,
+          taskIds: [NodeId.make("finished-task")],
+        },
+      },
+    ],
+  };
+  const deliver = (state: OrchestrationV2ThreadProjection) =>
+    CommandPolicy.resolveMessageDispatchIntent(state, { type: "start_immediately" }, "auto");
+  assert.deepEqual(deliver(handoff), { type: "queue_after_active" });
+  assert.deepEqual(deliver(projectBot), { type: "steer_active", targetRunId: activeRunId });
 });
 
 it.each(["/compact", " /LOGOUT "])("queues a steer sent while %s runs", (text) => {
