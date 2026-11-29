@@ -51,7 +51,9 @@
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
 
-## 0.67.2 candidate
+## 0.67.2 - 2026-11-29
+
+Published as [`v0.67.2`](https://github.com/hapwi/tot/releases/tag/v0.67.2) from `9fcd06fbced9fec11c71d6c89c1a436530254635`. GitHub release `462019330` was marked Latest stable with twelve verified assets.
 
 - Tot no longer opens to a blank desktop window when chat loads. After an update, it opens as soon as the verified host’s page is available and restores your conversation inside the app.
 
