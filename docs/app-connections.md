@@ -31,6 +31,6 @@ The presets use the vendors' published MCP endpoints. New Atlassian connections 
 | Supabase | [Supabase remote MCP](https://supabase.com/blog/remote-mcp-server) |
 | Vercel | [Vercel MCP](https://vercel.com/docs/agent-resources/vercel-mcp) |
 
-Brand marks are Simple Icons CC0 artwork and remain their owners' trademarks.
+The catalog was adapted with [Synara's connector catalog](https://github.com/Emanuele-web04/synara/blob/ac736ccf4df532afbdb5b058fd327c85caed0834/packages/shared/src/mcpConnectors.ts) as a reference. Tot retains the [original Synara MIT notice](../public/assets/Synara-LICENSE.txt). Brand marks are Simple Icons CC0 artwork and remain their owners' trademarks.
 
 Focused fixture coverage runs with `node --test test/app-connections.test.ts test/app-connection-gateway.test.ts test/app-catalog.test.ts`. It covers validated state, exact grants, native-tool preservation, unsupported providers, cancelled/expired/replaced sign-ins, issuer/device/origin checks, refresh failure, disconnection races, catalog grouping and zero-fuzz backend patch application. These checks do not establish live vendor authentication or desktop/mobile visual acceptance.

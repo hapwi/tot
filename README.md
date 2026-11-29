@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Tot Bot</h1>
-<p align="center"><strong>Your persistent head developer and project lead. Powered by T3 Code.</strong></p>
+<p align="center"><strong>Your persistent head developer and project lead.</strong></p>
 
 > **Early WIP.** Tot is in early, active development. Capabilities and setup may be incomplete and can change.
 
@@ -154,7 +154,7 @@ Local use does not require a hosted frontend. [Optional hosted-interface setup](
 
 </details>
 
-The T3-derived backend source retains its [MIT license](backend/LICENSE). The bundled Hapstack guidance retains its [MIT license](vendor/hapstack/LICENSE). These attributions do not establish a license for the Tot application.
+Tot is a standalone app with its own backend derived from T3 Code. That source retains the [T3 Code MIT license](backend/LICENSE). The bundled Hapstack guidance retains its [MIT license](vendor/hapstack/LICENSE).
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and [image provenance](docs/images/README.md) for the fictional demo walkthrough.
 
