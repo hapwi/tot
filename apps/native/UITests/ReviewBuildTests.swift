@@ -271,17 +271,17 @@ final class ReviewBuildTests: XCTestCase {
             }
         }
 
-        let activity = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.project-activity.'")).firstMatch
+        let activity = app.buttons["tot.coordinator-working"]
         if activity.exists {
             activity.tap(); capture("project-activity-threads")
+            let pause = app.buttons["Pause work"].firstMatch
+            if pause.exists && pause.isEnabled {
+                pause.tap()
+                XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
+                if app.buttons["Cancel"].waitForExistence(timeout: 2) { app.buttons["Cancel"].tap() }
+                else { app.tapCoordinate(x: 0.5, y: 0.3) }
+            }
             app.buttons["Done"].tap()
-        }
-        let pause = app.buttons["Pause project work"]
-        if pause.exists && pause.isEnabled {
-            pause.tap()
-            XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
-            if app.buttons["Cancel"].waitForExistence(timeout: 2) { app.buttons["Cancel"].tap() }
-            else { app.tapCoordinate(x: 0.5, y: 0.3) }
         }
         // Start the settings check after restoring the saved draft, independently of a
         // just-dismissed worker confirmation sheet's UIKit transition.

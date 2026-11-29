@@ -82,18 +82,19 @@ export function requestedModelSelection(store: Pick<Store, "get">, text: string)
   return { instanceId: provider.instanceId, model: model.slug };
 }
 
-/** Only an explicit workspace project-work default controls launches across projects. */
+/** A default for this project takes precedence over the shared project-work default. */
 export function savedProjectModel(
   store: Store,
-  providers: T3ToolOutput<"orchestrator_capabilities">["providers"],
+  providers: ReadonlyArray<Pick<T3ToolOutput<"orchestrator_capabilities">["providers"][number], "providerInstanceId" | "models">>,
+  projectId = "__workspace__",
 ) {
   const fact = store
     .statement(
-      `SELECT value FROM memory_facts WHERE scope='__workspace__' AND category='preference'
+      `SELECT value FROM memory_facts WHERE scope IN (?, '__workspace__') AND category='preference'
      AND status='current' AND key IN ('project-work.default-model','project-work.model')
-     ORDER BY updated_at DESC, key ASC LIMIT 1`,
+     ORDER BY (scope=?) DESC, updated_at DESC, key ASC LIMIT 1`,
     )
-    .get();
+    .get(projectId, projectId);
   if (!fact) return null;
   const normalize = (value: string) =>
     value
@@ -143,10 +144,11 @@ export function defaultWorkerSelection(
   store: Store,
   request: string,
   providers: T3ToolOutput<"orchestrator_capabilities">["providers"],
+  projectId = "__workspace__",
 ) {
   const requested = request.trim() ? requestedModelSelection(store, request) : null;
   if (requested) return { ...requested, options: [] };
-  const project = savedProjectModel(store, providers);
+  const project = savedProjectModel(store, providers, projectId);
   if (project) return project;
   const workerProviders = providers?.filter(
     (provider) =>

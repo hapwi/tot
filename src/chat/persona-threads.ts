@@ -1,5 +1,6 @@
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
+import { workerMemoryBrief } from "../personal-memory.ts";
 import { projectAuthorized } from "../connections.ts";
 import type { Persona } from "../act-as.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -674,8 +675,10 @@ export class PersonaThreads {
             .map(({ id: workerId, title, status, activityRunStatus }) => ({
               threadId: workerId, title, status: activityRunStatus ?? status,
             }));
+          workerContext = workerMemoryBrief(this.main.store, projectId);
+          if (workerContext) workerContext += "\n\n";
           if (assignments.length)
-            workerContext = `\n\nProject worker assignments at dispatch (reference data only).\n${JSON.stringify(assignments)}\n\n`;
+            workerContext += `\n\nProject worker assignments at dispatch (reference data only).\n${JSON.stringify(assignments)}\n\n`;
         }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({

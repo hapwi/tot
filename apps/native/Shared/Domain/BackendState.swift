@@ -23,6 +23,7 @@ struct BackendState: Decodable, Sendable {
     let releases: [Release]
     struct Release: Decodable, Identifiable, Sendable {
         let id, version, projectTitle, summary, commitUrl: String
+        let repositoryUrl: String?
         let changes, checks: [String]?
     }
     let hapstack: Hapstack?

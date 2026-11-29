@@ -1,12 +1,25 @@
 import SwiftUI
 
 struct ProjectActivityView: View {
-    @Environment(\.conversationTheme) private var theme
-    @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let group: ProjectActivity
     @State private var action: Agent?
 
+    var body: some View {
+        List { ProjectActivityRows(group: group, action: $action) }
+            .phoneListSurface()
+        .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
+        .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        .workerActionDialog(action: $action)
+    }
+}
+
+struct ProjectActivityRows: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let group: ProjectActivity
+    @Binding var action: Agent?
     private var current: ProjectActivity? { store.projectActivity.first { $0.id == group.id } }
     var body: some View {
         let shown = current ?? group
@@ -19,7 +32,7 @@ struct ProjectActivityView: View {
             threads.map { $0.reference(title: $0.title ?? bot?.name ?? "Project bot", environment: environment) }
         } ?? []
         let references = botReferences + agents.map(\.reference)
-        List {
+        Group {
             if let bot, let environment = group.environmentId, !threads.isEmpty {
                 Section {
                     ForEach(threads) { thread in
@@ -41,7 +54,7 @@ struct ProjectActivityView: View {
                     NavigationLink(value: agent.reference) {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(agent.title).font(.tot(.headline))
-                            Text([agent.driverKind, agent.model].compactMap { $0 }.joined(separator: " · "))
+                            Text([agent.driverKind, agent.model, agent.reasoning?.effort].compactMap { $0 }.joined(separator: " · "))
                                 .font(.tot(.caption)).foregroundStyle(.secondary)
                         }.padding(.vertical, 4)
                     }
@@ -65,15 +78,27 @@ struct ProjectActivityView: View {
                     }
                 }.listRowBackground(theme.card)
             }
-        }.phoneListSurface()
+        }
         // Listed threads are the likely next open; read their recent window ahead of the tap.
         .task(id: references.map(\.id)) {
             guard let api = store.api, let instance = store.connection?.instanceId else { return }
             for reference in references.prefix(5) { WorkerThreadCache.warm(reference, instance: instance, api: api) }
         }
-        .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
-        .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+    }
+}
+
+extension View {
+    func workerActionDialog(action: Binding<Agent?>) -> some View {
+        modifier(WorkerActionDialog(action: action))
+    }
+}
+
+private struct WorkerActionDialog: ViewModifier {
+    @Environment(TotStore.self) private var store
+    @Binding var action: Agent?
+
+    func body(content: Content) -> some View {
+        content
         .confirmationDialog(action?.resumable == true ? "Resume this worker?" : "Pause this worker?",
                             isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), titleVisibility: .visible) {
             if let agent = action {

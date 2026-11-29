@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The single “Tot is working” button opens live project bot and worker details, including reported models, effort, and work controls.
+- Settings offers a direct phone-pairing shortcut. On iPhone, Tot restores a saved reading position when the saved message is available, shows worker results received while away, and dates the last sync during reconnection.
+- Simulator recovery distinguishes host issues from stream interruptions and keeps an available last image visible. Tot shipment cards show the running client version. On iPhone they also identify the connected host version.
+- Explicit project preferences travel with that project’s workers. A saved project-wide model default takes precedence over the workspace default.
+
 - Tot steers follow-up instructions into the worker already doing the work. If the worker can’t take the instruction without interrupting its current work, Tot says so without queueing it.
 
 - When you ask Tot to switch a worker’s model, Tot keeps the original wording it needs to carry out the switch in the same thread and checkout.
@@ -19,8 +24,6 @@
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.
-
-- On iPhone, the project bot and its workers share one activity pill. Tot Chat stays separate, and tapping the project pill shows each thread.
 
 - On iPhone, swiping left on a routine shows a red Delete control with a trash icon. Tap Delete to open the confirmation prompt.
 

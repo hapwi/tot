@@ -8,6 +8,7 @@ import {
 import { useId, useState, type ReactNode } from "react";
 
 import { safeHref, type ReleaseEvent } from "@/lib/api";
+import { useClientVersion } from "@/hooks/use-client-version";
 import { cn } from "@/lib/utils";
 import { keyedItems } from "@/lib/list-keys";
 
@@ -72,6 +73,12 @@ function ReleaseList({ title, items, icon }: { title: string; items: string[]; i
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+function RunningTotVersion() {
+  const client = useClientVersion();
+  if (!client.version) return null;
+  return <span className="text-xs text-muted-foreground">{client.label === "App" ? "This desktop runs" : "This web app runs"} {versionLabel(client.version)}</span>;
+}
+
 export function ReleaseCard({ release }: { release: ReleaseEvent }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
@@ -113,6 +120,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
               {shippedTime(release.shippedAt)}
             </time>
           </div>
+          {/^https:\/\/github\.com\/hapwi\/tot\/?$/i.test(release.repositoryUrl) && <RunningTotVersion />}
           {release.summary && (
             <p className="mt-1 text-sm leading-relaxed text-foreground/90">{release.summary}</p>
           )}

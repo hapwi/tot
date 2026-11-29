@@ -14,6 +14,7 @@ import {
   rememberFact,
   workerMemoryBrief,
 } from "../src/personal-memory.ts";
+import { savedProjectModel } from "../src/chat/requested-provider.ts";
 import { projectMemory } from "../src/chat/project-memory-tool.ts";
 import { saveHandoff } from "../src/worker-handoff.ts";
 import { projectBrief } from "../src/project-brief.ts";
@@ -61,6 +62,14 @@ test("project bots save the user's words as facts and their own conclusions as o
   });
   assert.ok(fact(store, "__workspace__", "style.prs"), "Preferences about the user are shared everywhere");
 
+  projectMemory(store, said("For UI work in this project, use Opus."), {
+    action: "remember", category: "preference", preferenceScope: "project", key: "ui.model",
+    value: "Use Opus for UI work", evidence: "For UI work in this project, use Opus.",
+  });
+  assert.ok(fact(store, "p", "ui.model"));
+  assert.equal(fact(store, "__workspace__", "ui.model"), undefined);
+  assert.match(workerMemoryBrief(store, "p"), /Use Opus for UI work/);
+
   const guess = projectMemory(store, projection, {
     action: "remember",
     key: "export.dropped",
@@ -83,6 +92,17 @@ test("project bots save the user's words as facts and their own conclusions as o
   );
   const recall = projectMemory(store, projection, { action: "recall", query: "release" });
   assert.match(JSON.stringify(recall.structuredContent), /Friday/);
+});
+
+test("a project model overrides the shared default only for its own project", (t) => {
+  const store = fixture(t);
+  for (const [projectId, model] of [["__workspace__", "shared-model"], ["p", "project-model"]]) {
+    rememberFact(store, { key: "project-work.default-model", projectId, category: "preference",
+      value: `Use ${model} for project work`, source: { kind: "user", reference: "m1" } });
+  }
+  const providers = [{ providerInstanceId: "test", models: ["shared-model", "project-model"].map(id => ({ id, label: id })) }];
+  assert.equal(savedProjectModel(store, providers, "p")?.model, "project-model");
+  assert.equal(savedProjectModel(store, providers)?.model, "shared-model");
 });
 
 test("workers start with preferences and project direction, not other projects' facts", (t) => {

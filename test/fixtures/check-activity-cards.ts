@@ -60,24 +60,17 @@ try {
     } }));
     await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active");
     const row = page.locator('[data-slot="composer-activity-row"]');
-    const cases = [
-      [row.getByRole("button", { name: "View Tot activity" }), "Tot activity"],
-      [row.getByRole("button", { name: "View Research threads" }), "Research threads"],
-      [row.getByRole("button", { name: "View Fixture lead threads" }), "Fixture lead threads"],
-      [row.getByRole("button").filter({ hasText: "Working in Project 0" }), "Project 0 threads"],
-    ] as const;
     const timer = /\b(?:\d+h\s+\d+m|\d+m\s+\d+s|\d+s)\b/;
-    for (const [trigger, name] of cases) {
-      await trigger.waitFor();
-      assert.doesNotMatch(await row.innerText(), timer);
-      await trigger.click();
-      const menu = page.getByRole("dialog", { name });
-      await menu.getByText(timer).waitFor();
-      assert.doesNotMatch(await row.innerText(), timer);
-      await page.keyboard.press("Escape");
-      await menu.waitFor({ state: "hidden" });
+    const trigger = row.getByRole("button", { name: "View Tot activity" });
+    await trigger.waitFor();
+    assert.doesNotMatch(await row.innerText(), timer);
+    await trigger.click();
+    const menu = page.getByRole("dialog", { name: "Tot activity" });
+    for (const name of ["Research", "Fixture lead"]) {
+      await menu.getByRole("region", { name, exact: true }).getByText(timer).first().waitFor();
     }
-    console.log("PASS elapsed time appears only in Tot, persona, project bot and worker popovers");
+    await page.keyboard.press("Escape");
+    console.log("PASS elapsed times appear inside the shared activity popover");
   }
   if (projectBotOnly) {
     const at = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 10_000).toISOString();
@@ -93,11 +86,11 @@ try {
       }],
     } }));
     await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active");
-    const pill = page.getByRole("button", { name: "View Fixture lead threads" });
-    await pill.getByText("Fixture lead is waiting for workers", { exact: true }).waitFor();
+    const pill = page.getByRole("button", { name: "View Tot activity" });
+    await pill.getByText("Tot is working", { exact: true }).waitFor();
     assert.doesNotMatch(await pill.innerText(), /\d+m/);
     await pill.click();
-    const menu = page.getByRole("dialog", { name: "Fixture lead threads" });
+    const menu = page.getByRole("dialog", { name: "Tot activity" });
     await menu.getByText("Waiting for worker results", { exact: true }).waitFor();
     await menu.getByText("Project bot", { exact: true }).waitFor();
     const build = menu.getByRole("button", { name: /Build customer view/ });
@@ -149,9 +142,9 @@ try {
       "0s",
       "motion-enabled cards retain their entrance/exit transition",
     );
-    const project = page.getByRole("button").filter({ hasText: "Working in Project 0" });
+    const project = page.getByRole("button", { name: "View Tot activity" });
     await project.click();
-    await page.getByRole("dialog", { name: "Project 0 threads" }).waitFor();
+    await page.getByRole("dialog", { name: "Tot activity" }).waitFor();
     assert.equal(
       await page.getByRole("button", { name: "Project task 0", exact: true }).count(),
       1,
@@ -161,8 +154,8 @@ try {
       id: "worker-0",
       environmentId: "worker-env",
     });
-    if (!(await page.getByRole("dialog", { name: "Project 0 threads" }).isVisible()))
-      await project.click();
+    await page.getByRole("dialog", { name: "Tot activity" }).waitFor({ state: "hidden" });
+    await project.click();
     await page.getByRole("button", { name: "Pause Project task 0", exact: true }).first().click();
     await page.waitForFunction(
       () =>
@@ -175,33 +168,9 @@ try {
       runId: "run-0",
       environmentId: "worker-env",
     });
-    const overflow = await row.evaluate((el) => el.scrollWidth > el.clientWidth);
-    if (width < 640) {
-      assert.ok(overflow, "cards scroll within narrow row");
-      await row.evaluate((el) => {
-        el.scrollLeft = el.scrollWidth;
-      });
-      assert.ok(await row.evaluate((el) => el.scrollLeft > 0));
-    }
-    if (overflow) {
-      await row.evaluate((el) => {
-        el.scrollLeft = 0;
-      });
-      const bounds = (await row.boundingBox())!;
-      await page.mouse.move(bounds.x + bounds.width - 15, bounds.y + bounds.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(bounds.x + bounds.width - 115, bounds.y + bounds.height / 2, {
-        steps: 8,
-      });
-      await page.mouse.up();
-      assert.ok(
-        await row.evaluate((el) => el.scrollLeft > 0),
-        "desktop pointer drag scrolls the row",
-      );
-      await row.evaluate((el) => {
-        el.scrollLeft = 0;
-      });
-    }
+    assert.equal(await row.getByRole("button").count(), 1, "only the Tot activity button sits above the composer");
+    assert.equal(await row.evaluate((el) => el.scrollWidth > el.clientWidth), false);
+    await page.keyboard.press("Escape");
     // Verify the actual virtualized transcript can scroll its last row above the dock.
     await page.evaluate(() => (window as any).connectionFixture.history());
     const lastMessage = page.getByText("Scrolling thread message 29", { exact: true });
@@ -237,7 +206,9 @@ try {
     );
     assert.equal(await project.evaluate((el) => getComputedStyle(el).animationName), "none");
     await page.evaluate(() => (window as any).connectionFixture.offline());
-    await page.getByRole("status", { name: "Tot: Connection lost" }).waitFor();
+    await project.click();
+    await page.getByText("Connection lost. Showing the last reported activity.", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
     assert.equal(
       await page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
       true,
