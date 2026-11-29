@@ -11,19 +11,21 @@ type Screen = Omit<ServiceScreenState, "origin" | "canOpenTailscale" | "error"> 
 
 const conversationDetail = "Restoring your conversation";
 const hostDetail = "Waiting for the updated host";
+const hostTimeoutMs = 45_000;
+const conversationTimeoutMs = 8_000;
 
 /** A verified host, an open document and a usable conversation are separate milestones. */
 export function updateRecovery({
   show,
   hide,
-  schedule = (expire) => {
-    const timer = setTimeout(expire, 45_000);
+  schedule = (expire, delayMs) => {
+    const timer = setTimeout(expire, delayMs);
     return () => clearTimeout(timer);
   },
 }: {
   show: (state: Screen) => void;
   hide: () => void;
-  schedule?: (expire: () => void) => () => void;
+  schedule?: (expire: () => void, delayMs: number) => () => void;
 }) {
   let phase: "installing" | "restoring" | null = null;
   let pageReady = false;
@@ -60,18 +62,21 @@ export function updateRecovery({
     }
   }
 
-  function startTimeout() {
+  function startTimeout(duration: number) {
     cancelTimeout?.();
     expired = false;
     cancelTimeout = schedule(() => {
       expired = true;
       render();
-    });
+    }, duration);
   }
 
   return {
     get active() {
       return phase !== null;
+    },
+    get restoring() {
+      return phase === "restoring";
     },
     install(detail: string) {
       stop();
@@ -83,7 +88,7 @@ export function updateRecovery({
       waitingForReceipt = awaitReceipt;
       pageReady = chatReady = false;
       error = undefined;
-      startTimeout();
+      startTimeout(hostTimeoutMs);
       render();
     },
     navigation() {
@@ -102,14 +107,17 @@ export function updateRecovery({
     },
     connected() {
       if (!phase) return hide();
+      const restoredPage = !pageReady && !waitingForReceipt;
       pageReady = true;
+      if (phase === "restoring" && restoredPage && !expired && !chatReady)
+        startTimeout(conversationTimeoutMs);
       render();
     },
     retry() {
       if (phase !== "restoring") return { reload: false };
       const reload = pageReady && !waitingForReceipt;
       if (reload) pageReady = chatReady = false;
-      startTimeout();
+      startTimeout(hostTimeoutMs);
       render();
       return { reload };
     },

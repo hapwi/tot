@@ -30,17 +30,27 @@ export async function smokeDesktopEntry(executable: string, desktop: string) {
     const profile = join(directory, "profile");
     await mkdir(profile);
     const harness = join(directory, "entry.mjs");
+    const triggerUpdate = `(async () => {
+      const notice = (phase) => ({
+        instanceId: "fixture-host", request: { id: "update", version: "10.0.0", phase },
+      });
+      await window.totDesktop.observeHostUpdate(notice("installing"));
+      await window.totDesktop.observeHostUpdate(null);
+      void window.totDesktop.observeHostUpdate(notice("completed"));
+    })()`;
     await writeFile(
       harness,
       `
-import { app, dialog, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, safeStorage } from 'electron';
 app.setPath('appData', ${JSON.stringify(profile)});
 app.disableHardwareAcceleration();
 // This fixture has no saved credentials. Avoid prompting for the runner's OS keychain.
 safeStorage.isEncryptionAvailable = () => false;
 safeStorage.isAsyncEncryptionAvailable = async () => false;
 dialog.showErrorBox = (title, message) => { console.error(title, message); app.exit(1); };
-const timer = setTimeout(() => { console.error('Desktop entry never loaded its host.'); app.exit(1); }, 20000);
+let step = 'loading host';
+const timer = setTimeout(() => { console.error('Desktop entry timed out while ' + step); app.exit(1); }, 20000);
+let updateRequested = false;
 let crashedContents;
 app.on('web-contents-created', (_event, contents) => {
   contents.on('did-finish-load', async () => {
@@ -48,14 +58,45 @@ app.on('web-contents-created', (_event, contents) => {
     try {
       const body = await contents.executeJavaScript('document.body.textContent');
       if (body !== 'Tot startup fixture') throw new Error('Unexpected desktop document.');
+      if (!updateRequested) {
+        updateRequested = true;
+        step = 'triggering recovery';
+        await contents.executeJavaScript(${JSON.stringify(triggerUpdate)});
+        return;
+      }
       if (!crashedContents) {
+        step = 'waiting for the update view';
+        const window = BrowserWindow.fromWebContents(contents);
+        if (!window) throw new Error('No recovered desktop window.');
+        const updateView = () => window.contentView.children.find(
+          (view) => view.webContents?.getURL().endsWith('/service-screen.html'),
+        );
+        // The document event precedes serviceRecovery marking its page ready.
+        for (let check = 0; check < 100; check++) {
+          const view = updateView();
+          const stage = view && await view.webContents.executeJavaScript(
+            "document.getElementById('stage-label')?.textContent",
+          );
+          if (stage === 'Restoring your conversation') break;
+          if (check === 99) throw new Error('Did not reach conversation recovery. Screen stage: ' + stage);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        if (contents.backgroundThrottling)
+          throw new Error('The covered conversation cannot be throttled during recovery.');
+        step = 'acknowledging the first chat frame';
+        const acknowledged = await contents.executeJavaScript(
+          'new Promise((resolve) => requestAnimationFrame(() => resolve(window.totDesktop.reportConversationReady())))',
+        );
+        if (!acknowledged || updateView() || !contents.backgroundThrottling)
+          throw new Error('The recovered document did not dismiss its update screen.');
         crashedContents = contents;
+        step = 'recovering the renderer';
         process.kill(contents.getOSProcessId(), "SIGKILL");
         return;
       }
       if (contents !== crashedContents) throw new Error('Expected the same window to recover.');
       clearTimeout(timer);
-      console.log('Real desktop entry loaded its selected host. Chat recovered after renderer loss.');
+      console.log('Real desktop entry loaded its selected host. Update recovery and renderer restart passed.');
       app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
   });

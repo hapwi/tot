@@ -2083,8 +2083,9 @@ async function start() {
     trustedSender(event, overlayCaller ? composerView!.webContents : window.webContents, origin);
     switch (request.action) {
       case "conversation-ready":
-        if (!overlayCaller && !documentNavigating) updateScreen.conversationReady();
-        return;
+        if (overlayCaller || documentNavigating) return false;
+        updateScreen.conversationReady();
+        return true;
       case "fleet-host-update": {
         if (overlayCaller || hostingHere || remoteUpdateRunning) return;
         const notice = request.notice === null ? null : readHostUpdateNotice(request.notice);
@@ -2415,9 +2416,8 @@ async function start() {
     origin,
     ready: presentWindow,
     retry: () => {
-      clearTimeout(monitor);
       if (updateScreen.retry().reload) page.failed();
-      void recovery.retry();
+      void loadService(true);
     },
     openApp: () => updateScreen.openApp(),
     change: changeConnection,
@@ -2431,16 +2431,33 @@ async function start() {
     hidden: syncComposerOverlay,
   });
   connectionScreen = serviceScreen;
+  const letChatRender = (enabled: boolean) => {
+    const contents = desktopWindow.webContents;
+    if (!contents.isDestroyed() && contents.backgroundThrottling === enabled)
+      contents.backgroundThrottling = !enabled;
+  };
   const updateScreen = updateRecovery({
     show: (state) => {
+      // Chromium must keep laying out chat while the separate update view covers it.
+      letChatRender(updateScreen.restoring);
       serviceScreen.show(state);
       syncComposerOverlay();
     },
-    hide: () => serviceScreen.hide(),
+    hide: () => {
+      letChatRender(false);
+      serviceScreen.hide();
+    },
   });
-  const loadService = () => {
+  const loadService = async (retry = false) => {
     clearTimeout(monitor);
-    return recovery.recover();
+    let pending = retry ? recovery.retry() : recovery.recover();
+    while (pending) {
+      await pending;
+      // A merge of reconnect requests may have joined a document whose load just
+      // finished. Recheck the revision before treating that older load as recovery.
+      if (desktopWindow.isDestroyed() || !page.needsLoad) return;
+      pending = recovery.recover();
+    }
   };
   const restoreUpdatedConversation = () => {
     if (desktopWindow.isDestroyed()) return;
