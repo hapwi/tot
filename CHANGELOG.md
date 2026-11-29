@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- Tot workers now default to a scoped local commit before handing off checked changes. Cleanup reports inspect linked worktrees, distinguish the local default branch from the open checkout, and stop retrying a remote branch that was never pushed.
-- Background Git refresh keeps the remote-tracking default branch current even when that branch is checked out. It does not change the open checkout or rewrite local commits.
-
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
 
 - On iPhone, the composer names the project bot you’re messaging, including in VoiceOver, and keeps Tot’s own suggestions out of that draft. Worker rows show exactly who needs your approval.
@@ -53,6 +50,14 @@
 - iPhone chat uses SwiftUI’s native bottom bar so messages scroll behind the glass composer and continue beneath it.
 
 - On iPhone, message text stays within the screen as it moves from the composer into chat.
+
+## 0.67.3 candidate
+
+Tot keeps finished work organized locally and makes it easier to see what still needs attention.
+
+- Workers save their own checked changes in a local commit before handing them off. Changes that must stay uncommitted are called out. Nothing is pushed by default.
+- Cleanup reports check linked worktrees for local changes and finish automatically when a verified branch no longer exists on the remote.
+- Background sync keeps your view of the remote default branch current without disturbing your open checkout or rewriting local commits.
 
 ## 0.67.2 - 2026-11-29
 
