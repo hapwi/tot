@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.
+
 - Files picks up new files and updates open previews without reloading the app. File previews and diffs follow Tot’s theme, and Changes shows additions and deletions on their source lines.
 
 - Add new direct connections using the vendor's HTTPS MCP address. The built-in shortcuts are gone. Saved connections stay unchanged.
