@@ -2,14 +2,7 @@
 
 ## Unreleased
 
-- The single “Tot is working” button opens live project bot and worker details, including reported models, effort, and work controls.
-- Settings offers a direct phone-pairing shortcut. On iPhone, Tot restores a saved reading position when the saved message is available, shows worker results received while away, and dates the last sync during reconnection.
-- Simulator recovery distinguishes host issues from stream interruptions and keeps an available last image visible. Tot shipment cards show the running client version. On iPhone they also identify the connected host version.
-- Explicit project preferences travel with that project’s workers. A saved project-wide model default takes precedence over the workspace default.
-
-- Tot steers follow-up instructions into the worker already doing the work. If the worker can’t take the instruction without interrupting its current work, Tot says so without queueing it.
-
-- When you ask Tot to switch a worker’s model, Tot keeps the original wording it needs to carry out the switch in the same thread and checkout.
+- On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
 
 - Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.
 
@@ -70,6 +63,17 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.71.0 candidate
+
+Tot puts live project activity behind one button and lets you steer a worker in its current thread.
+
+- Open **Tot is working** to see the project bot and its workers, their reported model and effort, and the available controls.
+- Follow-ups go to the worker already doing the work. Tot preserves your request when switching its model. If the worker cannot take a follow-up while it is running, Tot tells you.
+- Save a model or another preference for one project. Its workers use that preference ahead of the workspace default.
+- Open **Settings → Connect my phone** to create a pairing code.
+- The simulator keeps its last available image during reconnection and offers a Mac connection check when the host is unreachable.
+- Tot release cards show your running client version alongside the release.
 
 ## 0.70.1 - 2026-11-29
 
