@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot’s chat guidance now calls for a direct correction when a later worker report contradicts an earlier status update.
+
 - Main and project chats share a more conversational voice when brainstorming, giving an opinion, or owning a mistake.
 
 - Clarified that the open-source readiness review applies to public distribution. Owner-authorized releases in the existing private repository follow the normal release process.
