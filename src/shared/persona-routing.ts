@@ -70,7 +70,8 @@ export function personaInvocation(
       ? { type: "invoke", id: command, command }
       : { type: "ordinary" };
   }
-  const addressed = list.filter((item) => namesRecipient(text, item.name));
+  // “Tot, …” addresses the main assistant even when its source checkout is named Tot.
+  const addressed = list.filter((item) => !(addressesTot(text) && item.name.trim().toLowerCase() === "tot") && namesRecipient(text, item.name));
   if (addressed.length) {
     const longest = Math.max(...addressed.map((item) => item.name.trim().length));
     const exact = addressed.filter((item) => item.name.trim().length === longest);

@@ -946,7 +946,7 @@ test("a Claude session reset waits for a verified exhausted weekly allowance", a
     "user-source",
   ) as Routine;
   let checkedAt = "2026-10-21T16:00:00Z";
-  const sessionReset = "2026-10-21T16:05:00.000Z";
+  let sessionReset = "2026-10-21T16:05:00.000Z";
   const weeklyReset = "2026-10-23T16:00:00.000Z";
   let weeklyUsed = 95;
   f.scheduler.readResetLimits = async () => [
@@ -984,17 +984,53 @@ test("a Claude session reset waits for a verified exhausted weekly allowance", a
   ];
   f.now(checkedAt);
   await f.scheduler.tick();
-  assert.equal(f.scheduler.get(job.id).nextRunAt, sessionReset);
+  assert.equal(f.scheduler.list().find(r => r.id === job.id)?.nextRunAt, sessionReset);
   checkedAt = sessionReset;
   f.now(checkedAt);
   weeklyUsed = 100;
   await f.scheduler.tick();
-  assert.equal(f.scheduler.get(job.id).nextRunAt, weeklyReset);
+  assert.equal(f.scheduler.list().find(r => r.id === job.id)?.nextRunAt, weeklyReset);
   assert.equal(f.calls.length, 0);
+  const inspect = () => {
+    const result = f.scheduler.command({ action: "list", id: job.id }, "read");
+    assert.ok("routines" in result);
+    const routine = result.routines[0];
+    assert.ok(routine?.resetPolicy?.nextRunEvidence);
+    return { nextRunAt: routine.nextRunAt, configured: routine.resetPolicy.configuredWindow,
+      effective: routine.resetPolicy.nextRunEvidence.effectiveWindow };
+  };
+  assert.equal(inspect().effective, "seven_day");
+  assert.equal(inspect().configured, "five_hour");
+  // A verified early replenishment releases the old weekly deadline even while the
+  // five-hour window remains exhausted. A newly exhausted week moves it out again.
+  weeklyUsed = 0;
+  checkedAt = "2026-10-21T16:07:00Z";
+  sessionReset = "2026-10-21T21:05:00.000Z";
+  f.now(checkedAt);
+  await f.scheduler.tick();
+  assert.equal(inspect().nextRunAt, sessionReset);
+  weeklyUsed = 100;
+  checkedAt = "2026-10-21T16:09:00Z";
+  f.now(checkedAt);
+  await f.scheduler.tick();
+  assert.equal(inspect().nextRunAt, weeklyReset);
   checkedAt = weeklyReset;
   f.now(checkedAt);
   await f.scheduler.tick();
   assert.equal(f.calls.filter((run) => run.routineId === job.id).length, 1);
+  assert.equal(f.calls[0].scheduledFor, weeklyReset);
+  f.states.set(f.calls[0].id, "succeeded");
+  weeklyUsed = 0;
+  checkedAt = "2026-10-23T16:02:00Z";
+  sessionReset = "2026-10-23T21:00:00.000Z";
+  f.now(checkedAt);
+  await f.scheduler.tick();
+  assert.equal(inspect().nextRunAt, sessionReset);
+  assert.equal(inspect().effective, "five_hour");
+  checkedAt = sessionReset;
+  f.now(checkedAt);
+  await f.scheduler.tick();
+  assert.deepEqual(f.calls.map(run => run.scheduledFor), [weeklyReset, sessionReset]);
 });
 
 function webhookRoutine(

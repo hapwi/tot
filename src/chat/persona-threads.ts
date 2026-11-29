@@ -711,6 +711,7 @@ export class PersonaThreads {
             brief +
             (workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "") +
             workerContext +
+            (persona.selfSource ? "Your registered checkout is the source for Tot itself (hapwi/tot). The running app is separately installed. Tot manages live routines and account usage in the main conversation.\n\n" : "") +
             text +
             peers,
           ...(options.context ? { context: options.context } : {}),
