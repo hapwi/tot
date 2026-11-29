@@ -409,6 +409,7 @@ export type TotToolArguments = {
   tot_wake: ChatRecord6;
   tot_attach_proof: ChatRecord7;
   tot_attach_image: { paths: Array<string>; caption?: string };
+  tot_attach_file: { paths: Array<string>; caption?: string };
   tot_task_pr: { action: "link" | "unlink" | "read"; taskId?: string; url?: string };
   tot_lifecycle: ChatRecord10;
   tot_task_update: ChatRecord11;

@@ -16,7 +16,7 @@ import type { TotToolArguments } from "./shared/tool-contracts.ts";
 const MiB = 1024 * 1024;
 // T3's supported attachment bounds: images up to 10 MiB, other files up to 50 MiB, and at most
 // four files in one message here.
-const KINDS: Record<string, { mimeType: string; type: "image" | "file"; max: number }> = {
+export const KINDS: Record<string, { mimeType: string; type: "image" | "file"; max: number }> = {
   ".png": { mimeType: "image/png", type: "image", max: 10 * MiB },
   ".jpg": { mimeType: "image/jpeg", type: "image", max: 10 * MiB },
   ".jpeg": { mimeType: "image/jpeg", type: "image", max: 10 * MiB },
@@ -80,10 +80,15 @@ export function stageFile(
   roots: string[],
   directory: string,
   outside = "That file is outside the worker's checkout.",
+  kinds: Record<string, { mimeType: string; type: "image" | "file"; max: number }> = KINDS,
 ): ProofFile {
-  const kind = KINDS[extname(path).toLowerCase()];
+  const kind = kinds[extname(path).toLowerCase()];
   if (!isAbsolute(path) || !kind)
-    throw new Error("Proof must be an absolute path to an image, video, PDF, text or log file.");
+    throw new Error(
+      kinds === KINDS
+        ? "Proof must be an absolute path to an image, video, PDF, text or log file."
+        : "That file type can't be shared in chat.",
+    );
   const real = realpathSync(path);
   if (!roots.some((root) => real.startsWith(root + sep))) throw new Error(outside);
   const info = statSync(real);

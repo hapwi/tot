@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Files in the conversation show as cards with an icon and colour for their type, plus their kind and size. Clicking one opens it inside Tot instead of an external browser, where it couldn't open. PDFs render page by page with zoom. CSV and TSV files show as tables, Markdown and HTML have Preview and Source views, and code, JSON and text are syntax-highlighted. Images, audio and video play inline. Every file has a Download button. Word, Excel, PowerPoint and archive files offer a download instead of a preview.
+
+- Tot can create files for you. When you ask for a report, an export or a document, Tot writes it in its workspace and hands it over as a file card you can open and download: PDF, Markdown, text, CSV, JSON, HTML, code, Word, Excel, PowerPoint, ZIP, audio or video. It can only share files from its own workspace.
+
 - On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.
 
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.

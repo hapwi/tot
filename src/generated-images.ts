@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, extname } from "node:path";
 import { browserScreenshotDirectory } from "./artifacts.ts";
-import { MAX_FILES, stageFile, type ProofPost } from "./proof-attachments.ts";
+import { KINDS as PROOF_KINDS, MAX_FILES, stageFile, type ProofPost } from "./proof-attachments.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 
 const IMAGE_TYPES = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -83,4 +83,69 @@ export async function attachBrowserScreenshot(
     .slice(0, 40)}`;
   await post.post({ messageId, text: caption, files: [file] });
   return messageId;
+}
+
+const MB = 1024 * 1024;
+const text = (mimeType: string) => ({ mimeType, type: "file" as const, max: 10 * MB });
+const binary = (mimeType: string) => ({ mimeType, type: "file" as const, max: 50 * MB });
+/** Files Tot may create and hand over in chat. Images stay images; everything else is a file card. */
+export const SHAREABLE_FILES: Record<string, { mimeType: string; type: "image" | "file"; max: number }> = {
+  ...PROOF_KINDS,
+  ".html": text("text/html"),
+  ".htm": text("text/html"),
+  ".svg": text("image/svg+xml"),
+  ".xml": text("application/xml"),
+  ".yaml": text("text/yaml"),
+  ".yml": text("text/yaml"),
+  ".tsv": text("text/tab-separated-values"),
+  ".jsonl": text("application/json"),
+  ".ics": text("text/calendar"),
+  ".py": text("text/x-python"),
+  ".ts": text("text/plain"),
+  ".tsx": text("text/plain"),
+  ".js": text("text/javascript"),
+  ".css": text("text/css"),
+  ".sql": text("text/plain"),
+  ".sh": text("text/plain"),
+  ".docx": binary("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+  ".xlsx": binary("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+  ".pptx": binary("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+  ".zip": binary("application/zip"),
+  ".mp3": binary("audio/mpeg"),
+  ".wav": binary("audio/wav"),
+  ".m4a": binary("audio/mp4"),
+};
+
+/**
+ * Hands the user files Tot made in its workspace: documents, spreadsheets, code, data, audio.
+ * They appear as file cards that open in Tot's preview and download from there.
+ */
+export async function attachGeneratedFiles(
+  input: { paths?: string[]; caption?: string },
+  post: ProofPost,
+  workspace: string,
+  directory: string,
+): Promise<GeneratedImagePost> {
+  const paths = input.paths ?? [];
+  if (!paths.length || paths.length > MAX_FILES || paths.some((path) => typeof path !== "string"))
+    throw new Error(`Give between 1 and ${MAX_FILES} absolute file paths.`);
+  const caption = typeof input.caption === "string" ? input.caption.replace(/\s+/g, " ").trim() : "";
+  if (caption.length > 300) throw new Error("Keep the caption to 300 characters.");
+  let root: string;
+  try {
+    root = realpathSync(workspace);
+  } catch {
+    throw new Error("Tot's workspace is not available.");
+  }
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const files = paths.map((path) =>
+    stageFile(path, [root], directory, "That file is outside Tot's workspace.", SHAREABLE_FILES),
+  );
+  const messageId = `tot-file:${createHash("sha256")
+    .update(JSON.stringify(["tot-file-v1", caption, files.map((file) => [file.name, file.sha256])]))
+    .digest("hex")
+    .slice(0, 40)}`;
+  const text = [caption || (files.length === 1 ? "Here is the file." : "Here are the files."), "", ...files.map((file) => `- ${file.name}`)].join("\n");
+  await post.post({ messageId, text, files });
+  return { posted: messageId, files: files.length };
 }

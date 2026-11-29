@@ -53,7 +53,7 @@ import { continuedUserRequest, coversAllTasks } from "../chat/requests.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { taskPullRequest, type OwnPullRequests } from "../task-pull-requests.ts";
 import { syncPullRequests } from "../pull-requests.ts";
-import { attachGeneratedImages } from "../generated-images.ts";
+import { attachGeneratedFiles, attachGeneratedImages } from "../generated-images.ts";
 import { attachProof, type ProofPost } from "../proof-attachments.ts";
 
 import { prepareDeveloperBrief, preparedBriefId } from "../chat/developer-brief.ts";
@@ -642,6 +642,18 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         join(this.dataDir, "chat", "workspace"),
         join(this.workspace, "images"),
         this.dataDir,
+      );
+    }
+    if (name === "tot_attach_file") {
+      const post = this.proofPost?.();
+      if (!post) throw new Error("Native file attachments are unavailable here.");
+      if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+        throw new Error("Only Tot's own turn can attach its files.");
+      return attachGeneratedFiles(
+        args,
+        post,
+        join(this.dataDir, "chat", "workspace"),
+        join(this.workspace, "files"),
       );
     }
     if (name === "tot_task_pr") {
