@@ -159,6 +159,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
+  contributorSlot,
   isTotProjectLead,
   isTotCoordinatorRuntime,
   isTotPersonaRuntime,
@@ -750,8 +751,8 @@ export function buildCodexTurnStartParams(input: {
   return Effect.gen(function* () {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     // Enforce the parent role at the provider turn, without lowering its workers' permission ceiling.
-    const projectLead = isTotProjectLead(input.threadId);
-    const sandboxPolicy = projectLead ? { type: "readOnly" as const, networkAccess: false } :
+    const restricted = isTotProjectLead(input.threadId) || Boolean(process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(input.threadId));
+    const sandboxPolicy = restricted ? { type: "readOnly" as const, networkAccess: false } :
       input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
         : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
@@ -761,7 +762,7 @@ export function buildCodexTurnStartParams(input: {
     const personaReads = input.runtimePolicy.runtimeMode === "approval-required" &&
       sandboxPolicy?.type === "readOnly" &&
       isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId);
-    const approvalPolicy = projectLead ? "never" :
+    const approvalPolicy = restricted ? "never" :
       input.runtimePolicy.approvalPolicy === undefined
         ? personaReads ? "on-request" : runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - instruction files are read, hashed and resolved synchronously while building provider launch settings.
 import {
+  contributorSlot,
   briefingGuidance,
   CHAT_PRESENTATION_GUIDE,
   HTML_RENDER_DESIGN_GUIDE,
@@ -104,6 +105,8 @@ const TOT_FINDINGS =
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = totRoleInstructions(workspace, threadId);
+  if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(threadId))
+    return "You are a contributor in one shared Tot project checkout. Use tot_shared_work status to see your assignment and peers, read to inspect any proposal, write with the observed file version, and handoff with the result and remaining checks. Your handoff preserves the proposal for integrated review. The integration owner decides when it enters the checkout. Keep Git and publication with that owner.";
   if (isTotProjectLead(threadId)) return role;
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));
@@ -134,11 +137,13 @@ Steer the current unfinished worker for related changes using t3_thread_send. A 
 
 For shell and preview requests, have the owning worker run the command or manage the preview in its checkout and return the result or URL. If dispatch is blocked, report the actual blocker and keep the assignment pending. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
 
+For an explicitly requested team working in one checkout, delegate one integration owner with isolation worktree. Tell it to use tot_shared_work open and assign for each contributor. Their proposed file versions share the same checkout and remain available to peers. Have the owner review each proposed version, deliberately integrate ready handoffs, check the combined working files and finish locally. Request a Git checkpoint or external publication only within the user's authority. Different team workspaces may handle unrelated work.
+
 Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Verify the failed step and resolve recoverable blockers within the original authority. Continue independent work. Your completed result reaches the main conversation under your name. If only Tot or the user can unblock you, send Tot what failed, what you tried, and the exact access, decision, or approval still needed.
 
 ${worktreeGuidance}
 
-${localGitHandoffGuidance} Ask implementation workers for this handoff and reconcile missing commits or leftover files with the current owner before calling the work complete or integrated.
+${localGitHandoffGuidance} For a shared team, a locally reviewed board with checks is the handoff. For ordinary implementation workers, reconcile missing commits or leftover files with the current owner before closeout.
 
 ${briefingGuidance}
 
@@ -155,7 +160,7 @@ ${workerUiGuidance}`;
     const gitHandoff = workspace && !isTotConversationWorkspace(workspace)
       ? ` ${localGitHandoffGuidance}`
       : "";
-    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with your available native tools, including authorized shell/SSH. Do not delegate again unless this assignment explicitly requests it. Main-chat instructions to hand work away do not apply to you. A missing coordinator tool does not mean your own shell is missing: try the bounded authorized operation before reporting a tool or connection failure. Follow applicable skills and repository rules. Preserve approval modes, stops and scope; never change settings to obtain access. Report verified results or specific blockers to the parent.${gitHandoff}`;
+    return `You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with your available native tools, including authorized shell/SSH. Do not delegate again unless this assignment explicitly requests it. Main-chat instructions to hand work away do not apply to you. A missing coordinator tool does not mean your own shell is missing: try the bounded authorized operation before reporting a tool or connection failure. Follow applicable skills and repository rules. Preserve approval modes, stops and scope; never change settings to obtain access. Report verified results or specific blockers to the parent.${gitHandoff} For a requested shared team, use tot_shared_work. Record the combined checks with finish. Leave the reviewed checkout uncommitted unless a separate Git checkpoint is requested.`;
   }
   if (!isTotConversationWorkspace(workspace))
     return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; never delegate project execution to a separate T3 application. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
@@ -195,3 +200,5 @@ export function buildRuntimeInstructions(runtime: {
 function toSingleLine(value: string): string {
   return value.replaceAll(/\s+/g, " ").trim();
 }
+
+export { contributorSlot };

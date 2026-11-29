@@ -1,0 +1,643 @@
+import { assertManagedCleanupOwners } from "../src/managed-worktree-cleanup.ts";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync, fork } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { Store } from "../src/store.ts";
+import {
+  contributorKey,
+  sharedProjectWork,
+  teamDispatch,
+  teamSummary,
+} from "../src/chat/shared-project-work.ts";
+
+type Actor = Parameters<typeof sharedProjectWork>[1];
+type Args = Record<string, unknown>;
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+function setup(t: test.TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "tot-team-")),
+    root = join(dir, "repo"),
+    checkout = join(dir, "team");
+  const data = join(dir, "state");
+  mkdirSync(root);
+  git(root, "init", "-qb", "main");
+  git(root, "config", "user.email", "fixture@example.invalid");
+  git(root, "config", "user.name", "Fixture");
+  writeFileSync(join(root, "first.js"), "export const first = 1;\n");
+  writeFileSync(join(root, "second.js"), "export const second = 2;\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "Fixture");
+  git(root, "worktree", "add", "-qb", "team", checkout);
+  writeFileSync(join(root, "first.js"), "unfinished user work");
+  writeFileSync(join(checkout, "local.txt"), "unrelated staged work");
+  git(checkout, "add", "local.txt");
+  const actor: Actor = {
+    environmentId: "local",
+    originId: "request",
+    projectId: "project",
+    threadId: "integration-owner",
+    runId: "lead-run",
+    parentId: "tot-project-bot:project",
+    checkout,
+    root,
+  };
+  const store = new Store(data);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const call = (who: Actor, args: Args) => sharedProjectWork(store, who, args);
+  const lead = (action: string, args: Args = {}) => call(actor, { action, ...args });
+  const worker = (id: string): Actor => ({
+    ...actor,
+    parentId: actor.threadId,
+    runId: id + "-run",
+    threadId:
+      "thread:delegated-task:command%3Amcp%3Acredential%3Adelegate-task%3A" +
+      contributorKey(actor.threadId, checkout, id),
+  });
+  lead("open");
+  const status = () => teamSummary(store, actor.environmentId, checkout)!;
+  const assign = (id: string, paths: string[]) =>
+    lead("assign", { id, title: "Work on " + id, paths });
+  const revision = () => status().revision;
+  const integrate = (id: string) => lead("integrate", { id, revision: revision() });
+  return {
+    dir,
+    data,
+    root,
+    checkout,
+    actor,
+    store,
+    call,
+    lead,
+    worker,
+    assign,
+    revision,
+    status,
+    integrate,
+  };
+}
+// Separate OS processes share the same checkout and persistent database. Release all callers
+// only after each has opened its own connection. Use the same Store lock handling as the gateway.
+async function race(data: string, calls: { actor: Actor; args: Args; crash?: boolean }[]) {
+  const clients: ReturnType<typeof fork>[] = [];
+  try {
+    for (const _call of calls) {
+      const client = fork(new URL("./fixtures/shared-work-client.ts", import.meta.url), [data], {
+        silent: true,
+        execArgv: [],
+      });
+      clients.push(client);
+      await Promise.race([
+        once(client, "message"),
+        once(client, "exit").then(([code]) => {
+          throw Error("Client exited before ready: " + code);
+        }),
+      ]);
+    }
+    return await Promise.all(
+      clients.map(async (client, i) => {
+        const outcome = new Promise<{ error?: string; value?: unknown; exit?: number | null }>(
+          (resolve, reject) => {
+            client.once("message", resolve);
+            client.once("error", reject);
+            client.once("exit", (exit) => resolve({ exit }));
+          },
+        );
+        client.send(calls[i]);
+        return await outcome;
+      }),
+    );
+  } finally {
+    clients.forEach((client) => client.kill());
+  }
+}
+
+test("two processes share one checkout, see peer proposals, preserve the index, and integrate only on request", async (t) => {
+  const f = setup(t),
+    a = f.worker("a"),
+    b = f.worker("b");
+  f.assign("a", ["first.js"]);
+  f.assign("b", ["second.js"]);
+  const requests = [a, b].map((actor, i) => {
+    const path = i ? "second.js" : "first.js",
+      id = i ? "b" : "a";
+    const draft = f.call(actor, { action: "read", id, path });
+    assert.ok("version" in draft);
+    return {
+      actor,
+      args: {
+        action: "write",
+        id,
+        path,
+        version: draft.version,
+        text: i ? "export const second = 22;\n" : "export const first = 20;\n",
+      },
+    };
+  });
+  assert.deepEqual(
+    (await race(f.data, requests)).map((r) => r.error),
+    [undefined, undefined],
+  );
+  const seen = f.call(a, { action: "read", id: "b", path: "second.js" });
+  assert.ok("text" in seen);
+  assert.equal(seen.text, "export const second = 22;\n");
+  assert.deepEqual(
+    f.status().assignments.map((t) => t.threadId),
+    [a.threadId, b.threadId],
+  );
+  assert.throws(() => f.call(a, { ...requests[1]!.args }), /Only the assigned/);
+  f.call(a, { action: "handoff", id: "a", evidence: "Reviewed the first export." });
+  f.call(b, { action: "handoff", id: "b", evidence: "Reviewed the second export." });
+  const oldHead = git(f.checkout, "rev-parse", "HEAD"),
+    oldIndex = git(f.checkout, "diff", "--cached");
+  assert.equal(readFileSync(join(f.checkout, "first.js"), "utf8"), "export const first = 1;\n");
+  assert.throws(() => f.lead("finish", { revision: f.revision(), evidence: "early" }), /Resolve/);
+  const revision = f.revision();
+  const choices = await race(
+    f.data,
+    ["a", "b"].map((id) => ({ actor: f.actor, args: { action: "integrate", id, revision } })),
+  );
+  assert.equal(choices.filter((r) => !r.error).length, 1);
+  const remaining = f.status().assignments.find((t) => t.status === "ready")!;
+  f.integrate(remaining.id);
+  const result = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      "import {first} from './first.js'; import {second} from './second.js'; console.log(first+second)",
+    ],
+    { cwd: f.checkout, encoding: "utf8" },
+  ).trim();
+  assert.equal(result, "42");
+  f.lead("finish", {
+    revision: f.revision(),
+    evidence: "Ran both integrated JavaScript modules. Output 42.",
+  });
+  assert.match(f.status().completed!.evidence, /42/);
+  assert.equal(git(f.checkout, "diff", "--cached"), oldIndex);
+  assert.equal(git(f.checkout, "rev-parse", "HEAD"), oldHead);
+  assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
+  assert.equal(git(f.checkout, "remote"), "");
+});
+
+test("overlap, stale edits, out-of-band changes and Git movement require explicit resolution", async (t) => {
+  const f = setup(t);
+  const paths = ["first.js"];
+  const attempts = await race(
+    f.data,
+    ["left", "right"].map((id) => ({
+      actor: f.actor,
+      args: { action: "assign", id, title: id, paths },
+    })),
+  );
+  assert.equal(attempts.filter((r) => !r.error).length, 1);
+  assert.match(attempts.find((r) => r.error)!.error!, /overlaps assignment/);
+  const id = f.status().assignments[0]!.id,
+    actor = f.worker(id);
+  assert.throws(() => f.assign("case", ["FIRST.js"]), /overlaps/);
+  assert.throws(() => f.assign("sub", ["first.js/child"]), /overlaps/);
+  assert.throws(() => f.assign("git", [".git/config"]), /Git metadata/);
+  symlinkSync(f.root, join(f.checkout, "outside"));
+  assert.throws(() => f.assign("link", ["outside/first.js"]), /symlinks/);
+  const original = f.status().assignments[0]!.files[0]!.version;
+  const writes = await race(
+    f.data,
+    ["one", "two"].map((text) => ({
+      actor,
+      args: { action: "write", id, path: "first.js", version: original, text },
+    })),
+  );
+  assert.equal(writes.filter((r) => !r.error).length, 1);
+  assert.match(writes.find((r) => r.error)!.error!, /Stale/);
+  f.call(actor, { action: "handoff", id, evidence: "Review proposed value." });
+  const old = f.status().assignments[0]!.files[0]!.version;
+  writeFileSync(join(f.checkout, "first.js"), "external edit");
+  assert.throws(() => f.integrate(id), /Conflict/);
+  const working = f.call(actor, { action: "inspect", path: "first.js" });
+  assert.ok("blob" in working);
+  const revise = { id, revision: f.revision(), evidence: "Keep the external edit." };
+  assert.throws(() => f.lead("revise", revise), /working hash/);
+  f.lead("revise", { ...revise, bases: { "first.js": working.blob } });
+  const historical = f.call(actor, { action: "read", id, path: "first.js", version: old });
+  assert.ok("text" in historical);
+  assert.ok(["one", "two"].includes(historical.text!));
+  f.call(actor, {
+    action: "write",
+    id,
+    path: "first.js",
+    version: working.blob,
+    text: "external edit + " + historical.text,
+  });
+  f.call(actor, { action: "handoff", id, evidence: "Preserved the new base." });
+  git(f.checkout, "switch", "-qc", "unexpected");
+  assert.throws(() => f.integrate(id), /branch, HEAD or staged/);
+  git(f.checkout, "switch", "-q", "team");
+  git(f.checkout, "add", "first.js");
+  assert.throws(() => f.integrate(id), /branch, HEAD or staged/);
+  assert.equal(readFileSync(join(f.checkout, "first.js"), "utf8"), "external edit");
+  git(f.checkout, "restore", "--staged", "first.js");
+  f.integrate(id);
+  assert.equal(
+    readFileSync(join(f.checkout, "first.js"), "utf8"),
+    "external edit + " + historical.text,
+  );
+});
+
+test("process death after one file lands resumes the accepted handoff from disk", async (t) => {
+  const f = setup(t),
+    id = "pair",
+    actor = f.worker(id);
+  f.assign(id, ["foo.txt", "bar.txt"]);
+  for (const path of ["foo.txt", "bar.txt"])
+    f.call(actor, { action: "write", id, path, text: "new " + path, version: null });
+  f.call(actor, { action: "handoff", id, evidence: "Both files ready." });
+  const [crash] = await race(f.data, [
+    { actor: f.actor, args: { action: "integrate", id, revision: f.revision() }, crash: true },
+  ]);
+  assert.equal(crash?.exit, 79);
+  const recovered = new Store(f.data);
+  try {
+    assert.equal(teamSummary(recovered, "local", f.checkout)?.assignments[0]?.status, "applying");
+    assert.equal(readFileSync(join(f.checkout, "foo.txt"), "utf8"), "new foo.txt");
+    assert.throws(() => readFileSync(join(f.checkout, "bar.txt")), /ENOENT/);
+    writeFileSync(join(f.checkout, "bar.txt"), "human intervened");
+    assert.throws(
+      () => sharedProjectWork(recovered, f.actor, { action: "integrate", id }),
+      /paused at bar.txt/,
+    );
+    assert.equal(readFileSync(join(f.checkout, "bar.txt"), "utf8"), "human intervened");
+    rmSync(join(f.checkout, "bar.txt")); // the fixture's human reconciles their own edit
+    sharedProjectWork(recovered, f.actor, { action: "integrate", id });
+    sharedProjectWork(recovered, f.actor, { action: "integrate", id });
+    assert.equal(readFileSync(join(f.checkout, "bar.txt"), "utf8"), "new bar.txt");
+    assert.equal(f.status().assignments[0]!.integrated!.runId, f.actor.runId);
+  } finally {
+    recovered.close();
+  }
+});
+
+test("a team cannot adopt another checkout, worker, request key or pending dispatch", (t) => {
+  const f = setup(t),
+    id = "doc";
+  f.assign(id, ["readme.txt"]);
+  assert.throws(() => f.call({ ...f.actor, checkout: f.root }, { action: "open" }), /separate/);
+  assert.throws(
+    () => f.call({ ...f.worker(id), parentId: "another" }, { action: "status" }),
+    /outside/,
+  );
+  assert.throws(
+    () => f.call({ ...f.actor, projectId: "elsewhere" }, { action: "status" }),
+    /Open a team/,
+  );
+  assert.throws(() => f.call(f.worker(id), { action: "integrate", id }), /Only the integration/);
+  assert.throws(() => f.call({ ...f.actor, originId: "other" }, { action: "open" }), /Open a team/);
+  f.store.set("chat-t3-runtime", { environmentId: f.actor.environmentId } as never);
+  assert.throws(
+    () =>
+      assertManagedCleanupOwners(f.store, {
+        projectId: f.actor.projectId,
+        path: f.checkout,
+        branch: "team",
+        expectedHead: git(f.checkout, "rev-parse", "HEAD"),
+        threadIds: [f.actor.threadId],
+        deliveredCommit: "a".repeat(40),
+      }),
+    /open local review/,
+  );
+  const target = { model: "test" };
+  teamDispatch(f.store, f.actor, id, "session-one", target);
+  assert.throws(() => teamDispatch(f.store, f.actor, id, "session-two", target), /uncertain/);
+  assert.throws(
+    () => teamDispatch(f.store, f.actor, id, "session-one", { model: "different" }),
+    /original worker selection/,
+  );
+  assert.throws(
+    () =>
+      teamDispatch(f.store, f.actor, id, "session-one", target, {
+        threadId: "another",
+        taskId: "task",
+      }),
+    /reserved contributor/,
+  );
+  const accepted = { threadId: f.worker(id).threadId, taskId: "task" };
+  teamDispatch(f.store, f.actor, id, "session-one", target, accepted);
+  const acceptedRevision = f.revision();
+  assert.deepEqual(teamDispatch(f.store, f.actor, id, "session-two", target, accepted), accepted);
+  assert.deepEqual(teamDispatch(f.store, f.actor, id, "session-two", target), accepted);
+  assert.equal(f.revision(), acceptedRevision);
+  f.lead("withdraw", { id, revision: f.revision(), evidence: "Scope moved to the replacement." });
+  f.assign("replacement", ["readme.txt"]);
+  assert.throws(
+    () =>
+      f.call(f.worker(id), {
+        action: "write",
+        id,
+        path: "readme.txt",
+        text: "late",
+        version: null,
+      }),
+    /closed/,
+  );
+  const other = join(f.dir, "other");
+  git(f.root, "worktree", "add", "-qb", "other", other);
+  const second = { ...f.actor, threadId: "other-owner", checkout: other };
+  f.call(second, { action: "open" });
+  f.call(second, {
+    action: "assign",
+    id: "same-name",
+    title: "Separate workspace",
+    paths: ["readme.txt"],
+  });
+  assert.equal(f.status().assignments.length, 2);
+  f.lead("withdraw", { id: "replacement", revision: f.revision(), evidence: "Superseded." });
+  f.lead("close", { revision: f.revision(), evidence: "All proposals retained and withdrawn." });
+  assert.equal(f.status().completed?.outcome, "withdrawn");
+  assert.throws(() => f.lead("finish"), /complete/);
+});
+
+test("signed project gateway assigns parallel siblings to the same checkout and enforces the contributor tool boundary", async (t) => {
+  const { createServer } = await import("node:http");
+  const { createHmac, randomBytes } = await import("node:crypto");
+  const { appConnectionGateway } = await import("../src/chat/app-connection-gateway.ts");
+  const { bindActingFor } = await import("../src/acting-for.ts");
+  const f = setup(t),
+    env = f.actor.environmentId;
+  const secret = randomBytes(32).toString("base64url"),
+    secretFile = join(f.dir, "gateway-secret");
+  writeFileSync(secretFile, secret);
+  bindActingFor(f.store, {
+    environmentId: env,
+    projectId: "project",
+    threadId: f.actor.threadId,
+    originId: "request",
+    route: "child",
+    dispatch: "project-bot-delegate:owner",
+  });
+  const modelSelection = {
+    instanceId: "codex",
+    model: "gpt-6.2-astra",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  };
+  const projections = new Map<string, ReturnType<typeof projection>>();
+  function projection(actor: Actor) {
+    return {
+      thread: {
+        id: actor.threadId,
+        projectId: actor.projectId,
+        worktreePath: actor.checkout,
+        lineage: { parentThreadId: actor.parentId, relationshipToParent: "subagent" },
+        activeProviderThreadId: "p",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        modelSelection,
+      },
+      providerThreads: [
+        { id: "p", providerSessionId: "runtime", providerInstanceId: "codex", driver: "codex" },
+      ],
+      subagents: [] as { origin: string; threadId: string; childThreadId: string; id: string }[],
+      runs: [{ id: actor.runId, providerThreadId: "p", status: "running", modelSelection }],
+    };
+  }
+  projections.set(f.actor.threadId, projection(f.actor));
+  const received = new Set<string>(),
+    wake = Promise.withResolvers<void>();
+  let nativeMutations = 0,
+    supported = true;
+  const native = {
+    rpc: async (method: string, payload?: { name?: string; arguments?: Record<string, any> }) => {
+      if (method === "ping") return {};
+      if (method === "tools/list") return { tools: [{ name: "delegate_task" }] };
+      nativeMutations++;
+      assert.equal(payload?.name, "delegate_task");
+      const args = payload!.arguments!;
+      assert.equal(args.isolation, "shared");
+      assert.equal(args.mode, "async");
+      assert.deepEqual(args.target, {
+        providerInstanceId: "codex",
+        model: modelSelection.model,
+        options: modelSelection.options,
+      });
+      const id = ["a", "b", "lost"].find(
+        (id) => contributorKey(f.actor.threadId, f.checkout, id) === args.clientRequestId,
+      )!;
+      const contributor = f.worker(id);
+      projections.set(contributor.threadId, projection(contributor));
+      received.add(id);
+      if (received.size === 2) wake.resolve();
+      await wake.promise;
+      projections
+        .get(f.actor.threadId)!
+        .subagents.push({
+          origin: "app_owned",
+          threadId: f.actor.threadId,
+          childThreadId: contributor.threadId,
+          id: "task-" + id,
+        });
+      if (id === "lost") throw Error("Connection interrupted after native acceptance");
+      return { structuredContent: { taskId: "task-" + id, childThreadId: contributor.threadId } };
+    },
+  };
+  const chat = {
+    rpc: {
+      runtime: () => ({ environmentId: env, secretFile }),
+      descriptor: async () => ({ capabilities: { totSharedProjectWork: supported } }),
+      projectSnapshot: async () => [{ id: "project", workspaceRoot: f.root }],
+      shellSnapshot: async () => ({ threads: [] }),
+      config: async () => ({
+        providers: [{ instanceId: "codex", enabled: true, installed: true, driver: "codex" }],
+      }),
+      request: async (_: string, { threadId }: { threadId: string }) => projections.get(threadId),
+    },
+    store: f.store,
+    nativeMcp: { client: () => native },
+  };
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    await appConnectionGateway(
+      chat as unknown as Parameters<typeof appConnectionGateway>[0],
+      { tools: () => [] } as unknown as Parameters<typeof appConnectionGateway>[1],
+      req,
+      res,
+      JSON.parse(Buffer.concat(chunks).toString()),
+      {
+        call: () => {
+          throw new Error("Unexpected worker tool");
+        },
+      },
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const request = async (
+    actor: Actor,
+    args: Args,
+    tool = "tot_shared_work",
+    method = "tools/call",
+    credential = "credential",
+  ) => {
+    const claims = Buffer.from(
+      JSON.stringify({
+        kind: "project-apps",
+        environmentId: env,
+        threadId: actor.threadId,
+        runtimeProviderSessionId: "runtime",
+        providerInstanceId: "codex",
+        mcpCredentialId: credential,
+      }),
+    ).toString("base64url");
+    const response = await fetch(`http://127.0.0.1:${address.port}`, {
+      method: "POST",
+      headers: {
+        authorization:
+          "Bearer " +
+          claims +
+          "." +
+          createHmac("sha256", secret).update(claims).digest("base64url"),
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params: { name: tool, arguments: args },
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    return (await response.json()).result;
+  };
+  const launch = (id: string, path: string) =>
+    request(f.actor, { action: "assign", id, title: "Edit " + path, paths: [path] });
+  const launches = await Promise.all([launch("a", "first.js"), launch("b", "second.js")]);
+  for (const launch of launches) assert.ok(!launch.isError, JSON.stringify(launch));
+  assert.equal(nativeMutations, 2);
+  assert.ok(!(await launch("a", "first.js")).isError);
+  assert.equal(nativeMutations, 2);
+  const a = f.worker("a"),
+    b = f.worker("b");
+  for (const actor of [a, b]) {
+    const list = await request(actor, {}, "", "tools/list");
+    assert.deepEqual(
+      list.tools.map((tool: { name: string }) => tool.name),
+      ["tot_shared_work"],
+    );
+    for (const name of [
+      "tot_terminal",
+      "t3_worktree_handoff",
+      "delegate_task",
+      "link_pull_request",
+    ])
+      assert.equal((await request(actor, {}, name)).isError, true);
+  }
+  assert.equal(nativeMutations, 2);
+  const progress = await request(a, {
+    action: "progress",
+    id: "a",
+    evidence: "Checking the first export.",
+  });
+  assert.ok(!progress.isError);
+  const peer = await request(b, { action: "status" });
+  assert.equal(peer.structuredContent.assignments[0].progress.text, "Checking the first export.");
+  assert.equal(peer.structuredContent.checkout, f.checkout);
+  assert.equal(
+    (
+      await request(a, {
+        action: "write",
+        id: "b",
+        path: "second.js",
+        version: null,
+        text: "overwrite",
+      })
+    ).isError,
+    true,
+  );
+  const lostArgs = { action: "assign", id: "lost", title: "Recover", paths: ["lost.txt"] };
+  assert.equal((await request(f.actor, lostArgs)).isError, true);
+  assert.equal(f.status().assignments.find((a) => a.id === "lost")?.dispatch, "unconfirmed");
+  const recovered = await request(
+    f.actor,
+    lostArgs,
+    "tot_shared_work",
+    "tools/call",
+    "replacement-credential",
+  );
+  assert.ok(!recovered.isError, JSON.stringify(recovered));
+  assert.equal(f.status().assignments.find((a) => a.id === "lost")?.taskId, "task-lost");
+  assert.equal(nativeMutations, 3);
+  supported = false;
+  assert.equal((await request(a, { action: "status" })).isError, true);
+  supported = true;
+  f.store.set("stop:request", true);
+  assert.equal((await request(a, { action: "progress", id: "a", evidence: "late" })).isError, true);
+  assert.equal(f.status().assignments[0]!.progress!.text, "Checking the first export.");
+});
+
+test("a live Git commit and a changed HEAD block integration until local reconciliation", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { chmodSync, existsSync } = await import("node:fs");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const f = setup(t),
+    id = "draft",
+    worker = f.worker(id);
+  f.assign(id, ["result.txt"]);
+  f.call(worker, { action: "write", id, path: "result.txt", version: null, text: "proposed" });
+  f.call(worker, { action: "handoff", id, evidence: "Check the proposed result." });
+  const hooks = join(f.dir, "hooks");
+  mkdirSync(hooks);
+  // Git supplies no stdin to hooks. Use two fixture files as an explicit interprocess barrier.
+  writeFileSync(
+    join(hooks, "pre-commit"),
+    '#!/bin/sh\necho locked\nwhile test ! -f "$TEAM_TEST_RELEASE"; do sleep .02; done\nexit 1\n',
+  );
+  chmodSync(join(hooks, "pre-commit"), 0o755);
+  const release = join(f.dir, "release-hook");
+  const proc = spawn(
+    "git",
+    [
+      "-C",
+      f.checkout,
+      "-c",
+      "core.hooksPath=" + hooks,
+      "commit",
+      "--only",
+      "-m",
+      "Concurrent Git operation",
+      "first.js",
+    ],
+    { env: { ...process.env, TEAM_TEST_RELEASE: release }, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const exited = once(proc, "exit");
+  const lock = join(git(f.checkout, "rev-parse", "--absolute-git-dir"), "index.lock");
+  try {
+    for (let n = 0; n < 100 && !existsSync(lock); n++) await delay(10);
+    assert.ok(existsSync(lock), "the Git process must actually hold the checkout index");
+    assert.throws(() => f.integrate(id), /Git operation is in progress/);
+    assert.ok(!existsSync(join(f.checkout, "result.txt")));
+  } finally {
+    writeFileSync(release, "ready");
+    await exited;
+  }
+  git(f.checkout, "commit", "-qm", "Owner separately commits existing staged work");
+  assert.throws(() => f.integrate(id), /branch, HEAD or staged/);
+  const view = f.lead("status");
+  assert.ok("git" in view);
+  f.lead("reconcile", {
+    revision: f.revision(),
+    git: view.git,
+    evidence: "Verified the separate local commit and reviewed the index.",
+  });
+  f.integrate(id);
+  assert.equal(readFileSync(join(f.checkout, "result.txt"), "utf8"), "proposed");
+});

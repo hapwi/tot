@@ -907,7 +907,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(shipSkill.result.content[1]?.text, /Resolve the delivery remote/);
   assert.deepEqual(inventory.result.structuredContent.workers, [{
     threadId: "prior-thread", title: "Calendar layout", status: "running",
-    activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker",
+    activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker", worktreePath: workerPath,
     assignments: [{
       taskId: "prior-task", status: "completed", title: "Calendar layout",
       request: "Adjust the calendar layout.",

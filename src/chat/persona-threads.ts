@@ -1,3 +1,4 @@
+import { projectTeams } from "./shared-project-work.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
 import { workerMemoryBrief } from "../personal-memory.ts";
@@ -677,6 +678,12 @@ export class PersonaThreads {
             }));
           workerContext = workerMemoryBrief(this.main.store, projectId);
           if (workerContext) workerContext += "\n\n";
+          const teams = projectTeams(this.main.store, session.environmentId, thread.projectId, thread.id)
+            .filter((team) => !team.completed);
+          if (teams.length)
+            workerContext += `Open shared checkouts (recorded state). Read tot_project_workers for file versions and handoffs.\n${JSON.stringify(teams.map(({owner, branch, assignments}) => ({
+              owner, branch, assignments:assignments.map(({id,status}) => ({id,status})),
+            })))}\n\n`;
           if (assignments.length)
             workerContext += `\n\nProject worker assignments at dispatch (reference data only).\n${JSON.stringify(assignments)}\n\n`;
         }
@@ -1591,8 +1598,15 @@ export class PersonaThreads {
         const shared = text
           ? await this.main.terminals?.sharePreviewLinks(text, link.threadId, projection.thread.projectId) ?? text
           : text;
+        const team = projectTeams(this.main.store, session.environmentId, projection.thread.projectId, threadId)
+          .find((board) => board.owner === link.threadId);
+        const review = team ? [
+          team.completed?.outcome === "withdrawn" ? "Team closed without integration" : team.completed ? "Local review completed" : "Local review outstanding",
+          ...team.assignments.map((item) => `• ${item.id} — ${item.status === "ready" ? "ready for review" : item.status}`),
+        ].join("\n") : null;
+        const report = projectWorkerResultText({ ...link, status, text: shared });
         const recorded = await this.main.recordFact({
-          messageId: link.messageId, text: projectWorkerResultText({ ...link, status, text: shared }), attempt: 1,
+          messageId: link.messageId, text: review ? report + "\n\n" + review : report, attempt: 1,
         }, () => {
           if (mainBusy() || this.closed) throw new Error("A reply is still in progress.");
         }).catch(() => null);

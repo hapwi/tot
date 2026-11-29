@@ -47,6 +47,7 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
       activeRunId: thread.activeRunId,
       latestRunId: thread.latestRunId,
       branch: thread.branch,
+      worktreePath: thread.worktreePath,
       ...(thread.lastErrorClass === "usage_limit" ? {
         usageLimit: {
           resetAt: thread.usageLimitResetAt ?? null,

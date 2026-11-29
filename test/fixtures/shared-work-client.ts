@@ -1,0 +1,31 @@
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { Store } from "../../src/store.ts";
+import { sharedProjectWork } from "../../src/chat/shared-project-work.ts";
+
+const store = new Store(process.argv[2]!);
+process.once(
+  "message",
+  (message: {
+    actor: Parameters<typeof sharedProjectWork>[1];
+    args: Record<string, unknown>;
+    crash?: boolean;
+  }) => {
+    if (message.crash) {
+      const rename = fs.renameSync;
+      fs.renameSync = (...args) => {
+        rename(...args);
+        process.exit(79);
+      };
+      syncBuiltinESMExports();
+    }
+    try {
+      process.send!({ value: sharedProjectWork(store, message.actor, message.args) });
+    } catch (error) {
+      process.send!({ error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      store.close();
+    }
+  },
+);
+process.send!("ready");

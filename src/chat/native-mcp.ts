@@ -1,3 +1,4 @@
+import { projectTeams, teamSummary } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
@@ -833,6 +834,9 @@ export class NativeMcp {
           current.thread.lineage.parentThreadId !== projection.thread.id
         )
           throw new Error("The live thread is outside this project assignment.");
+        const team = teamSummary(this.chat.store, this.chat.requireSession().environmentId, current.thread.worktreePath);
+        if (team?.owner === threadId && !team.completed)
+          throw new Error("Keep the integration owner open until its shared checkout has a completed local review.");
         const state = nativeSettlementState(current);
         if (state === "deferred")
           throw new Error("Keep this worker open while it has work, a pending decision, or a keep-active setting.");
@@ -1056,6 +1060,8 @@ export class NativeMcp {
         "This checkout already has active work. Follow up with its existing worker, sequence the edits, or use an explicitly verified committed base in a separate worktree.",
       );
     const checkout = await realpath(workspace).catch(() => workspace);
+    const team = teamSummary(this.chat.store, this.chat.requireSession().environmentId, checkout);
+    if (team && !team.completed) throw new Error(`The shared checkout belongs to integration owner ${team.owner}.`);
     if (this.sharedProjectStarts.has(checkout)) throw busy();
     this.sharedProjectStarts.add(checkout);
     try {
@@ -1085,7 +1091,9 @@ export class NativeMcp {
     const { threads } = await this.chat.rpc.shellSnapshot();
     assertCurrent();
     const workers = projectWorkerAssignments(projection, threads);
-    const value = { workers };
+    const environment = this.chat.requireSession().environmentId;
+    const teams = projectTeams(this.chat.store, environment, projection.thread.projectId, projection.thread.id);
+    const value = { workers, teams };
     return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }
 

@@ -268,6 +268,7 @@ export const make = Effect.gen(function* () {
       totNativeProjectDispatch: true,
       totManagedWorktreeCleanup: true,
       totManagedWorktreeDiscard: true,
+      totSharedProjectWork: true,
       totProjectBotWorktreeCleanup: true,
       totProjectStorageCleanup: true,
     },
