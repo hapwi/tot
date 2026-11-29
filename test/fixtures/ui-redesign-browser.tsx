@@ -96,12 +96,13 @@ Object.assign(window, {
 });
 const shell = new TotStore();
 const activity = new URLSearchParams(location.search).has("activity");
+const projectOnly = new URLSearchParams(location.search).has("project-only");
 const personaView = new URLSearchParams(location.search).has("persona");
 const orbs = new URLSearchParams(location.search).has("orbs");
 if (activity) {
   Object.assign(shell.getState(), {
     agents: {
-      agents: Array.from({ length: 4 }, (_, i) => ({
+      agents: Array.from({ length: projectOnly ? 0 : 4 }, (_, i) => ({
         environmentId: personaView && i < 2 ? "fixture" : "worker-env",
         parentThreadId: personaView && i < 2 ? "persona-thread" : null,
         threadId: `worker-${i}`,
@@ -156,7 +157,7 @@ Object.assign(shell.getState(), {
           ],
         },
       ],
-      projects: [],
+      projects: projectOnly ? [{ id: "tot-project", title: "Tot", faviconPath: "tot.png" }] : [],
     },
     workSummary: {
       items: [
