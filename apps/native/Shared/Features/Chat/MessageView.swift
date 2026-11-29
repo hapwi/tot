@@ -113,8 +113,9 @@ private struct SentContextMotion: ViewModifier {
             content.keyframeAnimator(initialValue: 0.0, trigger: launch) { detail, opacity in
                 detail.opacity(opacity)
             } keyframes: { _ in
-                LinearKeyframe(0, duration: ComposerMotion.sendDuration * 0.22)
-                CubicKeyframe(1, duration: ComposerMotion.sendDuration * 0.68, startVelocity: 0, endVelocity: 0)
+                // Recipient, attachments and delivery details settle in as the bubble lands.
+                LinearKeyframe(0, duration: ComposerMotion.flightDuration * 0.45)
+                CubicKeyframe(1, duration: ComposerMotion.flightDuration * 0.5, startVelocity: 0, endVelocity: 0)
             }
         } else {
             content

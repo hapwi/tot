@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.
+
+- Settings → General has a **Your name** field showing what Tot calls you. Tot still asks once when you first chat. You can change your name here or in chat at any time, and a name you set yourself isn't overwritten by Tot's guesses.
+
 - Project pull requests now open inside Tot. Each project's Pull requests view lists open, merged and closed PRs with search, checks, review state and size. Opening one shows its description and conversation, changed files with full diffs, checks and commits. From there you can comment, approve or request changes, mark it ready, close it, or merge it. A merge only goes through if nobody has pushed since you opened the PR. Tot reads and acts through the GitHub CLI sign-in on the host.
 
 - Tot removes a finished worker's leftover checkout and its local branch when that work already lives on another pushed branch. This happens, for example, when several worker branches are combined into one pull request. Work that exists only on the local branch is still kept.
