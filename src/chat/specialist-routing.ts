@@ -29,6 +29,7 @@ type RoutingEntry = {
   role: "Project bot" | "Persona";
   description: string;
   projectId?: string;
+  selfSource?: true;
   capabilities: string[];
   knowledge: string[];
   knowledgeSource?: "approved project memory";
@@ -78,6 +79,7 @@ export function specialistIndex(
         role: recipient.projectBot ? "Project bot" : "Persona",
         description: compact(recipient.description, 180),
         ...(recipient.projectId ? { projectId: recipient.projectId } : {}),
+        ...(recipient.selfSource ? { selfSource: true as const } : {}),
         capabilities,
         knowledge: notes.map((row) => String(row.value)),
         ...(notes.length ? { knowledgeSource: "approved project memory" as const } : {}),
@@ -105,6 +107,22 @@ function matches(query: Set<string>, label: string) {
   return [...words(label)].filter((word) => query.has(word)).length;
 }
 
+/** Identify requests about the host's own supported controls before matching a repository. */
+export function appControlTools(request: string): string | null {
+  const text = request.split(/\n\n<tot-act-as>/, 1)[0]!;
+  if (/\b(?:not|isn.t|isnt) (?:a change (?:in|to) |about |working (?:in|on) )(?:the )?(?:tot (?:source |code )?project|tot repo|source code)\b/i.test(text))
+    return "tot_context for app settings; tot_routine for a saved routine";
+  if (/\b(?:tot (?:source|project|repository)|source files?|code change|build (?:a |the )?feature|repo(?:sitory)?|codebase|source code|implementation|implement|unit tests?|regression tests?|pull request|scheduler (?:code|bug)|add support for)\b/i.test(text))
+    return null;
+  if (/t3-context:\/\/v1\/tot-routine\/|\b(?:my |our |the |this |that |saved |existing |claude |codex )routine\b|\b(?:schedule|pause|resume|delete|edit|update|create|list|show)\b.{0,55}\b(?:routines?|timers?|reminders?)\b/i.test(text))
+    return "tot_routine list/history to inspect the saved schedule and policy, tot_usage for provider resets, and tot_routine update for an authorized change";
+  if (/\b(?:claude|codex|provider|usage|quota|allowance)\b.{0,65}\b(?:reset|limits?)\b|\b(?:weekly|five.hour|5.hour)\b.{0,55}\breset\b|\b(?:my|our) (?:usage|quota|limits?)\b/i.test(text))
+    return "tot_usage for account windows and reset times";
+  if (/\b(?:tot.s|my|your|the app.s) (?:settings|theme|appearance|preferences|memory)\b|\bwhat can you do (?:in|within) (?:tot|the app)\b/i.test(text))
+    return "the available Tot tools: tot_context for settings, connected apps or memory, tot_ui_theme for appearance, and tot_remember for durable preferences";
+  return null;
+}
+
 export function routeSpecialists(
   entries: readonly RoutingEntry[],
   request: string,
@@ -123,13 +141,18 @@ export function routeSpecialists(
   const invocation = personaInvocation(plain, entries);
   if (invocation.type === "invoke")
     return explicit(entries.find((entry) => entry.id === invocation.id));
+  const hostTools = appControlTools(plain);
+  const source = entries.filter(entry => entry.selfSource);
+  if (!hostTools && source.length === 1 && /\b(?:hapwi\/tot|tot(?:['’]s)? (?:source(?: code)?|repo(?:sitory)?|codebase))\b/i.test(plain) &&
+      /\b(?:edit|add|fix|implement|build|develop|change|review|inspect|test|work on)\b/i.test(plain))
+    return explicit(source[0]);
   if (
     invocation.type === "create" ||
     addressesTot(plain) ||
     entries.some((entry) => namesRecipient(plain, entry.name))
   )
     return explicit(undefined);
-  if (selection.projectId)
+  if (selection.projectId && !(hostTools && entries.some(e => e.selfSource && e.projectId === selection.projectId)))
     return explicit(
       entries.find(
         (entry) => entry.role === "Project bot" && entry.projectId === selection.projectId,
@@ -137,6 +160,7 @@ export function routeSpecialists(
     );
   const terms = words(plain);
   const ranked = entries
+    .filter(entry => !entry.selfSource || !hostTools)
     .map((entry) => ({
       entry,
       score:

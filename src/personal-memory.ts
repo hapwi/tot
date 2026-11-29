@@ -249,9 +249,10 @@ function persistFact(store: Store, input: unknown) {
     }
   }
   const previous = find(key);
-  let status = input.category === "commitment" ? (input.status ?? "open") : "current";
-  if (typeof status !== "string" || !["current", "open", "completed", "cancelled"].includes(status))
+  const requestedStatus = input.category === "commitment" ? (input.status ?? "open") : "current";
+  if (typeof requestedStatus !== "string" || !["current", "open", "completed", "cancelled"].includes(requestedStatus))
     throw new Error("Unknown memory status.");
+  let status = requestedStatus;
   // A result may already have arrived when Tot saves the commitment.
   if (status === "open" && typeof source.workId === "string") {
     const request = store.get(`chat-retained-request:${source.workId}`);

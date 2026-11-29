@@ -126,3 +126,33 @@ test("routing follows current approved metadata and falls back when a source dis
   store.set("connection", null);
   assert.equal(actAs.route(store, "Studio", { projectId: "studio" }).status, "fallback");
 });
+
+test("Tot manages a Claude timer itself and dispatches explicit development to its registered source", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-source-routing-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive:true, force:true }); });
+  const actAs = new ActAs(directory,store);
+  store.set("connection", { owner:"tot",environmentId:"local" } as never);
+  store.set("chat-t3-runtime", {environmentId:"local"} as never);
+  store.set("discovery", { projects: [
+    { id:"core",title:"Renamed checkout",workspaceRoot:"/projects/dev",repositoryIdentity:{canonicalKey:"github.com/hapwi/tot"} },
+    { id:"other",title:"Tot",workspaceRoot:"/projects/unrelated",repositoryIdentity:{canonicalKey:"github.com/other/tot"} },
+  ] } as never);
+  const [source,other] = actAs.projectBots();
+  assert.ok(source.selfSource);
+  assert.equal(other.selfSource, undefined);
+  const sent: string[] = [];
+  actAs.delivery = { send: async (_id,text) => { sent.push(text); return "delivered"; }, read: async () => ({}), working: () => false };
+  const request = "okay so if weekly runs out the routine should update to start the next one when it does reset and then switch back to 5hours";
+  const at=new Date().toISOString();
+  store.put("work",{ id:"req", project_id:"__workspace__", coordinator_id:"c", request, prompt:request, status:"running",
+    thread_id:null,run_id:null,message_id:null,credential_id:null,result:null,error:null,activity:"",created_at:at,updated_at:at });
+  const send = () => actAs.command({ action:"send", id:source.id, message:"Implement a timer in the repo" }, "req");
+  assert.equal((await send() as {status:string}).status,"handle_in_tot");
+  assert.equal(actAs.route(store,request,{projectId:"core"}).recipient,undefined);
+  assert.deepEqual(sent,[]);
+  store.db.prepare("UPDATE work SET request=? WHERE id='req'").run("Add a regression test in Tot's source code for the Claude reset routine");
+  assert.equal(actAs.route(store,"Add a regression test in Tot’s source code for the Claude routine").recipient?.id,source.id);
+  assert.equal(await send(),"delivered");
+  assert.equal(sent.length,1);
+});

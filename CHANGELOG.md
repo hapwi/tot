@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot handles its saved routines directly and identifies its own source repository for development work. Inspecting a Claude reset routine shows its usual window and the window behind its next scheduled run.
+
 - Memory now shows current facts, changes that need your review, and searchable history by project. You can confirm, archive or restore a fact and close a commitment. Tot and project workers use current decisions and preferences. Commitments linked to a specific request follow its outcome.
 
 - Handoffs shows the outcome of each worker run, including retries and held requests. Steering a running worker no longer adds a second handoff.

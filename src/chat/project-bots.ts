@@ -1,3 +1,4 @@
+import { isRecord } from "../shared/json.ts";
 import { createHash } from "node:crypto";
 import type { Persona } from "../act-as.ts";
 import type { Store } from "../store.ts";
@@ -92,18 +93,23 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
     connection.environmentId !== store.get("chat-t3-runtime")?.environmentId
   )
     return [];
-  return (store.get("discovery")?.projects ?? []).map((project) => ({
-    id: projectBotId(connection.environmentId, project.id),
-    name: project.title,
-    projectId: project.id,
-    projectBot: true,
-    description: `Owns work in ${project.title}.`,
-    icon: null,
-    color: "slate",
-    routineIds: [],
-    updatedAt: "",
-    instructions: "",
-  }));
+  return (store.get("discovery")?.projects ?? []).map((project) => {
+    const identity = "repositoryIdentity" in project ? project.repositoryIdentity : null;
+    const selfSource = isRecord(identity) && identity.canonicalKey === "github.com/hapwi/tot";
+    return {
+      id: projectBotId(connection.environmentId, project.id),
+      name: project.title,
+      projectId: project.id,
+      projectBot: true,
+      ...(selfSource ? { selfSource: true as const } : {}),
+      description: selfSource ? "Develops Tot's application source in hapwi/tot." : `Owns work in ${project.title}.`,
+      icon: null,
+      color: "slate",
+      routineIds: [],
+      updatedAt: "",
+      instructions: "",
+    };
+  });
 }
 
 /** A child-result run derives its authority from the actual originating input, not its result text. */

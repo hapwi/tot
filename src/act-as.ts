@@ -14,7 +14,7 @@ import type { Store } from "./store.ts";
 import { projectBots } from "./chat/project-bots.ts";
 import { previewGuidance } from "./chat/preview-guidance.ts";
 import { CHAT_PRESENTATION_GUIDE } from "../backend/packages/shared/src/totProjectGuidance.ts";
-import { routeSpecialists, routingCapabilities, specialistIndex } from "./chat/specialist-routing.ts";
+import { appControlTools, routeSpecialists, routingCapabilities, specialistIndex } from "./chat/specialist-routing.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
 import {
   appReferenceGuidance,
@@ -35,6 +35,7 @@ export interface Persona {
   capabilities?: string[];
   instructions: string;
   projectBot?: true;
+  selfSource?: true;
   /** `hi:<key>` for a Hugeicons icon, or `file:icon.png` for an uploaded picture. */
   icon: string | null;
   color: (typeof PERSONA_COLORS)[number];
@@ -497,7 +498,8 @@ export class ActAs {
   ) {
     if (args.action === "list")
       return {
-        projectBots: this.projectBots().map(({ id, name, projectId }) => ({
+        projectBots: this.projectBots().map(({ id, name, projectId, selfSource }) => ({
+          ...(selfSource ? { purpose: "Development of Tot itself (hapwi/tot)" } : {}),
           id,
           name,
           projectId,
@@ -532,6 +534,13 @@ export class ActAs {
           typeof args.limit === "number" ? args.limit : 20,
           threadId,
         );
+      if (persona.selfSource && sourceWorkId) {
+        const source = this.store.statement("SELECT request FROM work WHERE id=?").get(sourceWorkId);
+        const tools = typeof source?.request === "string" && appControlTools(source.request);
+        if (tools)
+          return { status: "handle_in_tot", delivered: false,
+            message: `Handle this in Tot using ${tools}. No project handoff was sent.` };
+      }
       return this.delivery.send(
         persona.id,
         text(args.message, "The message", 20000),
