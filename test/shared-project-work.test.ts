@@ -63,7 +63,7 @@ function setup(t: test.TestContext) {
   lead("open");
   const status = () => teamSummary(store, actor.environmentId, checkout)!;
   const assign = (id: string, paths: string[]) =>
-    lead("assign", { id, title: "Work on " + id, paths });
+    lead("assign", { id, title: "Work on " + id, brief: "Update the assigned files.", paths });
   const revision = () => status().revision;
   const integrate = (id: string) => lead("integrate", { id, revision: revision() });
   return {
@@ -194,7 +194,7 @@ test("overlap, stale edits, out-of-band changes and Git movement require explici
     f.data,
     ["left", "right"].map((id) => ({
       actor: f.actor,
-      args: { action: "assign", id, title: id, paths },
+      args: { action: "assign", id, title: id, brief: "Update the assigned files.", paths },
     })),
   );
   assert.equal(attempts.filter((r) => !r.error).length, 1);
@@ -353,6 +353,7 @@ test("a team cannot adopt another checkout, worker, request key or pending dispa
     action: "assign",
     id: "same-name",
     title: "Separate workspace",
+    brief: "Edit the second workspace only.",
     paths: ["readme.txt"],
   });
   assert.equal(f.status().assignments.length, 2);
@@ -408,6 +409,7 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
   projections.set(f.actor.threadId, projection(f.actor));
   const received = new Set<string>(),
     wake = Promise.withResolvers<void>();
+  const payloads = new Map<string, { title: string; task: string }>();
   let nativeMutations = 0,
     supported = true;
   const native = {
@@ -427,19 +429,18 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
       const id = ["a", "b", "lost"].find(
         (id) => contributorKey(f.actor.threadId, f.checkout, id) === args.clientRequestId,
       )!;
+      payloads.set(id, { title: args.title, task: args.task });
       const contributor = f.worker(id);
       projections.set(contributor.threadId, projection(contributor));
       received.add(id);
       if (received.size === 2) wake.resolve();
       await wake.promise;
-      projections
-        .get(f.actor.threadId)!
-        .subagents.push({
-          origin: "app_owned",
-          threadId: f.actor.threadId,
-          childThreadId: contributor.threadId,
-          id: "task-" + id,
-        });
+      projections.get(f.actor.threadId)!.subagents.push({
+        origin: "app_owned",
+        threadId: f.actor.threadId,
+        childThreadId: contributor.threadId,
+        id: "task-" + id,
+      });
       if (id === "lost") throw Error("Connection interrupted after native acceptance");
       return { structuredContent: { taskId: "task-" + id, childThreadId: contributor.threadId } };
     },
@@ -518,12 +519,36 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
     });
     return (await response.json()).result;
   };
-  const launch = (id: string, path: string) =>
-    request(f.actor, { action: "assign", id, title: "Edit " + path, paths: [path] });
+  const briefs = {
+    a: "Export exactly this binding, including its name.\n\n```js\nexport const alpha = 19;\n```\nEnd with a newline.",
+    b: "Export a named constant beta with value 23.\nPreserve the other worker’s export.",
+  };
+  const launch = (id: keyof typeof briefs, path: string, brief = briefs[id]) =>
+    request(f.actor, { action: "assign", id, title: "Edit " + path, paths: [path], brief });
   const launches = await Promise.all([launch("a", "first.js"), launch("b", "second.js")]);
   for (const launch of launches) assert.ok(!launch.isError, JSON.stringify(launch));
   assert.equal(nativeMutations, 2);
   assert.ok(!(await launch("a", "first.js")).isError);
+  assert.equal(nativeMutations, 2);
+  for (const id of ["a", "b"] as const) {
+    const payload = payloads.get(id)!;
+    assert.ok(payload.task.includes(briefs[id]), "native task lost the complete assignment brief");
+    assert.equal(payload.title, "Edit " + (id === "a" ? "first.js" : "second.js"));
+    const stored = await request(f.worker(id), { action: "read", id });
+    assert.equal(stored.structuredContent.brief, briefs[id]);
+  }
+  assert.equal((await launch("a", "first.js", "Export a different symbol.")).isError, true);
+  assert.equal(
+    (
+      await request(f.actor, {
+        action: "assign",
+        id: "missing",
+        title: "Short",
+        paths: ["new.txt"],
+      })
+    ).isError,
+    true,
+  );
   assert.equal(nativeMutations, 2);
   const a = f.worker("a"),
     b = f.worker("b");
@@ -563,7 +588,13 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
     ).isError,
     true,
   );
-  const lostArgs = { action: "assign", id: "lost", title: "Recover", paths: ["lost.txt"] };
+  const lostArgs = {
+    action: "assign",
+    id: "lost",
+    title: "Recover",
+    brief: "Retain the exact requested output across recovery.",
+    paths: ["lost.txt"],
+  };
   assert.equal((await request(f.actor, lostArgs)).isError, true);
   assert.equal(f.status().assignments.find((a) => a.id === "lost")?.dispatch, "unconfirmed");
   const recovered = await request(
