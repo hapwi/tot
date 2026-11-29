@@ -9,5 +9,6 @@ SHA-256 f2ae055dcd34896729d177572ad2e193dd9ebaf8a51e68ea80de9a7230de2ec4
 https://easylist.to/easylist/easyprivacy.txt
 SHA-256 9bf667e13f8c1ad0f2be6e9259bb09693d8b018d0363e628d2f39dd96ddcb452
 
-The Ghostery filtering engine in @ghostery/adblocker is MPL 2.0 software.
-Source: https://github.com/ghostery/adblocker
+The Ghostery filtering engine in @ghostery/adblocker 2.20.3 and its Ghostery
+companion packages are MPL 2.0 software (https://www.mozilla.org/MPL/2.0/).
+Source for this version: https://github.com/ghostery/adblocker/tree/6f0610bf5eec1f31c4975ce0e707cdf47023e5b5

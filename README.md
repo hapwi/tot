@@ -119,6 +119,10 @@ The current [installer source](scripts/install.sh) supports an explicit version 
 
 The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.md), and [hosted-interface](docs/hosted-setup.md) guides describe setup and its acceptance limits. Match instructions to your selected release and current scripts. A complete fresh-machine walkthrough, new-device pairing, and browser-download Mac quarantine acceptance were not verified for this README. Embedded browsing is desktop-only; host-side Files, Git, and shipment inspection of remote worker computers remains unavailable.
 
+## License
+
+[MIT](LICENSE) applies to Tot-owned code. Third-party code and assets keep their own terms and notices. See [licensing and packaged notices](docs/licensing.md).
+
 ## For developers
 
 Read the [product brief](docs/product-brief.md), [project ownership](docs/owned-projects.md), and [T3 source baseline](docs/t3-chat-baseline.md). Tot owns conversation, background coordination and project execution in separate threads of its pinned backend. T3 remains the read-only source reference; legacy external workers retain their original identities and gates.

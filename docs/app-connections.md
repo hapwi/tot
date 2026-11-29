@@ -16,6 +16,21 @@ The main conversation uses its existing signed gateway. The bundled project-sess
 
 Reconnect revalidates the service and clears prior grants. Disconnect deletes locally held credentials and grants and aborts pending local requests. It does not revoke the vendor's account consent. OAuth refresh happens when needed; rejected refresh requires sign-in again. Existing provider processes can cache their tool catalog. Tot does not restart them automatically. Start a fresh provider session if a newly granted connection is missing. Cached tools reject calls after disconnection.
 
-Tot used [Synara ac736cc](https://github.com/Emanuele-web04/synara/tree/ac736ccf4df532afbdb5b058fd327c85caed0834) as a reference for catalog endpoints and progressive setup design. Brand marks are separately attributed Simple Icons CC0 artwork and remain their owners' trademarks. Tot does not copy Synara's loopback-only management restriction or its buffered SSE proxy. The pinned SDK handles streamed MCP responses.
+The presets use the vendors' published MCP endpoints. New Atlassian connections use v2, and new Netlify connections use its current host. Tot leaves saved URLs, sign-ins and grants unchanged. If a vendor retires a saved endpoint, add its current preset and authorize the new connection.
+
+| Preset | Vendor setup |
+| --- | --- |
+| Atlassian | [Atlassian MCP v2](https://support.atlassian.com/atlassian-ai-gateway/docs/how-to-upgrade-from-atlassian-mcp-v1-to-atlassian-mcp-v2/) |
+| Cloudflare | [Workers Bindings MCP](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/) |
+| Linear | [Linear MCP](https://linear.app/docs/mcp) |
+| Netlify | [Netlify remote MCP](https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/#connect-to-netlifys-remote-mcp-server) |
+| Notion | [Notion MCP](https://developers.notion.com/guides/mcp/get-started-with-mcp) |
+| Sentry | [Sentry MCP](https://blog.sentry.io/smarter-debugging-sentry-mcp-cursor/) |
+| Slack | [Slack MCP and app registration](https://docs.slack.dev/ai/slack-mcp-server) |
+| Stripe | [Stripe MCP](https://docs.stripe.com/mcp) |
+| Supabase | [Supabase remote MCP](https://supabase.com/blog/remote-mcp-server) |
+| Vercel | [Vercel MCP](https://vercel.com/docs/agent-resources/vercel-mcp) |
+
+Brand marks are Simple Icons CC0 artwork and remain their owners' trademarks.
 
 Focused fixture coverage runs with `node --test test/app-connections.test.ts test/app-connection-gateway.test.ts test/app-catalog.test.ts`. It covers validated state, exact grants, native-tool preservation, unsupported providers, cancelled/expired/replaced sign-ins, issuer/device/origin checks, refresh failure, disconnection races, catalog grouping and zero-fuzz backend patch application. These checks do not establish live vendor authentication or desktop/mobile visual acceptance.

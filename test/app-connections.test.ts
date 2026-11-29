@@ -144,6 +144,29 @@ function fixture(oauth = false) {
   };
 }
 
+test("new presets use current vendor endpoints without rewriting saved connections", async () => {
+  for (const [presetId, previous, current] of [
+    ["atlassian", "https://mcp.atlassian.com/v1/mcp", "https://mcp.atlassian.com/v2/mcp"],
+    ["netlify", "https://netlify-mcp.netlify.app/mcp", "https://mcp.netlify.com/mcp"],
+  ]) {
+    const f = fixture();
+    const existing = f.apps.create({ name: presetId, url: previous });
+    f.settings.set(
+      "app-connections-private-v1",
+      f.apps.saved().map((row) => ({ ...row, presetId })),
+    );
+    const saved = f.apps.saved();
+    const added = f.apps.create({ presetId });
+    assert.equal(added.url, current);
+    assert.equal(added.status, "disconnected");
+    assert.equal(added.presetId, presetId);
+    assert.deepEqual(f.apps.saved().filter((row) => row.id === existing.id), saved);
+    const view = await f.apps.view("https://tot.test/oauth/apps/callback");
+    assert.equal(view.connections.find((row) => row.id === existing.id)?.url, previous);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
 test("presets never imply connection, and validated tools require an exact explicit session grant", async () => {
   const f = fixture();
   assert.equal((await f.apps.view("https://tot.test/oauth/apps/callback")).connections.length, 0);

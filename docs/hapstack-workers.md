@@ -15,5 +15,3 @@ Focused integration checks cover initial dispatch, retained pins after reconstru
 ## Engineering references
 
 The read-only T3 reference at [`c82e1ba515c88922306a92a42c5ff1b0f686205f`](https://github.com/pingdotgg/t3code/tree/c82e1ba515c88922306a92a42c5ff1b0f686205f) separates shared Codex configuration from auth overlays and preserves Claude configuration without changing HOME/keychain identity. Those distinctions support using existing provider tools rather than introducing another runtime.
-
-Synara at [`12faafc6bd53ba797708a698dd1936f9167a0ab8`](https://github.com/Emanuele-web04/synara/tree/12faafc6bd53ba797708a698dd1936f9167a0ab8) still resolves Claude skills from the current installed-plugin registry and canonical cache paths, avoiding stale cache versions. Its MCP connectors use the application secret store and publish eligible registrations through session-scoped gateway credentials. Tot retains provider-owned account identity and explicit connection grants. No Synara code or dependency was imported.

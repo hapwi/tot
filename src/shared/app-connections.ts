@@ -9,13 +9,13 @@ export type AppPreset = {
   ownApp?: boolean;
 };
 
-// Synara ac736cc was a reference for the catalog endpoints.
+// Direct connection endpoints come from the vendors listed in docs/app-connections.md.
 // A preset is discovery information, never evidence of a usable connection.
 export const appPresets: AppPreset[] = [
   {
     id: "linear",
     name: "Linear",
-    description: "Find issues, plan projects and update your team.",
+    description: "Search Linear issues and work with projects.",
     category: "Popular",
     icon: "linear",
     url: "https://mcp.linear.app/mcp",
@@ -23,7 +23,7 @@ export const appPresets: AppPreset[] = [
   {
     id: "notion",
     name: "Notion",
-    description: "Find and work with pages and databases.",
+    description: "Search your Notion workspace and update its pages.",
     category: "Popular",
     icon: "notion",
     url: "https://mcp.notion.com/mcp",
@@ -31,7 +31,7 @@ export const appPresets: AppPreset[] = [
   {
     id: "supabase",
     name: "Supabase",
-    description: "Explore databases and manage your projects.",
+    description: "Inspect schemas, run queries and read Supabase project logs.",
     category: "Popular",
     icon: "supabase",
     url: "https://mcp.supabase.com/mcp",
@@ -39,7 +39,7 @@ export const appPresets: AppPreset[] = [
   {
     id: "vercel",
     name: "Vercel",
-    description: "Inspect projects, deployments and logs.",
+    description: "Look up Vercel deployments and get build logs.",
     category: "Popular",
     icon: "vercel",
     url: "https://mcp.vercel.com/",
@@ -47,7 +47,7 @@ export const appPresets: AppPreset[] = [
   {
     id: "stripe",
     name: "Stripe",
-    description: "Work with customers, payments and documentation.",
+    description: "Look up Stripe customers, invoices and payments.",
     category: "Popular",
     icon: "stripe",
     url: "https://mcp.stripe.com/",
@@ -55,7 +55,7 @@ export const appPresets: AppPreset[] = [
   {
     id: "slack",
     name: "Slack",
-    description: "Search and work in your workspace. Requires your own OAuth app.",
+    description: "Search Slack messages and threads. Connect through your own Slack app.",
     category: "Productivity",
     icon: "slack",
     url: "https://mcp.slack.com/mcp",
@@ -64,15 +64,15 @@ export const appPresets: AppPreset[] = [
   {
     id: "atlassian",
     name: "Atlassian",
-    description: "Find Jira issues and Confluence pages.",
+    description: "Search across Jira and Confluence.",
     category: "Productivity",
     icon: "atlassian",
-    url: "https://mcp.atlassian.com/v1/mcp",
+    url: "https://mcp.atlassian.com/v2/mcp",
   },
   {
     id: "sentry",
     name: "Sentry",
-    description: "Investigate errors, issues and releases.",
+    description: "Find Sentry issues and read error details.",
     category: "Developer tools",
     icon: "sentry",
     url: "https://mcp.sentry.dev/mcp",
@@ -80,7 +80,7 @@ export const appPresets: AppPreset[] = [
   {
     id: "cloudflare",
     name: "Cloudflare",
-    description: "Work with Workers, KV, R2 and D1.",
+    description: "Manage Workers bindings for KV, R2 and D1.",
     category: "Developer tools",
     icon: "cloudflare",
     url: "https://bindings.mcp.cloudflare.com/mcp",
@@ -88,10 +88,10 @@ export const appPresets: AppPreset[] = [
   {
     id: "netlify",
     name: "Netlify",
-    description: "Inspect and manage your sites and deployments.",
+    description: "Work with Netlify projects and inspect deploys.",
     category: "Developer tools",
     icon: "netlify",
-    url: "https://netlify-mcp.netlify.app/mcp",
+    url: "https://mcp.netlify.com/mcp",
   },
 ];
 

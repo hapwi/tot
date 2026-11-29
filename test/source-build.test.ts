@@ -59,8 +59,12 @@ test("offline connection screens carry their artwork without a host or built cli
   await writeFile(join(source, "main.ts"), "export const offline = true;");
   await writeFile(join(source, "service-screen.html"), '<img src="service-tot.png">');
   await writeFile(join(directory, "public/assets/tot-marble.png"), "existing Tot artwork");
+  const notice = "browser-filter-lists.NOTICE.txt";
+  const noticeBytes = await readFile(new URL(`../desktop/${notice}`, import.meta.url));
+  await writeFile(join(source, notice), noticeBytes);
   await stageDesktopSource(source, output);
   assert.equal(await readFile(join(output, "service-tot.png"), "utf8"), "existing Tot artwork");
+  assert.deepEqual(await readFile(join(output, notice)), noticeBytes);
 });
 
 test("desktop staging preserves module and sandboxed CommonJS preload filenames", async (t) => {

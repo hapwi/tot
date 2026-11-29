@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New Atlassian and Netlify connections use the vendors' current MCP endpoints. Saved connections stay unchanged.
+- Include Tot's MIT license with the app and update the bundled Pierre Diffs and browser filtering notices.
+
 - On iPhone, a sent message now travels as one bubble. The bubble forms around your text in the composer and springs into its place in the conversation with a small settle. The text changes to its final layout while the bubble is moving, so nothing jumps when it lands.
 
 - The iPhone app recognizes a Tot host update started on another device and keeps your place while chat reconnects and syncs.
