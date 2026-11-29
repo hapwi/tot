@@ -4,7 +4,7 @@
 
 - Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.
 
-- The iPhone simulator opens with fewer startup steps. Its preview uses clearer video and switches feeds sooner when the live picture stalls. While reconnecting, it can show a still image. The camera button captures the full-resolution screen.
+- The iPhone simulator opens with fewer startup steps. Its preview uses clearer video and switches feeds sooner when the live picture stalls. While reconnecting, it can show a still image. Dragging and scrolling stay responsive when pointer updates arrive quickly. The camera button still captures the full-resolution screen.
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 

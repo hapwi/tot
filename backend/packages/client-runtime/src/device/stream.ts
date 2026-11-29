@@ -96,6 +96,7 @@ const RETRY_DELAY_MS = 1_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
 const PROXY_AVCC_START_MS = 2_500;
 const PROXY_VIDEO_STALL_MS = 5_000;
+const PROXY_VIDEO_RETRY_DELAY_MS = 150;
 const MJPEG_FRAME_CHECK_MS = 250;
 const FRAME_DURATION_US = 16_667;
 const SEMU_MAGIC = 0x53454d55;
@@ -639,10 +640,13 @@ export function createDeviceStreamClient(
     if (stopped || retryTimers.has(channel)) return;
     retryTimers.set(
       channel,
-      setTimeout(() => {
-        retryTimers.delete(channel);
-        run();
-      }, RETRY_DELAY_MS),
+      setTimeout(
+        () => {
+          retryTimers.delete(channel);
+          run();
+        },
+        preferHttpVideo && channel === "video" ? PROXY_VIDEO_RETRY_DELAY_MS : RETRY_DELAY_MS,
+      ),
     );
   };
 

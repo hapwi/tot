@@ -581,9 +581,9 @@ describe("shared device stream readiness and recovery", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("reopens a backlogged iOS feed for a fresh keyframe while keeping input connected", async () => {
+  it.each([false, true])("reopens a backlogged iOS feed while keeping input connected (preferHttpVideo=%s)", async (preferHttpVideo) => {
     const { client, videoBodies, decoders, events, decodedFrame, signals, sockets, drawImage } =
-      recoveryFixture("ios", false);
+      recoveryFixture("ios", false, preferHttpVideo);
     client.start();
     await vi.advanceTimersByTimeAsync(0);
     const socket = sockets[0]!;
@@ -605,7 +605,9 @@ describe("shared device stream readiness and recovery", () => {
     expect(socket.close).not.toHaveBeenCalled();
     client.sendTouch("begin", 0.2, 0.3);
     expect(socket.send).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(preferHttpVideo ? 149 : 999);
+    expect(videoBodies).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(videoBodies).toHaveLength(2);
     videoBodies[1]!.enqueue(
       new Uint8Array([...envelope(1, [1, 0x64, 0, 0x1f]), ...envelope(2, [4])]),

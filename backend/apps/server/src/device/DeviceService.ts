@@ -692,16 +692,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       });
     }
 
-    // Favor legible text over 60 fps at the simulator's native resolution.
+    // Keep the live feed sharp at desktop panel sizes without encoding the
+    // whole Retina framebuffer for every update. PNG capture is independent.
     // An older helper that cannot tune its encoder can still serve the preview.
     yield* HttpClientRequest.patch(
       `${prefix}/helper/${encodeURIComponent(device.id)}/stream-settings`,
     ).pipe(
       HttpClientRequest.bodyJson({
-        h264Bitrate: 12_000_000,
+        maxDimension: 1920,
+        h264Bitrate: 8_000_000,
         h264Fps: 30,
         mjpegQuality: 0.9,
-        mjpegFps: 18,
+        mjpegFps: 24,
       }),
       Effect.flatMap((request) => executeHub(ready.hub, request)),
       Effect.flatMap(HttpClientResponse.filterStatusOk),
