@@ -66,6 +66,12 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
+## 0.73.5 candidate
+
+- Project bots can take checked Foundry work straight to a pull request when you ask to ship in chat. No extra Workspace approval or Git worker is needed.
+
+- The Workspace picker starts with current previews. Older workspaces are still available under Show older workspaces.
+
 ## 0.73.4 - 2026-11-30
 
 Published as [`v0.73.4`](https://github.com/hapwi/tot/releases/tag/v0.73.4) from `b04b5d44c58fc14cd66e07e36a845ad029653860`. GitHub release `463309368` was marked Latest stable with twelve verified assets.

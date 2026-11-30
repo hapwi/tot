@@ -9,6 +9,58 @@ import type { ChatMessage, ChatProjection, ChatRun } from "./contracts.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { projectBotOriginRun } from "./project-bots.ts";
 
+// Direct chat authority: a release instruction is enough. Conditional holds and requests
+// to inspect, approve or defer are not instructions to publish.
+const chatShip = /^(?:yes[, ]+|yeah[, ]+)?(?:please\s+)?(?:we need to\s+|go ahead and\s+)?(?:ship(?:\s+and\s+release)?|publish|release|open (?:a|the) (?:pr|pull request)(?: for)?)\s*(?:(?:it|this|the)\s*)?(?:(?:reviewed\s+)?(?:foundry\s+)?(?:changes|release|update|work)\s*)?(?:privately\s*)?(?:once (?:this is|this|it is) done\s*)?(?:,?\s*please)?[.!]?$/i;
+const getShipped = /^(?:please\s+)?get (?:it|this|the (?:foundry )?changes) shipped(?:,?\s*please)?[.!]?$/i;
+
+export async function resolveProjectBotPublicationAuthority(
+  chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
+  binding: (ActingFor & { stopped: boolean }) | null,
+  projection: ChatProjection,
+  run: ChatRun,
+) {
+  const session = chat.session();
+  if (!session || !binding || binding.stopped || binding.route !== "persona" ||
+      !binding.messageId || !binding.projectId || binding.threadId !== projection.thread.id ||
+      binding.projectId !== projection.thread.projectId || binding.environmentId !== session.environmentId ||
+      hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id))
+    return null;
+  const { environmentId, originId, projectId, threadId: owner, dispatch, messageId } = binding;
+  const target = { environmentId, threadId: owner, messageId };
+  const main = await chat.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
+  const message = main.messages.find((item) => item.id === originId);
+  if (!message || main.thread.id !== session.threadId || main.thread.archivedAt || main.thread.deletedAt ||
+      hasPendingPublicationReview(main, message.runId)) return null;
+  const composerKey = "project-bot-input:" + originId;
+  const receipt = chat.store.get<string>(composerKey);
+  const text = userRequestText(message, session, binding, receipt);
+  const normalized = text?.trim().replace(/\s+/g, " ");
+  if (!text || !normalized || (!chatShip.test(normalized) && !getShipped.test(normalized) &&
+      !explicitlyAuthorizesPublication(text)))
+    return null;
+  const assertCurrent = () => {
+    const live = chat.session();
+    if (!live || live.id !== session.id || live.epoch !== session.epoch ||
+        live.threadId !== session.threadId || live.environmentId !== environmentId ||
+        chat.rpc.runtime().environmentId !== environmentId ||
+        JSON.stringify(actingFor(chat.store, target)) !== JSON.stringify(binding) ||
+        chat.store.get("stopped-run:" + run.id) ||
+        chat.store.get("task-closed:" + originId) ||
+        chat.store.get<string>(composerKey) !== receipt || continuationGate(chat.store, originId))
+      throw new Error("The chat publication instruction changed or is held.");
+  };
+  assertCurrent();
+  const request: TrustedHostPublicationRequest = {
+    route: "project-bot", originId, projectId, environmentId, owner, runId: run.id, dispatch,
+    privateOnly: /\bprivately\b/i.test(text),
+    requestDigest: createHash("sha256").update(JSON.stringify([
+      session.id, session.epoch, target, binding.boundAt, originId, run.id, text,
+    ])).digest("hex"),
+  };
+  return { request, assertCurrent };
+}
+
 const previewReview =
   /(?:(?:an?|any|another|additional|extra|further|separate|redundant|manual) )*(?:(?:foundry )?preview (?:review|approval|click)(?: click)?|(?:click|approval|review) (?:in|on|for) (?:the )?(?:foundry )?preview)/.source;
 const waiver = new RegExp(

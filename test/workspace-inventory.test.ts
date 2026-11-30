@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { createWorkspaceInventory } from "../web/src/lib/workspace-inventory.ts";
+import { createWorkspaceInventory, currentWorkspaces } from "../web/src/lib/workspace-inventory.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -219,4 +219,13 @@ test("the cache bounds idle projects while preserving mounted subscribers", asyn
   assert.deepEqual(f.scope("32").getSnapshot().items, ["32"]);
   assert.deepEqual(pinned.getSnapshot().items, ["mounted"]);
   stop();
+});
+
+test("the workspace picker keeps current and live previews and leaves old ones in history", () => {
+  const old = { isDefault: false, running: false, workspace: { services: [], reviewed: true, waiting: { previous: true } } };
+  const latest = { ...old, isDefault: true };
+  const running = { ...old, running: true };
+  const starting = { ...old, workspace: { services: [{ state: "starting" }] } };
+  const interrupted = { ...old, workspace: { services: [], preview: { pending: true } } };
+  assert.deepEqual(currentWorkspaces([old, latest, running, starting, interrupted]), [latest, running, starting, interrupted]);
 });

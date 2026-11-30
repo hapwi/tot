@@ -9,7 +9,7 @@ import {
 } from "react";
 import { post } from "@/lib/api";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";
-import { createWorkspaceInventory } from "@/lib/workspace-inventory";
+import { createWorkspaceInventory, currentWorkspaces } from "@/lib/workspace-inventory";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,8 +27,7 @@ import type { previewCatalog } from "../../../../foundry/preview";
 import type { previewServerStatus } from "../../../../foundry/processes";
 import type { RunCommand } from "../../../../foundry/commands";
 
-// The project bot runs every preview operation. This surface reads live state, opens the running
-// app and records the user's explicit approval. It never starts, stops or reselects work.
+// Workspace displays the bot's work and running previews. Release decisions stay in chat.
 
 export type Workspace = ReturnType<typeof previewCatalog>[number] & {
   commands: RunCommand[];
@@ -157,7 +156,7 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
       explanation = `Not in this preview yet: ${missing.map((a) => a.title).join(", ")}.`;
     } else {
       [status, tone] = [
-        p?.approved ? "Approved · app not running" : "App not running",
+        "App not running",
         "secondary",
       ];
       explanation = workspace.services.length
@@ -195,15 +194,21 @@ function openUrl(nav: ContextType<typeof LocalNavigationContext>, url: string) {
 }
 
 export function WorkspacePreview({ projectId }: { projectId: string }) {
-  const { items, error, stale, epoch, mutate } = useWorkspaceInventory(projectId);
+  const { items, error, stale, epoch } = useWorkspaceInventory(projectId);
   // The selection belongs to one project; switching projects falls back to that project's default.
   const [selection, setSelection] = useState({ epoch, projectId, owner: "" });
   const owner =
     selection.epoch === epoch && selection.projectId === projectId ? selection.owner : "";
   const nav = useContext(LocalNavigationContext);
   const states = items ? describeWorkspaces(items) : [];
-  const chosen = states.find((s) => s.workspace.owner === owner) ?? states.find((s) => s.isDefault);
-  const picker = states.length > 1;
+  const active = currentWorkspaces(states);
+  const older = states.length - active.length;
+  const scope = JSON.stringify([epoch, projectId]);
+  const [historyScope, setHistoryScope] = useState("");
+  const showHistory = historyScope === scope;
+  const visible = showHistory ? states : active;
+  const chosen = visible.find((s) => s.workspace.owner === owner) ?? visible.find((s) => s.isDefault);
+  const picker = visible.length > 1;
   return (
     <section className="h-full overflow-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4 sm:p-6">
@@ -216,6 +221,12 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
         {stale && items?.length ? (
           <p role="status" className="text-ui text-muted-foreground">Showing the last workspace state.</p>
         ) : null}
+        {older > 0 && (
+          <Button variant="ghost" size="sm" className="self-start" aria-expanded={showHistory}
+            onClick={() => setHistoryScope(showHistory ? "" : scope)}>
+            {showHistory ? "Hide older workspaces" : `Show older workspaces (${older})`}
+          </Button>
+        )}
         {picker && (
           <Field>
             <FieldLabel htmlFor="preview-workspace">Workspace</FieldLabel>
@@ -233,7 +244,7 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
               </SelectTrigger>
               <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
                 <SelectGroup>
-                  {states.map((s) => (
+                  {visible.map((s) => (
                     <SelectItem
                       key={s.workspace.owner}
                       value={s.workspace.owner}
@@ -267,8 +278,6 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
             <PreviewDetails
               key={JSON.stringify([epoch, projectId, chosen.workspace.owner])}
               board={chosen.workspace}
-              projectId={projectId}
-              mutate={mutate}
             />
           </>
         ) : (items || !error) && (
@@ -290,41 +299,8 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
   );
 }
 
-function PreviewDetails({
-  board,
-  projectId,
-  mutate,
-}: {
-  board: Workspace;
-  projectId: string;
-  mutate: (write: () => Promise<Workspace[]>) => Promise<void>;
-}) {
-  const p = board.preview,
-    current = p?.current;
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const approvable = Boolean(current && !p?.pending && (current.whole || current.ids.length));
-  /** The user's explicit review decision is the one write this surface makes. */
-  async function approve(snapshot: string) {
-    setBusy(true);
-    setError("");
-    try {
-      await mutate(async () => previewItems(
-        await post<Inventory>("/api/project-work/preview", {
-          projectId,
-          owner: board.owner,
-          action: "approve-preview",
-          revision: board.revision,
-          previewVersion: p?.version ?? 0,
-          snapshot,
-        }),
-      ));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Approval was not recorded.");
-    } finally {
-      setBusy(false);
-    }
-  }
+function PreviewDetails({ board }: { board: Workspace }) {
+  const current = board.preview?.current;
   return (
     <>
       <section aria-label="In this preview" className="flex flex-col gap-2">
@@ -369,33 +345,6 @@ function PreviewDetails({
           )
         )}
       </section>
-      {current && (p?.approved || approvable) && (
-        <div className="flex flex-wrap items-center gap-2 border-t pt-4 text-ui">
-          {p?.approved ? (
-            <Badge variant="success">You approved this preview</Badge>
-          ) : (
-            <>
-              <span className="min-w-0 flex-1 text-muted-foreground">
-                Approve after checking the running app.
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => void approve(current.snapshot)}
-              >
-                {busy && <Spinner data-icon="inline-start" className="size-3.5" />}
-                Approve this preview
-              </Button>
-            </>
-          )}
-        </div>
-      )}
-      {error && (
-        <p role="alert" className="break-words text-ui text-destructive">
-          {error}
-        </p>
-      )}
       <Terminals board={board} />
     </>
   );
@@ -498,7 +447,7 @@ export function WorkspacePreviewSummary({
         {error} {error || stale ? "The last workspace list was empty." : "No managed workspace yet."}
       </p>
     );
-  const others = states.filter((s) => !s.isDefault);
+  const others = currentWorkspaces(states).filter((s) => !s.isDefault);
   const active = chosen.workspace.services.filter((s) => s.state !== "stopped");
   return (
     <section aria-label="Foundry preview" className="flex flex-col gap-1.5 px-2 py-1.5">

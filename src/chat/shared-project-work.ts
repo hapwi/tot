@@ -181,13 +181,15 @@ export const sharedWorkTool: McpTool = {
 
 export const projectReviewTool: McpTool = {
   name: "tot_foundry_review",
-  description: "Recover a reviewed Foundry release yourself, in its existing workspace. Use list to find the exact owner, group and snapshot. Reconcile uses the current remote base and never needs worker write access. If paths conflict, pass path for details, then resolve against the returned baseCommit. Check the returned group in Foundry's isolated runner, then use preview to show it for any required approval. Prepare stages a private Git checkout only after the exact checks and approval. This tool never commits, pushes, or approves.",
+  description: "Own a Foundry release in its existing workspace. Use list to find the exact owner, group and snapshot, reconcile if the base moved, then check the returned group in Foundry's isolated runner. For an authorized release use open-pr with the exact checked group, title and body. Tot verifies the user's actual chat instruction and opens the PR from the prepared tree. No Workspace approval or Git worker is needed. Link the returned PR. This tool never merges, tags or releases.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
     required: ["action"],
     properties: {
-      action: { enum: ["list", "reconcile", "check", "preview", "prepare"] },
+      action: { enum: ["list", "reconcile", "check", "preview", "prepare", "open-pr"] },
+      title: { type: "string", description: "Pull request title for open-pr." },
+      body: { type: "string", description: "Optional pull request description for open-pr." },
       owner: { type: "string" },
       group: { type: "string" },
       snapshot: { type: "string" },

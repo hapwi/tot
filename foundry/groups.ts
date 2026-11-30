@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Store } from "../src/store.ts";
 import { importCommit, saveSnapshot, snapshotRecord } from "./snapshots.ts";
 import type { Assignment, Board } from "./workspace.ts";
-import { matchingPreparedCommit, type PreparedPublication } from "./publication.ts";
+import { matchingPreparedCommit, type PreparedPublication, type PublicationAuthorization } from "./publication.ts";
 import { reconcileFiles } from "./reconciliation.ts";
 
 type Evidence = {
@@ -22,6 +22,7 @@ type Link = {
   commit: string;
   mergeCommit: string | null;
   checkedAt: string;
+  authorization?: PublicationAuthorization;
 };
 function contribution(a: Assignment) {
   return {
@@ -351,6 +352,14 @@ export function recordGroupPreparation(
   updateGroup(store, board, id, (g) => g.preparations.push(receipt));
 }
 
+export function recordGroupPullRequest(store: Store, board: Scope, id: string, link: Link) {
+  updateGroup(store, board, id, (group) => {
+    const index = group.links.findIndex((item) => item.url === link.url);
+    if (index < 0) group.links.push(link);
+    else group.links[index] = link;
+  });
+}
+
 export async function traceGroup(store: Store, board: Board, id: string) {
   const group = groupRecord(store, board, id);
   const observed: Link[] = [];
@@ -386,7 +395,8 @@ export async function traceGroup(store: Store, board: Board, id: string) {
         for (const link of observed) {
           const index = g.links.findIndex((l) => l.url === link.url && l.commit === link.commit);
           if (index < 0) g.links.push(link);
-          else if (g.links[index]!.checkedAt <= link.checkedAt) g.links[index] = link;
+        else if (g.links[index]!.checkedAt <= link.checkedAt)
+          g.links[index] = { ...g.links[index], ...link };
         }
       })
     : group;

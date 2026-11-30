@@ -1,12 +1,14 @@
 import { parseGithubRemote } from "../src/github-deployment-history.ts";
 import { projectGit as git, remoteBase } from "../backend/packages/shared/src/projectGitSource.ts";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Store } from "../src/store.ts";
 import { exportPatch, gitFileOid, snapshotRecord } from "./snapshots.ts";
 
 export type TrustedHostPublicationRequest = {
+  route?: "project-bot";
+  privateOnly?: boolean;
   originId: string;
   projectId: string;
   environmentId: string;
@@ -221,6 +223,17 @@ export type PreparedPublication = Omit<Awaited<ReturnType<typeof preparePublicat
   authorization?: PublicationAuthorization;
   preview?: { snapshot: string; version: number; approvedAt: string; groups: string[] };
 };
+export async function preparedTreeIsCurrent(workspace: string, prep: PreparedPublication) {
+  try {
+    return /^tot\/review-[0-9a-f-]{36}$/.test(prep.branch) &&
+      prep.path === join(workspace, prep.branch.slice(4)) &&
+      realpathSync(prep.path) === prep.path && lstatSync(join(prep.path, ".git")).isDirectory() &&
+      (await git(prep.path, ["symbolic-ref", "HEAD"])).trim() === "refs/heads/" + prep.branch &&
+      (await git(prep.path, ["write-tree"])).trim() === prep.tree;
+  } catch {
+    return false;
+  }
+}
 /** A branch name alone does not identify which changes were published. */
 export async function matchingPreparedCommit(prep: PreparedPublication, commit: string) {
   if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(commit)) return false;
