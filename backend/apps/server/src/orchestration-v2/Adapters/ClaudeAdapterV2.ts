@@ -1,3 +1,4 @@
+import {isManagedWorkspace} from "@t3tools/shared/totManagedWorkspace";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
 import { contributorSlot, isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1113,7 +1114,7 @@ export function makeClaudeQueryOptions(input: {
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
-  if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(input.threadId)) {
+  if (process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(input.cwd))) {
     // The SDK sends this server over its control channel. Only the authenticated Tot gateway
     // may perform project operations. Apply the same policy when resuming the native session.
     const tot = input.mcpServers?.tot;
@@ -8873,7 +8874,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return false;
           }),
           refreshPlugins: () => Effect.gen(function* () {
-            if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(input.threadId)) return;
+            if (process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(input.runtimePolicy.cwd))) return;
             const live = yield* Ref.get(queryContext);
             if (live === null) return; // The next query reads the current profile.
             if ((yield* Ref.get(activeTurn)) !== null || (yield* liveProcessRunsBackgroundWork(live)))

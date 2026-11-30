@@ -87,6 +87,12 @@ function object(store: Store, id: string) {
   if (!file) throw new Error("Missing project file version.");
   return file;
 }
+export function gitFileOid(store: Store, id: string, algorithm: "sha1" | "sha256") {
+  const file = object(store, id);
+  const hash = createHash(algorithm).update("blob " + file.size + "\0");
+  for (const part of file.parts) hash.update(chunk(store, part));
+  return hash.digest("hex");
+}
 export function saveBytes(store: Store, bytes: Buffer) {
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize)

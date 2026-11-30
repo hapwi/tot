@@ -1,3 +1,4 @@
+import { assertSeparateManagedWorkspace } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
   chunkSize,
   projectPath,
@@ -137,9 +138,20 @@ function snapshot(root: string, path: string) {
 const lastBlob = (file: FileDraft) =>
   file.versions.length ? file.versions[file.versions.length - 1]!.blob : file.base;
 function gitState(root: string) {
+  const branch = git(root, ["symbolic-ref", "--short", "HEAD"]).trim();
+  const defaults = git(root, ["for-each-ref", "--format=%(symref)", "refs/remotes"])
+    .split("\n")
+    .filter(Boolean);
+  if (
+    ["main", "master"].includes(branch) ||
+    defaults.some(
+      (ref) => ref.startsWith("refs/remotes/") && ref.split("/").slice(3).join("/") === branch,
+    )
+  )
+    throw new Error("Choose a feature branch for shared work. The default branch is protected.");
   return {
     head: git(root, ["rev-parse", "--verify", "HEAD"]).trim(),
-    branch: git(root, ["symbolic-ref", "--short", "HEAD"]).trim(),
+    branch,
     index: hash(git(root, ["ls-files", "--stage", "-z"])),
   };
 }
@@ -232,7 +244,7 @@ export function projectTeamActivity(store: Store, projectId: string, ownerThread
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
   description:
-    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a managed workspace open optionally takes source files or directories to seed or a workspace to fork. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. materialize with revision returns a fresh directory for checks. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. No action commits or publishes.",
+    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a managed workspace open optionally takes source files or directories to seed or a workspace to fork. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -246,6 +258,9 @@ export const sharedWorkTool: McpTool = {
           "restore",
           "tree",
           "materialize",
+          "check",
+          "publication-status",
+          "prepare-publication",
           "export",
           "import-handoff",
           "chunk",
@@ -286,6 +301,15 @@ export const sharedWorkTool: McpTool = {
       sourceId: { type: "string" },
       sourceRevision: { type: "integer" },
       snapshot: { type: "string" },
+      command: {
+        type: "string",
+        description:
+          "Command to run in a disposable, network-isolated copy of the selected snapshot.",
+      },
+      token: {
+        type: "string",
+        description: "Observed publication-status token for the precise remote and default tip.",
+      },
       offset: { type: "integer" },
       final: { type: "boolean" },
       path: { type: "string" },
@@ -315,6 +339,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     !!actor.managedRoot &&
     dirname(root) === actor.managedRoot &&
     /^[0-9a-f]{64}$/.test(root.split("/").at(-1)!);
+  if (managed) assertSeparateManagedWorkspace(actor.root, root);
   const sibling = (board: Board, allowReviewedFork = false) => {
     if (typeof args.workspace !== "string") throw new Error("Select a workspace from workspaces.");
     const other = store.get<Board>(boardKey(actor.environmentId, args.workspace));
@@ -449,6 +474,26 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     )
       throw new Error("This thread is outside the team.");
   };
+  if (action === "publication-status" || action === "prepare-publication") {
+    const board = load();
+    lead(board);
+    if (!board.initialSnapshot) throw new Error("Choose a Tot-managed workspace.");
+    if (action === "publication-status")
+      return { publication: { kind: "status" as const, root: actor.root } };
+    revision(board);
+    if (board.completed?.outcome !== "reviewed")
+      throw new Error("Finish the local review before preparing publication.");
+    return {
+      publication: {
+        kind: "prepare" as const,
+        root: actor.root,
+        workspace: root,
+        base: board.exportBase ?? board.initialSnapshot,
+        head: board.head,
+        token: args.token,
+      },
+    };
+  }
   if (action === "materialize" || action === "export") {
     // Pin the reviewed immutable objects before doing filesystem IO. Other processes can keep
     // proposing changes while a large snapshot is being written.

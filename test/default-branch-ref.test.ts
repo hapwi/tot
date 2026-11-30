@@ -86,7 +86,9 @@ test("tracking refresh leaves the default branch untouched both while checked ou
 test("a diverged local default and mismatched upstream are never rewritten", async (t) => {
   const f = fixture(t);
   f.git(f.workspace, "switch", "trunk");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "current");
   const unique = f.commit(f.workspace, "unique local work");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "ahead");
   f.git(f.workspace, "switch", "feature");
   const tip = f.advance();
   assert.equal(await refreshDefaultTrackingRef(f.workspace), "diverged");

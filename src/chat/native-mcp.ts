@@ -1,3 +1,4 @@
+import { canIsolateProject } from "./project-history.ts";
 import { projectTeams, teamSummary } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
@@ -52,7 +53,6 @@ import {
 } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { canIsolateProject } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
@@ -944,7 +944,9 @@ export class NativeMcp {
         if (!project) throw new Error("The project bot's workspace is unavailable.");
         projectRoot = project.workspaceRoot;
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
-        isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "shared";
+        if (isolation === "shared" && workspace === resolve(projectRoot))
+          throw new Error("Choose managed isolation to share work outside the registered checkout.");
+        isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "managed";
       }
       assertCurrent();
       workerReport?.assertCurrent();

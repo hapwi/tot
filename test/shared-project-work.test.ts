@@ -2,7 +2,15 @@ import { assertManagedCleanupOwners } from "../src/managed-worktree-cleanup.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync, fork } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
@@ -907,4 +915,140 @@ test("non-Git teams recover streamed versions, fork and import reviewed handoffs
   const later = decide(next, "export");
   assert.equal(Reflect.get(later, "base"), initial);
   assert.deepEqual(readFileSync(Reflect.get(later, "path")), readFileSync(patch));
+});
+
+test("review and publication survive local divergence and stale or conflicting remote tips without changing main", async (t) => {
+  const { checkProjectSnapshot } = await import("../src/chat/project-check.ts");
+  const { publicationStatus, preparePublication } =
+    await import("../src/chat/project-publication.ts");
+  const { assertSeparateManagedWorkspace } =
+    await import("../backend/packages/shared/src/totManagedWorkspace.ts");
+  const f = setup(t),
+    parent = join(f.data, "managed"),
+    checkout = join(parent, "f".repeat(64));
+  mkdirSync(checkout, { recursive: true });
+  const actor = { ...f.actor, managedRoot: parent, checkout };
+  const symlink = join(parent, "alias");
+  symlinkSync(f.root, symlink);
+  assert.throws(
+    () => assertSeparateManagedWorkspace(f.root, join(symlink, "nested", "new")),
+    /outside/,
+  );
+  const remote = join(f.data, "remote.git"),
+    peer = join(f.data, "peer");
+  git(f.root, "clone", "--bare", f.root, remote);
+  git(f.root, "remote", "add", "origin", remote);
+  git(f.root, "fetch", "origin");
+  git(f.root, "branch", "--set-upstream-to=origin/main", "main");
+  git(f.root, "clone", remote, peer);
+  git(peer, "config", "user.name", "Peer");
+  git(peer, "config", "user.email", "fixture@example.invalid");
+  // Local-only history and staged, unstaged and untracked work must all survive.
+  git(f.root, "commit", "--allow-empty", "-qm", "Local main only");
+  writeFileSync(join(f.root, "pending"), "staged");
+  git(f.root, "add", "pending");
+  writeFileSync(join(f.root, "pending"), "unstaged");
+  writeFileSync(join(f.root, "scratch"), "untracked");
+  const mainState = () => [
+    git(f.root, "show-ref"),
+    git(f.root, "rev-parse", "HEAD"),
+    readFileSync(join(f.root, ".git/index")).toString("hex"),
+    ...["first.js", "pending", "scratch"].map((p) => readFileSync(join(f.root, p), "utf8")),
+  ];
+  const initial = mainState();
+  const changeRemote = (path: string, text: string) => {
+    writeFileSync(join(peer, path), text);
+    git(peer, "add", path);
+    git(peer, "commit", "-qm", "Remote " + text);
+    git(peer, "push", "origin", "main");
+    return git(peer, "rev-parse", "HEAD");
+  };
+  const owner = (action: string, args: Args = {}) =>
+    sharedProjectWork(f.store, actor, { action, ...args });
+  const board = () => teamSummary(f.store, actor.environmentId, checkout)!;
+  const decide = (action: string, args: Args = {}) =>
+    owner(action, { revision: board().revision, ...args });
+  const prepare = async (token: string) => {
+    const v = decide("prepare-publication", { token });
+    assert.ok("publication" in v && v.publication?.kind === "prepare");
+    const p = v.publication;
+    return preparePublication(f.store, p.root, p.workspace, p.base, p.head, p.token);
+  };
+  const worker = {
+    ...actor,
+    parentId: actor.threadId,
+    threadId:
+      "thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3A" +
+      contributorKey(actor.threadId, checkout, "edit"),
+  };
+  owner("open", { paths: ["second.js"] });
+  owner("assign", {
+    id: "edit",
+    title: "Export",
+    brief: "Save the reviewed export.",
+    paths: ["result.txt"],
+  });
+  sharedProjectWork(f.store, worker, {
+    action: "write",
+    id: "edit",
+    path: "result.txt",
+    version: null,
+    text: "42\n",
+  });
+  sharedProjectWork(f.store, worker, { action: "handoff", id: "edit", evidence: "Checked export" });
+  assert.equal(board().assignments[0]?.status, "ready");
+  const base = await publicationStatus(f.root);
+  await assert.rejects(prepare(base.token), /Finish/);
+  decide("integrate", { id: "edit" });
+  if (process.platform === "linux" && existsSync("/usr/bin/bwrap")) {
+    const check = await checkProjectSnapshot(f.store, actor, {
+      revision: board().revision,
+      command: `test ! -e '${f.root}' && test ! -e .git && node -e 'if(+require("fs").readFileSync("result.txt") !== 42) process.exit(1)' && echo checked`,
+    });
+    assert.equal(check.passed, true, check.stderr);
+    assert.equal(check.stdout.trim(), "checked");
+    const failed = await checkProjectSnapshot(f.store, actor, {
+      revision: board().revision,
+      command: "exit 37",
+    });
+    assert.equal(failed.exitCode, 37);
+    assert.equal(failed.passed, false);
+    await assert.rejects(
+      checkProjectSnapshot(f.store, worker, { revision: board().revision, command: "true" }),
+      /owner/,
+    );
+  }
+  decide("finish", { evidence: "Verified reviewed export and source isolation" });
+  const tip = changeRemote("other", "Independent change");
+  await assert.rejects(prepare(base.token), /base changed/);
+  const status = await publicationStatus(f.root);
+  assert.equal(status.commit, tip);
+  assert.notEqual(status.tracking, tip);
+  assert.equal(status.localMatchesRemote, false);
+  const prepared = await prepare(status.token);
+  assert.equal(git(prepared.path, "branch", "--show-current"), prepared.branch);
+  assert.match(prepared.branch, /^tot\/review-/);
+  assert.equal(git(prepared.path, "branch", "--list", "main"), "");
+  assert.equal(git(prepared.path, "rev-parse", "--git-common-dir"), ".git");
+  assert.equal(git(prepared.path, "rev-parse", "HEAD"), tip);
+  assert.equal(git(prepared.path, "diff", "--cached", "--name-only"), "result.txt");
+  assert.equal(readFileSync(join(prepared.path, "result.txt"), "utf8"), "42\n");
+  const collision = changeRemote("second.js", "Changed after import");
+  await assert.rejects(
+    prepare((await publicationStatus(f.root)).token),
+    /Publication conflict in second.js/,
+  );
+  assert.equal(
+    git(peer, "ls-remote", "--heads", "origin", "main"),
+    collision + "\trefs/heads/main",
+  );
+  assert.equal(git(peer, "ls-remote", "--heads", "origin", "tot/review-*"), "");
+  const snapshot = board().head;
+  git(f.root, "remote", "set-url", "origin", join(f.data, "offline"));
+  await assert.rejects(publicationStatus(f.root), /Cannot verify/);
+  git(f.root, "remote", "set-url", "origin", remote);
+  changeRemote("second.js", readFileSync(join(f.root, "second.js"), "utf8"));
+  assert.equal((await prepare((await publicationStatus(f.root)).token)).snapshot, snapshot);
+  assert.equal(board().head, snapshot);
+  assert.deepEqual(mainState(), initial);
 });

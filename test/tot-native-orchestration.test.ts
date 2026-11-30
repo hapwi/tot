@@ -1037,15 +1037,14 @@ test("a project bot delegates in its project and keeps authority when the native
   workerProjection.providerThreads.pop();
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
   const localDefault = await f.invoke("delegate_task", { task: "Fix the active preview." }, claims);
-  assert.equal(localDefault.result.structuredContent.isolation, "shared");
+  assert.equal(localDefault.result.structuredContent.isolation, "managed");
   sharedCheckoutBusy = true;
   const racing = await f.invoke(
     "delegate_task",
     { task: "Change the same local preview." },
     claims,
   );
-  assert.equal(racing.result.isError, true);
-  assert.match(JSON.stringify(racing.result), /checkout already has active work/);
+  assert.equal(racing.result.structuredContent.isolation, "managed");
   const independent = await f.invoke(
     "delegate_task",
     { task: "Make an independent change on committed source.", isolation: "worktree" },
@@ -1065,7 +1064,8 @@ test("a project bot delegates in its project and keeps authority when the native
     { task: "Work with the uncommitted preview.", isolation: "shared" },
     claims,
   );
-  assert.equal(shared.result.structuredContent.isolation, "shared");
+  assert.equal(shared.result.isError, true);
+  assert.match(JSON.stringify(shared.result), /outside the registered checkout/);
   const review = await f.invoke(
     "delegate_task",
     { task: "Review the preview.", role: "review", mode: "wait", timeoutMs: 360000 },

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { managedWorkspaceRoot } from "@t3tools/shared/totManagedWorkspace";
+import { assertSeparateManagedWorkspace, managedWorkspaceRoot } from "@t3tools/shared/totManagedWorkspace";
 import {
   CommandId,
   type RunId,
@@ -2033,8 +2033,12 @@ const make = Effect.gen(function* () {
             createHash("sha256").update(commandId).digest("hex"),
           );
           if (!isRetryOfAcceptedDelegation) {
+            const project = yield* requireProject(parent.thread.projectId);
             yield* Effect.tryPromise({
-              try: () => mkdir(path, { recursive: true, mode: 0o700 }),
+              try: () => {
+                assertSeparateManagedWorkspace(project.workspaceRoot, path);
+                return mkdir(path, { recursive: true, mode: 0o700 });
+              },
               catch: () => failure("invalid_request", "Could not create the private project workspace."),
             });
             workspaceStrategy = { type: "existing_worktree", worktreePath: path };

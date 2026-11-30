@@ -1,3 +1,6 @@
+import { preparePublication, publicationStatus } from "./project-publication.ts";
+import { checkProjectSnapshot } from "./project-check.ts";
+import { openWorkspaceCredential } from "../../backend/packages/shared/src/totWorkspaceCredential.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
   contributorSlot,
@@ -140,7 +143,18 @@ export async function appConnectionGateway(
       threadId: claims.threadId,
       providerInstanceId: claims.providerInstanceId,
     };
-    const native = chat.nativeMcp.client(claims);
+    const protectedWorkspace = typeof claims.sealedWorkspaceCredential === "string";
+    const native = chat.nativeMcp.client(
+      protectedWorkspace
+        ? {
+            ...claims,
+            nativeAuthorizationHeader: openWorkspaceCredential(
+              secret,
+              String(claims.sealedWorkspaceCredential),
+            ),
+          }
+        : claims,
+    );
     const contributor = Boolean(contributorSlot(identity.threadId));
     // Native lists and calls authenticate at the backend themselves. Local handlers
     // still need a live credential check before using any session or app grants.
@@ -149,6 +163,7 @@ export async function appConnectionGateway(
       typeof name === "string" &&
       name !== sharedWorkTool.name &&
       !contributor &&
+      !protectedWorkspace &&
       !name.startsWith("app_") &&
       !workerTools.some((tool) => tool.name === name) &&
       !isIssueTool(name) &&
@@ -195,7 +210,7 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      if (contributor) {
+      if (contributor || protectedWorkspace) {
         await native.rpc("ping", {});
         return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools: [sharedWorkTool] } });
       }
@@ -239,11 +254,9 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (contributor && name !== sharedWorkTool.name) {
+      if ((contributor || protectedWorkspace) && name !== sharedWorkTool.name) {
         localRequest = true;
-        throw new Error(
-          "A shared contributor uses tot_shared_work. The integration owner runs checkout and Git operations.",
-        );
+        throw new Error("Managed team members use tot_shared_work for project operations.");
       }
       if (name === sharedWorkTool.name) {
         localRequest = true;
@@ -356,7 +369,23 @@ export async function appConnectionGateway(
             );
           guard();
         }
-        const value = sharedProjectWork(chat.store, actor, args);
+        const operation =
+          args.action === "check"
+            ? await checkProjectSnapshot(chat.store, actor, args)
+            : sharedProjectWork(chat.store, actor, args);
+        const plan = "publication" in operation ? operation.publication : undefined;
+        const value = plan
+          ? plan.kind === "status"
+            ? await publicationStatus(plan.root)
+            : await preparePublication(
+                chat.store,
+                plan.root,
+                plan.workspace,
+                plan.base,
+                plan.head,
+                plan.token,
+              )
+          : operation;
         if ("assignment" in value && value.assignment) {
           const { assignment, clientRequestId } = value;
           const latest = (await currentSession()).projection;

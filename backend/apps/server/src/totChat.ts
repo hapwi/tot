@@ -1,3 +1,4 @@
+import { isManagedWorkspace } from "@t3tools/shared/totManagedWorkspace";
 import { contributorSlot, totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
@@ -33,8 +34,8 @@ export function totChatShadowedAppConfig(apps: unknown): Record<string, boolean>
 
 // Coordinators dispatch through MCP. Project workers and research children keep
 // native execution; their IDs never match this app-owned coordinator boundary.
-export function totChatCoordinatorConfig(threadId?: string): Record<string, boolean> {
-  if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(threadId))
+export function totChatCoordinatorConfig(threadId?: string,cwd?:string|null): Record<string, boolean> {
+  if (process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(threadId) || isManagedWorkspace(cwd)))
     return { "features.apps": false, "features.plugins": false, "features.multi_agent": false, "features.shell_tool": false };
   if (!process.env.TOT_CHAT_GATEWAY_URL || !/^(tot-chat|tot-background|tot-persona|tot-project-bot):/.test(threadId ?? ""))
     return {};

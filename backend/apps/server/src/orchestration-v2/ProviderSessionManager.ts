@@ -1,3 +1,4 @@
+import { isManagedWorkspace } from "@t3tools/shared/totManagedWorkspace";
 import { contributorSlot, sharedContributorDrivers } from "@t3tools/provider-core/server/runtimeInstructions";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -2146,7 +2147,7 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const existing = (yield* Ref.get(sessions)).get(key);
-              if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(input.threadId)) {
+              if (process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(cwd))) {
                 const driver = existing?.runtime.driver ?? (yield* registry.get(input.modelSelection.instanceId).pipe(
                   Effect.mapError((cause) => new ProviderSessionOpenError({
                     instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId, cause,

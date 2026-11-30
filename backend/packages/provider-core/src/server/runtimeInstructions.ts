@@ -1,3 +1,4 @@
+import {isManagedWorkspace} from "../../../shared/src/totManagedWorkspace.ts";
 // @effect-diagnostics nodeBuiltinImport:off - instruction files are read, hashed and resolved synchronously while building provider launch settings.
 import {
   contributorSlot,
@@ -107,6 +108,7 @@ export function totChatApplicationInstructions(workspace?: string | null, thread
   const role = totRoleInstructions(workspace, threadId);
   if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(threadId))
     return "You are a contributor in one shared Tot project checkout. Use tot_shared_work status to see your assignment and peers, read to inspect any proposal, write with the observed file version, and handoff with the result and remaining checks. Your handoff preserves the proposal for integrated review. The integration owner decides when it enters the checkout. Keep Git and publication with that owner.";
+  if (isManagedWorkspace(workspace)) return "You are the integration owner in a private Tot workspace. Use only tot_shared_work. Open with selected paths, assign complete briefs and review each handoff before integration. Run checks using action check with command and the observed revision. Finish with evidence, then use publication-status and prepare-publication only when publication preparation is requested. The registered checkout and default branch belong to the user.";
   if (isTotProjectLead(threadId)) return role;
   const coordinator = isTotConversationWorkspace(workspace) &&
     (!threadId || /^(tot-chat|tot-background):/.test(threadId));

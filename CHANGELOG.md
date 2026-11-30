@@ -8,6 +8,7 @@
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 
+- Workspace review can prepare a private feature branch from a verified remote tip. Startup refresh and delivered-worktree cleanup preserve the local default branch and working files.
 - Codex and Claude Agent can share a Tot-managed project workspace or work in separate ones. Project activity shows assignments, file ownership and pending reviews. Contributors receive their full brief and save changes locally. An owner can review a handoff, integrate it into a versioned snapshot, restore an earlier version and export reviewed changes to Git.
 
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.
