@@ -5,6 +5,7 @@ import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManag
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
 import { previewServices } from "../../foundry/processes.ts";
 import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
+import { canContinueReview, isManagedTeamRoot } from "../../foundry/workspace.ts";
 import { canIsolateProject } from "./project-history.ts";
 import { projectTeams, projectTeamTitle, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
@@ -24,7 +25,7 @@ import { coordinatorTool, projectRegistrationTool, withoutDeliveryMode } from ".
 import { isAbsolute, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import type { McpTool } from "../shared/worker-mcp.ts";
+import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { BROWSER_SIGN_IN, BrowserSignInRequests, signInExpression } from "./browser-sign-in.ts";
@@ -133,6 +134,7 @@ export class NativeMcp {
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
   private sharedProjectStarts = new Set<string>();
+  private managedProjectStarts = new Map<string, Promise<McpResult>>();
   private childStates = new Map<
     string,
     { sessionId: string; status: string; taskId: string; runId: string | null }
@@ -234,7 +236,7 @@ export class NativeMcp {
           if (tool.name === "delegate_task")
             return {
               ...tool,
-              description: `${tool.description ?? "Delegate project work."} Keep a correction or follow-up with its existing owner. Use one direct worker for a focused serial deliverable. Use one Foundry integration owner when the user asks for shared review or independent contributors need it. A steer refusal is not a reason to create a replacement worker or team.`,
+              description: `${tool.description ?? "Delegate project work."} Use one managed workspace owner for the request. Send related follow-ups to that owner. The owner does focused work directly and adds contributors inside the same workspace only for independent work. Use a separate Git worktree only when the task explicitly requires Git checkout semantics. A steer refusal is not a reason to create a replacement worker or team.`,
             };
           if (tool.name !== "t3_thread_send") return tool;
           const send = withoutDeliveryMode(tool);
@@ -243,8 +245,11 @@ export class NativeMcp {
             ? schema.properties : {};
           return {
             ...send,
-            ...(schema ? { inputSchema: { ...schema, properties } } : {}),
-            description: "Steer the exact existing worker with only the changed instruction. If idle, continue it immediately. If it cannot accept in-place steering, report the refusal. Do not queue the instruction or resume a stopped worker.",
+            ...(schema ? { inputSchema: { ...schema, properties: {
+              ...properties,
+              afterCurrent: { type: "boolean", description: "Queue additional work on this request's existing Foundry owner. Omit for an immediate correction." },
+            } } } : {}),
+            description: "Send only the changed instruction to the exact existing worker. By default steer or start immediately. Set afterCurrent for additional steps that should run after the current turn in the same Foundry workspace. Never resume a stopped worker.",
           };
         }),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
@@ -1058,6 +1063,7 @@ export class NativeMcp {
         (delegate || followup) && isRecord(claims)
           ? this.chat.personaCollaboration.owner(claims, projection)
           : null;
+      const afterCurrent = followup && args.afterCurrent === true;
       if (followup) {
         if (args.resumeRunId !== undefined)
           throw new Error("Use tot_worker_control with the user's exact resume instruction.");
@@ -1091,6 +1097,21 @@ export class NativeMcp {
         const queued = runs.filter((run) => run.status === "queued");
         if (queued.some((run) => run.queueHeld) || (queued.length && (!latest || terminalRunStatuses.has(latest.status))))
           throw new Error("The worker has held or queued work. No follow-up was sent.");
+        if (afterCurrent) {
+          const { store } = this.chat;
+          const env = this.chat.requireSession().environmentId;
+          const binding = actingFor(store, { environmentId: env, threadId: thread.id });
+          const request = bot?.sourceWorkId;
+          const board = teamSummary(store, env, thread.worktreePath);
+          if (!request || !thread.projectId || !binding || binding.stopped ||
+              binding.projectId !== thread.projectId ||
+              continuationGate(store, binding.originId) ||
+              ownerRequestId(store, request) !== ownerRequestId(store, binding.originId) ||
+              typeof thread.worktreePath !== "string" ||
+              !isManagedTeamRoot(managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, thread.projectId), thread.worktreePath) ||
+              (board?.completed && !canContinueReview(store, board)))
+            throw new Error("Queue additional work only on this request's active Foundry workspace owner.");
+        }
       }
       let isolation = args.isolation;
       const writing = delegate && !["research", "review"].includes(String(args.role));
@@ -1107,38 +1128,56 @@ export class NativeMcp {
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
         if (isolation === "shared" && workspace === resolve(projectRoot))
           isolation = args.predecessorTaskId !== undefined ? "worktree" : "managed";
-        isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "managed";
+        const canUseManaged = projection.thread.runtimeMode === "full-access" &&
+          (args.runtimeMode === undefined || args.runtimeMode === "inherit" || args.runtimeMode === "full-access") &&
+          (args.interactionMode ?? projection.thread.interactionMode) !== "plan";
+        // Managed file writes use the existing full-access gateway. Narrower modes keep their
+        // existing native sandbox and no managed route grants them broader write authority.
+        isolation ??= canUseManaged ? "managed" :
+          (await canIsolateProject(workspace)) ? "worktree" : "managed";
       }
+      let managedKey: string | undefined;
       if (writing && isolation === "managed" && bot?.sourceWorkId &&
           projection.thread.projectId && args.predecessorTaskId === undefined) {
         const { store } = this.chat;
         const env = this.chat.requireSession().environmentId;
         const request = ownerRequestId(store, bot.sourceWorkId);
-        const existing = projectTeams(store, env, projection.thread.projectId, projection.thread.id)
-          .filter((team) => team.initialSnapshot && !team.completed &&
-            ownerRequestId(store, team.originId) === request &&
-            !store.get(`stop:${team.originId}`) && !continuationGate(store, team.originId))
-          .flatMap((team) => projection.subagents
-            .filter((task) => task.childThreadId === team.owner && task.origin === "app_owned" &&
-              ["pending", "running", "waiting", "completed"].includes(task.status))
-            .map((task) => ({ team, task })));
-        if (existing.length === 1) {
-          const { team, task } = existing[0]!;
-          const current = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: team.owner });
+        const projectId = projection.thread.projectId;
+        managedKey = "foundry-owner-start:" + createHash("sha256")
+          .update(JSON.stringify([env, projectId, projection.thread.id, request])).digest("hex");
+        const teams = projectTeams(store, env, projectId, projection.thread.id)
+          .filter((team) => team.initialSnapshot && ownerRequestId(store, team.originId) === request);
+        const available = (team: typeof teams[number]) =>
+          !store.get(`stop:${team.originId}`) && !continuationGate(store, team.originId);
+        const open = teams.filter((team) => !team.completed && available(team));
+        const existing = open.length ? open : teams.filter((team) => available(team) && canContinueReview(store, team));
+        if (existing.length > 1)
+          throw new Error("This request already has multiple workspaces. Continue its existing owner instead of creating another workspace.");
+        const team = existing[0];
+        const task = team && projection.subagents.find((task) =>
+          task.childThreadId === team.owner && task.origin === "app_owned" &&
+          ["pending", "running", "waiting", "completed"].includes(task.status));
+        const saved = store.get<{ taskId: string; childThreadId: string }>(managedKey);
+        const candidate = team
+          ? { taskId: task?.id, childThreadId: team.owner }
+          : saved && !teams.some((board) => board.owner === saved.childThreadId && board.completed)
+            ? saved : null;
+        if (candidate) {
+          const current = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: candidate.childThreadId });
           const thread = current.thread;
           const run = current.runs.findLast((run) => run.status !== "queued");
+          const root = managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, projectId);
           assertCurrent();
-          if (thread.id === team.owner && thread.projectId === projection.thread.projectId &&
+          if (thread.id === candidate.childThreadId && thread.projectId === projectId &&
               thread.lineage.parentThreadId === projection.thread.id &&
-              thread.lineage.relationshipToParent === "subagent" && thread.worktreePath === team.checkout &&
+              thread.lineage.relationshipToParent === "subagent" &&
+              typeof thread.worktreePath === "string" && isManagedTeamRoot(root, thread.worktreePath) &&
+              (!team || thread.worktreePath === team.checkout) &&
               !thread.archivedAt && !thread.deletedAt && !thread.settledAt &&
               thread.settledOverride !== "settled" && !(run && store.get(`stopped-run:${run.id}`)) &&
-              !store.get(`closed-worker:${env}:${thread.id}`)) {
-            const value = { status: "existing-workspace", started: false, taskId: task.id,
-              childThreadId: thread.id, title: projectTeamTitle(team),
-              next: "Continue the existing integration owner with t3_thread_send. No new worker or workspace was started." };
-            return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
-          }
+              !store.get(`closed-worker:${env}:${thread.id}`))
+            return this.existingManagedOwner(candidate, team && projectTeamTitle(team), !!team?.completed);
+          throw new Error("The existing workspace owner is unavailable. Recover that work before starting another workspace for this request.");
         }
       }
       assertCurrent();
@@ -1146,7 +1185,7 @@ export class NativeMcp {
       const workflow = (delegate || followup) && bot?.sourceWorkId
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
-      const { timeoutMs: _wait, ...asyncArgs } = args;
+      const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
       const memory = delegate && typeof args.task === "string"
         ? workerMemoryBrief(this.chat.store, projection.thread.projectId, args.task) : "";
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
@@ -1159,14 +1198,18 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Coordinate this Tot-managed workspace through tot_shared_work. Open it to share the latest remote default branch with your contributors. Use source working-tree for local edits, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Use tot_shared_work in this one Tot-managed workspace. Open it once. For a focused change, reserve the paths with assign and self:true, then write, hand off and integrate without a child worker. Delegate exact paths only for independent work that can proceed in parallel. By default open the latest remote default branch. Use source working-tree for local edits, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
             : name === "t3_thread_send"
               ? {
-                  ...args,
-                  mode: "steer_or_start",
+                  ...(followup ? asyncArgs : args),
+                  mode: afterCurrent ? "queue" : "steer_or_start",
+                  ...(afterCurrent && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
+                    ? { clientRequestId: createHash("sha256")
+                        .update(JSON.stringify([bot.sourceWorkId, args.threadId, args.message])).digest("hex").slice(0, 40) }
+                    : {}),
                   ...(followup && workflow && typeof args.message === "string"
                     ? { message: `${args.message}\n\n${workflow}` }
                     : {}),
@@ -1178,44 +1221,60 @@ export class NativeMcp {
           { name: operation, arguments: forwarded },
           nativeTimeout(forwarded, operation),
         );
-      const result = await (writing && isolation === "shared" && workspace && projectRoot
+      const launch = () => writing && isolation === "shared" && workspace && projectRoot
         ? this.startSharedProjectWorker(projection, workspace, projectRoot, assertCurrent, start)
-        : start());
-      let receipt = result.structuredContent;
-      if (followup && !result.isError && receipt === undefined) {
-        const text = result.content?.find((item) => item.type === "text")?.text;
-        if (text) {
-          try { receipt = JSON.parse(text); } catch {}
+        : start();
+      const previous = managedKey && this.managedProjectStarts.get(managedKey);
+      if (previous) {
+        const result = await previous;
+        const receipt = this.managedOwnerReceipt(result);
+        assertCurrent();
+        if (receipt) return this.existingManagedOwner(receipt);
+        throw new Error("The existing workspace launch is unconfirmed. Retry that launch before starting another.");
+      }
+      if (managedKey) this.managedProjectStarts.set(managedKey, launch());
+      try {
+        const result = await (managedKey ? this.managedProjectStarts.get(managedKey)! : launch());
+        const managedReceipt = managedKey && this.managedOwnerReceipt(result);
+        if (managedKey && managedReceipt) this.chat.store.set(managedKey, managedReceipt);
+        let receipt = result.structuredContent;
+        if (followup && !result.isError && receipt === undefined) {
+          const text = result.content?.find((item) => item.type === "text")?.text;
+          if (text) {
+            try { receipt = JSON.parse(text); } catch {}
+          }
         }
+        if (followup && !result.isError &&
+            (!isRecord(receipt) || receipt.threadId !== args.threadId ||
+              typeof receipt.runId !== "string" || !receipt.runId ||
+              typeof receipt.messageId !== "string" || !receipt.messageId ||
+              typeof receipt.status !== "string" || !receipt.status ||
+              !["started", "steered", "queued", "restarted"].some((delivery) => receipt.delivery === delivery)))
+          throw new Error("Native worker send acceptance is unconfirmed. Read the exact worker before retrying.");
+        if (bot && !result.isError && isRecord(receipt)) {
+          const value = receipt;
+          const threadId = delegate ? value.childThreadId : args.threadId;
+          const environmentId = this.chat.requireSession().environmentId;
+          if (
+            bot.sourceWorkId &&
+            typeof threadId === "string" &&
+            (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
+          )
+            bindActingFor(this.chat.store, {
+              originId: bot.sourceWorkId,
+              route: "child",
+              environmentId,
+              threadId,
+              ...(followup ? { runId: String(value.runId) } : {}),
+              ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
+              projectId: projection.thread.projectId,
+              dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
+            });
+        }
+        return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
+      } finally {
+        if (managedKey) this.managedProjectStarts.delete(managedKey);
       }
-      if (followup && !result.isError &&
-          (!isRecord(receipt) || receipt.threadId !== args.threadId ||
-            typeof receipt.runId !== "string" || !receipt.runId ||
-            typeof receipt.messageId !== "string" || !receipt.messageId ||
-            typeof receipt.status !== "string" || !receipt.status ||
-            !["started", "steered", "queued", "restarted"].some((delivery) => receipt.delivery === delivery)))
-        throw new Error("Native worker send acceptance is unconfirmed. Read the exact worker before retrying.");
-      if (bot && !result.isError && isRecord(receipt)) {
-        const value = receipt;
-        const threadId = delegate ? value.childThreadId : args.threadId;
-        const environmentId = this.chat.requireSession().environmentId;
-        if (
-          bot.sourceWorkId &&
-          typeof threadId === "string" &&
-          (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
-        )
-          bindActingFor(this.chat.store, {
-            originId: bot.sourceWorkId,
-            route: "child",
-            environmentId,
-            threadId,
-            ...(followup ? { runId: String(value.runId) } : {}),
-            ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
-            projectId: projection.thread.projectId,
-            dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
-          });
-      }
-      return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
     const retained =
       typeof args.tabId === "string"
@@ -1256,6 +1315,22 @@ export class NativeMcp {
       claims,
       operation === BROWSER_SCREENSHOT && activeRun ? activeRun.id : undefined,
     );
+  }
+
+  private managedOwnerReceipt(result: McpResult) {
+    const value = result.structuredContent;
+    return !result.isError && isRecord(value) &&
+      typeof value.childThreadId === "string" && typeof value.taskId === "string"
+      ? { taskId: value.taskId, childThreadId: value.childThreadId } : null;
+  }
+
+  private existingManagedOwner(owner: { taskId?: string; childThreadId: string }, title?: string, reviewed = false) {
+    const value = {
+      ...owner, status: "existing-workspace", started: false, ...(title ? { title } : {}),
+      next: "Send the additional work to this owner with t3_thread_send (afterCurrent:true if it should wait for this turn). No new worker or workspace was started." +
+        (reviewed ? " The owner can continue its unpublished review with tot_shared_work action continue, using its exact revision and snapshot." : ""),
+    };
+    return { structuredContent: value, content: [{ type: "text" as const, text: JSON.stringify(value) }] };
   }
 
   private async startSharedProjectWorker<T>(

@@ -93,25 +93,29 @@ test("preview catalog identifies same-title workspaces independently of order an
     ["owner", first!.workspaceRef, 2]);
 });
 
-test("blocked handoffs and interrupted preview updates clear after reconciliation", (t) => {
+test("a waiting prerequisite preserves the last good preview and an interrupted update still needs recovery", (t) => {
   const { store, root, board, activity, lead, handoff } = fixture(t);
   assert.equal(hasRetainedPreview(store, board()), false);
+  lead("assign", { id: "first", title: "First", brief: "Write first", paths: ["first.txt"] });
+  handoff("first");
+  advancePreview(store, board, root);
+  const before = previewStatus(store, board())!;
   lead("assign", { id: "base", title: "Base", brief: "Write base", paths: ["base.txt"] });
   lead("assign", { id: "copy", title: "Copy", brief: "Write copy", paths: ["copy.txt"], dependsOn: ["base"] });
   handoff("copy");
   assert.equal(hasRetainedPreview(store, board()), true);
   assert.deepEqual(activity().workspacePreviewActivity, []);
   advancePreview(store, board, root);
-  assert.deepEqual(activity().workspacePreviewActivity, [
-    { owner: "owner", title: "Desktop fixes", state: "blocked" },
-  ]);
-  assert.equal(previewCatalog(store, [board()])[0]!.title, "Desktop fixes");
-  const legacy = { ...board(), branch: "Project workspace" };
-  assert.equal(previewCatalog(store, [legacy])[0]!.title, "Base");
+  assert.deepEqual(activity().workspacePreviewActivity, []);
+  assert.deepEqual(previewStatus(store, board()), before, "waiting does not touch the last good preview");
+  const [catalog] = previewCatalog(store, [board()]);
+  assert.equal(catalog!.title, "Desktop fixes");
+  assert.deepEqual(catalog!.waiting.copy?.waitingOn, { id: "base", title: "Base" });
+  assert.equal(catalog!.waiting.copy?.reason, undefined);
   handoff("base");
   advancePreview(store, board, root);
   const preview = previewStatus(store, board())!;
-  assert.deepEqual(preview.current!.ids.toSorted(), ["base", "copy"]);
+  assert.deepEqual(preview.current!.ids.toSorted(), ["base", "copy", "first"]);
   assert.equal(preview.approved, undefined);
   assert.deepEqual(activity().workspacePreviewActivity, []);
   const external = join(preview.path, "local.txt");
@@ -129,4 +133,49 @@ test("blocked handoffs and interrupted preview updates clear after reconciliatio
   }, "retry");
   assert.deepEqual(activity().workspacePreviewActivity, []);
   assert.equal(hasRetainedPreview(store, board()), true);
+});
+
+test("one owner and an independent worker deliver into one preview without Git branches", (t) => {
+  const { store, root, board, lead, handoff, actor } = fixture(t);
+  const self = { id: "layout", title: "Layout", brief: "Adjust layout", paths: ["layout.txt"], self: true };
+  assert.equal("assignment" in lead("assign", self), false, "a self assignment has no dispatch receipt");
+  lead("assign", { ...self, brief: "Adjust layout and keyboard focus" });
+  lead("assign", { id: "copy", title: "Copy", brief: "Write copy", paths: ["copy.txt"] });
+  assert.throws(() => lead("assign", { ...self, paths: ["copy.txt"] }), /overlaps assignment copy/);
+  assert.throws(() => lead("write", { id: "copy", path: "copy.txt", version: null, text: "Wrong writer" }), /assigned contributor/);
+  const lease = contributorKey(actor.threadId, actor.checkout, "layout");
+  assert.throws(() => sharedProjectWork(store, {
+    ...actor, parentId: actor.threadId, threadId: "thread:delegated-task:command%3Amcp%3Acredential%3Adelegate-task%3A" + lease,
+  }, { action: "write", id: "layout", path: "layout.txt", version: null, text: "Wrong writer" }), /assigned contributor/);
+  lead("write", { id: "layout", path: "layout.txt", version: null, text: "layout" });
+  assert.throws(() => lead("assign", { ...self, paths: ["replace.txt"] }), /recorded work/);
+  lead("handoff", { id: "layout", evidence: "Layout passes the focused check." });
+  handoff("copy");
+  advancePreview(store, board, root);
+  const preview = previewStatus(store, board())!;
+  assert.deepEqual(preview.current!.ids.toSorted(), ["copy", "layout"]);
+  assert.equal(readFileSync(join(preview.path, "layout.txt"), "utf8"), "layout");
+  assert.equal(readFileSync(join(preview.path, "copy.txt"), "utf8"), "copy");
+  assert.equal(board().index, "");
+  assert.equal(previewBoards(store, "local", "p", [actor.parentId]).length, 1);
+});
+
+test("the exact owner continues an unpublished review without losing its snapshot", (t) => {
+  const { store, root, board, lead, handoff } = fixture(t);
+  lead("assign", { id: "change", title: "Change", self: true, brief: "Add a file", paths: ["change.txt"] });
+  lead("write", { id: "change", path: "change.txt", version: null, text: "one" });
+  lead("handoff", { id: "change", evidence: "The change is ready." });
+  lead("integrate", { id: "change", revision: board().revision, evidence: "Reviewed the proposal." });
+  advancePreview(store, board, root);
+  lead("finish", { revision: board().revision, evidence: "Checked the original changes." });
+  const reviewed = board();
+  assert.throws(() => lead("continue", { revision: reviewed.revision, snapshot: "wrong" }), /exact managed snapshot/);
+  lead("continue", { revision: reviewed.revision, snapshot: reviewed.head });
+  assert.equal(board().completed, undefined);
+  assert.equal(board().head, reviewed.head);
+  assert.equal(board().reviewHistory?.[0]?.snapshot, reviewed.head);
+  lead("assign", { id: "followup", title: "Follow-up", brief: "Change copy", paths: ["followup.txt"] });
+  handoff("followup");
+  advancePreview(store, board, root);
+  assert.deepEqual(previewStatus(store, board())?.current?.ids.toSorted(), ["change", "followup"]);
 });

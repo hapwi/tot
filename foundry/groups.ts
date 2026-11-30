@@ -157,7 +157,7 @@ export function planGroups(
   for (const id of chosen)
     for (const dep of dependencies.get(id) ?? []) {
       if (!dependencies.has(dep))
-        throw new Error("Resolve dependency " + dep + " before preparation.");
+        throw new Error("Resolve dependency " + dep + (preview ? " before adding this change to the preview." : " before preparation."));
       chosen.add(dep);
     }
   // Connected components of the selected work. A declared stream shares one review purpose.

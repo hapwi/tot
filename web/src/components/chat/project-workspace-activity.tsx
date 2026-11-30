@@ -129,7 +129,7 @@ function WorkspaceRowView({
           >
             {row.running && <Spinner aria-hidden className="size-3" />}
             <span className="truncate">
-              {[row.label, !quiet.has(row.tone) && agent?.model, !quiet.has(row.tone) && agent?.reasoning?.effort]
+              {[row.label, !quiet.has(row.tone) && (row.model ?? agent?.model), !quiet.has(row.tone) && agent?.reasoning?.effort]
                 .filter(Boolean)
                 .join(" · ")}
             </span>

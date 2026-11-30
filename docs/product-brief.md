@@ -54,6 +54,10 @@ Example request:
 
 Tot gathers the relevant project context, coordinates implementation and review through T3, follows up on recoverable problems, and reports the outcome with links to the work. It respects existing authorization boundaries throughout.
 
+## Shared project work
+
+Foundry owns the working versions, file assignments and common preview. Default to one active managed workspace for a related set of requests. Workers propose changes to that shared workspace, not separate Git branches. The owner handles focused work directly and adds contributors only for independent paths. Follow-ups retain their owner. Use Git to select the source and to publish the exact checked result when asked. Keep distinct request authority, review evidence and holds intact. The chat and preview should report what is available and what is still waiting, without asking the user to manage the workspace.
+
 ## Onboarding
 
 - Detect the user's T3 installation/connection and available Codex, Claude, Grok, and Cursor integrations through supported discovery. Prefer T3's configured provider catalog; use non-destructive local installation detection where needed.

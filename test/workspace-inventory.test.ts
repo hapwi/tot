@@ -66,6 +66,7 @@ test("overlapping views and a revisit share six-second list reads", async (t) =>
   f.tick(5000);
   f.tick(1000);
   assert.equal(f.requests.length, 2);
+  assert.deepEqual(tab.getSnapshot(), { items: ["first"], error: "" });
   closeCard();
   closeTab();
   assert.equal(f.events.size, 0);
@@ -77,10 +78,8 @@ test("overlapping views and a revisit share six-second list reads", async (t) =>
   await Promise.resolve();
   f.tick(1000);
   assert.deepEqual(revisit.getSnapshot().items, ["updated"]);
-  assert.deepEqual(observed, [
-    { items: ["first"], error: "" },
-    { items: ["first"], error: "", stale: true },
-  ]);
+  assert.deepEqual(observed, [{ items: ["first"], error: "" }]);
+
   assert.equal(f.requests.length, 2);
   assert.ok(f.requests.every(({ signal }) => !signal.aborted));
   close();

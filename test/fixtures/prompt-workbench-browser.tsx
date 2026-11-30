@@ -176,8 +176,8 @@ const addedPreview = {
 };
 let previewLists = 0;
 let previewWrites = 0;
-let previewApprovals = 0;
 let releasePreviewList: (() => void) | undefined;
+let releasePreviewRefresh: (() => void) | undefined;
 
 if (workspaceActivity) {
   const hostFetch = window.fetch.bind(window);
@@ -193,25 +193,22 @@ if (workspaceActivity) {
       if (init?.method === "POST" && request.projectId === "atlas") {
         if (request.action === "list") {
           previewLists++;
-          if (previewLists > 1) return Response.json({ error: "Duplicate preview list" }, { status: 409 });
-          await new Promise<void>((resolve) => { releasePreviewList = resolve; });
+          if (previewLists === 1) {
+            await new Promise<void>((resolve) => { releasePreviewList = resolve; });
+            init.signal?.throwIfAborted();
+            return Response.json({ workspaces: [latestPreview, earlierPreview] });
+          }
+          if (previewLists === 2)
+            await new Promise<void>((resolve) => { releasePreviewRefresh = resolve; });
           init.signal?.throwIfAborted();
-          return Response.json({ workspaces: [latestPreview, earlierPreview] });
-        }
-        previewWrites++;
-        if (request.action === "approve-preview" && request.owner === earlierPreview.owner &&
-          request.revision === earlierPreview.revision && request.previewVersion === earlierPreview.preview.version &&
-          request.snapshot === earlierPreview.preview.current.snapshot) {
-          previewApprovals++;
           return Response.json({ workspaces: [
-            {
+            latestPreview, addedPreview, {
               ...earlierPreview,
-              preview: { ...earlierPreview.preview, version: earlierPreview.preview.version + 1, approved: true },
+              preview: { ...earlierPreview.preview, version: earlierPreview.preview.version + 1 },
             },
-            addedPreview,
-            latestPreview,
           ] });
         }
+        previewWrites++;
       }
       return Response.json({ error: "Unexpected fixture preview request" }, { status: 400 });
     }
@@ -484,27 +481,16 @@ async function checkWorkspaceActivity() {
     const showsStatus = (status: string) => [view(), summary()].every((surface) =>
       [...(surface?.querySelectorAll('[data-slot="badge"]') ?? [])].some((badge) => rowText(badge) === status));
     const picker = () => view()?.querySelector<HTMLButtonElement>('button[role="combobox"]');
-    const options = () => [...document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]')];
-    const pickerHasOptions = (...labels: string[]) => {
-      const visible = options().map(rowText);
-      return visible.length === labels.length && labels.every((label) => visible.includes(label));
-    };
-    const press = (element: HTMLElement, key: string) =>
-      element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    const focusedOption = (label: string) =>
-      options().find((option) => option === document.activeElement && rowText(option) === label);
-    const openPicker = async (label: string) => {
-      const trigger = await until(picker, "Workspace combobox");
-      trigger.focus();
-      press(trigger, "Enter");
-      return until(() => focusedOption(label), `${label} to have keyboard focus`);
-    };
+    const history = () => view()?.querySelector('[aria-label="Workspace history"]');
+    const historyToggle = () => history()?.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    const historicChoices = () =>
+      [...(history()?.querySelectorAll<HTMLButtonElement>('button[aria-pressed]') ?? [])];
     const selected = (label: string, detail: string) =>
-      !!picker() && rowText(picker()!) === label &&
+      view()?.textContent?.includes(label) &&
       view()?.querySelector('[aria-label="In this preview"]')?.textContent?.includes(detail);
     const latestLabel = "Onboarding flow · a170bbee · Preview 17";
     const earlierLabel = "Onboarding flow · a160cafe · Preview 16";
-    const approvedLabel = "Onboarding flow · a160cafe · Preview 17";
+    const refreshedLabel = "Onboarding flow · a160cafe · Preview 17";
     const addedLabel = "Onboarding flow · a180dead · Preview 18";
     const earlierDetail = "Review the original welcome screen";
     const release = await until(() => releasePreviewList, "first Atlas preview list");
@@ -518,25 +504,25 @@ async function checkWorkspaceActivity() {
     check(previewLists === 1 && [view(), summary()].every((surface) =>
       surface?.textContent?.includes("Onboarding flow")), "one delayed list populates both preview surfaces");
 
-    check(Array.from(picker()?.labels ?? []).some((label) => rowText(label) === "Workspace") &&
-      selected(latestLabel, "Review the new welcome screen"), "Workspace combobox shows the default preview");
-    const latestOption = await openPicker(latestLabel);
-    check(pickerHasOptions(latestLabel, earlierLabel), "same-title Preview 16 and Preview 17 have distinct labels");
-    press(latestOption, "ArrowDown");
-    const earlierOption = await until(() => focusedOption(earlierLabel), "Preview 16 to have keyboard focus");
-    press(earlierOption, "Enter");
-    await until(() => selected(earlierLabel, earlierDetail), "keyboard selection to open Preview 16 details");
-    check(previewWrites === 0 && previewApprovals === 0, "changing the selected workspace does not approve it");
-
-    const approve = await until(() => [...view()!.querySelectorAll("button")].find((button) =>
-      rowText(button) === "Approve this preview"), "preview approval control");
-    approve.click();
-    const approved = "Approved · app not running";
-    await until(() => showsStatus(approved), "approved status in both preview surfaces");
-    check(previewApprovals === 1 && previewWrites === 1 && previewLists === 1 &&
-      view()?.textContent?.includes("You approved this preview"),
-      "one exact approval refreshes both subscribers without another list");
-    check(selected(approvedLabel, earlierDetail), "approved preview keeps its workspace identity at the new version");
+    check(!picker() && selected(latestLabel, "Review the new welcome screen"),
+      "one active workspace opens directly without a picker");
+    check(rowText(historyToggle()!) === "Workspace history (1)" && historicChoices().length === 0,
+      "older workspaces stay out of the active preview");
+    historyToggle()!.click();
+    const earlierOption = await until(() => historicChoices().find((button) => rowText(button) === earlierLabel),
+      "earlier workspace to appear in history");
+    earlierOption.click();
+    await until(() => selected(earlierLabel, earlierDetail), "history selection to open Preview 16 details");
+    check(previewWrites === 0 && !view()?.textContent?.includes("Approve this preview"),
+      "workspace history is read-only");
+    const refresh = await until(() => releasePreviewRefresh, "healthy background workspace refresh");
+    check(!view()?.textContent?.includes("Showing the last workspace state") &&
+      !summary()?.textContent?.includes("Showing the last workspace state") &&
+      selected(earlierLabel, earlierDetail), "a healthy refresh does not shift or hide the last view");
+    refresh();
+    await until(() => selected(refreshedLabel, earlierDetail), "the chosen workspace to refresh in place");
+    check(historicChoices().some((button) => rowText(button) === addedLabel) && previewWrites === 0,
+      "preview picker keeps stable labels and selection");
 
     document.querySelector<HTMLButtonElement>("[data-close-preview]")!.click();
     await until(() => !view() && !summary(), "both preview subscribers to unmount");
@@ -544,13 +530,9 @@ async function checkWorkspaceActivity() {
     const atlasAgain = await until(() => popover("Atlas"), "Atlas popover again");
     [...atlasAgain.querySelectorAll("button")].find((button) => rowText(button).includes("Preview needs recovery"))?.click();
     await until(() => view() && summary(), "preview surfaces to remount");
-    check(showsStatus(approved) && previewLists === 1, "reopening immediately shows the latest approved status in both surfaces");
-    const approvedOption = await openPicker(approvedLabel);
-    check(pickerHasOptions(approvedLabel, addedLabel, latestLabel) &&
-      selected(approvedLabel, earlierDetail) && previewWrites === 1,
-      "preview picker keeps stable labels and selection");
-    press(approvedOption, "Escape");
-    await until(() => picker()?.getAttribute("aria-expanded") === "false", "Workspace combobox to close");
+    check(showsStatus("App not running") && previewLists === 2 &&
+      selected(latestLabel, "Review the new welcome screen") && historicChoices().length === 0,
+      "reopening shows the active preview without another list or history");
     document.querySelector<HTMLButtonElement>("[data-close-preview]")!.click();
 
     // Leave the main card open for screenshots.
@@ -573,7 +555,7 @@ async function checkWorkspaceActivity() {
       openedThread, online: navigator.onLine, visibility: document.visibilityState,
       view: document.querySelector("[data-preview-view]")?.textContent ?? null,
       summary: document.querySelector("[data-preview-summary]")?.textContent ?? null,
-      previewLists, previewWrites, previewApprovals, runtimeErrors,
+      previewLists, previewWrites, runtimeErrors,
     },
   };
 }

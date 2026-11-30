@@ -41,14 +41,14 @@ type Preview = {
   pending?: Selection;
   approved?: { snapshot: string; at: string; by: string };
 };
-const identity = (b: Board) =>
+const identity = (b: Pick<Board, "environmentId" | "projectId" | "checkout" | "originId">) =>
   createHash("sha256")
     .update(JSON.stringify([b.environmentId, b.projectId, b.checkout, b.originId]))
     .digest("hex");
-const key = (b: Board) => "project-dev-preview:" + identity(b);
+const key = (b: Parameters<typeof identity>[0]) => "project-dev-preview:" + identity(b);
 const previewDirectory = (store: Store, board: Board) =>
   join(realpathSync(store.directory), "project-previews", identity(board));
-export const previewStatus = (store: Store, board: Board) => store.get<Preview>(key(board)) ?? null;
+export const previewStatus = (store: Store, board: Parameters<typeof identity>[0]) => store.get<Preview>(key(board)) ?? null;
 /** Even an idle preview or an interrupted write protects this board from retirement. */
 export function hasRetainedPreview(store: Store, board: Board) {
   const prefix = key(board);
@@ -135,7 +135,7 @@ function previewActivityState(store: Store, board: Board) {
   if (preview?.pending) return "needs-recovery";
   const jobs = previewQueue(store, board);
   if (
-    preview?.autoInclude !== false &&
+    !preview?.current && preview?.autoInclude !== false &&
     board.assignments.some((task) =>
       (task.status === "ready" || task.status === "integrated") && jobs[task.id]?.reason,
     )
@@ -409,9 +409,39 @@ export function approvedPreview(store: Store, board: Board, group?: string) {
   };
 }
 
-type Queue = Record<string, { runId: string; reason?: string }>;
+type WaitingOn = { id: string; title: string };
+type Queue = Record<string, { runId: string; reason?: string; waitingOn?: WaitingOn }>;
 const queueKey = (board: Board) => key(board) + ":handoffs";
-export const previewQueue = (store: Store, board: Board) => store.get<Queue>(queueKey(board), {});
+const storedQueue = (store: Store, board: Board) => store.get<Queue>(queueKey(board), {});
+function unfinishedPrerequisite(board: Board, id: string): WaitingOn | undefined {
+  const assignments = new Map(board.assignments.map((task) => [task.id, task]));
+  const ids = [...(assignments.get(id)?.dependsOn ?? [])];
+  const visited = new Set<string>();
+  let waitingOn: WaitingOn | undefined;
+  while (ids.length) {
+    const dependency = ids.pop()!;
+    if (visited.has(dependency)) continue;
+    visited.add(dependency);
+    const task = assignments.get(dependency);
+    // Let the planner report an actual missing or withdrawn prerequisite.
+    if (!task || task.status === "withdrawn") return;
+    if (task.status !== "ready" && task.status !== "integrated")
+      waitingOn ??= { id: task.id, title: task.title };
+    ids.push(...(task.dependsOn ?? []));
+  }
+  return waitingOn;
+}
+export function previewQueue(store: Store, board: Board) {
+  const queue = storedQueue(store, board);
+  // Saved errors from before typed waits should not flash a false failure after upgrading.
+  for (const [id, job] of Object.entries(queue)) {
+    if (!job.reason?.startsWith("Resolve dependency ")) continue;
+    const waitingOn = unfinishedPrerequisite(board, id);
+    if (waitingOn && job.reason === `Resolve dependency ${waitingOn.id} before preparation.`)
+      queue[id] = { runId: job.runId, waitingOn };
+  }
+  return queue;
+}
 /** Called in the transaction that accepts the handoff, before acknowledging the contributor. */
 export function queuePreview(store: Store, board: Board, id: string, runId: string) {
   if (!board.initialSnapshot || previewStatus(store, board)?.autoInclude === false) return;
@@ -436,6 +466,18 @@ export function advancePreview(store: Store, load: () => Board, source: string) 
       if (previewQueue(store, board)[id]?.runId !== job.runId) continue;
       const task = latest.assignments.find((a) => a.id === id);
       if (task && ["ready", "integrated"].includes(task.status)) {
+        const waitingOn = unfinishedPrerequisite(latest, id);
+        if (waitingOn) {
+          const pending = storedQueue(store, board);
+          const currentJob = pending[id];
+          if (currentJob?.runId === job.runId &&
+              (currentJob.reason || currentJob.waitingOn?.id !== waitingOn.id ||
+                currentJob.waitingOn.title !== waitingOn.title)) {
+            pending[id] = { runId: job.runId, waitingOn };
+            store.set(queueKey(board), pending);
+          }
+          continue;
+        }
         const ids = [...new Set([...(current?.current?.ids ?? []), id])];
         // Another writer can move the preview between reads. Its revision check keeps that update.
         updatePreview(
@@ -462,8 +504,10 @@ export function advancePreview(store: Store, load: () => Board, source: string) 
       store.transaction(() => {
         const pending = previewQueue(store, board);
         if (pending[id]?.runId === job.runId) {
-          pending[id]!.reason =
-            cause instanceof Error ? cause.message : "Preview requires reconciliation.";
+          pending[id] = {
+            runId: job.runId,
+            reason: cause instanceof Error ? cause.message : "Preview requires reconciliation.",
+          };
           store.set(queueKey(board), pending);
         }
       });

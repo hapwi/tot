@@ -359,7 +359,7 @@ export async function appConnectionGateway(
           model: selection.model,
           options: selection.options,
         };
-        if (args.action === "assign") {
+        if (args.action === "assign" && args.self !== true) {
           const providers = (await chat.rpc.config()).providers;
           if (
             !isRecord(target) ||

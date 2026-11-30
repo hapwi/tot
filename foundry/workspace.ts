@@ -88,6 +88,7 @@ export type Assignment = {
   handedOff?: { runId: string; at: string };
   integrated?: { snapshot?: string; threadId: string; runId: string; at: string };
   dispatchSession?: string;
+  self?: true;
   imported?: { workspace: string; assignment: string; revision: number };
   target?: string;
   taskId?: string;
@@ -113,6 +114,7 @@ export type Board = {
   gitHistory?: { head: string; index: string; evidence: string; runId: string; at: string }[];
   completed?: Completion;
   withdrawalHistory?: Completion[];
+  reviewHistory?: (Completion & { snapshot: string })[];
 };
 const boardKey = (environmentId: string, checkout: string) =>
   `shared-project-work:${hash(JSON.stringify([environmentId, checkout]))}`;
@@ -239,6 +241,15 @@ export function projectTeams(store: Store, environment: string, projectId: strin
     ORDER BY json_extract(value,'$.completed') IS NOT NULL, rowid DESC`)
     .all(environment, projectId, bot)
     .map((row) => visible(JSON.parse(String(row.value)) as Board));
+}
+
+/** A sealed or shipping review is not editable. An unpublished local review can receive a correction. */
+export function canContinueReview(store: Store, board: Pick<Board, "environmentId" | "projectId" |
+    "checkout" | "originId" | "head" | "initialSnapshot" | "completed">) {
+  if (!board.initialSnapshot || board.completed?.outcome !== "reviewed") return false;
+  const preview = previewStatus(store, board);
+  return !preview?.pending && !preview?.approved &&
+    !listGroups(store, board).some((group) => group.preparations || group.pullRequests.length);
 }
 
 type WorkspaceMessage = { from: string; assignment?: string; to?: string; text: string; at: string };
@@ -938,6 +949,17 @@ export function sharedProjectWork(
         working: snapshot(root, file.path),
       };
     }
+    if (action === "continue") {
+      lead(board);
+      if (!board.completed) return visible(board);
+      revision(board);
+      if (!managed || args.snapshot !== board.head || !canContinueReview(store, board))
+        throw new Error("Continue only an unpublished local review at its exact managed snapshot.");
+      (board.reviewHistory ??= []).push({ ...board.completed, snapshot: board.head });
+      delete board.completed;
+      save(board);
+      return visible(board);
+    }
     if (board.completed) {
       if (owner && action === "finish" && board.completed.outcome === "reviewed")
         return visible(board);
@@ -996,6 +1018,9 @@ export function sharedProjectWork(
       lead(board);
       const id = label(args.id, 64),
         title = label(args.title, 1000);
+      const self = args.self === true;
+      if (self && (!board.initialSnapshot || args.target !== undefined))
+        throw new Error("Self-assignment is for the owner of a managed workspace and does not take a worker target.");
       if (!/^[a-zA-Z0-9_-]+$/.test(id) || !Array.isArray(args.paths) || args.paths.length < 1)
         throw new Error("Choose a stable assignment ID and at least one exact path.");
       if (!board.initialSnapshot && args.paths.length > 32)
@@ -1009,9 +1034,10 @@ export function sharedProjectWork(
       if (
         !Array.isArray(deps) ||
         deps.some(
-          (id) =>
-            typeof id !== "string" ||
-            !board.assignments.some((t) => t.id === id && t.status !== "withdrawn"),
+          (dependency) =>
+            typeof dependency !== "string" ||
+            dependency === id ||
+            !board.assignments.some((t) => t.id === dependency && t.status !== "withdrawn"),
         )
       )
         throw new Error("Choose existing prerequisite assignment IDs.");
@@ -1019,17 +1045,26 @@ export function sharedProjectWork(
       const brief = prior && args.brief === undefined ? (prior.brief ?? prior.title) : args.brief;
       if (typeof brief !== "string" || !brief.trim() || brief.length > 64000)
         throw new Error("Provide the contributor's complete brief (up to 64,000 characters).");
-      if (prior) {
-        if (
-          stream !== prior.stream ||
-          JSON.stringify(dependsOn) !== JSON.stringify(prior.dependsOn ?? []) ||
-          prior.imported ||
-          prior.title !== title ||
-          (prior.brief ?? prior.title) !== brief ||
-          JSON.stringify(prior.files.map((f) => f.path)) !== JSON.stringify(paths)
-        )
-          throw new Error("That assignment ID already has a different scope.");
-      } else {
+      const changed = !prior ||
+        stream !== prior.stream ||
+        JSON.stringify(dependsOn) !== JSON.stringify(prior.dependsOn ?? []) ||
+        prior.title !== title ||
+        (prior.brief ?? prior.title) !== brief ||
+        Boolean(prior.self) !== self ||
+        JSON.stringify(prior.files.map((f) => f.path)) !== JSON.stringify(paths);
+      if (prior?.imported || (changed && prior &&
+        (prior.status !== "assigned" || prior.dispatchSession || prior.threadId || prior.taskId)))
+        throw new Error("That assignment already has an owner or recorded work. Continue the existing assignment.");
+      if (changed) {
+        const seen = new Set<string>();
+        const pending = [...dependsOn];
+        while (pending.length) {
+          const dependency = pending.pop()!;
+          if (dependency === id) throw new Error("Assignments cannot depend on each other in a cycle.");
+          if (seen.has(dependency)) continue;
+          seen.add(dependency);
+          pending.push(...(board.assignments.find((item) => item.id === dependency)?.dependsOn ?? []));
+        }
         const exact = new Map<string, string>();
         const parents = new Map<string, string>();
         function claim(path: string, owner: string) {
@@ -1046,7 +1081,7 @@ export function sharedProjectWork(
           exact.set(key, owner);
         }
         for (const active of board.assignments) {
-          if (active.status === "integrated" || active.status === "withdrawn") continue;
+          if (active === prior || active.status === "integrated" || active.status === "withdrawn") continue;
           for (const file of active.files) claim(file.path, active.id);
         }
         const manifest = board.initialSnapshot && snapshotRecord(store, board.head);
@@ -1061,9 +1096,14 @@ export function sharedProjectWork(
           if (blob && !board.initialSnapshot) store.set(`shared-work-blob:${blob}`, text);
           files.push({ path, base: blob, mode, versions: [] });
         }
-        board.assignments.push({ id, title, brief, stream, dependsOn, files, status: "assigned" });
+        const assignment: Assignment = {
+          id, title, brief, stream, dependsOn, files, status: "assigned", ...(self ? { self: true } : {}),
+        };
+        if (prior) board.assignments[board.assignments.indexOf(prior)] = assignment;
+        else board.assignments.push(assignment);
         save(board);
       }
+      if (self) return visible(board);
       return {
         assignment: { id, title, brief, paths },
         clientRequestId: contributorKey(board.owner, board.checkout, id),
@@ -1244,8 +1284,9 @@ export function sharedProjectWork(
       }
     } else {
       if (
-        owner ||
-        contributorSlot(actor.threadId) !== contributorKey(board.owner, board.checkout, task.id) ||
+        (owner
+          ? !board.initialSnapshot || !task.self
+          : task.self || contributorSlot(actor.threadId) !== contributorKey(board.owner, board.checkout, task.id)) ||
         (task.threadId && task.threadId !== actor.threadId)
       )
         throw new Error("Only the assigned contributor can edit or hand off this work.");
@@ -1342,9 +1383,9 @@ export function teamDispatch(
       board.projectId !== actor.projectId ||
       board.originId !== actor.originId ||
       board.owner !== actor.threadId ||
-      !task
+      !task || task.self
     )
-      throw new Error("Missing owned assignment.");
+      throw new Error("Missing owned contributor assignment.");
     if (task.target && task.target !== JSON.stringify(target))
       throw new Error("Keep the assignment's original worker selection.");
     if (accepted) {

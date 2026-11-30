@@ -113,6 +113,7 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
         : workspace.assignments;
     const waiting = Object.entries(workspace.waiting ?? {});
     const failed = waiting.find(([, job]) => job.reason);
+    const prerequisite = waiting.find(([, job]) => job.waitingOn)?.[1].waitingOn;
     const app = appService(workspace);
     const starting = workspace.services.find((s) => s.state === "starting");
     const exited = workspace.services.find(
@@ -127,8 +128,13 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
       explanation =
         "The project bot needs to finish the last preview update before the app can run.";
     } else if (failed) {
-      [status, tone] = ["Needs attention", "destructive"];
+      [status, tone] = current
+        ? [app ? "Running · change not added" : "Last preview available · change not added", "warning"]
+        : ["Needs attention", "destructive"];
       explanation = `${title(failed[0])}: ${failed[1].reason}`;
+    } else if (prerequisite) {
+      [status, tone] = [app ? "Running · waiting for a change" : "Waiting for a change", "secondary"];
+      explanation = `Waiting on ${prerequisite.title}.`;
     } else if (waiting.length) {
       [status, tone] = ["Adding handoffs", "warning"];
       explanation = `Adding ${waiting.map(([id]) => title(id)).join(", ")} to the preview.`;
@@ -206,9 +212,12 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
   const scope = JSON.stringify([epoch, projectId]);
   const [historyScope, setHistoryScope] = useState("");
   const showHistory = historyScope === scope;
-  const visible = showHistory ? states : active;
-  const chosen = visible.find((s) => s.workspace.owner === owner) ?? visible.find((s) => s.isDefault);
-  const picker = visible.length > 1;
+  const history = states.filter((state) => !active.includes(state));
+  const chosen = active.find((s) => s.workspace.owner === owner) ??
+    (showHistory ? history.find((s) => s.workspace.owner === owner) : undefined) ??
+    active.find((s) => s.isDefault);
+  const picker = active.length > 1;
+  const reviewingHistory = chosen && history.includes(chosen);
   return (
     <section className="h-full overflow-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4 sm:p-6">
@@ -221,17 +230,11 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
         {stale && items?.length ? (
           <p role="status" className="text-ui text-muted-foreground">Showing the last workspace state.</p>
         ) : null}
-        {older > 0 && (
-          <Button variant="ghost" size="sm" className="self-start" aria-expanded={showHistory}
-            onClick={() => setHistoryScope(showHistory ? "" : scope)}>
-            {showHistory ? "Hide older workspaces" : `Show older workspaces (${older})`}
-          </Button>
-        )}
         {picker && (
           <Field>
             <FieldLabel htmlFor="preview-workspace">Workspace</FieldLabel>
             <Select
-              value={chosen?.workspace.owner}
+              value={reviewingHistory ? "" : chosen?.workspace.owner}
               onValueChange={(value) => setSelection({ epoch, projectId, owner: value })}
             >
               <SelectTrigger
@@ -239,12 +242,12 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
                 className="min-h-8 w-full text-left whitespace-normal data-[size=default]:h-auto"
               >
                 <SelectValue className="min-w-0">
-                  <span className="min-w-0 break-words">{chosen?.label}</span>
+                  <span className="min-w-0 break-words">{reviewingHistory ? "Choose an active workspace" : chosen?.label}</span>
                 </SelectValue>
               </SelectTrigger>
               <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
                 <SelectGroup>
-                  {visible.map((s) => (
+                  {active.map((s) => (
                     <SelectItem
                       key={s.workspace.owner}
                       value={s.workspace.owner}
@@ -262,7 +265,7 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
           <>
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui">
-                {!picker && <strong className="min-w-0 break-words">{chosen.label}</strong>}
+                {(!picker || reviewingHistory) && <strong className="min-w-0 break-words">{chosen.label}</strong>}
                 <Badge variant={chosen.tone}>{chosen.status}</Badge>
                 {picker && chosen.isDefault && <Badge variant="outline">Default</Badge>}
               </div>
@@ -294,6 +297,27 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
             )}
           </p>
         )}
+        {older > 0 && (
+          <section aria-label="Workspace history" className="flex flex-col gap-2">
+            <Button variant="ghost" size="sm" className="self-start" aria-expanded={showHistory}
+              onClick={() => setHistoryScope(showHistory ? "" : scope)}>
+              {showHistory ? "Hide workspace history" : `Workspace history (${older})`}
+            </Button>
+            {showHistory && (
+              <ul className="space-y-1">
+                {history.map((state) => (
+                  <li key={state.workspace.owner}>
+                    <Button variant="ghost" size="sm" className="h-auto whitespace-normal text-left"
+                      aria-pressed={state.workspace.owner === chosen?.workspace.owner}
+                      onClick={() => setSelection({ epoch, projectId, owner: state.workspace.owner })}>
+                      {state.label}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
       </div>
     </section>
   );
@@ -320,18 +344,22 @@ function PreviewDetails({ board }: { board: Workspace }) {
                     variant={
                       waiting?.reason
                         ? "destructive"
-                        : waiting || !included
-                          ? "warning"
+                        : waiting?.waitingOn
+                          ? "secondary"
+                          : waiting || !included
+                            ? "warning"
                           : "success"
                     }
                   >
                     {waiting?.reason
                       ? "Not added"
-                      : waiting
-                        ? "Adding"
-                        : included
-                          ? "Included"
-                          : "Not included"}
+                      : waiting?.waitingOn
+                        ? `Waiting on ${waiting.waitingOn.title}`
+                        : waiting
+                          ? "Adding"
+                          : included
+                            ? "Included"
+                            : "Not included"}
                   </Badge>
                 </li>
               );

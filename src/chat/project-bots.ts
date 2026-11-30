@@ -76,11 +76,16 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
     request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" : undefined;
   const stop = thread.latestRunId && (status === "cancelled" || status === "interrupted")
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
+  const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
+  const driver = store.get("discovery")?.providers?.find((provider) => provider.providerInstanceId === instance)?.driverKind;
+  const model = thread.modelSelection?.model;
   return {
     projectId: thread.projectId, parent,
     run: {
       status, title: thread.title?.slice(0, 200), activeRunId: closed ? null : thread.activeRunId,
       startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
+      ...(driver ? { driverKind: driver } : {}),
+      ...(model ? { model } : {}),
       ...(attention ? { attention } : {}),
       ...(typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause"
         ? { paused: true } : {}),

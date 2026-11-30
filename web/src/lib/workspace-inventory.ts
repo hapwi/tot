@@ -88,9 +88,6 @@ export function createWorkspaceInventory<T>(source: InventorySource<T>) {
         error: e instanceof Error && e.message ? e.message : "Workspace state is unavailable.",
       }),
     );
-    if (entry.staleSnapshot) {
-      for (const notify of entry.listeners.keys()) notify();
-    }
   }
 
   function trimIdle() {
@@ -113,7 +110,9 @@ export function createWorkspaceInventory<T>(source: InventorySource<T>) {
         getSnapshot() {
           const entry = lookup();
           if (!entry) return cold;
-          if (entry.staleSnapshot && entry.settledAt !== undefined && Date.now() >= entry.settledAt + interval)
+          // A normal background refresh must not flash a reconnect banner on every poll.
+          if (!entry.listeners.size && entry.staleSnapshot && entry.settledAt !== undefined &&
+              Date.now() >= entry.settledAt + interval)
             return entry.staleSnapshot;
           return entry.snapshot;
         },
