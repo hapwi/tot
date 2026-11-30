@@ -711,9 +711,10 @@ test("a project bot delegates in its project and keeps authority when the native
     "-qm",
     "Initial",
   );
-  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:3773" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
   f.store.set("discovery", {
+    environmentId: "native",
     projects: [{ id: "project", title: "Calendar", workspaceRoot: root }],
   });
   t.mock.method(f.chat.rpc, "projectSnapshot", async () => [
@@ -724,6 +725,7 @@ test("a project bot delegates in its project and keeps authority when the native
   f.chat.actAs = actAs;
   const originalBot = actAs.recipient("project:project");
   f.store.set("discovery", {
+    environmentId: "native",
     projects: [
       { id: "project", title: "Calendar", workspaceRoot: root },
       { id: "new-project", title: "New project", workspaceRoot: join(root, "new-project") },
@@ -829,6 +831,12 @@ test("a project bot delegates in its project and keeps authority when the native
   f.store.set(`persona-request-kind:${threadId}:direct-project`, "user");
   const botRun = project.runs[1]!;
   botRun.userMessageId = "direct-project";
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_files"));
+  const files = (args: Record<string, unknown>) => f.invoke("tot_project_files", args, claims);
+  const listing = await files({ action: "list" });
+  assert.deepEqual(listing.result.structuredContent.entries.map((entry: {name: string}) => entry.name), ["index.html"]);
+  assert.equal((await files({ action: "read", path: "index.html" })).result.structuredContent.text, "<h1>Calendar</h1>");
+  assert.equal((await files({ action: "read", path: "../outside" })).result.isError, true);
   const directControl = (evidence: string) =>
     f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
   assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);

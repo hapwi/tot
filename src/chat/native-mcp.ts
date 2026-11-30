@@ -991,7 +991,8 @@ export class NativeMcp {
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
       const { timeoutMs: _wait, ...asyncArgs } = args;
-      const memory = delegate ? workerMemoryBrief(this.chat.store, projection.thread.projectId) : "";
+      const memory = delegate && typeof args.task === "string"
+        ? workerMemoryBrief(this.chat.store, projection.thread.projectId, args.task) : "";
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
         ? savedProjectModel(this.chat.store, this.chat.composerCatalog()?.providers.filter(provider => provider.canRunChildTask) ?? [], projection.thread.projectId)
         : null;

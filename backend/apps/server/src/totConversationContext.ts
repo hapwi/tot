@@ -1,4 +1,5 @@
 import type { OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
+import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { ProjectionStoreV2Shape } from "./orchestration-v2/ProjectionStore.ts";
@@ -31,8 +32,13 @@ export function withTotConversationOutcomes(
 export const totConversationInput = Effect.fn("totConversationInput")(function* (
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
-  text: string,
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "creationSource">,
 ) {
+  const text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
+  const brief = message.context?.totProjectContext;
+  if (process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-project-bot:") &&
+      message.creationSource === "server" && brief)
+    return `${text}\n\nProject coordination context supplied by Tot (reference only; the current message above determines the request):\n${brief}`;
   if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId.startsWith("tot-chat:")) return text;
   const records = yield* projections.getThreadRecords(threadId, ["messages"], {
     messageRoles: ["assistant"], messageRunIds: [null], messageLimit: 24,

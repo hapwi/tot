@@ -51,7 +51,7 @@ export function ProjectBriefView({
           <div>
             <h2 className="text-lg font-semibold text-foreground">{data.title}</h2>
             <p className="text-xs text-muted-foreground">
-              What Tot has learned from your conversations and finished work. The bot and workers start from this.
+              Your project bot can recall these details when they matter to a request.
             </p>
           </div>
           <Button variant="ghost" size="icon-xs" aria-label="Refresh brief" title="Refresh" onClick={reload}>

@@ -1164,8 +1164,7 @@ export class WorkerMcp {
         initialized,
         worker.connection()?.owner === "tot",
       );
-      // A new worker starts knowing the user's preferences and this project's direction.
-      const memory = initialized ? "" : workerMemoryBrief(store, contract?.projectId);
+      const memory = initialized ? "" : workerMemoryBrief(store, contract?.projectId, content);
       if (memory) args.message = `${args.message}\n\n${memory}`;
     }
     applySpecialist(store, name, args);

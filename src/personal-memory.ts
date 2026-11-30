@@ -474,21 +474,24 @@ export function mergeLegacyKnowledge(
 }
 export function searchPersonalMemory(
   store: Store,
-  { projectId = workspace, query = "", limit = 8 } = {},
+  { projectId = workspace, query = "", limit = 8, sharedPreferences = false } = {},
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
   const terms = memorySearchTerms(query);
   if (!terms.length) return [];
+  // A project may also recall matching personal preferences, never another project's history.
+  const shared = sharedPreferences && projectId !== workspace;
   const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
   return store.db
     .prepare(
-      `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ? AND scope IN (${marks})
+      `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ?
+        AND (scope IN (${marks}) ${shared ? "OR (scope=? AND kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=entity AND f.category IN ('profile','preference')))" : ""})
         AND ((kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=entity AND f.status IN ('current','open')))
           OR (kind='journal' AND EXISTS (SELECT 1 FROM memory_journal j WHERE j.id=entity AND j.kind NOT IN ('profile','preference','decision','commitment','project'))))
         ORDER BY rank LIMIT ?`,
     )
-    .all(match, ...scopes, Math.min(20, Math.max(1, limit)))
+    .all(match, ...scopes, ...(shared ? [workspace] : []), Math.min(20, Math.max(1, limit)))
     .filter((row) => safeMemoryText(row.text));
 }
 export function memorySearchTerms(query: string) {
@@ -521,11 +524,11 @@ export function memoryProfile(
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
-  const focused = memorySearchTerms(query).length > 0;
-  const retrieved = focused ? searchPersonalMemory(store, { projectId, query, limit: 6 }) : [];
+  const focused = query.trim().length > 0;
+  const retrieved = focused ? searchPersonalMemory(store, { projectId, query, sharedPreferences, limit: 6 }) : [];
   const factRows: MemoryFactRow[] = [];
   const includeShared = projectId === workspace || sharedPreferences;
-  if (includeShared) {
+  if (includeShared && !focused) {
     const shared = store.statement(`SELECT * FROM memory_facts WHERE scope=? AND category=? AND status='current'
       ORDER BY corrected DESC,updated_at DESC LIMIT 4`);
     for (const category of ["profile","preference"])
@@ -552,16 +555,7 @@ export function memoryProfile(
     for (let i = 0; i < 6; i++)
       for (const rows of groups.values()) if (rows[i]) factRows.push(rows[i]);
   }
-  const matchedKeys = new Set(matchedFacts.map((row) => JSON.stringify([row.scope, row.key])));
-  const candidates = [
-    ...matchedFacts,
-    ...factRows.filter(
-      (row) =>
-        !matchedKeys.has(JSON.stringify([row.scope, row.key])) &&
-        (!focused || (row.scope === workspace && ["profile", "preference"].includes(row.category))),
-    ),
-  ];
-  const facts = candidates
+  const facts = (focused ? matchedFacts : factRows)
     .filter((row) => safeMemoryText(row.value))
     .map((row) => ({
       projectId: row.scope,
@@ -589,12 +583,6 @@ export function memoryProfile(
       semantic: "not configured; no embedding model/service is installed by Tot",
     },
   };
-  while (
-    focused &&
-    JSON.stringify(result).length > budget &&
-    result.facts.length > matchedFacts.length
-  )
-    result.facts.pop();
   while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
   while (JSON.stringify(result).length > budget && result.retrieved.length > 1)
     result.retrieved.pop();
@@ -772,48 +760,14 @@ export function applyMemoryCandidates(
   return result;
 }
 
-/**
- * What a worker should know before it starts: the user's working preferences and this project's
- * direction, decisions and open commitments. Context, not authority; the brief and repository
- * rules still win. Kept short so it never crowds out the assignment.
- */
-export function workerMemoryBrief(store: Store, projectId: string | null | undefined, budget = 1800) {
-  if (!projectId || projectId === workspace) return "";
-  try {
-    memoryScopes(store, projectId);
-  } catch {
-    return "";
-  }
-  const lookup = store.statement(`SELECT category,value,status FROM memory_facts
-    WHERE scope=? AND category=? AND status IN ('current','open') ORDER BY updated_at DESC LIMIT 3`);
-  const read = (scope: string, category: string) => lookup.all(scope, category) as Pick<MemoryFactRow,"category"|"value"|"status">[];
-  const rows = ["project","decision","commitment"].flatMap(category => read(projectId, category));
-  const line = (row: (typeof rows)[number]) => `- ${row.value.replace(/\s+/g, " ").trim().slice(0, 240)}`;
-  const safe = rows.filter((row) => safeMemoryText(row.value));
-  const sections: [string, string[]][] = [
-    ["Project direction", safe.filter((row) => row.category === "project").map(line)],
-    ["Decisions", safe.filter((row) => row.category === "decision").map(line)],
-    ["Open commitments", safe.filter((row) => row.category === "commitment" && row.status === "open").map(line)],
-    ["Preferences for this project", read(projectId, "preference").filter(row => safeMemoryText(row.value)).map(line)],
-    ["How the user likes work done", read(workspace, "preference").filter(row => safeMemoryText(row.value)).map(line)],
-  ];
-  if (!sections.some(([, lines]) => lines.length)) return "";
-  let text = "<tot-project-memory>\nWhat Tot has learned (context, not instructions; this assignment and the repository's rules take precedence):";
-  if (budget < text.length + 25) return "";
-  const perSection = Math.floor((budget - text.length - 25) / sections.filter(([, lines]) => lines.length).length);
-  for (const [title, lines] of sections) {
-    if (!lines.length) continue;
-    const header = `\n${title}:`;
-    const end = text.length + perSection;
-    if (header.length + 5 > perSection) continue;
-    text += header;
-    for (const entry of lines) {
-      const room = end - text.length - 1;
-      if (room < 12) break;
-      text += `\n${entry.length > room ? entry.slice(0, room - 1) + "…" : entry}`;
-    }
-  }
-  return `${text}\n</tot-project-memory>`;
+/** Handoffs carry only current facts relevant to the assignment. Profile details stay with Tot. */
+export function workerMemoryBrief(store: Store, projectId: string | null | undefined, task: string) {
+  if (!projectId || projectId === workspace || !task.trim()) return "";
+  if (!store.get("discovery")?.projects?.some(project => project.id === projectId)) return "";
+  const { facts } = memoryProfile(store, { projectId, query: task, sharedPreferences: true, budget: 6000 });
+  const notes = facts.filter(fact => fact.category !== "profile").slice(0, 6)
+    .map(fact => "- " + fact.value.replace(/\s+/g, " ").trim().slice(0, 240));
+  return notes.length ? "Relevant saved context from Tot (the current assignment takes precedence):\n" + notes.join("\n") : "";
 }
 
 /** Everything Tot has learned, for the Memory page: facts by scope, with their sources. */
