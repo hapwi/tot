@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { runProjectWork } from "../foundry/actions.ts";
 import { groupRecord, recordGroupCheck } from "../foundry/groups.ts";
-import { approvePreview, previewStatus, updatePreview } from "../foundry/preview.ts";
+import { approvePreview, previewCatalog, previewStatus, updatePreview } from "../foundry/preview.ts";
 import { contributorKey, sharedProjectWork, storedBoard, type WorkspaceActor } from "../foundry/workspace.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import { Store } from "../src/store.ts";
@@ -226,6 +226,47 @@ test("Foundry reconciles clean edits and targeted resolutions in a full-size cha
   assert.ok("path" in resolvedCopy && resolvedCopy.path);
   assert.equal(readFileSync(join(resolvedCopy.path, "base.txt"), "utf8"),
     "upstream\n" + body + "upstream-end\nreviewed\n");
+});
+
+test("a release worker can reconcile an exact reviewed fork without changing the original workspace", async (t) => {
+  const f = fixture(t), source = f.workspace("a"), release = f.workspace("b");
+  await runProjectWork(f.store, source.actor, { action: "open" });
+  source.propose("fix", { "base.txt": "reviewed\n" }, "Fix");
+  source.finish();
+  const [original] = source.plan();
+  const signed = source.approve();
+  sharedProjectWork(f.store, release.actor, {
+    action: "open", workspace: source.checkout, snapshot: source.board().head,
+  });
+  f.advanceRemote({ "upstream.txt": "keep upstream\n" });
+  const token = await release.status();
+  const next = await release.run("reconcile-publication", {
+    workspace: source.checkout, group: original.id, snapshot: original.snapshot, token,
+  });
+  assert.ok("status" in next && next.status === "reconciled");
+  if (process.platform === "linux" && existsSync("/usr/bin/bwrap")) {
+    const result = await release.run("check", {
+      group: next.group, snapshot: next.snapshot, command: "grep -qx reviewed base.txt && test -s upstream.txt",
+    });
+    assert.equal(Reflect.get(result, "passed"), true);
+  } else {
+    recordGroupCheck(f.store, release.board(), next.group, {
+      snapshot: next.snapshot, command: "fixture", runId: release.actor.runId,
+      at: new Date().toISOString(), passed: true, exitCode: 0, output: "",
+    });
+  }
+  const current = updatePreview(f.store, release.board(), f.root, {
+    group: next.group, revision: release.board().revision, previewVersion: 0,
+  }, release.actor.runId);
+  assert.equal(previewCatalog(f.store, [release.board()])[0]?.assignments[0]?.title, "fix");
+  const args = { group: next.group, snapshot: next.snapshot, token };
+  await assert.rejects(release.run("prepare-publication", args), /Approve this exact selection/);
+  approvePreview(f.store, release.board(), current.version, next.snapshot);
+  const prepared = await release.run("prepare-publication", args);
+  assert.ok("path" in prepared && prepared.path);
+  assert.equal(git(prepared.path, "diff", "--cached", "--name-only"), "base.txt");
+  assert.deepEqual(previewStatus(f.store, source.board()), signed);
+  assert.equal(groupRecord(f.store, source.board(), original.id).preparations.length, 0);
 });
 
 test("combined fork preparation and export include inherited changes without folding them into independent groups", async (t) => {

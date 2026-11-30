@@ -616,13 +616,13 @@ export function sharedProjectWork(
     revision(board);
     const source = publicationSource(board);
     if (action === "reconcile-publication") {
-      if (!managed || source.checkout !== board.checkout || board.completed?.outcome !== "reviewed")
-        throw new Error("Reconcile from the owner of the finished managed workspace.");
       const group = groupRecord(store, source, args.group, true);
+      if (!managed || (!group.reconciledFrom && source.completed?.outcome !== "reviewed"))
+        throw new Error("Choose a finished managed workspace or its exact reviewed fork.");
       if (args.snapshot !== group.snapshot || typeof args.token !== "string")
         throw new Error("Supply the exact group snapshot and live publication token.");
       return { publication: {
-        kind: "reconcile" as const, board, group: group.id, root: actor.root,
+        kind: "reconcile" as const, board, source, group: group.id, root: actor.root,
         token: args.token, snapshot: group.snapshot,
       } };
     }

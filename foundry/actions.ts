@@ -98,7 +98,7 @@ export async function runProjectWork(
     if (!("publication" in now) || now.publication?.kind !== "reconcile" ||
         now.publication.group !== plan.group || now.publication.snapshot !== plan.snapshot)
       throw new Error("The review changed during reconciliation.");
-    return reconcileGroup(store, now.publication.board, plan.group, plan.root,
+    return reconcileGroup(store, now.publication.board, now.publication.source, plan.group, plan.root,
       { commit: target.commit, token: target.token }, actor.runId, args.resolutions, args.path);
   }
   if (plan.authorization.kind === "preview-approval") trusted = null;
