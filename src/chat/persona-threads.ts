@@ -750,7 +750,7 @@ export class PersonaThreads {
       const queue = Boolean(options.jobKey || options.continuation);
       const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
       const checkoutNote = persona.selfSource
-        ? "Your registered checkout is the source for Tot itself (hapwi/tot). The running app is separately installed. Tot manages live routines and account usage in the main conversation."
+        ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the remote default branch. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
         : "";
       const projectContext = [workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");

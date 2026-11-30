@@ -2,6 +2,7 @@ import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { freshProjectCommit } from "@t3tools/shared/projectGitSource";
 import { assertSeparateManagedWorkspace, managedWorkspaceRoot } from "@t3tools/shared/totManagedWorkspace";
 import {
   CommandId,
@@ -2100,7 +2101,12 @@ const make = Effect.gen(function* () {
             workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
           }
           if (workspaceStrategy === undefined) {
-            const base = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" })
+            const fresh = parent.thread.id.startsWith("tot-project-bot:") && cwd === project.workspaceRoot;
+            const commit = fresh ? yield* Effect.tryPromise({
+              try: () => freshProjectCommit(cwd),
+              catch: (error) => failure("invalid_request", errorMessage(error)),
+            }) : null;
+            const base = yield* gitDriver.resolveCommit({ cwd, revision: commit ?? "HEAD" })
               .pipe(Effect.mapError(() =>
                 failure("invalid_request", "Unable to resolve the parent checkout commit."),
               ));

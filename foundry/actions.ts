@@ -1,10 +1,12 @@
+import { freshProjectCommit } from "../backend/packages/shared/src/projectGitSource.ts";
+import { realpathSync } from "node:fs";
 import { previewCommandAction, type ProjectCommandScript } from "./commands.ts";
 import { advancePreview } from "./preview.ts";
 import type { Store } from "../src/store.ts";
 import { checkProjectSnapshot } from "./checks.ts";
 import { preparePublication, publicationStatus } from "./publication.ts";
 import { recordGroupCheck, recordGroupPreparation, traceGroup } from "./groups.ts";
-import { sharedProjectWork, storedBoard, teamSummary } from "./workspace.ts";
+import { isManagedTeamRoot, sharedProjectWork, storedBoard, teamSummary } from "./workspace.ts";
 
 /** Authenticate and pin the local decision before asynchronous process or transport work. */
 export async function runProjectWork(
@@ -41,7 +43,15 @@ export async function runProjectWork(
     }
     return result;
   }
-  const operation = sharedProjectWork(store, actor, args);
+  let remoteCommit: string | null = null;
+  if (args.action === "open" && args.source === undefined && args.sourceCommit === undefined &&
+      args.paths === undefined && args.workspace === undefined && args.snapshot === undefined &&
+      isManagedTeamRoot(actor.managedRoot, realpathSync(actor.checkout)) &&
+      !teamSummary(store, actor.environmentId, actor.checkout)) {
+    remoteCommit = await freshProjectCommit(actor.root);
+    guard();
+  }
+  const operation = sharedProjectWork(store, actor, args, remoteCommit);
   if (["handoff", "import-handoff", "integrate", "status"].includes(String(args.action))) {
     guard();
     advancePreview(

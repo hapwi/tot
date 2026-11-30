@@ -278,14 +278,15 @@ export function projectTeamActivity(store: Store, projectId: string, ownerThread
   );
 }
 
-export function sharedProjectWork(store: Store, actor: Actor, args: Record<string, unknown>) {
+export function isManagedTeamRoot(managedRoot: string | undefined, root: string) {
+  return !!managedRoot && dirname(root) === managedRoot && /^[0-9a-f]{64}$/.test(root.split("/").at(-1)!);
+}
+
+export function sharedProjectWork(store: Store, actor: Actor, args: Record<string, unknown>, remoteCommit: string | null = null) {
   const root = realpathSync(actor.checkout),
     key = boardKey(actor.environmentId, root);
   const action = args.action;
-  const managed =
-    !!actor.managedRoot &&
-    dirname(root) === actor.managedRoot &&
-    /^[0-9a-f]{64}$/.test(root.split("/").at(-1)!);
+  const managed = isManagedTeamRoot(actor.managedRoot, root);
   if (managed) assertSeparateManagedWorkspace(actor.root, root);
   const sibling = (board: Board, allowReviewedFork = false) => {
     if (typeof args.workspace !== "string") throw new Error("Select a workspace from workspaces.");
@@ -359,14 +360,17 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       )
         throw new Error("Choose a linked project checkout separate from the normal checkout.");
     }
+    if (args.source !== undefined && (args.source !== "working-tree" || !managed ||
+        args.sourceCommit !== undefined || args.workspace !== undefined || args.snapshot !== undefined))
+      throw new Error("Choose a managed working tree, a pinned commit or a sibling snapshot.");
     const fork = managed && args.workspace !== undefined;
-    const explicitSeed = managed && (args.paths !== undefined || args.sourceCommit !== undefined);
+    const explicitSeed = managed && (args.paths !== undefined || args.sourceCommit !== undefined || args.source !== undefined);
     if (fork && explicitSeed) throw new Error("Choose a sibling snapshot or a source selection.");
     if (managed && !fork && args.snapshot !== undefined)
       throw new Error("A snapshot selection requires a sibling workspace.");
     if (managed && args.paths !== undefined && !Array.isArray(args.paths))
       throw new Error("Select exact files to seed this workspace.");
-    const commit = args.sourceCommit;
+    const commit = args.sourceCommit ?? remoteCommit ?? undefined;
     if (
       commit !== undefined &&
       (typeof commit !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit))
@@ -376,7 +380,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       paths:
         managed && Array.isArray(args.paths) ? [...new Set(args.paths.map(projectPath))].sort() : [],
       ...(commit === undefined ? {} : { commit: commit.toLowerCase() }),
-      ...(managed && !fork && !explicitSeed ? { tracked: true as const } : {}),
+      ...(managed && !fork && (!explicitSeed || (args.source === "working-tree" && args.paths === undefined)) ? { tracked: true as const } : {}),
     };
     const seedSnapshot = (parent: string | null) => {
       const sourceRoot = realpathSync(actor.root);
@@ -388,7 +392,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         actor: actor.threadId,
         runId: actor.runId,
         files: seed.commit
-          ? importCommit(store, sourceRoot, seed.commit, seed.paths)
+          ? importCommit(store, sourceRoot, seed.commit, seed.paths, seed.tracked)
           : seed.tracked ? importTrackedFiles(store, sourceRoot) : importPaths(store, sourceRoot, seed.paths),
       });
     };
@@ -424,7 +428,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
           throw new Error(
             "Keep the existing source and recorded work. Open a fresh managed workspace for a different source.",
           );
-        if (!seed.commit && !seed.paths.length)
+        if (!seed.commit && !seed.tracked && !seed.paths.length)
           throw new Error("Provide source paths or a pinned commit to reseed this workspace.");
         revision(old);
         old.initialSnapshot = old.head = seedSnapshot(old.head);

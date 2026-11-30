@@ -1,51 +1,11 @@
 import { parseGithubRemote } from "../src/github-deployment-history.ts";
-import { promisify } from "node:util";
-import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { projectGit as git, remoteBase } from "../backend/packages/shared/src/projectGitSource.ts";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, renameSync, rmSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import type { Store } from "../src/store.ts";
 import { exportPatch, gitFileOid, snapshotRecord } from "./snapshots.ts";
 
-const execute = promisify(execFile);
-async function git(cwd: string, args: string[]) {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file:https:ssh" };
-  for (const key of Object.keys(env)) {
-    if (key.startsWith("GIT_") && !["GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL"].includes(key))
-      delete (env as NodeJS.ProcessEnv)[key];
-  }
-  // Never expose credential-bearing transport errors in the project thread.
-  return (
-    await execute("git", ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", ...args], {
-      cwd,
-      env,
-      encoding: "utf8",
-      timeout: 30000,
-      maxBuffer: 32 * 1024 * 1024,
-    })
-  ).stdout;
-}
-async function remoteBase(root: string) {
-  try {
-    const remotes = (await git(root, ["remote"])).trim().split("\n").filter(Boolean);
-    const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0]! : "";
-    if (!remote || (await git(root, ["rev-parse", "--show-prefix"])).trim()) throw Error();
-    let url = (await git(root, ["remote", "get-url", "--", remote])).trim();
-    if (!isAbsolute(url) && !url.includes(":")) url = resolve(root, url);
-    const refs = await git(root, ["ls-remote", "--symref", "--", remote, "HEAD"]);
-    const branch = refs.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
-    const commit = refs.match(/^([0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/m)?.[1];
-    if (!branch || !commit) throw Error();
-    const token = createHash("sha256")
-      .update(JSON.stringify([remote, url, branch, commit]))
-      .digest("hex");
-    return { url, remote, branch, commit, token };
-  } catch {
-    throw new Error(
-      "Cannot verify the registered project's live default branch. Check the remote and retry.",
-    );
-  }
-}
 export async function publicationStatus(root: string) {
   const { url: _url, ...remote } = await remoteBase(root);
   const readRef = async (ref: string) => {

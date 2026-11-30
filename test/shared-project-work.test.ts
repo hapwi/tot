@@ -126,7 +126,7 @@ function managedSource(f: ReturnType<typeof setup>, id = "a") {
   return { actor, checkout, call, board };
 }
 
-test("a new Foundry workspace shares all tracked working files by default", (t) => {
+test("a local-only Foundry workspace shares all tracked working files by default", (t) => {
   const f = setup(t);
   const source = managedSource(f);
   source.call("open");
@@ -134,6 +134,57 @@ test("a new Foundry workspace shares all tracked working files by default", (t) 
   assert.equal(Reflect.get(source.call("inspect", {path: "first.js"}), "text"), "unfinished user work");
   const initial = source.board();
   assert.deepEqual(source.call("open"), initial);
+});
+
+test("new project work pins the remote default while in-flight work and local edits keep their source", async (t) => {
+  const f = setup(t);
+  const { runProjectWork } = await import("../foundry/actions.ts");
+  const remote = join(f.dir, "remote");
+  git(f.dir, "clone", "-q", "--no-local", f.root, remote);
+  git(remote, "switch", "-qc", "trunk");
+  git(remote, "config", "user.name", "Fixture");
+  git(remote, "config", "user.email", "fixture@example.invalid");
+  git(f.root, "remote", "add", "origin", remote);
+  const publish = (text: string) => {
+    writeFileSync(join(remote, "first.js"), text);
+    git(remote, "commit", "-qam", text);
+    return git(remote, "rev-parse", "HEAD");
+  };
+  const first = publish("remote revision one");
+  const local = git(f.root, "rev-parse", "HEAD");
+  const { freshProjectCommit } = await import("../backend/packages/shared/src/projectGitSource.ts");
+  const base = await freshProjectCommit(f.root);
+  assert.equal(base, first);
+  const worker = join(f.dir, "fresh-worker");
+  git(f.root, "worktree", "add", "--detach", worker, base!);
+  assert.equal(readFileSync(join(worker, "first.js"), "utf8"), "remote revision one");
+  const source = managedSource(f);
+  const open = (team: typeof source, args: Args = {}) =>
+    runProjectWork(f.store, team.actor, { action: "open", ...args });
+  await open(source);
+  assert.equal(source.board().source?.commit, first);
+  assert.equal(Reflect.get(source.call("inspect", { path: "first.js" }), "text"), "remote revision one");
+
+  const second = publish("remote revision two");
+  await open(source);
+  assert.equal(source.board().source?.commit, first);
+  const next = managedSource(f, "b");
+  await open(next);
+  assert.equal(next.board().source?.commit, second);
+  assert.equal(Reflect.get(next.call("inspect", { path: "first.js" }), "text"), "remote revision two");
+  assert.equal(git(f.root, "rev-parse", "HEAD"), local);
+  assert.equal(git(f.root, "status", "--porcelain"), "M first.js");
+
+  const localTeam = managedSource(f, "c");
+  await open(localTeam, { source: "working-tree" });
+  assert.equal(Reflect.get(localTeam.call("inspect", { path: "first.js" }), "text"), "unfinished user work");
+  git(f.root, "remote", "set-url", "origin", join(f.dir, "offline"));
+  await open(source);
+  const unavailable = managedSource(f, "d");
+  await assert.rejects(open(unavailable), /Cannot verify/);
+  assert.equal(unavailable.board(), null);
+  await open(unavailable, { sourceCommit: first });
+  assert.equal(unavailable.board().source?.commit, first);
 });
 
 test("managed source imports the pinned Git tree instead of stale, dirty registered files", (t) => {
