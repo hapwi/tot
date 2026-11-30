@@ -64,7 +64,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.71.3 candidate
+## 0.71.3 - 2026-11-30
+
+Published as [`v0.71.3`](https://github.com/hapwi/tot/releases/tag/v0.71.3) from `2b3ad6ff38320976d70582d66f4059bba603c658`. GitHub release `462799801` was marked Latest stable with twelve verified assets.
 
 - Project bots can start and restart dev servers and watchers in Tot. The processes appear in the Terminals menu, where you can see and stop them.
 - The browser’s Live pages list includes previews served through Tailscale, even when the local server uses a self-signed certificate.
