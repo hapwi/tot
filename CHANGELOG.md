@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.73.3 candidate
+## 0.73.3 - 2026-11-30
+
+Published as [`v0.73.3`](https://github.com/hapwi/tot/releases/tag/v0.73.3) from `356525e5e282f0e6d55da65f287b4f709529bbbf`. GitHub release `463261340` was marked Latest stable with twelve verified assets.
 
 - When the default branch changes during a release, Foundry can carry reviewed work forward in the same workspace. Tot can resolve conflicting files there without asking for wider access or starting the work over. The original review stays intact.
 
