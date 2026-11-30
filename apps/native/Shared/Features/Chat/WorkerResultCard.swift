@@ -36,7 +36,14 @@ struct WorkerResultCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             completion
-            if !narrative.isEmpty {
+            if let preview = result.compactPreview {
+                ResultMarkdown(text: preview, resultDetails: true)
+                    .accessibilityIdentifier("tot.worker-result-summary")
+                DisclosureGroup("Worker details") {
+                    ResultMarkdown(text: narrative, resultDetails: true)
+                }
+                .font(.tot(.footnote))
+            } else if !narrative.isEmpty {
                 ResultMarkdown(text: narrative, resultDetails: true)
                     .accessibilityIdentifier("tot.worker-result-summary")
             }

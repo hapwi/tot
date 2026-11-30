@@ -248,6 +248,16 @@ extension ProtocolChecks {
         check(result.sourceID == "tot-fact:\(hash)")
         let card = WorkerResult(result)
         check(card?.status == "Finished" && card?.result == "Implemented the native cards.")
+        check(card?.compactPreview == nil)
+        var detailed = result
+        let lead = "The Polls page is centred. I checked it on desktop and mobile."
+        let handoff = "The fix is committed locally on pre-release as ed5c231."
+        let notes = String(repeating: "The shared layout puts the title and page in one column. ", count: 8)
+        detailed.text = "**Worker update** · Run completed · Tot: Native cards\n\n\(lead) \(handoff)\n\n\(notes)"
+        let compact = WorkerResult(detailed)
+        check(compact?.compactPreview == lead)
+        check(compact?.result.contains(handoff) == true)
+
         var quoted = result
         quoted.text = "**Worker update** · Run completed · Tot: Native cards\n\n> Installed the update.\n>\n> The remaining check needs a device.\n_Reported by the worker._"
         check(WorkerResult(quoted)?.result == "Installed the update.\n\nThe remaining check needs a device.", "Remove every generated quote prefix, as desktop does, so result details remain readable")
