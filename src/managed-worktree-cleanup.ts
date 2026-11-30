@@ -1,3 +1,4 @@
+import { teamSummary } from "./chat/shared-project-work.ts";
 import { ownerRequestId } from "./request-owner.ts";
 import type { Store } from "./store.ts";
 import { T3ChatClient } from "./chat/t3-client.ts";
@@ -70,6 +71,9 @@ export async function cleanupManagedRemoteBranch(
 /** An advertised, path-scoped native operation. Never fall back to the old global sweep. */
 export function assertManagedCleanupOwners(store: Store, target: ManagedWorktreeCleanup) {
   const environmentId = store.get("chat-t3-runtime")?.environmentId;
+  const team = environmentId && teamSummary(store, environmentId, target.path);
+  if (team && team.initialSnapshot) throw new Error("Git cleanup cannot target a Tot-managed snapshot workspace.");
+  if (team && !team.completed) throw new Error("The shared checkout still has an open local review.");
   const knownOwners = new Set<string>();
   const targetThreads = new Set(target.threadIds);
   const children = projectBotCleanupOwners(store, environmentId);

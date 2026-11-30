@@ -1,3 +1,18 @@
+import { runProjectWork } from "../../project-work/actions.ts";
+import { openWorkspaceCredential } from "../../backend/packages/shared/src/totWorkspaceCredential.ts";
+import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
+import {
+  contributorSlot,
+  sharedContributorDrivers,
+} from "../../backend/packages/shared/src/totProjectGuidance.ts";
+import {
+  sharedProjectWork,
+  sharedWorkTool,
+  teamDispatch,
+  teamSummary,
+} from "./shared-project-work.ts";
+import { actingFor } from "../acting-for.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
 import { workerTools, type WorkerGateway } from "../worker-gateway.ts";
 import { workerForCapability } from "../worker-capability.ts";
 import { terminalTool } from "./agent-terminals.ts";
@@ -127,12 +142,27 @@ export async function appConnectionGateway(
       threadId: claims.threadId,
       providerInstanceId: claims.providerInstanceId,
     };
-    const native = chat.nativeMcp.client(claims);
+    const protectedWorkspace = typeof claims.sealedWorkspaceCredential === "string";
+    const native = chat.nativeMcp.client(
+      protectedWorkspace
+        ? {
+            ...claims,
+            nativeAuthorizationHeader: openWorkspaceCredential(
+              secret,
+              String(claims.sealedWorkspaceCredential),
+            ),
+          }
+        : claims,
+    );
+    const contributor = Boolean(contributorSlot(identity.threadId));
     // Native lists and calls authenticate at the backend themselves. Local handlers
     // still need a live credential check before using any session or app grants.
     const name = body.method === "tools/call" && isRecord(body.params) ? body.params.name : null;
     const nativeCall =
       typeof name === "string" &&
+      name !== sharedWorkTool.name &&
+      !contributor &&
+      !protectedWorkspace &&
       !name.startsWith("app_") &&
       !workerTools.some((tool) => tool.name === name) &&
       !isIssueTool(name) &&
@@ -179,6 +209,10 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
+      if (contributor || protectedWorkspace) {
+        await native.rpc("ping", {});
+        return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools: [sharedWorkTool] } });
+      }
       const connectedTools = apps.tools(identity);
       const [tools, session] = await Promise.all([
         listMcpTools(native),
@@ -200,6 +234,10 @@ export async function appConnectionGateway(
               !isIssueTool(tool.name) &&
               !workerTools.some((worker) => worker.name === tool.name),
           ),
+          ...(session.projection.thread.worktreePath &&
+          session.projection.thread.lineage?.parentThreadId?.startsWith("tot-project-bot:")
+            ? [sharedWorkTool]
+            : []),
           ...workerTools,
           terminalTool,
           ...shadcnTools,
@@ -215,7 +253,197 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (isShadcnTool(name)) {
+      if ((contributor || protectedWorkspace) && name !== sharedWorkTool.name) {
+        localRequest = true;
+        throw new Error("Managed team members use tot_shared_work for project operations.");
+      }
+      if (name === sharedWorkTool.name) {
+        localRequest = true;
+        const capabilities = (await chat.rpc.descriptor()).capabilities;
+        if (!capabilities?.totSharedProjectWork)
+          throw new Error("The connected backend does not support protected shared contributors.");
+        const supported = (driver: string) =>
+          sharedContributorDrivers.includes(driver) &&
+          (capabilities.totSharedProjectDrivers ?? ["codex"]).includes(driver);
+        const projects = await chat.rpc.projectSnapshot();
+        const { projection, source } = await currentSession();
+        const thread = projection.thread,
+          parentId = thread.lineage.parentThreadId;
+        if (
+          !parentId ||
+          thread.lineage.relationshipToParent !== "subagent" ||
+          !thread.worktreePath ||
+          (!contributor && !parentId.startsWith("tot-project-bot:"))
+        )
+          throw new Error(
+            "Choose an integration worker in its assigned isolated project checkout.",
+          );
+        const ownerId = contributor ? parentId : identity.threadId;
+        const project = projects.find((item) => item.id === thread.projectId);
+        const run = projection.runs.findLast(
+          (r) =>
+            r.providerThreadId === source.id &&
+            ["starting", "running", "waiting"].includes(r.status),
+        );
+        const guard = () => {
+          const binding = actingFor(chat.store, {
+            environmentId: identity.environmentId,
+            threadId: ownerId,
+          });
+          if (
+            !run ||
+            chat.store.get(`stopped-run:${run.id}`) ||
+            !binding ||
+            binding.stopped ||
+            binding.projectId !== thread.projectId ||
+            continuationGate(chat.store, binding.originId) ||
+            chat.rpc.runtime().environmentId !== identity.environmentId
+          )
+            throw new Error("The owning project assignment is unavailable, stopped or held.");
+          return binding;
+        };
+        if (
+          !run ||
+          chat.store.get(`stopped-run:${run.id}`) ||
+          !project ||
+          thread.archivedAt ||
+          thread.deletedAt ||
+          thread.settledAt ||
+          thread.settledOverride === "settled" ||
+          (contributor && !supported(source.driver)) ||
+          (!["status", "read", "inspect", "history", "tree", "workspaces"].includes(
+            String(args.action),
+          ) &&
+            (thread.runtimeMode !== "full-access" || thread.interactionMode === "plan"))
+        )
+          throw new Error("This action requires a live, authorized worker in the shared checkout.");
+        const actor = {
+          ...identity,
+          originId: guard().originId,
+          runId: run.id,
+          parentId,
+          projectId: thread.projectId,
+          checkout: thread.worktreePath,
+          root: project.workspaceRoot,
+          managedRoot: managedWorkspaceRoot(chat.rpc.runtime().secretFile, thread.projectId),
+        };
+        if (
+          args.action === "open" &&
+          !teamSummary(chat.store, identity.environmentId, actor.checkout)
+        ) {
+          const shell = await chat.rpc.shellSnapshot();
+          if (
+            shell.threads.some(
+              (other) =>
+                other.id !== thread.id &&
+                other.worktreePath === actor.checkout &&
+                !other.settledAt &&
+                other.settledOverride !== "settled",
+            )
+          )
+            throw new Error(
+              "Another thread is bound to this checkout. Reconcile its owner before opening the team.",
+            );
+          guard();
+        }
+        const selection = run.modelSelection ?? thread.modelSelection;
+        const target = args.target ?? {
+          providerInstanceId: selection.instanceId,
+          model: selection.model,
+          options: selection.options,
+        };
+        if (args.action === "assign") {
+          const providers = (await chat.rpc.config()).providers;
+          if (
+            !isRecord(target) ||
+            !providers.some(
+              (p) =>
+                p.instanceId === target.providerInstanceId &&
+                supported(p.driver) &&
+                appProviderAvailable(p),
+            )
+          )
+            throw new Error(
+              `Choose a runnable contributor from this host: ${(capabilities.totSharedProjectDrivers ?? ["codex"]).join(", ")}.`,
+            );
+          guard();
+        }
+        const scripts = ["commands", "run-command", "stop-command"].includes(String(args.action))
+          ? await chat.rpc.previewScripts(project)
+          : [];
+        const value = await runProjectWork(chat.store, actor, args, guard, scripts);
+        if ("assignment" in value && value.assignment) {
+          const { assignment, clientRequestId } = value;
+          const latest = (await currentSession()).projection;
+          if (
+            latest.thread.worktreePath !== actor.checkout ||
+            latest.thread.runtimeMode !== "full-access" ||
+            latest.thread.interactionMode === "plan" ||
+            !latest.runs.some(
+              (r) => r.id === run.id && ["starting", "running", "waiting"].includes(r.status),
+            )
+          )
+            throw new Error("The integration worker changed before dispatch.");
+          guard();
+          const session = String(claims.mcpCredentialId);
+          const matches =
+            latest.subagents?.filter(
+              (task) =>
+                task.origin === "app_owned" &&
+                task.threadId === actor.threadId &&
+                !!task.childThreadId &&
+                contributorSlot(task.childThreadId) === clientRequestId,
+            ) ?? [];
+          if (matches.length > 1)
+            throw new Error(
+              "Multiple native tasks match this assignment. Reconcile the existing workers before continuing.",
+            );
+          const match = matches[0];
+          const prior = teamDispatch(
+            chat.store,
+            actor,
+            assignment.id,
+            session,
+            target,
+            match?.childThreadId ? { threadId: match.childThreadId, taskId: match.id } : undefined,
+          );
+          if (!prior) {
+            const launch = await native.rpc("tools/call", {
+              name: "delegate_task",
+              arguments: {
+                clientRequestId,
+                target,
+                mode: "async",
+                isolation: "shared",
+                title: assignment.title.slice(0, 512),
+                task: `Assignment ${assignment.id}\nOwned paths: ${JSON.stringify(assignment.paths)}\n\n${assignment.brief}\n\nWork in this shared checkout through tot_shared_work. Read status for peer scopes, read your assigned files, save versions, then hand off the result and evidence. Integration belongs to the parent.`,
+              },
+            });
+            const receipt = launch.structuredContent;
+            if (
+              launch.isError ||
+              !isRecord(receipt) ||
+              typeof receipt.childThreadId !== "string" ||
+              typeof receipt.taskId !== "string"
+            )
+              throw new Error(
+                "Contributor acceptance is unconfirmed. Inspect native tasks and retry the same assignment in this session.",
+              );
+            teamDispatch(chat.store, actor, assignment.id, session, target, {
+              threadId: receipt.childThreadId,
+              taskId: receipt.taskId,
+            });
+          }
+        }
+        const response =
+          args.action === "assign"
+            ? sharedProjectWork(chat.store, actor, { action: "status" })
+            : value;
+        result = {
+          content: [{ type: "text", text: JSON.stringify(response) }],
+          structuredContent: response,
+        };
+      } else if (isShadcnTool(name)) {
         localRequest = true;
         const { projection, source } = await currentSession();
         if (
@@ -371,6 +599,20 @@ export async function appConnectionGateway(
         };
         result = await apps.call(identity, name, args, live);
       } else {
+        if (name === "delegate_task" && args.isolation !== "worktree") {
+          const { projection } = await currentSession();
+          const board = teamSummary(
+            chat.store,
+            identity.environmentId,
+            projection.thread.worktreePath,
+          );
+          if (board && !board.completed) {
+            localRequest = true;
+            throw new Error(
+              "Assign shared checkout work through tot_shared_work so the contributor receives its file scope.",
+            );
+          }
+        }
         let params = { name, arguments: args };
         if (isGroupedProjectTool(name)) {
           let aliases = projectAliases.get(native);

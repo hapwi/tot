@@ -1,3 +1,8 @@
+import { projectPreviewTool } from "./shared-project-work.ts";
+import { previewCommandAction, previewCommands } from "../../project-work/commands.ts";
+import { previewBoards, previewStatus } from "../../project-work/preview.ts";
+import { canIsolateProject } from "./project-history.ts";
+import { projectTeams, teamSummary } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
@@ -51,7 +56,6 @@ import {
 } from "./project-bots.ts";
 import { ProjectWorktreeCleanup } from "./project-worktree-cleanup.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { canIsolateProject } from "./project-history.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
@@ -215,6 +219,7 @@ export class NativeMcp {
       return catalog;
     return [
       projectWorkersTool,
+      projectPreviewTool,
       projectWorkerControlTool,
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
@@ -686,9 +691,10 @@ export class NativeMcp {
       claims.threadId.startsWith("tot-project-bot:");
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
+    const previewCommand = projectBot && name === projectPreviewTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -722,6 +728,38 @@ export class NativeMcp {
       throw new Error(
         "The worker's result wakes this thread automatically. Use the dispatch roster for status, or refresh it with tot_project_workers when needed.",
       );
+    if (previewCommand) {
+      const project = (await this.chat.rpc.projectSnapshot()).find(
+        (p) => p.id === projection.thread.projectId,
+      );
+      const env = this.chat.rpc.runtime().environmentId;
+      if (!project || !env) throw new Error("Project unavailable.");
+      const scripts = await this.chat.rpc.previewScripts(project);
+      const boards = previewBoards(this.chat.store, env, project.id, [projection.thread.id]).filter(
+        (b) => previewStatus(this.chat.store, b)?.current,
+      );
+      const selected =
+        typeof args.owner === "string"
+          ? boards.find((b) => b.owner === args.owner)
+          : boards.length === 1
+            ? boards[0]
+            : null;
+      assertCurrent();
+      if (args.action !== "commands" && !selected)
+        throw new Error(
+          "Choose a workspace owner from commands. If none exists, create a managed preview of this project's sources.",
+        );
+      const value = selected
+        ? await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args)
+        : {
+            workspaces: boards.map((b) => ({
+              owner: b.owner,
+              title: b.branch,
+              commands: previewCommands(this.chat.store, b, scripts),
+            })),
+          };
+      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
     if (workers) {
       if (Object.keys(args).length) throw new Error("The worker list uses this project's identity.");
       return this.projectWorkers(projection, assertCurrent);
@@ -833,6 +871,9 @@ export class NativeMcp {
           current.thread.lineage.parentThreadId !== projection.thread.id
         )
           throw new Error("The live thread is outside this project assignment.");
+        const team = teamSummary(this.chat.store, this.chat.requireSession().environmentId, current.thread.worktreePath);
+        if (team?.owner === threadId && !team.completed)
+          throw new Error("Keep the integration owner open until its shared checkout has a completed local review.");
         const state = nativeSettlementState(current);
         if (state === "deferred")
           throw new Error("Keep this worker open while it has work, a pending decision, or a keep-active setting.");
@@ -940,7 +981,9 @@ export class NativeMcp {
         if (!project) throw new Error("The project bot's workspace is unavailable.");
         projectRoot = project.workspaceRoot;
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
-        isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "shared";
+        if (isolation === "shared" && workspace === resolve(projectRoot))
+          throw new Error("Choose managed isolation to share work outside the registered checkout.");
+        isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "managed";
       }
       assertCurrent();
       workerReport?.assertCurrent();
@@ -959,7 +1002,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\nStay in the assigned checkout and follow its repository rules. If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Coordinate this Tot-managed workspace through tot_shared_work. Open it with the requested source paths or fork a sibling snapshot. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1056,6 +1099,8 @@ export class NativeMcp {
         "This checkout already has active work. Follow up with its existing worker, sequence the edits, or use an explicitly verified committed base in a separate worktree.",
       );
     const checkout = await realpath(workspace).catch(() => workspace);
+    const team = teamSummary(this.chat.store, this.chat.requireSession().environmentId, checkout);
+    if (team && !team.completed) throw new Error(`The shared checkout belongs to integration owner ${team.owner}.`);
     if (this.sharedProjectStarts.has(checkout)) throw busy();
     this.sharedProjectStarts.add(checkout);
     try {
@@ -1085,7 +1130,9 @@ export class NativeMcp {
     const { threads } = await this.chat.rpc.shellSnapshot();
     assertCurrent();
     const workers = projectWorkerAssignments(projection, threads);
-    const value = { workers };
+    const environment = this.chat.requireSession().environmentId;
+    const teams = projectTeams(this.chat.store, environment, projection.thread.projectId, projection.thread.id);
+    const value = { workers, teams };
     return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }
 

@@ -25,6 +25,21 @@ export type PersonaWorkerSummary = {
   driverKind?: string | null;
 };
 export type PersonaSummary = Persona & {
+  hasWorkspacePreview?:boolean;
+  teams?: {
+    owner: string;
+    title: string;
+    revision: number;
+    assignments: {
+      id: string;
+      title: string;
+      status: string;
+      provider?: string;
+      threadId?: string;
+      files: { path: string; edits: number }[];
+      detail?: string;
+    }[];
+  }[];
   threadIds?: string[];
   threads?: PersonaThreadSummary[];
   workers?: PersonaWorkerSummary[];

@@ -950,6 +950,7 @@ final class TotStore {
                 let description: String?; let threadId: String?
                 let projectId: String?
                 let projectBot: Bool?
+                let teams: [PersonaActivity.Team]?
                 let workers: [PersonaActivity.Worker]?
                 let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
                 var activity: PersonaActivity {
@@ -958,7 +959,7 @@ final class TotStore {
                         candidates.append(.init(threadId: threadId, title: "Main conversation", working: working, attention: attention))
                     }
                     return PersonaActivity(id: id, name: name, mainProjectThreadId: projectBot == true ? threadId : nil,
-                                           threads: candidates, workers: workers ?? [])
+                                           threads: candidates, workers: workers ?? [], teams: teams ?? [])
                 }
             }
             struct Catalog: Decodable, Sendable { let personas: [Persona]; let projectBots: [Persona]? }

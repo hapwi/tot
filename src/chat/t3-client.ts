@@ -1,3 +1,4 @@
+import { resolveProjectScripts } from "../../backend/packages/shared/src/projectScripts.ts";
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import { MAX_PHOTO_BYTES } from "../photo-limits.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
@@ -489,6 +490,18 @@ export class T3ChatClient {
         return provider;
       }),
     };
+  }
+  async previewScripts(project: ShellProjects[number]) {
+    const { settings } = await this.config();
+    return resolveProjectScripts(
+      {
+        defaultProjectScripts: settings.defaultProjectScripts ?? [],
+        projectScriptOverrides: settings.projectScriptOverrides ?? {},
+        projectSettingsOverrides: settings.projectSettingsOverrides ?? {},
+        projectSettingsFolded: settings.projectSettingsFolded,
+      },
+      project,
+    );
   }
   async projectSnapshot(): Promise<ShellProjects> {
     return (await this.shellSnapshot()).projects;

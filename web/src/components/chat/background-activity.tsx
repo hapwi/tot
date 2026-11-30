@@ -40,12 +40,22 @@ import {
   personaThreads,
   personaWorkerActive,
 } from "@/lib/persona-presentation";
+import { ProjectWorkspaceActivity } from "./project-workspace-activity";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
+  return (
+    <>
+      <ProjectWorkspaceActivity />
+      <BackgroundWorkers />
+    </>
+  );
+}
+
+function BackgroundWorkers() {
   const store = useTotStore();
   const navigation = useContext(LocalNavigationContext);
   const session = useDirectChat();

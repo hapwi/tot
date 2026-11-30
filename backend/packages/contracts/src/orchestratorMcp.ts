@@ -162,9 +162,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
   isolation: Schema.optional(
-    Schema.Literals(["shared", "worktree"]).annotate({
+    Schema.Literals(["shared", "worktree", "managed"]).annotate({
       description:
-        "Defaults to shared: use the parent's checkout. Worktree creates a separate checkout from the parent's current local commit before starting the child. Uncommitted edits are not copied.",
+        "Managed creates a private Tot project workspace outside Git for a project bot’s integration owner. Shared uses the parent's workspace. Worktree creates a separate checkout from the parent's current local commit before starting the child. Uncommitted edits are not copied.",
     }),
   ),
   predecessorTaskId: Schema.optional(NodeId.annotate({

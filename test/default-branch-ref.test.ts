@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { syncLocalDefaultBranch } from "../backend/apps/server/src/vcs/DefaultBranchRef.ts";
+import { refreshDefaultTrackingRef } from "../backend/apps/server/src/vcs/DefaultBranchRef.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-default-branch-"));
@@ -46,7 +46,7 @@ function fixture(t: test.TestContext) {
   return { directory, remote, publisher, workspace, git, commit, initial, advance };
 }
 
-test("an unused tracked default advances without switching or changing dirty files", async (t) => {
+test("refresh advances only the remote-tracking ref while retaining the local default and all dirty files", async (t) => {
   const f = fixture(t);
   writeFileSync(join(f.workspace, "shared.txt"), "my local edit");
   f.git(f.workspace, "add", "shared.txt");
@@ -55,8 +55,8 @@ test("an unused tracked default advances without switching or changing dirty fil
   const fetchHead = f.git(f.workspace, "rev-parse", "--git-path", "FETCH_HEAD");
   writeFileSync(join(f.workspace, fetchHead), "another Git operation's FETCH_HEAD");
   const tip = f.advance();
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "updated");
-  assert.equal(f.git(f.workspace, "rev-parse", "trunk"), tip);
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "behind");
+  assert.equal(f.git(f.workspace, "rev-parse", "trunk"), f.initial);
   assert.equal(f.git(f.workspace, "rev-parse", "origin/trunk"), tip);
   assert.equal(f.git(f.workspace, "branch", "--show-current"), "feature");
   assert.equal(f.git(f.workspace, "rev-parse", "HEAD"), f.initial);
@@ -66,34 +66,36 @@ test("an unused tracked default advances without switching or changing dirty fil
     readFileSync(join(f.workspace, fetchHead), "utf8"),
     "another Git operation's FETCH_HEAD",
   );
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "current");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "behind");
 });
 
-test("tracking updates while the default checkout stays put and the branch catches up after release", async (t) => {
+test("tracking refresh leaves the default branch untouched both while checked out and after release", async (t) => {
   const f = fixture(t);
   const checkout = join(f.directory, "default-worktree");
   f.git(f.workspace, "worktree", "add", checkout, "trunk");
   const tip = f.advance();
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "checked-out");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "behind");
   assert.equal(f.git(f.workspace, "rev-parse", "origin/trunk"), tip);
   assert.equal(f.git(checkout, "rev-parse", "HEAD"), f.initial);
   assert.equal(readFileSync(join(checkout, "shared.txt"), "utf8"), "initial");
   f.git(f.workspace, "worktree", "remove", checkout);
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "updated");
-  assert.equal(f.git(f.workspace, "rev-parse", "trunk"), tip);
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "behind");
+  assert.equal(f.git(f.workspace, "rev-parse", "trunk"), f.initial);
 });
 
 test("a diverged local default and mismatched upstream are never rewritten", async (t) => {
   const f = fixture(t);
   f.git(f.workspace, "switch", "trunk");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "current");
   const unique = f.commit(f.workspace, "unique local work");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "ahead");
   f.git(f.workspace, "switch", "feature");
   const tip = f.advance();
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "local-commits");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "diverged");
   assert.equal(f.git(f.workspace, "rev-parse", "trunk"), unique);
   assert.equal(f.git(f.workspace, "rev-parse", "origin/trunk"), tip);
   f.git(f.workspace, "branch", "--unset-upstream", "trunk");
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "unavailable");
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "unavailable");
   assert.equal(f.git(f.workspace, "rev-parse", "trunk"), unique);
 });
 
@@ -107,8 +109,8 @@ test("an old origin/HEAD cannot override the remote's advertised default", async
   f.git(f.remote, "symbolic-ref", "HEAD", "refs/heads/stable");
   const tip = f.commit(f.publisher, "new stable");
   f.git(f.publisher, "push", "origin", "stable");
-  assert.equal(await syncLocalDefaultBranch(f.workspace), "updated");
-  assert.equal(f.git(f.workspace, "rev-parse", "stable"), tip);
+  assert.equal(await refreshDefaultTrackingRef(f.workspace), "behind");
+  assert.equal(f.git(f.workspace, "rev-parse", "origin/stable"), tip);
   assert.equal(f.git(f.workspace, "rev-parse", "trunk"), f.initial);
   assert.notEqual(tag, tip);
 });

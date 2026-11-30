@@ -809,6 +809,13 @@ test("a project bot delegates in its project and keeps authority when the native
   const botFindings = await f.invoke("tot_thread_findings", { query: "calendar endpoint" }, claims);
   assert.equal(botFindings.result.structuredContent.matches[0].messageId, "previous-calendar-findings");
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
+  assert.match(instructions, /tot_project_preview commands, then run-command/);
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_preview"));
+  const previewScripts=t.mock.method(f.chat.rpc,"previewScripts",async()=>[]);
+  try {
+    const empty=await f.invoke("tot_project_preview",{action:"commands"},claims);
+    assert.deepEqual(empty.result.structuredContent?.workspaces,[],JSON.stringify(empty.result));
+  } finally {previewScripts.mock.restore();}
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
   const directText = "use high reasoning for the coupon thing please";
@@ -909,7 +916,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(shipSkill.result.content[1]?.text, /Resolve the delivery remote/);
   assert.deepEqual(inventory.result.structuredContent.workers, [{
     threadId: "prior-thread", title: "Calendar layout", status: "running",
-    activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker",
+    activeRunId: "layout-running", latestRunId: "layout-running", branch: "calendar-worker", worktreePath: workerPath,
     assignments: [{
       taskId: "prior-task", status: "completed", title: "Calendar layout",
       request: "Adjust the calendar layout.",
@@ -1039,15 +1046,14 @@ test("a project bot delegates in its project and keeps authority when the native
   workerProjection.providerThreads.pop();
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
   const localDefault = await f.invoke("delegate_task", { task: "Fix the active preview." }, claims);
-  assert.equal(localDefault.result.structuredContent.isolation, "shared");
+  assert.equal(localDefault.result.structuredContent.isolation, "managed");
   sharedCheckoutBusy = true;
   const racing = await f.invoke(
     "delegate_task",
     { task: "Change the same local preview." },
     claims,
   );
-  assert.equal(racing.result.isError, true);
-  assert.match(JSON.stringify(racing.result), /checkout already has active work/);
+  assert.equal(racing.result.structuredContent.isolation, "managed");
   const independent = await f.invoke(
     "delegate_task",
     { task: "Make an independent change on committed source.", isolation: "worktree" },
@@ -1067,7 +1073,8 @@ test("a project bot delegates in its project and keeps authority when the native
     { task: "Work with the uncommitted preview.", isolation: "shared" },
     claims,
   );
-  assert.equal(shared.result.structuredContent.isolation, "shared");
+  assert.equal(shared.result.isError, true);
+  assert.match(JSON.stringify(shared.result), /outside the registered checkout/);
   const review = await f.invoke(
     "delegate_task",
     { task: "Review the preview.", role: "review", mode: "wait", timeoutMs: 360000 },

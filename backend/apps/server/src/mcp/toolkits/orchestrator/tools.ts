@@ -65,7 +65,7 @@ const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 
 export const DelegateTaskTool = Tool.make("delegate_task", {
   description:
-    "Start one child agent with only `task`. No parent history. Use one async call per independent piece, with a stable clientRequestId and a focused scope. Separate checkout or PR per child: `isolation:'worktree'`. Isolate simultaneous writes and keep integration with the parent. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
+    "Start one child agent with only `task`. No parent history. Use one async call per independent piece, with a stable clientRequestId and a focused scope. Project bots can start a local team owner with isolation:'managed'. Separate Git checkout: `isolation:'worktree'`. Isolate simultaneous writes and keep integration with the parent. Keep `taskId` for `task_status` and `task_cancel`. No secrets in `task`.",
   parameters: OrchestratorMcpDelegateTaskInput,
   success: OrchestratorMcpDelegateTaskResult,
   failure: OrchestratorMcpFailure,

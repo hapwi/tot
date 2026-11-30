@@ -61,6 +61,8 @@ type ChatRecord1 = {
   totNativeProjectDispatch?: boolean;
   totManagedWorktreeCleanup?: boolean;
   totManagedWorktreeDiscard?: boolean;
+  totSharedProjectWork?: boolean;
+  totSharedProjectDrivers?: string[];
   totProjectBotWorktreeCleanup?: boolean;
   totProjectStorageCleanup?: boolean;
 };

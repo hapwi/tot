@@ -1,4 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the host secret file and signs session claims with HMAC, which Effect's Crypto does not provide.
+import { isManagedWorkspace } from "../../../shared/src/totManagedWorkspace.ts";
+import { sealWorkspaceCredential } from "../../../shared/src/totWorkspaceCredential.ts";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isTotConversationThread } from "./runtimeInstructions.ts";
@@ -38,7 +40,8 @@ const make = Effect.gen(function* () {
         if (!runtimeProviderSessionId) throw new Error("Tot Chat requires its exact runtime provider session.");
         if (!conversation) url.pathname = "/chat/apps-mcp";
         const nativeAuthorizationHeader = config.nativeAuthorizationHeader ?? config.authorizationHeader;
-        const claims = Buffer.from(JSON.stringify({ ...(!conversation ? { kind: "project-apps" } : {}), environmentId: config.environmentId, threadId: config.threadId, mcpCredentialId: config.providerSessionId, nativeAuthorizationHeader, runtimeProviderSessionId, providerInstanceId: config.providerInstanceId })).toString("base64url");
+        const gatewayCredential = isManagedWorkspace(workspace,secretFile) ? {sealedWorkspaceCredential:sealWorkspaceCredential(secret,nativeAuthorizationHeader)} : {nativeAuthorizationHeader};
+        const claims = Buffer.from(JSON.stringify({ ...(!conversation ? { kind: "project-apps" } : {}), environmentId: config.environmentId, threadId: config.threadId, mcpCredentialId: config.providerSessionId, ...gatewayCredential, runtimeProviderSessionId, providerInstanceId: config.providerInstanceId })).toString("base64url");
         const signature = createHmac("sha256", secret).update(claims).digest("base64url");
         return new Map(current).set(config.threadId, { ...config, serverName: "tot", nativeAuthorizationHeader, endpoint: url.href, authorizationHeader: `Bearer ${claims}.${signature}` });
       }),

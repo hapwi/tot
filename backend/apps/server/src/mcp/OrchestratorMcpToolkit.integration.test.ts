@@ -1,3 +1,4 @@
+import { contributorSlot } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
@@ -3800,6 +3801,26 @@ describe("orchestrator MCP toolkit", () => {
                 providerSessionId: bot.providerThreads[0]!.providerSessionId!,
               },
             };
+            // Two real native delegations inherit one dirty checkout. Tot uses the reserved
+            // client request key to recognize each restricted child across provider sessions.
+            const teamDraft = `${predecessorCheckout}/team-draft.txt`;
+            writeFileSync(teamDraft, "Existing local edit");
+            const teamKeys = ["a", "b"].map((letter) => "tot-team-" + letter.repeat(32));
+            const teamChildren = yield* Effect.forEach(teamKeys, (clientRequestId) =>
+              Effect.gen(function* () {
+                const launched = yield* invokeAs(botScope, "delegate_task", {
+                  task: "Read the shared project state.", mode: "async", isolation: "shared", clientRequestId,
+                });
+                const child = yield* decodeDelegateTaskResult(launched.structuredContent).pipe(Effect.orDie);
+                const projection = yield* orchestrator.getThreadProjection(child.childThreadId);
+                expect(contributorSlot(child.childThreadId)).toBe(clientRequestId);
+                expect(projection.thread.worktreePath).toBe(predecessorCheckout);
+                expect(projection.thread.lineage.parentThreadId).toBe(projectBot);
+                return child.childThreadId;
+              }), { concurrency: 2 });
+            expect(new Set(teamChildren).size).toBe(2);
+            expect(readFileSync(teamDraft, "utf8")).toBe("Existing local edit");
+            rmSync(teamDraft);
             const first = yield* invokeAs(botScope, "delegate_task", {
               task: "Prepare the predecessor.", mode: "wait", clientRequestId: "prepare-predecessor",
             });

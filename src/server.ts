@@ -99,6 +99,10 @@ import { PreviewRequests } from "./preview-requests.ts";
 import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
+import { previewBoards, previewCatalog, updatePreview, approvePreview, advancePreview } from "../project-work/preview.ts";
+import { previewCommands, previewCommandAction } from "../project-work/commands.ts";
+import { previewServerStatus, previewServices } from "../project-work/processes.ts";
+import { projectTeamActivity, storedBoard } from "../project-work/workspace.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
@@ -1252,6 +1256,42 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
+      if (url.pathname === "/api/project-work/preview") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Preview changes require full control of this Tot host." });
+        const bot = actAs.projectBots().find((b) => b.projectId === input.projectId);
+        if (!bot?.projectId) throw new Error("Choose a registered project.");
+        const environment = store.get("chat-t3-runtime")?.environmentId;
+        const project = (await chatProvider.rpc.projectSnapshot()).find((p) => p.id === bot.projectId);
+        if (!environment || !project) throw new Error("The project is unavailable.");
+        const scripts = await chatProvider.rpc.previewScripts(project);
+        const boards = previewBoards(store, environment, bot.projectId, actAs.threadIdsOf(bot.id));
+        const board = boards.find((b) => b.owner === input.owner);
+        if (input.action !== "list") {
+          if (!board) throw new Error("Choose a managed workspace.");
+          if (input.action === "approve-preview")
+            approvePreview(store, board, input.previewVersion, input.snapshot);
+          else if (input.action === "update-preview" || input.action === "recover-preview")
+            updatePreview(store, board, project.workspaceRoot, input, "user");
+          else if (input.action === "retry-handoffs")
+            advancePreview(
+              store,
+              () => storedBoard(store, environment, board.checkout),
+              project.workspaceRoot,
+            );
+          else if (input.action === "run-command" || input.action === "stop-command")
+            await previewCommandAction(store, board, project.workspaceRoot, scripts, input);
+          else throw new Error("Choose an available preview action.");
+        }
+        return json(res, 200, {
+          workspaces: previewCatalog(store, boards).map((b, i) => ({
+            ...b,
+            commands: previewCommands(store, boards[i]!, scripts),
+            services: b.preview ? previewServices(b.preview.path) : [],
+            server: b.preview ? previewServerStatus(b.preview.path) : null,
+          })),
+        });
+      }
       if (url.pathname === "/api/prompt-stash/file")
         return json(res, 200, await stashFile(chatProvider, store, promptStash, input));
       if (url.pathname === "/api/terminals/stop") {
@@ -2914,6 +2954,8 @@ const server = createServer(async (req, res) => {
           ...bot,
           threadId: actAs.threadOf(bot.id),
           ...personaThreads.activity(bot.id),
+          hasWorkspacePreview:!!store.statement("SELECT 1 FROM settings WHERE key GLOB 'shared-project-work:*' AND json_extract(value,'$.projectId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.initialSnapshot') IS NOT NULL LIMIT 1").get(bot.projectId!,store.get("chat-t3-runtime")?.environmentId??""),
+          teams: projectTeamActivity(store, bot.projectId!, actAs.threadIdsOf(bot.id)),
         })),
         personas: actAs.list().map((persona) => ({
           ...persona,

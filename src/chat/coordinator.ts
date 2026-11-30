@@ -3985,7 +3985,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const args = body.params?.arguments;
         const tool = body.params?.name;
         const resultRead = tool === "task_status" && isRecord(args);
-        const workerRead = tool === projectWorkersTool.name ||
+        const workerRead = (tool==="tot_project_preview" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
         const monitor = prWatchNotice(childProjection.messages.find((message) =>

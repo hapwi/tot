@@ -731,6 +731,7 @@ function useShellNavigation(
       thread: navigateThread,
       activity: (workId: string) => open(surfaces.coordinator(workId)),
       work: openWork,
+      workspacePreview:(projectId:string)=>open(surfaces.project(projectId,"preview")),
       changes: (projectId: string, threadId: string) =>
         open(surfaces.project(projectId, "changes", "", null, { kind: "thread", threadId })),
       refine: (workId: string, title: string) => {

@@ -4,6 +4,10 @@
   "type": "module",
   "exports": {
 
+    "./totManagedWorkspace": {
+      "types": "./src/totManagedWorkspace.ts",
+      "import": "./src/totManagedWorkspace.ts"
+    },
     "./githubMarkdownLinks": {
       "types": "./src/githubMarkdownLinks.ts",
       "import": "./src/githubMarkdownLinks.ts"

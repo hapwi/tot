@@ -1981,7 +1981,7 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
       expectedHead, deliveredCommit: published, threadIds: [owner.id] });
     expect(report.entries[0]?.outcome).toBe(scenario === "published" ? "removed" : "kept");
     expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "published");
-    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
+    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainHeadBefore);
   })),
 );
 
@@ -2098,7 +2098,7 @@ it.effect.each([
   "fast-forward",
   "different-repository",
   "protected-default",
-] as const)("managed closeout recovery and main synchronization (%s)", (scenario) =>
+] as const)("managed closeout recovery preserves the registered checkout (%s)", (scenario) =>
   runCleanupTest(
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -2188,7 +2188,7 @@ it.effect.each([
         scenario === "main-ahead" ||
         scenario === "main-other-branch";
       expect(first.entries[0]?.outcome).toBe(
-        scenario === "fast-forward" || scenario === "main-ignored" || mainInUse ? "removed" : scenario === "branch-failure" || scenario === "main-ignored-collision" ? "failed" : "kept",
+        scenario === "fast-forward" || scenario === "main-ignored" || scenario === "main-ignored-collision" || mainInUse ? "removed" : scenario === "branch-failure" ? "failed" : "kept",
       );
       if (mainInUse) {
         expect(first.entries[0]?.reason).toMatch(/main checkout left as is/i);
@@ -2217,7 +2217,7 @@ it.effect.each([
       const second = yield* f.service.runWorktree(target);
       expect(second.entries[0]?.outcome).toBe("removed");
       expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe("");
-      expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
+      expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainHeadBefore);
     }),
   ),
 );

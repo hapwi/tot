@@ -1,3 +1,5 @@
+import { isManagedWorkspace } from "@t3tools/shared/totManagedWorkspace";
+import { contributorSlot, sharedContributorDrivers } from "@t3tools/provider-core/server/runtimeInstructions";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -485,8 +487,9 @@ export const layerWithOptions = (
                 // the credential it started with, so a thread that detaches and
                 // re-attaches across a workspace handoff must come back to the
                 // same token or the process's tool calls fail auth.
+                const restricted = process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(threadId);
                 const { browser: browserToolsAvailable, device: deviceToolsAvailable } =
-                  yield* agentAccessSettings(threadId);
+                  restricted ? {browser:false, device:false} : yield* agentAccessSettings(threadId);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests"]);
@@ -515,6 +518,7 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    (!restricted || resolved.capabilities.size === 0) &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable
                   ) {
@@ -2143,6 +2147,17 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const existing = (yield* Ref.get(sessions)).get(key);
+              if (process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(cwd))) {
+                const driver = existing?.runtime.driver ?? (yield* registry.get(input.modelSelection.instanceId).pipe(
+                  Effect.mapError((cause) => new ProviderSessionOpenError({
+                    instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId, cause,
+                  })),
+                )).driver;
+                if (!sharedContributorDrivers.includes(driver)) return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId,
+                  cause: "This provider has no protected shared contributor runtime.",
+                });
+              }
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {

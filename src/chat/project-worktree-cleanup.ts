@@ -1,3 +1,4 @@
+import { teamSummary } from "./shared-project-work.ts";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -106,6 +107,10 @@ export class ProjectWorktreeCleanup {
         "Choose your finished worker and the project checkout that received its work.",
       );
     const path = resolve(worker.worktreePath);
+    const team = teamSummary(this.store, input.environmentId, path);
+    if (team?.initialSnapshot) throw new Error("This is a Tot-managed snapshot workspace. Choose a linked Git checkout for cleanup.");
+    if (team && !team.completed)
+      throw new Error("This checkout has a shared project review in progress.");
     const cwd = integration?.worktreePath ?? project.workspaceRoot;
     if (resolve(cwd) === path)
       throw new Error("The worker checkout is still the preview checkout.");
@@ -203,6 +208,13 @@ export class ProjectWorktreeCleanup {
       }
       const gate = continuationGate(this.store, offer.originId);
       if (gate) return { status: "pending" as const, reason: gate };
+      const team = teamSummary(this.store, offer.environmentId, offer.target.path);
+      if (team?.initialSnapshot) return {status:"pending" as const, reason:"A Tot-managed snapshot workspace cannot be removed as a Git worktree."};
+      if (team && !team.completed)
+        return {
+          status: "pending" as const,
+          reason: "This checkout has a shared project review in progress.",
+        };
       const report = await this.rpc.request(
         "server.runStorageCleanup",
         { worktree: offer.target },

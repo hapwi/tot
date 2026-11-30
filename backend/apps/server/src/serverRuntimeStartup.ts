@@ -43,8 +43,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
-import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
-import { syncLocalDefaultBranch } from "./vcs/DefaultBranchRef.ts";
+import { refreshDefaultTrackingRef } from "./vcs/DefaultBranchRef.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -160,11 +159,11 @@ interface AutoBootstrapWelcomeTargets {
   readonly bootstrapThreadId?: ThreadId;
 }
 
-export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
+export const refreshStartupProjects = Effect.fn("refreshStartupProjects")(function* (
   projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
   settings = DEFAULT_SERVER_SETTINGS,
+  refresh: typeof refreshDefaultTrackingRef = refreshDefaultTrackingRef,
 ) {
-  const git = yield* GitVcsDriver.GitVcsDriver;
   const workspaceRoots = [
     ...new Set(
       projects
@@ -175,47 +174,9 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
 
   yield* Effect.forEach(
     workspaceRoots,
-    (cwd) =>
-      Effect.gen(function* () {
-        const status = yield* git.statusDetails(cwd);
-        if (
-          !status.isRepo ||
-          !status.isDefaultBranch ||
-          !status.hasUpstream ||
-          status.hasWorkingTreeChanges ||
-          status.aheadCount > 0
-        ) {
-          yield* Effect.logDebug("Skipped automatic project pull", {
-            cwd,
-            reason: !status.isRepo
-              ? "not-a-repository"
-              : !status.isDefaultBranch
-                ? "not-on-default-branch"
-                : !status.hasUpstream
-                  ? "no-upstream"
-                  : status.hasWorkingTreeChanges
-                    ? "working-tree-changes"
-                    : "local-commits",
-          });
-          return;
-        }
-
-        if (status.behindCount <= 0) return;
-
-        const result = yield* git.pullCurrentBranch(cwd);
-        yield* Effect.logDebug("Automatic project pull completed", {
-          cwd,
-          status: result.status,
-          refName: result.refName,
-        });
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Automatic project pull failed", {
-            cwd,
-            cause,
-          }),
-        ),
-      ),
+    (cwd) => Effect.tryPromise(signal => refresh(cwd,signal)).pipe(
+      Effect.catch(() => Effect.logDebug("Could not refresh the project's default tracking ref", {cwd})),
+    ),
     { concurrency: 4, discard: true },
   );
 });
@@ -532,11 +493,11 @@ const make = (options?: StartupOptions) =>
       // Runs after activation: the status check fetches every enabled project's
       // remote, and awaiting it here held command readiness for that long.
       yield* runStartupPhase(
-        "projects.auto-pull",
+        "projects.refresh-default-tracking",
         Effect.gen(function* () {
           const projects = yield* (yield* ProjectStore.ProjectStoreV2).listShells();
           const settings = yield* serverSettings.getSettings;
-          yield* autoPullProjects(projects, settings);
+          yield* refreshStartupProjects(projects, settings);
         }),
       ).pipe(
         Effect.catch((cause) =>
@@ -546,11 +507,11 @@ const make = (options?: StartupOptions) =>
       );
 
       // T3 #43077 moved refresh out of client subscriptions for unviewed projects.
-      // Tot advances unused local refs without changing any project checkout.
+      // Tot refreshes only remote-tracking refs.
       const projects = yield* ProjectStore.ProjectStoreV2;
       const background = yield* BackgroundPolicy.BackgroundPolicy;
       const pulls = yield* PullRequestService.PullRequestService;
-      const inFlight = new Map<string, ReturnType<typeof syncLocalDefaultBranch>>();
+      const inFlight = new Map<string, ReturnType<typeof refreshDefaultTrackingRef>>();
       const refreshDefaultBranches = (projectId?: ProjectId) =>
         Effect.gen(function* () {
           const registered = yield* projects.listShells(
@@ -564,7 +525,7 @@ const make = (options?: StartupOptions) =>
                 const existing = inFlight.get(cwd);
                 if (existing && !projectId) return existing;
                 // A merge needs a fresh read even if a periodic check began before it landed.
-                const check = () => syncLocalDefaultBranch(cwd, signal);
+                const check = () => refreshDefaultTrackingRef(cwd, signal);
                 const next = existing ? existing.then(check, check) : check();
                 const pending = next.finally(() => {
                   if (inFlight.get(cwd) === pending) inFlight.delete(cwd);
@@ -572,7 +533,7 @@ const make = (options?: StartupOptions) =>
                 inFlight.set(cwd, pending);
                 return pending;
               }).pipe(
-                Effect.catch(() => Effect.logDebug("Could not sync unused default branch", { cwd })),
+                Effect.catch(() => Effect.logDebug("Could not refresh default tracking ref", { cwd })),
               ),
             { concurrency: 4, discard: true },
           );

@@ -15,8 +15,12 @@ type WritableRows = {
 };
 export type ReadStore = Pick<Store, "db" | "get" | "all">;
 
-/** Worker wakes live in their own indexed table, like T3's effect outbox; all other keys in settings. */
-const tableFor = (key: string) => (key.startsWith("worker-wake:") ? "worker_wakes" : "settings");
+const tableFor = (key: string) => {
+  if (key.startsWith("worker-wake:")) return "worker_wakes";
+  if (key.startsWith("project-version:")) return "project_versions";
+  if (key.startsWith("shared-work-blob:")) return "shared_work_blobs";
+  return "settings";
+};
 /**
  * Creates the worker wake table and moves existing wake records out of settings, once. Columns the
  * scheduler filters on are derived from the stored JSON and indexed, so finding due work is a lookup
@@ -83,8 +87,11 @@ export class Store {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "tot.sqlite"));
     chmodSync(join(directory, "tot.sqlite"), 0o600);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+    this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_versions (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_file_chunks (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS shared_work_blobs (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL,
         text TEXT NOT NULL, work_id TEXT, created_at TEXT NOT NULL);
