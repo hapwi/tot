@@ -19,6 +19,7 @@ export type NativeRun = {
   startedAt?: string | null;
   title?: string;
   driverKind?: string | null;
+  model?: string | null;
 };
 export type WorkspaceAssignment = {
   id: string;
@@ -52,6 +53,7 @@ export type WorkerSignal = {
   attention?: "approval" | "question" | null;
   title?: string;
   provider?: string | null;
+  model?: string | null;
   startedAt?: string | null;
 };
 export type WorkspaceTone =
@@ -72,6 +74,7 @@ export type WorkspaceRow = {
   title: string;
   threadId?: string;
   provider?: string;
+  model?: string | null;
   tone: WorkspaceTone;
   label: string;
   /** Only a native `running` state spins and counts elapsed time. */
@@ -120,6 +123,7 @@ function nativeSignal(run: NativeRun | null | undefined, roster?: WorkerSignal):
     attention: run.attention ?? (sameRun ? roster?.attention : null),
     title: run.title ?? roster?.title,
     provider: run.driverKind ?? roster?.provider,
+    model: run.model ?? roster?.model,
     startedAt: run.startedAt ?? (sameRun ? roster?.startedAt : null),
   };
 }
@@ -231,6 +235,7 @@ export function workspaceGroups({
         threadId: ownerId,
         runId: owner.runId,
         provider: owner.provider ?? undefined,
+        ...(owner.model ? { model: owner.model } : {}),
         ...nativeState(owner, live, "Not running"),
       });
     }
@@ -243,7 +248,8 @@ export function workspaceGroups({
         title: task.title,
         threadId: task.threadId,
         runId: signal?.runId,
-        provider: task.provider ?? signal?.provider ?? undefined,
+        provider: signal?.provider ?? task.provider ?? undefined,
+        ...(signal?.model ? { model: signal.model } : {}),
         detail: task.detail,
       };
       if ((task.status === "ready" || task.status === "applying") && !signalLive(signal)) {
