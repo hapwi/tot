@@ -127,11 +127,12 @@ export const sharedWorkTool: McpTool = {
       group: { type: "string", description: "Exact group ID from plan-publication or reconcile-publication." },
       resolutions: {
         type: "object",
-        description: "Exact conflicted paths only. Values: take-current, take-reviewed, or an object with replacement text. Use with reconcile-publication.",
+        description: "Exact conflicted paths only. Values: take-current, take-reviewed, or an object with replacement text or a unique find and replace in the current file. Use with reconcile-publication.",
         additionalProperties: {
           anyOf: [
             { enum: ["take-current", "take-reviewed"] },
             { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false },
+            { type: "object", properties: { find: { type: "string" }, replace: { type: "string" } }, required: ["find", "replace"], additionalProperties: false },
           ],
         },
       },

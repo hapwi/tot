@@ -145,6 +145,13 @@ export function readVersion(store: Store, id: string | null, offset = 0) {
         nextOffset: offset + bytes.length,
       };
 }
+export function readTextVersion(store: Store, id: string, maxBytes: number) {
+  const file = object(store, id);
+  if (file.size > maxBytes) return null;
+  const bytes = readBytes(store, file, 0, file.size);
+  const text = bytes.toString("utf8");
+  return text.includes("\0") || !Buffer.from(text).equals(bytes) ? null : text;
+}
 export function readCompactVersion(
   store: Store,
   id: string | null,
