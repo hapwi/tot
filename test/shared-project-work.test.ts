@@ -9,11 +9,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync, fork } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -113,6 +115,178 @@ function setup(t: test.TestContext) {
     integrate,
   };
 }
+
+function managedSource(f: ReturnType<typeof setup>, id = "a") {
+  const managedRoot = join(f.data, "source-teams");
+  const checkout = join(managedRoot, id.repeat(64));
+  mkdirSync(checkout, { recursive: true });
+  const actor = { ...f.actor, managedRoot, checkout, threadId: "source-owner-" + id };
+  const call = (action: string, args: Args = {}) => f.call(actor, { action, ...args });
+  const board = () => teamSummary(f.store, actor.environmentId, checkout)!;
+  return { actor, checkout, call, board };
+}
+
+test("managed source imports the pinned Git tree instead of stale, dirty registered files", (t) => {
+  const f = setup(t);
+  const source = managedSource(f);
+  const preview = managedSource(f, "b");
+  const narrow = managedSource(f, "c");
+  const binary = Buffer.alloc(250_001, 255);
+  mkdirSync(join(f.checkout, "foundry"));
+  writeFileSync(join(f.checkout, "foundry", "launch"), "#!/bin/sh\nprintf foundry\n");
+  chmodSync(join(f.checkout, "foundry", "launch"), 0o755);
+  writeFileSync(join(f.checkout, "foundry", "bytes"), binary);
+  writeFileSync(join(f.checkout, "foundry", "duplicate"), binary);
+  writeFileSync(join(f.checkout, "first.js"), "exact pinned source");
+  git(f.checkout, "add", "foundry");
+  git(f.checkout, "commit", "-qm", "Add Foundry", "--", "foundry", "first.js");
+  const commit = git(f.checkout, "rev-parse", "HEAD");
+  const registeredHead = git(f.root, "rev-parse", "HEAD");
+  git(f.root, "replace", commit, registeredHead);
+  const registeredStatus = git(f.root, "status", "--porcelain");
+  const isolatedIndex = git(f.checkout, "diff", "--cached");
+  assert.throws(() => source.call("open", { sourceCommit: "main" }), /full Git commit ID/);
+  assert.throws(
+    () => source.call("open", { sourceCommit: "f".repeat(40) }),
+    /pinned source commit is not available/,
+  );
+  assert.throws(
+    () => source.call("open", { sourceCommit: commit, paths: ["foundry", "not-there"] }),
+    /Source path not found/,
+  );
+  assert.equal(teamSummary(f.store, source.actor.environmentId, source.checkout), null);
+  source.call("open", { sourceCommit: commit });
+  const initial = source.board();
+  assert.deepEqual(initial.source, { commit, paths: [] });
+  assert.deepEqual(source.call("open", { sourceCommit: commit.toUpperCase() }), initial);
+  assert.deepEqual(
+    Reflect.get(source.call("tree"), "files").map((entry: { path: string }) => entry.path),
+    ["first.js", "foundry/bytes", "foundry/duplicate", "foundry/launch", "second.js"],
+  );
+  narrow.call("open", { sourceCommit: commit, paths: ["foundry", "foundry/bytes"] });
+  assert.deepEqual(
+    Reflect.get(narrow.call("tree"), "files").map((entry: { path: string }) => entry.path),
+    ["foundry/bytes", "foundry/duplicate", "foundry/launch"],
+  );
+  preview.call("open", { workspace: source.checkout, snapshot: initial.head });
+  assert.equal(preview.board().head, initial.head);
+  const result = Reflect.get(
+    preview.call("materialize", { revision: preview.board().revision }),
+    "path",
+  );
+  assert.equal(readFileSync(join(result, "first.js"), "utf8"), "exact pinned source");
+  assert.equal(statSync(join(result, "foundry", "launch")).mode & 0o777, 0o755);
+  assert.deepEqual(readFileSync(join(result, "foundry", "bytes")), binary);
+  assert.deepEqual(readFileSync(join(result, "foundry", "duplicate")), binary);
+  assert.equal(git(f.root, "rev-parse", "HEAD"), registeredHead);
+  assert.equal(git(f.root, "status", "--porcelain"), registeredStatus);
+  assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
+  assert.equal(git(f.checkout, "diff", "--cached"), isolatedIndex);
+});
+
+test("managed source rejects Git symlinks without preventing regular file selection", (t) => {
+  const f = setup(t);
+  const source = managedSource(f);
+  symlinkSync("first.js", join(f.checkout, "link"));
+  git(f.checkout, "add", "link");
+  git(f.checkout, "commit", "-qm", "Add symlink", "--", "link");
+  const sourceCommit = git(f.checkout, "rev-parse", "HEAD");
+  assert.throws(() => source.call("open", { sourceCommit }), /regular files only: link/);
+  assert.equal(teamSummary(f.store, source.actor.environmentId, source.checkout), null);
+  source.call("open", { sourceCommit, paths: ["first.js"] });
+  assert.equal(
+    Reflect.get(source.call("inspect", { path: "first.js" }), "text"),
+    "export const first = 1;\n",
+  );
+});
+
+test("managed source retry preserves a withdrawn seed and replays once across SQLite clients", async (t) => {
+  const f = setup(t);
+  const source = managedSource(f);
+  source.call("open", { paths: ["first.js"] });
+  const old = source.board();
+  source.call("close", { revision: old.revision, evidence: "The old source is incomplete." });
+  const closed = source.board();
+  const reseed = { action: "open", paths: ["second.js"], revision: closed.revision };
+  assert.throws(() => source.call("open", { ...reseed, revision: old.revision }), /team changed/);
+  assert.throws(
+    () => source.call("open", { ...reseed, paths: ["second.js", "missing.js"] }),
+    /ENOENT/,
+  );
+  assert.deepEqual(source.board(), closed);
+  const outcomes = await race(f.data, [
+    { actor: source.actor, args: reseed },
+    { actor: source.actor, args: reseed },
+  ]);
+  const recovered = source.board();
+  const expected = JSON.parse(JSON.stringify(recovered));
+  assert.deepEqual(outcomes, [{ value: expected }, { value: expected }]);
+  assert.equal(recovered.revision, closed.revision + 1);
+  assert.equal(recovered.completed, undefined);
+  assert.deepEqual(recovered.withdrawalHistory, [closed.completed]);
+  assert.deepEqual(
+    Reflect.get(source.call("history"), "history").map((entry: { id: string }) => entry.id),
+    [recovered.head, old.head],
+  );
+  const before = Reflect.get(
+    source.call("materialize", { revision: recovered.revision, snapshot: old.head }),
+    "path",
+  );
+  assert.equal(readFileSync(join(before, "first.js"), "utf8"), "unfinished user work");
+  assert.equal(
+    Reflect.get(source.call("inspect", { path: "second.js" }), "text"),
+    "export const second = 2;\n",
+  );
+});
+
+test("managed source retries an empty board but never replaces a board with withdrawn drafts", (t) => {
+  const f = setup(t);
+  const source = managedSource(f);
+  const sourceCommit = git(f.root, "rev-parse", "HEAD");
+  source.call("open");
+  assert.throws(() => source.call("open", { sourceCommit }), /team changed/);
+  source.call("open", { sourceCommit, revision: source.board().revision });
+  assert.equal(
+    Reflect.get(source.call("inspect", { path: "first.js" }), "text"),
+    "export const first = 1;\n",
+  );
+  source.call("assign", {
+    id: "draft",
+    title: "Keep draft",
+    brief: "Record a version before withdrawal.",
+    paths: ["first.js"],
+  });
+  const worker = {
+    ...source.actor,
+    parentId: source.actor.threadId,
+    threadId:
+      "thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3A" +
+      contributorKey(source.actor.threadId, source.checkout, "draft"),
+  };
+  const target = { id: "draft", path: "first.js" };
+  const base = f.call(worker, { ...target, action: "read" });
+  f.call(worker, {
+    ...target,
+    action: "write",
+    version: Reflect.get(base, "version"),
+    text: "keep me",
+  });
+  source.call("withdraw", {
+    id: "draft",
+    revision: source.board().revision,
+    evidence: "Keep draft history.",
+  });
+  source.call("close", { revision: source.board().revision, evidence: "Withdraw this board." });
+  const prior = source.board();
+  assert.throws(
+    () => source.call("open", { paths: ["second.js"], revision: prior.revision }),
+    /Keep the existing source and recorded work/,
+  );
+  assert.deepEqual(source.board(), prior);
+  assert.equal(Reflect.get(source.call("read", target), "text"), "keep me");
+  assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
+});
+
 // Separate OS processes share the same checkout and persistent database. Release all callers
 // only after each has opened its own connection. Use the same Store lock handling as the gateway.
 async function race(

@@ -14,6 +14,7 @@ import {
   putChunk,
   fileObject,
   readVersion,
+  importCommit,
   importPaths,
   snapshotRecord,
   saveSnapshot,
@@ -64,6 +65,8 @@ type FileDraft = DraftBase & {
   upload?: { base: string | null; parts: string[]; size: number };
   previous?: DraftBase[];
 };
+type SourceSeed = { paths: string[]; commit?: string };
+type Completion = { outcome: "reviewed" | "withdrawn"; evidence: string; runId: string; at: string };
 export type Assignment = {
   id: string;
   title: string;
@@ -89,6 +92,7 @@ export type Board = {
   environmentId: string;
   projectBot: string;
   initialSnapshot?: string;
+  source?: SourceSeed;
   forkedFrom?: { workspace: string; snapshot: string };
   exportBase?: string;
   directoryIdentity: string;
@@ -100,7 +104,8 @@ export type Board = {
   revision: number;
   assignments: Assignment[];
   gitHistory?: { head: string; index: string; evidence: string; runId: string; at: string }[];
-  completed?: { outcome: "reviewed" | "withdrawn"; evidence: string; runId: string; at: string };
+  completed?: Completion;
+  withdrawalHistory?: Completion[];
 };
 const boardKey = (environmentId: string, checkout: string) =>
   `shared-project-work:${hash(JSON.stringify([environmentId, checkout]))}`;
@@ -326,6 +331,8 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     )
       throw new Error("Only a project bot's isolated integration worker can open a team.");
     if (!managed) {
+      if (args.sourceCommit !== undefined)
+        throw new Error("A pinned source requires a Tot-managed workspace.");
       const projectRoot = realpathSync(actor.root);
       const entries = git(projectRoot, ["worktree", "list", "--porcelain", "-z"]).split("\0\0");
       if (
@@ -334,25 +341,83 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       )
         throw new Error("Choose a linked project checkout separate from the normal checkout.");
     }
+    const fork = managed && args.workspace !== undefined;
+    const explicitSeed = managed && (args.paths !== undefined || args.sourceCommit !== undefined);
+    if (fork && explicitSeed) throw new Error("Choose a sibling snapshot or a source selection.");
+    if (managed && !fork && args.snapshot !== undefined)
+      throw new Error("A snapshot selection requires a sibling workspace.");
+    if (managed && args.paths !== undefined && !Array.isArray(args.paths))
+      throw new Error("Select exact files to seed this workspace.");
+    const commit = args.sourceCommit;
+    if (
+      commit !== undefined &&
+      (typeof commit !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit))
+    )
+      throw new Error("Provide the full Git commit ID for the pinned source.");
+    const seed: SourceSeed = {
+      paths:
+        managed && Array.isArray(args.paths) ? [...new Set(args.paths.map(projectPath))].sort() : [],
+      ...(commit === undefined ? {} : { commit: commit.toLowerCase() }),
+    };
+    const seedSnapshot = (parent: string | null) => {
+      const sourceRoot = realpathSync(actor.root);
+      return saveSnapshot(store, {
+        parent,
+        reason:
+          (parent ? "Reseed workspace" : "Initial import") +
+          (seed.commit ? " from " + seed.commit : ""),
+        actor: actor.threadId,
+        runId: actor.runId,
+        files: seed.commit
+          ? importCommit(store, sourceRoot, seed.commit, seed.paths)
+          : importPaths(store, sourceRoot, seed.paths),
+      });
+    };
     return store.transaction(() => {
       if (store.get<Board>(key)) {
         const old = load();
         lead(old);
+        if (!explicitSeed && !fork) return visible(old);
+        if (fork) {
+          if (
+            old.forkedFrom &&
+            old.forkedFrom.workspace === args.workspace &&
+            (args.snapshot === undefined || args.snapshot === old.forkedFrom.snapshot)
+          )
+            return visible(old);
+          throw new Error("Open a fresh managed workspace to fork a different snapshot.");
+        }
+        if (
+          JSON.stringify(seed) === JSON.stringify(old.source) &&
+          !(old.completed?.outcome === "withdrawn" && args.revision !== undefined)
+        )
+          return visible(old);
+        if (
+          !old.initialSnapshot ||
+          old.head !== old.initialSnapshot ||
+          old.forkedFrom ||
+          old.assignments.length ||
+          previewStatus(store, old) ||
+          (old.completed
+            ? old.completed.outcome !== "withdrawn"
+            : snapshotRecord(store, old.head).files.length > 0)
+        )
+          throw new Error(
+            "Keep the existing source and recorded work. Open a fresh managed workspace for a different source.",
+          );
+        if (!seed.commit && !seed.paths.length)
+          throw new Error("Provide source paths or a pinned commit to reseed this workspace.");
+        revision(old);
+        old.initialSnapshot = old.head = seedSnapshot(old.head);
+        old.source = seed;
+        if (old.completed) {
+          (old.withdrawalHistory ??= []).push(old.completed);
+          delete old.completed;
+        }
+        save(old);
         return visible(old);
       }
       const stat = lstatSync(root, { bigint: true });
-      let initialSnapshot: string | undefined;
-      if (managed) {
-        if (args.paths !== undefined && !Array.isArray(args.paths))
-          throw new Error("Select exact files to seed this workspace.");
-        initialSnapshot = saveSnapshot(store, {
-          parent: null,
-          reason: "Initial import",
-          actor: actor.threadId,
-          runId: actor.runId,
-          files: importPaths(store, realpathSync(actor.root), args.paths ?? []),
-        });
-      }
       const board: Board = {
         directoryIdentity: `${stat.dev}:${stat.ino}`,
         projectId: actor.projectId,
@@ -361,10 +426,9 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         projectBot,
         owner: actor.threadId,
         checkout: root,
-        ...(initialSnapshot
+        ...(managed
           ? {
-              initialSnapshot,
-              head: initialSnapshot,
+              head: "",
               branch: args.title === undefined ? "Project workspace" : label(args.title, 160),
               index: "",
             }
@@ -372,14 +436,16 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         revision: 0,
         assignments: [],
       };
-      if (args.workspace !== undefined && managed) {
-        if (args.paths !== undefined) throw new Error("Choose a sibling snapshot or source paths.");
+      if (fork) {
         const source = sibling(board, true);
         if (args.snapshot !== undefined && args.snapshot !== source.head)
           throw new Error("The source snapshot changed. Review its current head.");
         board.initialSnapshot = board.head = source.head;
         board.exportBase = source.exportBase ?? source.initialSnapshot;
         board.forkedFrom = { workspace: source.checkout, snapshot: source.head };
+      } else if (managed) {
+        board.initialSnapshot = board.head = seedSnapshot(null);
+        board.source = seed;
       }
       save(board);
       return visible(board);

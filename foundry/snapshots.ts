@@ -199,6 +199,103 @@ export function importPaths(store: Store, root: string, paths: unknown[]) {
   for (const path of paths) visit(projectPath(path));
   return [...entries.values()];
 }
+
+export function importCommit(store: Store, root: string, commit: string, paths: string[]): Entry[] {
+  const git = (args: string[], io?: { input: string; output: number }) =>
+    execFileSync("git", ["--no-optional-locks", "--no-replace-objects", "-C", root, ...args], {
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+        GIT_ALLOW_PROTOCOL: "",
+        GIT_NO_LAZY_FETCH: "1",
+      },
+      timeout: 30_000,
+      maxBuffer: 16 * 1024 * 1024,
+      input: io?.input,
+      stdio: [io ? "pipe" : "ignore", io?.output ?? "pipe", "pipe"],
+    });
+  if (git(["rev-parse", "--show-prefix"]).toString().trim())
+    throw new Error("A pinned source needs the registered folder to be the Git repository root.");
+  let resolved: string;
+  try {
+    resolved = git(["rev-parse", "--verify", "--end-of-options", commit + "^{commit}"])
+      .toString()
+      .trim();
+  } catch {
+    throw new Error(
+      "The pinned source commit is not available in the registered repository: " + commit,
+    );
+  }
+  if (resolved !== commit) throw new Error("The source ID must identify an exact Git commit.");
+  const listed = git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit]);
+  const listing = listed.toString("utf8");
+  if (!Buffer.from(listing).equals(listed)) throw new Error("Git source paths must be UTF-8.");
+  const requested = new Set(paths);
+  const matched = new Set<string>();
+  const blobs = new Map<string, { size: number; object?: string }>();
+  const files: { path: string; oid: string; mode: number }[] = [];
+  for (const record of listing.split("\0").slice(0, -1)) {
+    const tab = record.indexOf("\t");
+    const path = record.slice(tab + 1);
+    let selected = !requested.size;
+    for (
+      let prefix = requested.size ? path : "";
+      prefix;
+      prefix = prefix.substring(0, prefix.lastIndexOf("/"))
+    ) {
+      if (!requested.has(prefix)) continue;
+      matched.add(prefix);
+      selected = true;
+    }
+    if (!selected) continue;
+    projectPath(path);
+    const [mode, type, oid, length] = record.slice(0, tab).split(/ +/);
+    if (type !== "blob" || (mode !== "100644" && mode !== "100755"))
+      throw new Error("Pinned source supports regular files only: " + path);
+    const size = Number(length);
+    if (!oid || !Number.isSafeInteger(size) || size < 0) throw new Error("Invalid Git tree entry.");
+    if (!blobs.has(oid)) blobs.set(oid, { size });
+    files.push({ path, oid, mode: mode === "100755" ? 0o755 : 0o644 });
+  }
+  for (const path of requested)
+    if (!matched.has(path)) throw new Error("Source path not found at " + commit + ": " + path);
+  if (!files.length) throw new Error("The pinned source contains no selected regular files.");
+
+  // Spool the Git batch to disk so a whole repository does not have to fit in a subprocess buffer.
+  const temp = mkdtempSync(join(store.directory, "project-import-"));
+  try {
+    const fd = openSync(join(temp, "objects"), "wx+", 0o600);
+    try {
+      git(["cat-file", "--batch"], { input: [...blobs.keys()].join("\n") + "\n", output: fd });
+      const buffer = Buffer.alloc(chunkSize);
+      let offset = 0;
+      const read = (size: number) => {
+        for (let pos = 0; pos < size;) {
+          const count = readSync(fd, buffer, pos, size - pos, offset);
+          if (!count) throw new Error("Incomplete Git source batch.");
+          pos += count;
+          offset += count;
+        }
+        return buffer.subarray(0, size);
+      };
+      for (const [oid, blob] of blobs) {
+        const header = oid + " blob " + blob.size + "\n";
+        if (read(header.length).toString("utf8") !== header)
+          throw new Error("Cannot read pinned Git blob: " + oid);
+        const parts: string[] = [];
+        for (let remaining = blob.size; remaining > 0; remaining -= chunkSize)
+          parts.push(putChunk(store, read(Math.min(remaining, chunkSize))));
+        if (read(1)[0] !== 10) throw new Error("Invalid Git source batch.");
+        blob.object = fileObject(store, parts);
+      }
+      return files.map(({ path, oid, mode }) => ({ path, mode, blob: blobs.get(oid)!.object! }));
+    } finally {
+      closeSync(fd);
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 export function writeSnapshotFile(store: Store, file: Entry, dest: string) {
   const fd = openSync(dest, "wx", file.mode);
   try {
