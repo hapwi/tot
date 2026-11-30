@@ -304,7 +304,7 @@ export function approvedPreview(store: Store, board: Board, group?: string) {
     (!group && (!p.current.whole || board.head !== p.current.snapshot))
   )
     throw new Error(
-      "Approve this exact selection in Workspace preview before preparing publication.",
+      "Approve this exact selection in Foundry preview before preparing publication.",
     );
   if (group && !p.current.groups.includes(group)) {
     const selection = p.current;
@@ -321,7 +321,7 @@ export function approvedPreview(store: Store, board: Board, group?: string) {
         task.files.some((f) => !same(selected.get(f.path), reviewed.get(f.path)))
       )
         throw new Error(
-          "Approve this exact selection in Workspace preview before preparing publication.",
+          "Approve this exact selection in Foundry preview before preparing publication.",
         );
     }
   }

@@ -1,4 +1,4 @@
-import { runProjectWork } from "../../project-work/actions.ts";
+import { runProjectWork } from "../../foundry/actions.ts";
 import { openWorkspaceCredential } from "../../backend/packages/shared/src/totWorkspaceCredential.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import {

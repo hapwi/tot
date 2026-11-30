@@ -4,9 +4,9 @@ import { LocalNavigationContext } from "@/lib/local-navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FieldSet, FieldLegend, FieldGroup, Field, FieldLabel } from "@/components/ui/field";
-import type { previewCatalog } from "../../../../project-work/preview";
-import type { previewServerStatus } from "../../../../project-work/processes";
-import type { RunCommand } from "../../../../project-work/commands";
+import type { previewCatalog } from "../../../../foundry/preview";
+import type { previewServerStatus } from "../../../../foundry/processes";
+import type { RunCommand } from "../../../../foundry/commands";
 type Workspace = ReturnType<typeof previewCatalog>[number] & {
   commands: RunCommand[];
   services: NonNullable<ReturnType<typeof previewServerStatus>>[];
@@ -44,7 +44,7 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
     <section className="h-full overflow-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">Workspace preview</h2>
+          <h2 className="text-lg font-semibold">Foundry preview</h2>
           <Button variant="ghost" size="sm" onClick={() => setRefresh((n) => n + 1)}>
             Refresh
           </Button>

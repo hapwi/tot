@@ -67,7 +67,7 @@
 ## 0.72.0 candidate
 
 - Foundry tracks project work in local, versioned workspaces.
-- Review completed handoffs together in a stable development preview. Run verified project commands and supporting services there, hot reload eligible changes, and approve the exact source selection for PR preparation.
+- Review completed handoffs together in a stable development preview. On a Linux host with bubblewrap and local dependencies, run declared project commands and supporting services there. A watching dev server picks up eligible changes. Approve the source selection before preparing PRs.
 - A workspace can track separate streams and prepare focused PR groups with their assignments, dependencies, checks and observed shipment history.
 - Workspace review can prepare a private feature branch from a verified remote tip. Startup refresh and delivered-worktree cleanup preserve the local default branch and working files.
 - Codex and Claude Agent can share a Tot-managed project workspace or work in separate ones. Project activity shows assignments, file ownership and pending reviews. Contributors receive their full brief and save changes locally. An owner can review a handoff, integrate it into a versioned snapshot, restore an earlier version and export reviewed changes to Git.

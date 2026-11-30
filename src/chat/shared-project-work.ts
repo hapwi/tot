@@ -1,6 +1,6 @@
 // Host MCP adapter. Project state and local execution live in the project-work module.
 import type { McpTool } from "../shared/worker-mcp.ts";
-export * from "../../project-work/workspace.ts";
+export * from "../../foundry/workspace.ts";
 
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
