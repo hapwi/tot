@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.73.6 candidate
+## 0.73.6 - 2026-11-30
+
+Published as [`v0.73.6`](https://github.com/hapwi/tot/releases/tag/v0.73.6) from `896a5473f58d0b57db2a42965c1f1fedbc551e64`. GitHub release `463977842` was marked Latest stable with twelve verified assets.
 
 - An unanswered question from an unrelated older run no longer blocks a Foundry release you authorized in chat. Retrying the same clean reconciliation reuses its saved result instead of scanning the project again.
 
