@@ -20,7 +20,7 @@ type ServeConfig = {
   Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>;
   AllowFunnel?: Record<string, boolean>;
 };
-export type PreviewRoute = { target: URL; url: string };
+export type PreviewRoute = { target: URL; url: string; selfSignedUpstream?: true };
 
 export function previewRoutes(dnsName: string, config: ServeConfig) {
   const ports = new Set(Object.keys(config.TCP ?? {}));
@@ -47,7 +47,11 @@ export function previewRoutes(dnsName: string, config: ServeConfig) {
         continue;
       const url = new URL(`${protocol}://${address}`);
       url.pathname = mount;
-      routes.push({ target, url: url.href });
+      routes.push({
+        target,
+        url: url.href,
+        ...(handler.Proxy.startsWith("https+insecure:") ? { selfSignedUpstream: true } : {}),
+      });
     }
   }
   return { dnsName, routes, ports };

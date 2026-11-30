@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { AgentTerminals } from "../src/chat/agent-terminals.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatMethods } from "../src/shared/chat-contracts.ts";
@@ -139,6 +141,41 @@ test("live pages resolve private proxy and same-port links for running owners", 
     fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port).sort(),
     ["3001", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
   );
+});
+
+test("a private proxy with a self-signed upstream lists only a working project page", {
+  skip: process.platform !== "linux" && process.platform !== "darwin",
+}, async (t) => {
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  t.after(() => listener.close());
+  const address = listener.address();
+  assert.ok(address && typeof address === "object");
+  const host = "workstation.example.ts.net";
+  const routes = previewRoutes(host, {
+    TCP: { 9460: { HTTPS: true } },
+    Web: { [`${host}:9460`]: { Handlers: { "/": { Proxy: `https+insecure://127.0.0.1:${address.port}` } } } },
+  });
+  const url = `https://${host}:9460/`;
+  let status = 200;
+  const fetch = t.mock.method(globalThis, "fetch", (_url: URL) =>
+    Promise.resolve(new Response("<title>Pick’em</title>", { status, headers: { "content-type": "text/html" } })));
+  let root = process.cwd();
+  const service = new AgentTerminals({
+    request: async (method: string, _input: unknown, { onItem }: { onItem: (data: unknown) => void }) =>
+      onItem(method === "subscribeTerminalMetadata" ? { type: "snapshot", terminals: [] } : { servers: [] }),
+    shellSnapshot: async () => ({ projects: [{ id: "nfl", title: "Pick’em", workspaceRoot: root }], threads: [] }),
+  } as unknown as T3ChatClient, { previewRoutes: async () => routes });
+  assert.deepEqual(await service.pages(), [{ name: "Pick’em", url, projectId: "nfl" }]);
+  assert.deepEqual(await service.pages(undefined, new Set(), undefined, "other"), []);
+  status = 500;
+  assert.deepEqual(await service.pages(), []);
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: args }) => String(args[0])), [url, url, url]);
+  root = "/unrelated-project";
+  status = 200;
+  assert.deepEqual(await service.pages(), []);
+  assert.equal(fetch.mock.callCount(), 3);
 });
 
 test("the terminal menu inventory follows one native lifecycle stream", async () => {

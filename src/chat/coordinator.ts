@@ -4082,7 +4082,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(!child || registeredPersona() ? [usageTool] : []),
             sharedSkillTool,
             ...(!consultation ? [threadFindingsTool] : []),
-            ...(!consultation && !projectBot ? [terminalTool] : []),
+            ...(!consultation ? [terminalTool] : []),
             ...(!consultation ? shadcnTools : []),
             ...appTools,
             ...(child
@@ -4182,6 +4182,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (child && params.name === terminalTool.name) {
           if (consultation || !childProjection)
             throw new Error("Terminal access is unavailable in this consultation.");
+          if (projectBot && !childProjection.thread.projectId)
+            throw new Error("Project terminal access requires an assigned project.");
           const value = await this.terminals.call(
             childProjection,
             (params.arguments ?? {}) as Record<string, unknown>,
