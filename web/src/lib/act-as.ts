@@ -25,6 +25,7 @@ export type PersonaWorkerSummary = {
   driverKind?: string | null;
 };
 export type PersonaSummary = Persona & {
+  hasWorkspacePreview?:boolean;
   teams?: {
     owner: string;
     title: string;

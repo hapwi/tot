@@ -20,6 +20,13 @@ import { stageShellBuild } from "./desktop-client.ts";
 
 export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGuidance.ts";
 
+export const bundledWorkspaceContracts = [
+  bundledProjectGuidance,
+  "backend/packages/shared/src/projectScripts.ts",
+  "backend/packages/shared/src/totManagedWorkspace.ts",
+  "backend/packages/shared/src/totWorkspaceCredential.ts",
+];
+
 /** The exact tracked source inventory copied into every released host. */
 export function hostBundleFiles(root: string) {
   return execFileSync(
@@ -29,7 +36,8 @@ export function hostBundleFiles(root: string) {
       "-z",
       "src",
       "scripts",
-      bundledProjectGuidance,
+      ...bundledWorkspaceContracts,
+      "project-work",
       "desktop/guards.ts",
       "desktop/pairing-link.ts",
       "desktop/release-version.ts",
@@ -63,7 +71,8 @@ export async function stageHostBundle(root: string, output: string) {
       "--",
       "src",
       "scripts",
-      bundledProjectGuidance,
+      ...bundledWorkspaceContracts,
+      "project-work",
       "desktop",
       "vendor/hapstack",
       "vendor/shadcn",
@@ -186,12 +195,15 @@ export async function pruneHostModules(output: string, roots = HOST_DEPENDENCIES
       const found = resolvePackage(name, dir);
       if (found) await visit(found);
       else if (required.includes(name) && !pkg.optionalDependencies?.[name])
-        throw new Error(`The host dependency ${name} (needed by ${relative(output, dir)}) is missing.`);
+        throw new Error(
+          `The host dependency ${name} (needed by ${relative(output, dir)}) is missing.`,
+        );
     }
   };
   const declared = (await manifest(output)).dependencies ?? {};
   for (const name of roots) {
-    if (!declared[name]) throw new Error(`package.json no longer declares host dependency ${name}.`);
+    if (!declared[name])
+      throw new Error(`package.json no longer declares host dependency ${name}.`);
     const found = resolvePackage(name, output);
     if (!found) throw new Error(`The host dependency ${name} was not installed.`);
     await visit(found);

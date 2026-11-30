@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
-import type { Store } from "../store.ts";
+import type { Store } from "../src/store.ts";
 
 export const chunkSize = 192 * 1024;
 type Entry = { path: string; blob: string; mode: number };
@@ -199,17 +199,20 @@ export function importPaths(store: Store, root: string, paths: unknown[]) {
   for (const path of paths) visit(projectPath(path));
   return [...entries.values()];
 }
+export function writeSnapshotFile(store: Store, file: Entry, dest: string) {
+  const fd = openSync(dest, "wx", file.mode);
+  try {
+    for (const part of object(store, file.blob).parts) writeFileSync(fd, chunk(store, part));
+    fchmodSync(fd, file.mode);
+  } finally {
+    closeSync(fd);
+  }
+}
 function writeTree(store: Store, id: string, path: string) {
   for (const file of snapshotRecord(store, id).files) {
     const dest = join(path, projectPath(file.path));
     mkdirSync(dirname(dest), { recursive: true });
-    const fd = openSync(dest, "wx", file.mode);
-    try {
-      for (const part of object(store, file.blob).parts) writeFileSync(fd, chunk(store, part));
-      fchmodSync(fd, file.mode);
-    } finally {
-      closeSync(fd);
-    }
+    writeSnapshotFile(store, file, dest);
   }
 }
 export function materialize(store: Store, id: string, root: string) {

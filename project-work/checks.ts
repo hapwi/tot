@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { promisify } from "node:util";
-import type { Store } from "../store.ts";
-import { sharedProjectWork } from "./shared-project-work.ts";
+import type { Store } from "../src/store.ts";
+import { sharedProjectWork } from "./workspace.ts";
 
 const execute = promisify(execFile);
 

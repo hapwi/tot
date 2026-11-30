@@ -1,11 +1,11 @@
-import { parseGithubRemote } from "../github-deployment-history.ts";
+import { parseGithubRemote } from "../src/github-deployment-history.ts";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, renameSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import type { Store } from "../store.ts";
-import { exportPatch, gitFileOid, snapshotRecord } from "./project-snapshots.ts";
+import type { Store } from "../src/store.ts";
+import { exportPatch, gitFileOid, snapshotRecord } from "./snapshots.ts";
 
 const execute = promisify(execFile);
 async function git(cwd: string, args: string[]) {
@@ -72,6 +72,7 @@ export async function preparePublication(
   token: unknown,
   selectedPaths?: string[],
   revalidate = () => {},
+  approvedSnapshot?: string,
 ) {
   const target = await remoteBase(root);
   if (token !== target.token)
@@ -122,21 +123,47 @@ export async function preparePublication(
     );
     const imported = new Set(before.files.map((file) => file.path));
     const selected = selectedPaths && new Set(selectedPaths);
+    const approved =
+      approvedSnapshot &&
+      new Map(snapshotRecord(store, approvedSnapshot).files.map((f) => [f.path, f]));
+    const algorithm = target.commit.length === 64 ? "sha256" : "sha1";
+    const matches = (
+      entry: string[] | undefined,
+      file: (typeof before.files)[number] | undefined,
+    ) =>
+      file
+        ? entry?.[0] === (file.mode & 0o111 ? "100755" : "100644") &&
+          entry[1] === gitFileOid(store, file.blob, algorithm)
+        : !entry;
     for (const file of before.files) {
-      if (selected && !selected.has(file.path)) continue;
       const entry = paths.get(file.path);
-      const mode = file.mode & 0o111 ? "100755" : "100644";
+      if (matches(entry, file)) continue;
+      // Another reviewed group can land first. Accept its exact approved bytes only.
       if (
-        !entry ||
-        entry[0] !== mode ||
-        entry[1] !== gitFileOid(store, file.blob, target.commit.length === 64 ? "sha256" : "sha1")
+        approved &&
+        selected &&
+        !selected.has(file.path) &&
+        matches(entry, approved.get(file.path))
       )
-        throw new Error(
-          "Publication conflict in " +
-            file.path +
-            ". Reconcile the imported base in a separate workspace.",
-        );
+        continue;
+      throw new Error(
+        "Publication conflict in " + file.path + ". Reconcile the changed preview base.",
+      );
     }
+    if (approved)
+      for (const file of approved.values()) {
+        if (
+          !imported.has(file.path) &&
+          !selected?.has(file.path) &&
+          paths.has(file.path) &&
+          !matches(paths.get(file.path), file)
+        )
+          throw new Error(
+            "Publication conflict in " +
+              file.path +
+              ". Remote contents differ from the approved sibling group.",
+          );
+      }
     for (const file of snapshotRecord(store, head).files)
       if (!imported.has(file.path) && paths.has(file.path))
         throw new Error(
@@ -174,7 +201,9 @@ export async function preparePublication(
   }
 }
 
-export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>>;
+export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>> & {
+  preview?: { snapshot: string; version: number; approvedAt: string; groups: string[] };
+};
 /** A branch name alone does not identify which changes were published. */
 export async function matchingPreparedCommit(prep: PreparedPublication, commit: string) {
   if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(commit)) return false;

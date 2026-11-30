@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import type { Store } from "../store.ts";
-import { saveSnapshot, snapshotRecord } from "./project-snapshots.ts";
-import type { Assignment, Board } from "./shared-project-work.ts";
-import { matchingPreparedCommit, type PreparedPublication } from "./project-publication.ts";
+import type { Store } from "../src/store.ts";
+import { saveSnapshot, snapshotRecord } from "./snapshots.ts";
+import type { Assignment, Board } from "./workspace.ts";
+import { matchingPreparedCommit, type PreparedPublication } from "./publication.ts";
 
 type Evidence = {
   command: string;
@@ -20,7 +20,23 @@ type Link = {
   mergeCommit: string | null;
   checkedAt: string;
 };
+function contribution(a: Assignment) {
+  return {
+    id: a.id,
+    title: a.title,
+    stream: a.stream,
+    brief: a.brief ?? a.title,
+    threadId: a.threadId,
+    target: a.target ? JSON.parse(a.target) : null,
+    files: a.files.map((f) => ({ path: f.path, versions: f.versions })),
+    handoff: a.handedOff,
+    evidence: a.evidence,
+    integrated: a.integrated,
+    imported: a.imported,
+  };
+}
 type Group = {
+  contributions?: ReturnType<typeof contribution>[];
   id: string;
   head: string;
   base: string;
@@ -82,6 +98,7 @@ export function planGroups(
   runId: string,
   together?: unknown,
   reason?: unknown,
+  preview = false,
 ) {
   const base = board.initialSnapshot;
   if (!base) throw new Error("Choose a managed workspace.");
@@ -103,11 +120,12 @@ export function planGroups(
     cursor = snapshot.parent;
   }
   ordered.reverse();
+  if (preview) ordered.push(...board.assignments.filter((t) => t.status === "ready"));
   const ids = selection ?? ordered.map((task) => task.id);
   if (
     !Array.isArray(ids) ||
     !ids.length ||
-    ids.some((id) => typeof id !== "string" || byId.get(id)?.status !== "integrated")
+    ids.some((id) => typeof id !== "string" || !ordered.some((t) => t.id === id))
   )
     throw new Error("Select integrated assignment IDs for publication.");
   const dependencies = new Map<string, string[]>(),
@@ -171,7 +189,17 @@ export function planGroups(
     const reviewReason =
       Array.isArray(together) && component.has(together[0]) ? String(reason).trim() : undefined;
     const id = createHash("sha256")
-      .update(JSON.stringify([board.head, assignments, reviewReason]))
+      .update(
+        JSON.stringify([
+          board.head,
+          tasks.map((t) => [
+            t.id,
+            t.files.map((f) => [f.base, f.versions.at(-1)?.blob]),
+            t.handedOff,
+          ]),
+          reviewReason,
+        ]),
+      )
       .digest("hex");
     let group = store.get<Group>(prefix(board) + id);
     if (!group) {
@@ -201,6 +229,7 @@ export function planGroups(
         reviewReason,
         streams: [...new Set(tasks.map((t) => t.stream ?? t.id))],
         dependencies: Object.fromEntries(assignments.map((id) => [id, dependencies.get(id)!])),
+        contributions: tasks.map(contribution),
         checks: [],
         preparations: [],
         links: [],
@@ -305,22 +334,9 @@ export async function traceGroup(store: Store, board: Board, id: string) {
     );
   return {
     ...saved,
-    contributions: saved.assignments.map((id) => {
-      const a = board.assignments.find((a) => a.id === id)!;
-      return {
-        id,
-        title: a.title,
-        stream: a.stream,
-        brief: a.brief ?? a.title,
-        threadId: a.threadId,
-        target: a.target ? JSON.parse(a.target) : null,
-        files: a.files.map((f) => ({ path: f.path, versions: f.versions })),
-        handoff: a.handedOff,
-        evidence: a.evidence,
-        integrated: a.integrated,
-        imported: a.imported,
-      };
-    }),
+    contributions:
+      saved.contributions ??
+      saved.assignments.map((id) => contribution(board.assignments.find((a) => a.id === id)!)),
     releases: releases.map((r) => ({ id: r.id, version: r.version, commit: r.commit })),
   };
 }

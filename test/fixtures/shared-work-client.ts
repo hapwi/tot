@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { Store } from "../../src/store.ts";
-import { sharedProjectWork } from "../../src/chat/shared-project-work.ts";
+import { sharedProjectWork } from "../../project-work/workspace.ts";
 
 const store = new Store(process.argv[2]!);
 process.once(
   "message",
-  (message: {
+  async (message: {
     actor: Parameters<typeof sharedProjectWork>[1];
     args: Record<string, unknown>;
     crash?: boolean | "snapshot";
@@ -26,7 +26,8 @@ process.once(
       syncBuiltinESMExports();
     }
     try {
-      process.send!({ value: sharedProjectWork(store, message.actor, message.args) });
+      const { runProjectWork } = await import("../../project-work/actions.ts");
+      process.send!({ value: await runProjectWork(store, message.actor, message.args) });
     } catch (error) {
       process.send!({ error: error instanceof Error ? error.message : String(error) });
     } finally {

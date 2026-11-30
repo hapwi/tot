@@ -8,6 +8,7 @@
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 
+- Review completed handoffs together in a stable development preview. Run verified project commands and supporting services there, hot reload eligible changes, and approve the exact source selection for PR preparation.
 - A workspace can track separate streams and prepare focused PR groups with their assignments, dependencies, checks and observed shipment history.
 - Workspace review can prepare a private feature branch from a verified remote tip. Startup refresh and delivered-worktree cleanup preserve the local default branch and working files.
 - Codex and Claude Agent can share a Tot-managed project workspace or work in separate ones. Project activity shows assignments, file ownership and pending reviews. Contributors receive their full brief and save changes locally. An owner can review a handoff, integrate it into a versioned snapshot, restore an earlier version and export reviewed changes to Git.

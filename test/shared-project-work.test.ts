@@ -1,3 +1,9 @@
+import {
+  approvePreview,
+  previewBoards,
+  previewStatus,
+  updatePreview,
+} from "../project-work/preview.ts";
 import { assertManagedCleanupOwners } from "../src/managed-worktree-cleanup.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -20,12 +26,29 @@ import {
   sharedProjectWork,
   teamDispatch,
   teamSummary,
-} from "../src/chat/shared-project-work.ts";
+} from "../project-work/workspace.ts";
 
 type Actor = Parameters<typeof sharedProjectWork>[1];
 type Args = Record<string, unknown>;
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+function approveFixture(store: Store, actor: Actor, ids?: string[]) {
+  const board = previewBoards(store, actor.environmentId, actor.projectId, [actor.parentId!]).find(
+    (b) => b.owner === actor.threadId,
+  )!;
+  const current = updatePreview(
+    store,
+    board,
+    actor.root,
+    {
+      revision: board.revision,
+      previewVersion: previewStatus(store, board)?.version ?? 0,
+      ...(ids ? { ids } : { whole: true }),
+    },
+    "fixture",
+  );
+  return approvePreview(store, board, current.version, current.current!.snapshot);
+}
 function setup(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-team-")),
     root = join(dir, "repo"),
@@ -892,6 +915,7 @@ test("non-Git teams recover streamed versions, fork and import reviewed handoffs
   assert.equal(Reflect.get(call(one, "inspect", { path: "src/right" }), "text"), "right");
   assert.throws(() => decide(one, "export"), /Finish/);
   decide(one, "finish", { evidence: "Checked materialized bytes and recovered both edits." });
+  approveFixture(store, one);
   const patch = Reflect.get(decide(one, "export"), "path");
   assert.equal(readFileSync(join(root, "src/original"), "utf8"), "uncommitted source\n");
   git(root, "init", "-qb", "main");
@@ -912,15 +936,15 @@ test("non-Git teams recover streamed versions, fork and import reviewed handoffs
   assert.throws(() => assign(next, "directory", ["generated"]), /overlaps assignment batch/);
   decide(next, "withdraw", { id: "batch", evidence: "Retain the reviewed snapshot for export." });
   decide(next, "finish", { evidence: "Rechecked the unchanged reviewed snapshot" });
+  approveFixture(store, next);
   const later = decide(next, "export");
   assert.equal(Reflect.get(later, "base"), initial);
   assert.deepEqual(readFileSync(Reflect.get(later, "path")), readFileSync(patch));
 });
 
 test("review and publication survive local divergence and stale or conflicting remote tips without changing main", async (t) => {
-  const { checkProjectSnapshot } = await import("../src/chat/project-check.ts");
-  const { publicationStatus, preparePublication } =
-    await import("../src/chat/project-publication.ts");
+  const { checkProjectSnapshot } = await import("../project-work/checks.ts");
+  const { publicationStatus, preparePublication } = await import("../project-work/publication.ts");
   const { assertSeparateManagedWorkspace } =
     await import("../backend/packages/shared/src/totManagedWorkspace.ts");
   const f = setup(t),
@@ -1019,6 +1043,8 @@ test("review and publication survive local divergence and stale or conflicting r
     );
   }
   decide("finish", { evidence: "Verified reviewed export and source isolation" });
+  await assert.rejects(prepare(base.token), /Approve/);
+  approveFixture(f.store, actor);
   const tip = changeRemote("other", "Independent change");
   await assert.rejects(prepare(base.token), /base changed/);
   const status = await publicationStatus(f.root);
@@ -1054,8 +1080,8 @@ test("review and publication survive local divergence and stale or conflicting r
 });
 
 test("one workspace selects dependent and independent streams, checks each PR tree and recovers its release trace", async (t) => {
-  const { runProjectWork } = await import("../src/chat/project-work-actions.ts");
-  const { recordGroupPreparation } = await import("../src/chat/project-streams.ts");
+  const { runProjectWork } = await import("../project-work/actions.ts");
+  const { recordGroupPreparation } = await import("../project-work/groups.ts");
   const f = setup(t),
     parent = join(f.data, "teams"),
     checkout = join(parent, "a".repeat(64));
@@ -1152,7 +1178,38 @@ test("one workspace selects dependent and independent streams, checks each PR tr
     const result = await run("check", { group: id, command });
     assert.ok("passed" in result && result.passed, JSON.stringify(result));
   }
+  await assert.rejects(prep(docs.id), /Approve/);
+  const approved = approveFixture(f.store, actor, ["core", "contract", "amend", "docs"]);
+  const regrouped = await run("plan-publication", {
+    ids: ["docs", "contract", "amend"],
+    together: ["docs", "contract"],
+    evidence: "Review the final combined app together after preview approval",
+  });
+  assert.ok("groups" in regrouped && regrouped.groups?.length === 1);
+  const regroupedId = regrouped.groups[0]!.id;
+  const regroupCheck = await run("check", {
+    group: regroupedId,
+    command: 'test "$(cat api.txt)" = 43 && test "$(cat guide.txt)" = Guide',
+  });
+  assert.ok("passed" in regroupCheck && regroupCheck.passed);
+  const combined = await prep(regroupedId);
+  assert.ok(
+    "preview" in combined &&
+      combined.preview &&
+      "snapshot" in combined.preview &&
+      combined.preview.snapshot === approved.current?.snapshot,
+  );
+  // The earlier cut omits the reviewed amendment on the same file.
+  const oldId = consolidated.groups[0]!.id;
+  await run("check", { group: oldId, command: 'test "$(cat api.txt)" != 43' });
+  await assert.rejects(prep(oldId), /Approve/);
   const [one, two] = await Promise.all([prep(api.id), prep(docs.id)]);
+  assert.ok(
+    "preview" in one &&
+      one.preview &&
+      "snapshot" in one.preview &&
+      one.preview.snapshot === approved.current?.snapshot,
+  );
   assert.ok(
     "tree" in one &&
       typeof one.tree === "string" &&
@@ -1248,5 +1305,134 @@ test("one workspace selects dependent and independent streams, checks each PR tr
   assert.ok("contributions" in prior && prior.releases[0]?.id === "r");
   assert.equal(git(f.root, "rev-parse", "main"), initialMain);
   assert.equal(git(remote, "rev-parse", "main"), initialMain);
+  assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
+});
+
+test("concurrent completed handoffs feed a stopped or running preview, preserve conflicts and run only declared project services", async (t) => {
+  const { runProjectWork } = await import("../project-work/actions.ts");
+  const { previewCommandAction } = await import("../project-work/commands.ts");
+  const { storedBoard } = await import("../project-work/workspace.ts");
+  const { previewQueue } = await import("../project-work/preview.ts");
+  const { stopPreviewServer } = await import("../project-work/processes.ts");
+  const f = setup(t),
+    managedRoot = join(f.data, "managed"),
+    checkout = join(managedRoot, "c".repeat(64));
+  mkdirSync(checkout, { recursive: true });
+  const actor = { ...f.actor, managedRoot, checkout },
+    board = () => storedBoard(f.store, actor.environmentId, checkout);
+  const frontend =
+    'require("http").createServer(async(q,r)=>{const v=await fetch("http://127.0.0.1:6317");r.end(require("fs").readFileSync("title.txt","utf8")+":"+await v.text())}).listen(+process.env.PORT,"127.0.0.1")';
+  const backend =
+    'require("http").createServer((q,r)=>r.end("local")).listen(+process.env.PORT,"127.0.0.1")';
+  writeFileSync(
+    join(f.root, "package.json"),
+    JSON.stringify({ scripts: { dev: "node frontend.cjs --port 6318" } }),
+  );
+  writeFileSync(join(f.root, ".aliases"), "alias CVX='node backend.cjs --port 6317'\n");
+  writeFileSync(join(f.root, "frontend.cjs"), frontend);
+  writeFileSync(join(f.root, "backend.cjs"), backend);
+  sharedProjectWork(f.store, actor, {
+    action: "open",
+    paths: ["package.json", ".aliases", "frontend.cjs", "backend.cjs"],
+  });
+  const assign = (id: string, path: string, text: string) => {
+    sharedProjectWork(f.store, actor, {
+      action: "assign",
+      id,
+      title: id,
+      brief: "Save exact " + text,
+      paths: [path],
+    });
+    const worker = {
+      ...actor,
+      parentId: actor.threadId,
+      threadId:
+        "thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3A" +
+        contributorKey(actor.threadId, checkout, id),
+      runId: id,
+    };
+    sharedProjectWork(f.store, worker, { action: "write", id, path, version: null, text });
+    return { actor: worker, args: { action: "handoff", id, evidence: "Verified " + id } };
+  };
+  const drafts = [assign("title", "title.txt", "Preview"), assign("guide", "guide.txt", "Guide")];
+  assign("not-ready", "debug.txt", "partial");
+  const replies = await race(f.data, drafts);
+  assert.ok(replies.every((r) => !r.error));
+  const read = () => previewStatus(f.store, board())!;
+  assert.deepEqual(read().current!.ids.toSorted(), ["guide", "title"]);
+  const path = read().path;
+  assert.equal(existsSync(join(path, "debug.txt")), false);
+  assert.equal(board().assignments[0]?.status, "ready");
+  assert.equal(board().head, board().initialSnapshot);
+  if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap")) return;
+  const command = (action: string, name: string) =>
+    previewCommandAction(f.store, board(), f.root, [], { action, command: name });
+  t.after(() => stopPreviewServer(path));
+  await assert.rejects(command("run-command", "unknown"), /No verified/);
+  const settings = [{ id: "settings-alias", name: "CVX", command: "node backend.cjs --port 6317" }];
+  await assert.rejects(
+    previewCommandAction(f.store, board(), f.root, settings, {
+      action: "run-command",
+      command: "CVX",
+    }),
+    /distinguish/,
+  );
+  const configured = await previewCommandAction(
+    f.store,
+    board(),
+    f.root,
+    [{ id: "configured", name: "Worker", command: "node -e 'setInterval(()=>{},1000)'" }],
+    { action: "run-command", command: "project:configured" },
+  );
+  assert.ok(
+    "service" in configured &&
+      configured.service?.state === "started" &&
+      configured.origin === "Project settings",
+  );
+  await command("stop-command", "project:configured");
+  const b = await command("run-command", "cvx"),
+    front = await command("run-command", "dev");
+  assert.ok("service" in b && b.service);
+  assert.equal(b.origin, ".aliases");
+  assert.ok("service" in front && front.service);
+  assert.equal(await (await fetch(front.service.url)).text(), "Preview:local");
+  await assert.rejects(command("run-command", "CVX"), /already running/);
+  const later = assign("extra", "feature.txt", "ready");
+  await runProjectWork(f.store, later.actor, later.args);
+  assert.equal(readFileSync(join(path, "feature.txt"), "utf8"), "ready");
+  assert.equal(read().current!.ids.length, 3);
+  // A process using the stable directory edited the same new target before handoff.
+  writeFileSync(join(path, "collision.txt"), "keep my change");
+  const clash = assign("clash", "collision.txt", "proposal");
+  await runProjectWork(f.store, clash.actor, clash.args);
+  assert.match(previewQueue(f.store, board()).clash!.reason!, /conflict/i);
+  assert.equal(readFileSync(join(path, "collision.txt"), "utf8"), "keep my change");
+  assert.equal(board().assignments.at(-1)?.status, "ready");
+  assert.throws(
+    () => approvePreview(f.store, board(), read().version, read().current?.snapshot),
+    /Finish updating/,
+  );
+  rmSync(join(path, "collision.txt"));
+  await runProjectWork(f.store, actor, { action: "status" });
+  assert.equal(readFileSync(join(path, "collision.txt"), "utf8"), "proposal");
+  assert.equal(Object.keys(previewQueue(f.store, board())).length, 0);
+  const interrupted = assign("interrupted", "interrupted.txt", "accepted before crash");
+  const [crashed] = await race(f.data, [{ ...interrupted, crash: true }]);
+  assert.equal(crashed?.exit, 79);
+  assert.ok(read().pending);
+  assert.equal(board().assignments.at(-1)?.status, "ready");
+  assert.ok(previewQueue(f.store, board()).interrupted);
+  await runProjectWork(f.store, actor, { action: "status" });
+  assert.equal(read().pending, undefined);
+  assert.equal(previewQueue(f.store, board()).interrupted, undefined);
+  assert.equal(readFileSync(join(path, "interrupted.txt"), "utf8"), "accepted before crash");
+  await command("stop-command", "npm:dev");
+  assert.equal(await (await fetch(b.service.url)).text(), "local");
+  const credential = assign("dotenv", ".env.local", "FIXTURE_ONLY=sample");
+  await runProjectWork(f.store, credential.actor, credential.args);
+  await assert.rejects(
+    command("run-command", "npm:dev"),
+    /credential or environment configuration/,
+  );
   assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
 });

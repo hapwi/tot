@@ -1,3 +1,6 @@
+import { projectPreviewTool } from "./shared-project-work.ts";
+import { previewCommandAction, previewCommands } from "../../project-work/commands.ts";
+import { previewBoards, previewStatus } from "../../project-work/preview.ts";
 import { canIsolateProject } from "./project-history.ts";
 import { projectTeams, teamSummary } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
@@ -216,6 +219,7 @@ export class NativeMcp {
       return catalog;
     return [
       projectWorkersTool,
+      projectPreviewTool,
       projectWorkerControlTool,
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
@@ -687,9 +691,10 @@ export class NativeMcp {
       claims.threadId.startsWith("tot-project-bot:");
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
+    const previewCommand = projectBot && name === projectPreviewTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -723,6 +728,38 @@ export class NativeMcp {
       throw new Error(
         "The worker's result wakes this thread automatically. Use the dispatch roster for status, or refresh it with tot_project_workers when needed.",
       );
+    if (previewCommand) {
+      const project = (await this.chat.rpc.projectSnapshot()).find(
+        (p) => p.id === projection.thread.projectId,
+      );
+      const env = this.chat.rpc.runtime().environmentId;
+      if (!project || !env) throw new Error("Project unavailable.");
+      const scripts = await this.chat.rpc.previewScripts(project);
+      const boards = previewBoards(this.chat.store, env, project.id, [projection.thread.id]).filter(
+        (b) => previewStatus(this.chat.store, b)?.current,
+      );
+      const selected =
+        typeof args.owner === "string"
+          ? boards.find((b) => b.owner === args.owner)
+          : boards.length === 1
+            ? boards[0]
+            : null;
+      assertCurrent();
+      if (args.action !== "commands" && !selected)
+        throw new Error(
+          "Choose a workspace owner from commands. If none exists, create a managed preview of this project's sources.",
+        );
+      const value = selected
+        ? await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args)
+        : {
+            workspaces: boards.map((b) => ({
+              owner: b.owner,
+              title: b.branch,
+              commands: previewCommands(this.chat.store, b, scripts),
+            })),
+          };
+      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
     if (workers) {
       if (Object.keys(args).length) throw new Error("The worker list uses this project's identity.");
       return this.projectWorkers(projection, assertCurrent);

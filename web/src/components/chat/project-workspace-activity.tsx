@@ -40,6 +40,7 @@ export function ProjectWorkspaceActivity() {
       >
         {(close) => (
           <section aria-label="Assignments">
+            {persona.hasWorkspacePreview && persona.projectId && navigation?.workspacePreview && <button type="button" className="px-2 py-1.5 text-ui font-medium underline decoration-border underline-offset-4" onClick={()=>{close();navigation.workspacePreview!(persona.projectId!);}}>Open workspace preview</button>}
             {teams.map((team) => (
               <div key={team.owner} className="py-1">
                 {teams.length > 1 && (

@@ -1,0 +1,233 @@
+import { spawn } from "node:child_process";
+import { createServer, connect, type Server, type Socket } from "node:net";
+import { createInterface } from "node:readline";
+import { mkdirSync, mkdtempSync, existsSync, realpathSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+type Service = {
+  name: string;
+  id: string;
+  command: string;
+  port: number | null;
+  url: string;
+  state: "starting" | "started" | "running" | "stopped";
+  output: string;
+  exit: number | string | null;
+  listener?: Server;
+  sockets: Set<Socket>;
+};
+type Runtime = ReturnType<typeof createRuntime>;
+const runtimes = new Map<string, Runtime>();
+const history = new Map<string, Map<string, Service>>();
+const publicState = (s: Service) => ({
+  name: s.name,
+  url: s.url,
+  command: s.command,
+  port: s.port,
+  state: s.state,
+  output: s.output,
+  exit: s.exit,
+});
+export function previewServices(path: string) {
+  return [...(history.get(path)?.values() ?? [])].map(publicState);
+}
+export function previewServerStatus(path: string) {
+  const services = previewServices(path);
+  return (
+    services.find((s) => s.name === "npm:dev" && s.state === "running") ??
+    services.find((s) => s.port && s.state === "running") ??
+    services.at(-1) ??
+    null
+  );
+}
+function closeRelay(s: Service) {
+  s.listener?.close();
+  for (const socket of s.sockets) socket.destroy();
+  s.state = "stopped";
+}
+function createRuntime(path: string, source: string) {
+  if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap"))
+    throw new Error(
+      "Managed project commands require Linux with bubblewrap. Use the preview folder for independent local review.",
+    );
+  const dir = mkdtempSync(join(tmpdir(), "tot-relay-"));
+  // Mount distribution tools and the installed project dependencies read-only. Writable caches,
+  // the process table, loopback and HOME belong exclusively to this preview.
+  mkdirSync(join(path, "node_modules"), { recursive: true });
+  const npm = join(dirname(dirname(process.execPath)), "lib/node_modules/npm"),
+    modules = join(source, "node_modules");
+  const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
+    .filter(existsSync)
+    .flatMap((p) => ["--ro-bind", realpathSync(p), p]);
+  const child = spawn(
+    "/usr/bin/bwrap",
+    [
+      "--die-with-parent",
+      "--new-session",
+      "--unshare-all",
+      "--clearenv",
+      ...system,
+      "--proc",
+      "/proc",
+      "--dev",
+      "/dev",
+      "--tmpfs",
+      "/tmp",
+      "--ro-bind",
+      process.execPath,
+      "/tools/node",
+      ...(existsSync(join(npm, "bin/npm-cli.js"))
+        ? [
+            "--ro-bind",
+            npm,
+            "/tools/lib/npm",
+            "--symlink",
+            "/tools/lib/npm/bin/npm-cli.js",
+            "/tools/npm",
+          ]
+        : []),
+      "--bind",
+      dir,
+      "/relay",
+      "--ro-bind",
+      path,
+      "/project",
+      "--tmpfs",
+      "/project/node_modules",
+      ...(existsSync(modules) ? ["--ro-bind", realpathSync(modules), "/runtime/node_modules"] : []),
+      "--ro-bind",
+      fileURLToPath(new URL("./preview-runner.cjs", import.meta.url)),
+      "/tools/runner.cjs",
+      "--chdir",
+      "/project",
+      "--setenv",
+      "PATH",
+      "/project/node_modules/.bin:/tools:/usr/bin:/bin",
+      "--setenv",
+      "HOME",
+      "/tmp",
+      "--",
+      "/tools/node",
+      "/tools/runner.cjs",
+    ],
+    { env: { PATH: "/usr/bin:/bin" }, stdio: ["pipe", "ignore", "pipe", "pipe"] },
+  );
+  const jobs = new Map<string, Service>();
+  const terminate = () => {
+    for (const job of jobs.values()) closeRelay(job);
+    if (runtimes.get(path)?.child === child) runtimes.delete(path);
+    rmSync(dir, { recursive: true, force: true });
+  };
+  child.once("error", terminate);
+  child.once("close", terminate);
+  child.stdin!.on("error", () => {});
+  child.stderr!.on("data", (chunk) => {
+    for (const s of jobs.values()) s.output = (s.output + chunk).slice(-3000);
+  });
+  createInterface({ input: child.stdio[3] as NodeJS.ReadableStream }).on("line", (line) => {
+    const { id, event, value } = JSON.parse(line),
+      s = jobs.get(id);
+    if (!s) return;
+    if (event === "output") s.output = (s.output + value).slice(-3000);
+    if (event === "started" && !s.port) s.state = "started";
+    if (event === "exit") {
+      s.exit = value;
+      closeRelay(s);
+      jobs.delete(id);
+      if (!jobs.size) child.stdin!.end();
+    }
+  });
+  return { dir, child, jobs };
+}
+export function stopPreviewServer(path: string, name?: string) {
+  const r = runtimes.get(path);
+  if (!r) return;
+  for (const s of r.jobs.values())
+    if (!name || s.name === name) {
+      r.child.stdin!.write(JSON.stringify({ action: "stop", id: s.id }) + "\n");
+    }
+}
+export async function startPreviewServer(
+  path: string,
+  source: string,
+  command: string,
+  port: number | null,
+  name: string,
+) {
+  if (
+    !command.trim() ||
+    command.length > 8192 ||
+    (port !== null && (!Number.isSafeInteger(port) || port < 1024 || port > 65535))
+  )
+    throw new Error("Choose a project command and its local HTTP port, or a background process.");
+  let r = runtimes.get(path);
+  if (!r || r.child.stdin!.writableEnded) {
+    r = createRuntime(path, source);
+    runtimes.set(path, r);
+  }
+  if ([...r.jobs.values()].some((s) => s.name === name || (port !== null && s.port === port)))
+    throw new Error("This command or port is already running in the preview.");
+  const s: Service = {
+    name,
+    command,
+    port,
+    url: "",
+    id: randomUUID(),
+    state: "starting",
+    output: "",
+    exit: null,
+    sockets: new Set(),
+  };
+  r.jobs.set(s.id, s);
+  const saved = history.get(path) ?? new Map();
+  saved.set(name, s);
+  history.set(path, saved);
+  try {
+    if (port) {
+      const relay = join(r.dir, s.id),
+        listener = createServer((local) => {
+          s.sockets.add(local);
+          const dest = connect(relay);
+          local.on("error", () => dest.destroy());
+          dest.on("error", () => local.destroy());
+          local.on("close", () => {
+            s.sockets.delete(local);
+            dest.destroy();
+          });
+          local.pipe(dest).pipe(local);
+        });
+      s.listener = listener;
+      await new Promise<void>((ok, bad) => {
+        listener.once("error", bad);
+        listener.listen(0, "127.0.0.1", ok);
+      });
+      const address = listener.address();
+      if (!address || typeof address === "string") throw new Error("Preview listener unavailable.");
+      s.url = "http://127.0.0.1:" + address.port;
+    }
+    r.child.stdin!.write(JSON.stringify({ action: "start", id: s.id, command, port }) + "\n");
+    for (let i = 0; i < 75 && s.state === "starting"; i++) {
+      if (port)
+        try {
+          const response = await fetch(s.url, {
+            signal: AbortSignal.timeout(450),
+            redirect: "manual",
+          });
+          await response.body?.cancel();
+          if (response.status < 500) {
+            s.state = "running";
+            break;
+          }
+        } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    if (s.state !== "running" && s.state !== "started")
+      throw new Error(s.output.trim() || "Command exited or did not respond on the selected port.");
+    return publicState(s);
+  } catch (error) {
+    stopPreviewServer(path, name);
+    throw error;
+  }
+}

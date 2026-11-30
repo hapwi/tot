@@ -8,10 +8,15 @@ type ProjectScriptSettings = Pick<
   | "projectSettingsFolded"
 >;
 
-export function resolveProjectScripts(
-  settings: ProjectScriptSettings,
-  project: { id: ProjectId; scripts: readonly ProjectScript[] },
-): readonly ProjectScript[] {
+export function resolveProjectScripts<S>(
+  settings: {
+    defaultProjectScripts: readonly S[];
+    projectScriptOverrides: Readonly<Record<string, readonly S[] | null>>;
+    projectSettingsOverrides: Readonly<Record<string, { defaultProjectScripts?: readonly S[] }>>;
+    projectSettingsFolded?: boolean | null;
+  },
+  project: { id: string; scripts: readonly S[] },
+): readonly S[] {
   const override = settings.projectSettingsOverrides[project.id]?.defaultProjectScripts;
   if (override !== undefined) return override;
   if (settings.projectSettingsFolded) return settings.defaultProjectScripts;

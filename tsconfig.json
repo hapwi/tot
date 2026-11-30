@@ -29,6 +29,7 @@
   },
   "include": [
     "src",
+    "project-work",
     "scripts",
     "test",
     "desktop",

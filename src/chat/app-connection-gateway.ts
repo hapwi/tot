@@ -1,4 +1,4 @@
-import { runProjectWork } from "./project-work-actions.ts";
+import { runProjectWork } from "../../project-work/actions.ts";
 import { openWorkspaceCredential } from "../../backend/packages/shared/src/totWorkspaceCredential.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
@@ -368,7 +368,10 @@ export async function appConnectionGateway(
             );
           guard();
         }
-        const value = await runProjectWork(chat.store, actor, args, guard);
+        const scripts = ["commands", "run-command", "stop-command"].includes(String(args.action))
+          ? await chat.rpc.previewScripts(project)
+          : [];
+        const value = await runProjectWork(chat.store, actor, args, guard, scripts);
         if ("assignment" in value && value.assignment) {
           const { assignment, clientRequestId } = value;
           const latest = (await currentSession()).projection;
