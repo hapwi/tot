@@ -99,10 +99,18 @@ import { PreviewRequests } from "./preview-requests.ts";
 import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
-import { previewBoards, previewCatalog, updatePreview, approvePreview, advancePreview } from "../foundry/preview.ts";
+import {
+  advancePreview,
+  approvePreview,
+  previewBoards,
+  previewCatalog,
+  projectPreviewActivity,
+  updatePreview,
+} from "../foundry/preview.ts";
 import { previewCommands, previewCommandAction } from "../foundry/commands.ts";
 import { previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
 import { projectTeamActivity, storedBoard } from "../foundry/workspace.ts";
+import { registeredProjectBotThreads } from "./chat/project-bots.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
@@ -1265,7 +1273,8 @@ const server = createServer(async (req, res) => {
         const project = (await chatProvider.rpc.projectSnapshot()).find((p) => p.id === bot.projectId);
         if (!environment || !project) throw new Error("The project is unavailable.");
         const scripts = await chatProvider.rpc.previewScripts(project);
-        const boards = previewBoards(store, environment, bot.projectId, actAs.threadIdsOf(bot.id));
+        const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId);
+        const boards = previewBoards(store, environment, bot.projectId, threads);
         const board = boards.find((b) => b.owner === input.owner);
         if (input.action !== "list") {
           if (!board) throw new Error("Choose a managed workspace.");
@@ -2950,15 +2959,22 @@ const server = createServer(async (req, res) => {
         accepted: await personaThreads.deliveryAccepted(id, messageId, threadId, environmentId),
       });
     }
-    if (url.pathname === "/api/act-as")
+    if (url.pathname === "/api/act-as") {
+      const environment = store.get("chat-t3-runtime")?.environmentId;
       return json(res, 200, {
-        projectBots: actAs.projectBots().map((bot) => ({
-          ...bot,
-          threadId: actAs.threadOf(bot.id),
-          ...personaThreads.activity(bot.id),
-          hasWorkspacePreview:!!store.statement("SELECT 1 FROM settings WHERE key GLOB 'shared-project-work:*' AND json_extract(value,'$.projectId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.initialSnapshot') IS NOT NULL LIMIT 1").get(bot.projectId!,store.get("chat-t3-runtime")?.environmentId??""),
-          teams: projectTeamActivity(store, bot.projectId!, actAs.threadIdsOf(bot.id)),
-        })),
+        projectBots: actAs.projectBots().map((bot) => {
+          const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId!);
+          return {
+            ...bot,
+            threadId: actAs.threadOf(bot.id),
+            ...personaThreads.activity(bot.id),
+            ...projectPreviewActivity(store, environment, bot.projectId!, threads),
+            teams: personaThreads.projectTeamActivity(
+              bot.id,
+              projectTeamActivity(store, bot.projectId!, threads),
+            ),
+          };
+        }),
         personas: actAs.list().map((persona) => ({
           ...persona,
           threadId: actAs.threadOf(persona.id),
@@ -2969,6 +2985,7 @@ const server = createServer(async (req, res) => {
             .map((routine) => routine.id),
         })),
       });
+    }
     if (url.pathname === "/api/act-as/picture") {
       const picture = actAs.picture(url.searchParams.get("id"));
       if (!picture) return json(res, 404, { error: "This persona has no picture." });

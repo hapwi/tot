@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { signInExpression } from "../../src/chat/browser-sign-in.ts";
 import { REPLY_EVENT, replyRecord } from "../../web/src/lib/chat/reply-context.ts";
-const { chromium } = createRequire(
-  process.env.TOT_PLAYWRIGHT_PACKAGE ??
-    new URL("../../backend/apps/server/package.json", import.meta.url),
-)("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
+const workspaceActivity = process.argv.includes("--workspace-activity");
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
@@ -29,7 +28,7 @@ const server = await createServer({
           void vite
             .transformIndexHtml(
               "/__ui-redesign",
-              '<!doctype html><html><body><div id="root"></div><script type="module" src="/test/fixtures/prompt-workbench-browser.tsx"></script></body></html>',
+              '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module" src="/test/fixtures/prompt-workbench-browser.tsx"></script></body></html>',
             )
             .then((html) => res.end(html), next);
         });
@@ -42,10 +41,87 @@ const server = await createServer({
     port: 5199,
     strictPort: true,
     watch: null,
-    fs: { allow: [process.cwd(), realpathSync(resolve("node_modules"))] },
+    fs: { allow: [process.cwd(), realpathSync(resolve("node_modules")), dirname(dirname(createRequire(import.meta.url).resolve("vite/package.json")))] },
   },
 });
 await server.listen();
+if (workspaceActivity) {
+  try {
+    await checkWorkspaceViewports();
+  } finally {
+    await server.close();
+  }
+} else await checkPromptWorkbench();
+
+// The isolated preview includes ChromeDriver and Chromium alongside the project's Vite dependencies.
+async function checkWorkspaceViewports() {
+  const driver = spawn("/usr/bin/chromedriver", ["--port=0"], { stdio: ["ignore", "pipe", "inherit"] });
+  const stopped = new Promise<never>((_, reject) => {
+    driver.once("error", reject);
+    driver.once("exit", (code) => reject(new Error(`ChromeDriver exited (${code})`)));
+  });
+  const ready = async () => {
+    for await (const line of createInterface({ input: driver.stdout })) {
+      const port = /started successfully on port (\d+)/.exec(line)?.[1];
+      if (port) return `http://127.0.0.1:${port}`;
+    }
+    throw new Error("ChromeDriver did not report its port");
+  };
+  try {
+    const origin = await Promise.race([ready(), stopped]);
+    async function command(path: string, body?: unknown, method = "POST") {
+      const response = await fetch(origin + path, {
+        method, headers: { "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(45_000),
+      });
+      const { value } = await response.json();
+      assert.ok(response.ok, value?.message ?? `ChromeDriver HTTP ${response.status}`);
+      return value;
+    }
+    const { sessionId } = await command("/session", { capabilities: { alwaysMatch: {
+      browserName: "chrome",
+      "goog:chromeOptions": { binary: "/usr/bin/chromium", args: ["--headless", "--no-sandbox", "--disable-dev-shm-usage"] },
+    } } });
+    const session = `/session/${sessionId}`;
+    try {
+      await command(session + "/timeouts", { script: 30_000 });
+      for (const [width, height] of [[390, 844], [1280, 800]]) {
+        await command(session + "/goog/cdp/execute", { cmd: "Emulation.setDeviceMetricsOverride",
+          params: { width, height, deviceScaleFactor: 1, mobile: false },
+        });
+        await command(session + "/url", { url: "http://127.0.0.1:5199/__ui-redesign?workspace-activity" });
+        const report = await command(session + "/execute/async", {
+          script: `const done = arguments[0]; const timer = setInterval(() => {
+            if (window.__workspaceActivity) { clearInterval(timer); done(window.__workspaceActivity); }
+          }, 50);`, args: [],
+        });
+        if (process.env.TOT_SCREENSHOT_DIR) {
+          await mkdir(process.env.TOT_SCREENSHOT_DIR, { recursive: true });
+          const png = await command(session + "/screenshot", undefined, "GET");
+          await writeFile(resolve(process.env.TOT_SCREENSHOT_DIR, `workspace-activity-${width}.png`), Buffer.from(png, "base64"));
+        }
+        assert.equal(report.width, width);
+        assert.deepEqual(report.failures, [], JSON.stringify(report));
+        assert.ok(
+          report.passed.includes("preview picker keeps stable labels and selection"),
+          `The Foundry preview picker regression did not run at ${width}×${height}.`,
+        );
+        console.log(`PASS workspace activity ${width}×${height}: ${report.passed.join(", ")}`);
+      }
+    } finally {
+      await command(session, undefined, "DELETE");
+    }
+  } finally {
+    driver.kill();
+  }
+}
+
+async function checkPromptWorkbench() {
+const { chromium } = createRequire(
+  process.env.TOT_PLAYWRIGHT_PACKAGE ??
+    new URL("../../backend/apps/server/package.json", import.meta.url),
+)("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
 try {
   const context = await browser.newContext();
@@ -423,4 +499,5 @@ try {
 } finally {
   await browser.close();
   await server.close();
+}
 }

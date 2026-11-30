@@ -5,6 +5,8 @@ import type { Assignment, Board } from "./workspace.ts";
 import { matchingPreparedCommit, type PreparedPublication } from "./publication.ts";
 
 type Evidence = {
+  /** Legacy checks were scoped by the immutable group and did not repeat its snapshot. */
+  snapshot?: string;
   command: string;
   runId: string;
   at: string;
@@ -91,6 +93,13 @@ function updateGroup(store: Store, board: Scope, id: string, change: (group: Gro
   });
 }
 
+export function publicationGroupBase(board: Board, assignments: readonly string[]) {
+  const integrated = board.assignments.filter((task) => task.status === "integrated");
+  return assignments.length === integrated.length && integrated.every((task) => assignments.includes(task.id))
+    ? board.exportBase ?? board.initialSnapshot!
+    : board.initialSnapshot!;
+}
+
 export function planGroups(
   store: Store,
   board: Board,
@@ -100,11 +109,11 @@ export function planGroups(
   reason?: unknown,
   preview = false,
 ) {
-  const base = board.initialSnapshot;
-  if (!base) throw new Error("Choose a managed workspace.");
+  const initial = board.initialSnapshot;
+  if (!initial) throw new Error("Choose a managed workspace.");
   const byId = new Map(board.assignments.map((a) => [a.id, a]));
   const ordered: Assignment[] = [];
-  for (let cursor = board.head; cursor !== base;) {
+  for (let cursor = board.head; cursor !== initial;) {
     const snapshot = snapshotRecord(store, cursor),
       task = byId.get(snapshot.reason);
     if (
@@ -186,6 +195,7 @@ export function planGroups(
     }
     const tasks = ordered.filter((t) => component.has(t.id)),
       assignments = tasks.map((t) => t.id);
+    const base = publicationGroupBase(board, assignments);
     const reviewReason =
       Array.isArray(together) && component.has(together[0]) ? String(reason).trim() : undefined;
     const id = createHash("sha256")
@@ -198,12 +208,13 @@ export function planGroups(
             t.handedOff,
           ]),
           reviewReason,
+          ...(base === initial ? [] : [base]),
         ]),
       )
       .digest("hex");
     let group = store.get<Group>(prefix(board) + id);
     if (!group) {
-      const files = new Map(snapshotRecord(store, base).files.map((file) => [file.path, file]));
+      const files = new Map(snapshotRecord(store, initial).files.map((file) => [file.path, file]));
       for (const task of tasks)
         for (const file of task.files) {
           if ((files.get(file.path)?.blob ?? null) !== file.base)
@@ -214,7 +225,7 @@ export function planGroups(
           else files.set(file.path, { path: file.path, blob, mode: file.mode });
         }
       const snapshot = saveSnapshot(store, {
-        parent: base,
+        parent: initial,
         reason: "Publication review",
         actor: board.owner,
         runId,
@@ -239,8 +250,9 @@ export function planGroups(
     groups.push(group);
   }
   return {
-    groups: groups.map(({ id, assignments, streams, dependencies, snapshot, reviewReason }) => ({
+    groups: groups.map(({ id, base, assignments, streams, dependencies, snapshot, reviewReason }) => ({
       id,
+      base,
       assignments,
       streams,
       dependencies,
@@ -250,15 +262,34 @@ export function planGroups(
     includedDependencies: [...chosen].filter((id) => !ids.includes(id)),
   };
 }
-export function recordGroupCheck(store: Store, board: Scope, id: string, evidence: Evidence) {
-  updateGroup(store, board, id, (g) => g.checks.push(evidence));
+export function recordGroupCheck(
+  store: Store,
+  board: Scope,
+  id: string,
+  evidence: Evidence & { snapshot: string },
+) {
+  updateGroup(store, board, id, (group) => {
+    if (evidence.snapshot !== group.snapshot)
+      throw new Error("The check did not run on this exact group snapshot.");
+    group.checks.push(evidence);
+  });
 }
 export function checkedGroup(store: Store, board: Board, id: unknown) {
   const group = groupRecord(store, board, id, true);
-  const latest = new Map(group.checks.map((check) => [check.command, check.passed]));
-  if (!latest.size || [...latest.values()].includes(false))
-    throw new Error("Run passing checks on this exact group before preparing it.");
-  return group;
+  if (!group.assignments.every((id) => board.assignments.some((a) => a.id === id && a.status === "integrated")))
+    throw new Error("Integrate this exact group before preparing publication.");
+  if (group.base !== publicationGroupBase(board, group.assignments))
+    throw new Error("The publication group has a different export base. Plan and check it again.");
+  const latest = new Map(
+    group.checks
+      .filter((check) => check.snapshot === undefined || check.snapshot === group.snapshot)
+      .map((check) => [check.command, check]),
+  );
+  const evidence = [...latest.values()];
+  if (!evidence.length || evidence.some((check) => !check.passed || check.exitCode !== 0))
+    throw new Error("Run passing checks on this exact group before preparing it. Rerun any failed command exactly.");
+  const checkBasis = createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
+  return { ...group, checkBasis, exactCheckSnapshots: evidence.every((check) => check.snapshot === group.snapshot) };
 }
 export function recordGroupPreparation(
   store: Store,

@@ -5,7 +5,9 @@ import {
   queuePreview,
   previewQueue,
 } from "./preview.ts";
+import { managedCloseout, retireWorkspace } from "./retirement.ts";
 import { checkedGroup, groupRecord, listGroups, planGroups } from "./groups.ts";
+import type { PublicationAuthorization, TrustedHostPublicationRequest } from "./publication.ts";
 import { assertSeparateManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
   chunkSize,
@@ -14,6 +16,7 @@ import {
   putChunk,
   fileObject,
   readVersion,
+  readCompactVersion,
   importCommit,
   importPaths,
   importTrackedFiles,
@@ -48,10 +51,11 @@ const git = (cwd: string, args: string[]) =>
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-type Actor = {
+export type WorkspaceActor = {
   environmentId: string;
   originId: string;
   managedRoot?: string;
+  ownerTitle?: string | null;
   projectId: string;
   checkout: string;
   root: string;
@@ -239,17 +243,60 @@ type WorkspaceMessage = { from: string; assignment?: string; to?: string; text: 
 const discussionPrefix = (environment: string, checkout: string) =>
   `shared-project-message:${hash(JSON.stringify([environment, checkout]))}:`;
 
-export function workspaceDiscussion(store: Store, environment: string, checkout: string, before?: unknown) {
+type DiscussionMessage = WorkspaceMessage & { cursor: number };
+type EarlierDiscussion = { messages: DiscussionMessage[]; before: number | null };
+type LaterDiscussion = { messages: DiscussionMessage[]; nextAfter: number; hasMore: boolean };
+
+export function workspaceDiscussion(
+  store: Store, environment: string, checkout: string, before?: unknown,
+): EarlierDiscussion;
+export function workspaceDiscussion(
+  store: Store, environment: string, checkout: string, before: unknown, after: number,
+): LaterDiscussion;
+export function workspaceDiscussion(
+  store: Store, environment: string, checkout: string, before?: unknown, after?: unknown,
+): EarlierDiscussion | LaterDiscussion;
+export function workspaceDiscussion(
+  store: Store, environment: string, checkout: string, before?: unknown, after?: unknown,
+): EarlierDiscussion | LaterDiscussion {
   if (before !== undefined && (typeof before !== "number" || !Number.isSafeInteger(before) || before < 1))
     throw new Error("Use the before cursor from the previous page of messages.");
-  const rows = store.statement(
-    "SELECT rowid AS cursor, value FROM settings WHERE key GLOB ? AND rowid < ? ORDER BY rowid DESC LIMIT 13",
-  ).all(discussionPrefix(environment, checkout) + "*", before ?? Number.MAX_SAFE_INTEGER);
-  const messages = rows.slice(0, 12).reverse().map(row => ({
-    ...JSON.parse(String(row.value)) as WorkspaceMessage,
+  if (after !== undefined && (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0))
+    throw new Error("Use zero or the nextAfter cursor from the previous page of messages.");
+  if (before !== undefined && after !== undefined)
+    throw new Error("Choose either before or after for discussion pagination.");
+  const sql = after === undefined
+    ? "SELECT rowid AS cursor, value FROM settings WHERE key GLOB ? AND rowid < ? ORDER BY rowid DESC LIMIT 13"
+    : "SELECT rowid AS cursor, value FROM settings WHERE key GLOB ? AND rowid > ? ORDER BY rowid ASC LIMIT 13";
+  const rows = store.statement(sql).all(
+    discussionPrefix(environment, checkout) + "*",
+    after ?? before ?? Number.MAX_SAFE_INTEGER,
+  );
+  const messages = rows.slice(0, 12).map((row) => ({
+    ...(JSON.parse(String(row.value)) as WorkspaceMessage),
     cursor: Number(row.cursor),
   }));
-  return { messages, before: rows.length > 12 ? messages[0].cursor : null };
+  const hasMore = rows.length > 12;
+  if (after !== undefined) return { messages, nextAfter: messages.at(-1)?.cursor ?? after, hasMore };
+  return { messages: messages.reverse(), before: hasMore ? messages[0].cursor : null };
+}
+
+/** Use recorded work to name boards opened before the owner supplied a title. */
+export function projectTeamTitle(board: {
+  branch: string;
+  checkout: string;
+  owner: string;
+  assignments: readonly { title: string; status: string }[];
+}) {
+  const title = board.branch.trim();
+  if (title && title !== "Project workspace") return title;
+  const task = board.assignments.find((item) =>
+    item.title.trim() && !["integrated", "withdrawn"].includes(item.status),
+  ) ?? board.assignments.find((item) => item.title.trim());
+  if (task) return task.title.trim();
+  const request = /%3Adelegate-task%3A([a-z][a-z0-9_-]{2,100})$/i.exec(board.owner)?.[1];
+  if (request && !/^[a-f0-9-]{24,}$/i.test(request)) return request.replace(/[-_]+/g, " ");
+  return `Workspace ${board.checkout.split("/").at(-1)?.slice(0, 8)}`;
 }
 
 /** Compact activity for the project picker, including pending reviews after a worker settles. */
@@ -261,9 +308,11 @@ export function projectTeamActivity(store: Store, projectId: string, ownerThread
       .filter((board) => !board.completed)
       .map((board) => ({
         owner: board.owner,
-        title: board.branch,
+        title: projectTeamTitle(board),
         revision: board.revision,
-        assignments: board.assignments.map((task) => ({
+        assignments: board.assignments.filter((task) =>
+          ["assigned", "editing", "ready", "applying"].includes(task.status),
+        ).map((task) => ({
           id: task.id,
           title: task.title,
           status: task.status,
@@ -282,10 +331,26 @@ export function isManagedTeamRoot(managedRoot: string | undefined, root: string)
   return !!managedRoot && dirname(root) === managedRoot && /^[0-9a-f]{64}$/.test(root.split("/").at(-1)!);
 }
 
-export function sharedProjectWork(store: Store, actor: Actor, args: Record<string, unknown>, remoteCommit: string | null = null) {
+export class PublicationPreviewRequired extends Error {
+  constructor() {
+    super("Approve this exact selection in Foundry preview before preparing publication.");
+  }
+}
+
+export function sharedProjectWork(
+  store: Store,
+  actor: WorkspaceActor,
+  args: Record<string, unknown>,
+  remoteCommit: string | null = null,
+  trustedRequest: TrustedHostPublicationRequest | null = null,
+) {
+  const action = args.action;
+  if (action === "close" && args.retire === true)
+    return retireWorkspace(store, actor, args, boardKey(actor.environmentId, actor.checkout),
+      label(args.evidence, 2000));
   const root = realpathSync(actor.checkout),
     key = boardKey(actor.environmentId, root);
-  const action = args.action;
+  const compact = args.format === "compact";
   const managed = isManagedTeamRoot(actor.managedRoot, root);
   if (managed) assertSeparateManagedWorkspace(actor.root, root);
   const sibling = (board: Board, allowReviewedFork = false) => {
@@ -452,7 +517,9 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         ...(managed
           ? {
               head: "",
-              branch: args.title === undefined ? "Project workspace" : label(args.title, 160),
+              branch: args.title === undefined
+                ? actor.ownerTitle?.trim().slice(0, 160) || "Project workspace"
+                : label(args.title, 160),
               index: "",
             }
           : gitState(root)),
@@ -546,27 +613,74 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     if (action === "publication-status")
       return { publication: { kind: "status" as const, root: actor.root } };
     revision(board);
-    const group =
-      args.group === undefined ? null : checkedGroup(store, publicationSource(board), args.group);
+    const source = publicationSource(board);
+    const group = args.group === undefined ? null : checkedGroup(store, source, args.group);
     if (!group && board.assignments.some((a) => a.stream || a.dependsOn?.length))
       throw new Error("Plan the selected streams and review each group before preparation.");
     if (!group && board.completed?.outcome !== "reviewed")
       throw new Error("Finish the local review before preparing publication.");
+    const base = group?.base ?? board.exportBase ?? board.initialSnapshot;
+    const head = group?.snapshot ?? board.head;
+    if (args.snapshot !== undefined && args.snapshot !== head)
+      throw new Error("Choose the exact current publication snapshot.");
+    const paths = group && source.assignments
+      .filter((task) => group.assignments.includes(task.id))
+      .flatMap((task) => task.files.map((file) => file.path));
+    const scope = {
+      snapshot: head,
+      combinedSnapshot: source.head,
+      revision: board.revision,
+      sourceRevision: source.revision,
+    };
+    const token = typeof args.token === "string" ? args.token : null;
+    let preview: ReturnType<typeof approvedPreview> | undefined;
+    let authorization: PublicationAuthorization;
+    if (
+      managed && group && group.exactCheckSnapshots &&
+      source.checkout === board.checkout && board.completed?.outcome === "reviewed" &&
+      args.snapshot === group.snapshot && token && !previewStatus(store, source)?.approved
+    ) {
+      if (
+        !trustedRequest ||
+        trustedRequest.originId !== board.originId ||
+        trustedRequest.projectId !== board.projectId ||
+        trustedRequest.environmentId !== board.environmentId ||
+        trustedRequest.owner !== board.owner ||
+        trustedRequest.runId !== actor.runId
+      )
+        throw new PublicationPreviewRequired();
+      authorization = {
+        ...trustedRequest,
+        ...scope,
+        kind: "trusted-host-request",
+        group: group.id,
+        checkBasis: group.checkBasis,
+        token,
+      };
+    } else {
+      preview = approvedPreview(store, source, group?.id);
+      authorization = {
+        ...scope,
+        kind: "preview-approval",
+        group: group?.id ?? null,
+        checkBasis: group?.checkBasis ?? null,
+        token,
+      };
+    }
     return {
       publication: {
         kind: "prepare" as const,
         root: actor.root,
         workspace: root,
-        base: group?.base ?? board.exportBase ?? board.initialSnapshot,
-        head: group?.snapshot ?? board.head,
+        base,
+        head,
+        inherited: source.initialSnapshot!,
         group: group?.id,
-        paths:
-          group &&
-          publicationSource(board)
-            .assignments.filter((a) => group.assignments.includes(a.id))
-            .flatMap((a) => a.files.map((f) => f.path)),
-        preview: approvedPreview(store, publicationSource(board), group?.id),
-        token: args.token,
+        groupCheckout: group ? source.checkout : undefined,
+        paths,
+        preview,
+        authorization,
+        token,
       },
     };
   }
@@ -579,6 +693,8 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     if (!board.initialSnapshot) throw new Error("Choose a Tot-managed workspace.");
     if (action === "materialize" && args.group !== undefined) {
       const group = groupRecord(store, publicationSource(board), args.group, true);
+      if (args.snapshot !== undefined && args.snapshot !== group.snapshot)
+        throw new Error("Choose this publication group's exact snapshot.");
       return { snapshot: group.snapshot, path: materialize(store, group.snapshot, root) };
     }
     const id = args.snapshot ?? board.head;
@@ -642,12 +758,16 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         } satisfies WorkspaceMessage);
       return { posted: true };
     }
-    if (action === "discussion") return workspaceDiscussion(store, actor.environmentId, root, args.before);
-    if (action === "status")
+    if (action === "discussion")
+      return workspaceDiscussion(store, actor.environmentId, root, args.before, args.after);
+    if (action === "status") {
+      if (compact && board.initialSnapshot && args.sinceRevision === board.revision)
+        return { revision: board.revision, snapshot: board.head, unchanged: true as const };
       return {
         ...visible(board),
         ...(board.initialSnapshot ? { snapshot: board.head } : { git: gitState(root) }),
       };
+    }
     if (action === "workspaces")
       return {
         workspaces: projectTeams(
@@ -701,7 +821,19 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     }
     const owner = board.owner === actor.threadId;
     if (action === "inspect") {
-      const file = currentFile(board, label(args.path, 1024));
+      const path = label(args.path, 1024);
+      const file = currentFile(board, path);
+      if (compact && board.initialSnapshot) {
+        if (args.version !== undefined && args.version !== file.blob)
+          throw new Error("The working file version changed. Inspect its current metadata.");
+        return {
+          path,
+          blob: file.blob,
+          mode: file.mode,
+          snapshot: board.head,
+          ...readCompactVersion(store, file.blob, args.offset, args.length),
+        };
+      }
       return board.initialSnapshot
         ? { ...file, ...readVersion(store, file.blob, Number(args.offset ?? 0)) }
         : file;
@@ -718,15 +850,41 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         };
       const file = task.files.find((entry) => entry.path === args.path);
       if (!file) throw new Error("Choose a file in this assignment.");
-      const version = args.version === undefined ? lastBlob(file) : args.version;
-      const history = [...(file.previous ?? []), file];
+      const proposal = lastBlob(file);
+      const version = args.version === undefined ? proposal : args.version;
       if (
-        !history.some(
+        version !== proposal &&
+        ![file, ...(file.previous ?? [])].some(
           (draft) =>
             draft.base === version || draft.versions.some((entry) => entry.blob === version),
         )
       )
         throw new Error("Choose a version from this file’s recorded history.");
+      if (compact && source.initialSnapshot) {
+        const selected = readCompactVersion(
+          store,
+          typeof version === "string" ? version : null,
+          args.offset,
+          args.length,
+        );
+        const { blob, mode } = currentFile(source, file.path);
+        return {
+          path: file.path,
+          base: file.base,
+          proposal,
+          version,
+          mode: file.mode,
+          edits: file.versions.length,
+          snapshot: source.head,
+          working: {
+            blob,
+            mode,
+            size: blob === version ? selected.size : readCompactVersion(store, blob).size,
+          },
+          ...(file.upload ? { upload: { base: file.upload.base, size: file.upload.size } } : {}),
+          ...selected,
+        };
+      }
       if (source.initialSnapshot)
         return {
           ...file,
@@ -750,12 +908,10 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       };
     }
     if (board.completed) {
-      if (
-        owner &&
-        ((action === "finish" && board.completed.outcome === "reviewed") ||
-          (action === "close" && board.completed.outcome === "withdrawn"))
-      )
+      if (owner && action === "finish" && board.completed.outcome === "reviewed")
         return visible(board);
+      if (owner && action === "close" && board.completed.outcome === "withdrawn")
+        return { ...visible(board), ...(managed && managedCloseout(store, key, board)) };
       if (action === "assign" && owner && board.initialSnapshot &&
           board.completed.outcome === "withdrawn" && !board.assignments.length && !board.forkedFrom &&
           board.head === board.initialSnapshot && !previewStatus(store, board))
@@ -919,7 +1075,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         at: timestamp(),
       };
       save(board);
-      return visible(board);
+      return { ...visible(board), ...(managed && managedCloseout(store, key, board)) };
     }
     if (action === "finish") {
       lead(board);
@@ -1140,7 +1296,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
 // the child can identify itself on its first call. Until then the reservation remains visible.
 export function teamDispatch(
   store: Store,
-  actor: Actor,
+  actor: WorkspaceActor,
   id: string,
   session: string,
   target: unknown,

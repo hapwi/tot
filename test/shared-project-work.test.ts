@@ -25,6 +25,8 @@ import { once } from "node:events";
 import { Store } from "../src/store.ts";
 import {
   contributorKey,
+  projectTeamActivity,
+  projectTeamTitle,
   sharedProjectWork,
   teamDispatch,
   teamSummary,
@@ -125,6 +127,44 @@ function managedSource(f: ReturnType<typeof setup>, id = "a") {
   const board = () => teamSummary(f.store, actor.environmentId, checkout)!;
   return { actor, checkout, call, board };
 }
+
+test("workspace activity names owner-only teams and preserves pending reviews", (t) => {
+  const f = setup(t);
+  f.store.set("chat-t3-runtime", { environmentId: f.actor.environmentId } as never);
+  const source = managedSource(f);
+  f.call({ ...source.actor, ownerTitle: "Fix project activity" }, { action: "open", paths: [] });
+  const activity = () => projectTeamActivity(f.store, f.actor.projectId, [f.actor.parentId!])
+    .find((row) => row.owner === source.actor.threadId)!;
+  assert.equal(activity().title, "Fix project activity");
+  assert.deepEqual(activity().assignments, []);
+  const scoped = managedSource(f, "b");
+  f.call({ ...scoped.actor, ownerTitle: "Owner title" }, { action: "open", paths: [], title: "Selected title" });
+  assert.equal(projectTeamTitle(scoped.board()), "Selected title");
+  const legacy = managedSource(f, "c");
+  legacy.call("open", { paths: [] });
+  const legacyTitle = () => projectTeamTitle(legacy.board());
+  assert.equal(legacyTitle(), "Workspace cccccccc");
+  assert.equal(projectTeamTitle({ ...legacy.board(), owner: "thread:delegated-task:command%3Amcp%3Aid%3Adelegate-task%3Afix-chat-layout" }), "fix chat layout");
+  legacy.call("assign", { id: "doc", title: "Repair navigation", brief: "Edit note.", paths: ["note"] });
+  assert.equal(legacyTitle(), "Repair navigation");
+  const task = { id: "edit", title: "Edit note", brief: "Edit the note.", paths: ["note"] };
+  source.call("assign", task);
+  assert.deepEqual(activity().assignments.map((a) => a.status), ["assigned"]);
+  const worker = { ...source.actor, parentId: source.actor.threadId,
+    threadId: "thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3A" +
+      contributorKey(source.actor.threadId, source.checkout, task.id) };
+  f.call(worker, { action: "write", id: "edit", path: "note", version: null, text: "done" });
+  assert.equal(activity().assignments[0]?.status, "editing");
+  f.call(worker, { action: "handoff", id: "edit", evidence: "Review note." });
+  assert.equal(activity().assignments[0]?.status, "ready");
+  source.call("integrate", { id: "edit", revision: source.board().revision });
+  assert.deepEqual(activity().assignments, []);
+  source.call("assign", { ...task, id: "later" });
+  source.call("withdraw", { id: "later", revision: source.board().revision, evidence: "Cancelled." });
+  assert.deepEqual(activity().assignments, []);
+  source.call("finish", { revision: source.board().revision, evidence: "Reviewed." });
+  assert.equal(activity(), undefined);
+});
 
 test("a local-only Foundry workspace shares all tracked working files by default", (t) => {
   const f = setup(t);

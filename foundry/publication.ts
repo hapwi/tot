@@ -6,6 +6,38 @@ import { join } from "node:path";
 import type { Store } from "../src/store.ts";
 import { exportPatch, gitFileOid, snapshotRecord } from "./snapshots.ts";
 
+export type TrustedHostPublicationRequest = {
+  originId: string;
+  projectId: string;
+  environmentId: string;
+  owner: string;
+  runId: string;
+  dispatch: string;
+  requestDigest: string;
+};
+
+type PublicationScope = {
+  snapshot: string;
+  combinedSnapshot: string;
+  revision: number;
+  sourceRevision: number;
+};
+
+export type PublicationAuthorization = PublicationScope & (
+  | {
+      kind: "preview-approval";
+      group: string | null;
+      checkBasis: string | null;
+      token: string | null;
+    }
+  | TrustedHostPublicationRequest & {
+      kind: "trusted-host-request";
+      group: string;
+      checkBasis: string;
+      token: string;
+    }
+);
+
 export async function publicationStatus(root: string) {
   const { url: _url, ...remote } = await remoteBase(root);
   const readRef = async (ref: string) => {
@@ -33,16 +65,21 @@ export async function preparePublication(
   selectedPaths?: string[],
   revalidate = () => {},
   approvedSnapshot?: string,
+  inherited = base,
+  refreshSession?: () => Promise<void>,
 ) {
   const target = await remoteBase(root);
   if (token !== target.token)
     throw new Error(
       "The publication base changed. Review publication-status and its current token.",
     );
+  if (refreshSession) await refreshSession();
+  revalidate();
   const branch = "tot/review-" + randomUUID(),
     final = join(workspace, branch.slice(4));
   const temp = mkdtempSync(join(workspace, ".preparing-"));
   let patch: string | undefined;
+  let staging = true;
   try {
     await git(temp, [
       "init",
@@ -71,7 +108,9 @@ export async function preparePublication(
         "Remote moved during preparation. Read publication-status and review the new base.",
       );
     await git(temp, ["checkout", "-q", "--no-track", "-B", branch, target.commit]);
-    const before = snapshotRecord(store, base);
+    const files = (snapshot: string) => new Map(
+      snapshotRecord(store, snapshot).files.map((file) => [file.path, file]),
+    );
     const paths = new Map(
       (await git(temp, ["ls-files", "--stage", "-z"]))
         .split("\0")
@@ -81,21 +120,33 @@ export async function preparePublication(
           return [entry.slice(pos + 1), entry.slice(0, pos).split(" ")] as const;
         }),
     );
-    const imported = new Set(before.files.map((file) => file.path));
+    let before = files(base);
+    let applyBase = base;
     const selected = selectedPaths && new Set(selectedPaths);
-    const approved =
-      approvedSnapshot &&
-      new Map(snapshotRecord(store, approvedSnapshot).files.map((f) => [f.path, f]));
+    const approved = approvedSnapshot && files(approvedSnapshot);
     const algorithm = target.commit.length === 64 ? "sha256" : "sha1";
     const matches = (
       entry: string[] | undefined,
-      file: (typeof before.files)[number] | undefined,
+      file: ReturnType<typeof snapshotRecord>["files"][number] | undefined,
     ) =>
       file
         ? entry?.[0] === (file.mode & 0o111 ? "100755" : "100644") &&
           entry[1] === gitFileOid(store, file.blob, algorithm)
         : !entry;
-    for (const file of before.files) {
+    if (inherited !== base) {
+      const forkPoint = files(inherited);
+      const changed = [...new Set([...before.keys(), ...forkPoint.keys()])].filter((path) => {
+        const old = before.get(path), next = forkPoint.get(path);
+        return old?.blob !== next?.blob || old?.mode !== next?.mode;
+      });
+      for (const path of changed) selected?.add(path);
+      // An earlier release may have landed the entire inherited layer already.
+      if (changed.length && changed.every((path) => matches(paths.get(path), forkPoint.get(path)))) {
+        before = forkPoint;
+        applyBase = inherited;
+      }
+    }
+    for (const file of before.values()) {
       const entry = paths.get(file.path);
       if (matches(entry, file)) continue;
       // Another reviewed group can land first. Accept its exact approved bytes only.
@@ -113,7 +164,7 @@ export async function preparePublication(
     if (approved)
       for (const file of approved.values()) {
         if (
-          !imported.has(file.path) &&
+          !before.has(file.path) &&
           !selected?.has(file.path) &&
           paths.has(file.path) &&
           !matches(paths.get(file.path), file)
@@ -125,16 +176,18 @@ export async function preparePublication(
           );
       }
     for (const file of snapshotRecord(store, head).files)
-      if (!imported.has(file.path) && paths.has(file.path))
+      if (!before.has(file.path) && paths.has(file.path))
         throw new Error(
           "Publication conflict in " + file.path + ". The remote already contains that path.",
         );
-    patch = exportPatch(store, base, head, workspace);
+    patch = exportPatch(store, applyBase, head, workspace);
     await git(temp, ["apply", "--check", "--index", "--", patch]);
     await git(temp, ["apply", "--index", "--", patch]);
+    const tree = (await git(temp, ["write-tree"])).trim();
+    staging = false;
+    if (refreshSession) await refreshSession();
     if ((await remoteBase(root)).token !== token)
       throw new Error("Remote moved during preparation. Recheck the base before publication.");
-    const tree = (await git(temp, ["write-tree"])).trim();
     revalidate();
     renameSync(temp, final);
     return {
@@ -145,12 +198,14 @@ export async function preparePublication(
       baseCommit: target.commit,
       baseBranch: target.branch,
       snapshot: head,
+      exportBase: base,
     };
   } catch (error) {
     rmSync(temp, { recursive: true, force: true });
     if (
-      error instanceof Error &&
-      /^(Publication conflict|Remote moved|Cannot verify)/.test(error.message)
+      !staging ||
+      (error instanceof Error &&
+        /^(Publication conflict|Remote moved|Cannot verify)/.test(error.message))
     )
       throw error;
     throw new Error(
@@ -161,7 +216,9 @@ export async function preparePublication(
   }
 }
 
-export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>> & {
+export type PreparedPublication = Omit<Awaited<ReturnType<typeof preparePublication>>, "exportBase"> & {
+  exportBase?: string;
+  authorization?: PublicationAuthorization;
   preview?: { snapshot: string; version: number; approvedAt: string; groups: string[] };
 };
 /** A branch name alone does not identify which changes were published. */

@@ -3,7 +3,7 @@ import { previewCommandAction, previewCommands } from "../../foundry/commands.ts
 import { previewServices } from "../../foundry/processes.ts";
 import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
 import { canIsolateProject } from "./project-history.ts";
-import { projectTeams, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
+import { projectTeams, projectTeamTitle, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
@@ -49,6 +49,7 @@ import {
 import { savedProjectModel } from "./requested-provider.ts";
 import { workerMemoryBrief } from "../personal-memory.ts";
 import {
+  projectActivity,
   projectBotBinding,
   projectBotOriginRun,
   projectBotRuns,
@@ -782,7 +783,7 @@ export class NativeMcp {
               defaultOwner,
               workspaces: boards.map((b) => ({
                 owner: b.owner,
-                title: b.branch,
+                title: projectTeamTitle(b),
                 services: previewServices(previewStatus(this.chat.store, b)?.path ?? ""),
                 commands: previewCommands(this.chat.store, b, scripts),
               })),
@@ -791,9 +792,22 @@ export class NativeMcp {
       }
     }
     if (workers) {
-      if (Object.keys(args).some((key) => key !== "owner" && key !== "before"))
+      if ((args.view !== undefined && (args.view !== "activity" || Object.keys(args).length !== 1)) ||
+          Object.keys(args).some((key) => !["owner", "before", "view"].includes(key)))
         throw new Error("The worker list uses this project's identity.");
-      return this.projectWorkers(projection, assertCurrent, args);
+      if (!activeRun) throw new Error("The project bot run is no longer active.");
+      const environment = this.chat.requireSession().environmentId;
+      const request = projectBotBinding(this.chat.store, environment, projection, activeRun.id);
+      const guardInventory = () => {
+        assertCurrent();
+        const current = projectBotBinding(this.chat.store, environment, projection, activeRun.id);
+        if (!request || !current || current.originId !== request.originId || current.stopped ||
+            this.chat.rpc.runtime().environmentId !== environment ||
+            continuationGate(this.chat.store, current.originId))
+          throw new Error("The project request for status inspection is unavailable, stopped or held.");
+      };
+      guardInventory();
+      return this.projectWorkers(projection, guardInventory, args);
     }
     if (workerControl && isRecord(claims)) {
       if (args.action !== "read" && args.action !== "list") {
@@ -1163,8 +1177,13 @@ export class NativeMcp {
   private async projectWorkers(projection: ChatProjection, assertCurrent: () => void, args: Record<string, unknown>) {
     const { threads } = await this.chat.rpc.shellSnapshot();
     assertCurrent();
-    const workers = projectWorkerAssignments(projection, threads);
     const environment = this.chat.requireSession().environmentId;
+    const actAs = this.chat.actAs;
+    if (!actAs) throw new Error("Project bot registration is unavailable.");
+    const activity = projectActivity(this.chat.store, actAs, environment, projection.thread, threads);
+    if (args.view === "activity")
+      return { structuredContent: activity, content: [{ type: "text", text: JSON.stringify(activity) }] };
+
     const teams = projectTeams(this.chat.store, environment, projection.thread.projectId, projection.thread.id);
     if (args.owner !== undefined || args.before !== undefined) {
       const team = teams.find(team => team.owner === args.owner);
@@ -1172,7 +1191,7 @@ export class NativeMcp {
       const value = workspaceDiscussion(this.chat.store, environment, team.checkout, args.before);
       return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
     }
-    const value = { workers, teams };
+    const value = { workers: projectWorkerAssignments(projection, threads), teams, activity };
     return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }
 

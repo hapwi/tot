@@ -15,7 +15,8 @@ export async function checkProjectSnapshot(
     throw new Error(
       "Isolated command checks require Linux with bubblewrap. Materialize the snapshot for independent review.",
     );
-  if (typeof args.command !== "string" || !args.command.trim() || args.command.length > 8192)
+  const command = args.command;
+  if (typeof command !== "string" || !command.trim() || command.length > 8192)
     throw new Error("Supply a check command of up to 8192 characters.");
   const copy = sharedProjectWork(store, actor, { ...args, action: "materialize" });
   if (!("path" in copy) || !("snapshot" in copy) || !copy.path)
@@ -55,7 +56,7 @@ export async function checkProjectSnapshot(
         "--",
         "/bin/sh",
         "-c",
-        args.command,
+        command,
       ],
       {
         timeout: 60000,
@@ -64,7 +65,7 @@ export async function checkProjectSnapshot(
         env: { PATH: "/usr/bin:/bin" },
       },
     );
-    return { snapshot: copy.snapshot, passed: true, exitCode: 0, stdout, stderr };
+    return { snapshot: copy.snapshot, command, passed: true, exitCode: 0, stdout, stderr };
   } catch (cause) {
     const error = cause as {
       code?: number | string;
@@ -74,6 +75,7 @@ export async function checkProjectSnapshot(
     };
     return {
       snapshot: copy.snapshot,
+      command,
       passed: false,
       exitCode: error.code ?? null,
       signal: error.signal ?? null,
