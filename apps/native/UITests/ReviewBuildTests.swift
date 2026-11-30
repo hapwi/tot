@@ -271,7 +271,7 @@ final class ReviewBuildTests: XCTestCase {
             }
         }
 
-        let activity = app.buttons["tot.coordinator-working"]
+        let activity = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.project-activity.'")).firstMatch
         if activity.exists {
             activity.tap(); capture("project-activity-threads")
             let pause = app.buttons["Pause work"].firstMatch

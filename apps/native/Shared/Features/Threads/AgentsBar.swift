@@ -4,80 +4,100 @@ struct AgentsBar: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var expanded = false
-    @State private var action: Agent?
+    private enum Selection: Identifiable {
+        case coordinator, project(ProjectActivity), persona(PersonaActivity), child(ConversationWindow.Child)
+
+        var id: String {
+            switch self {
+            case .coordinator: "coordinator"
+            case .project(let group): "project:\(group.id)"
+            case .persona(let persona): "persona:\(persona.id)"
+            case .child(let child): "child:\(child.id)"
+            }
+        }
+    }
+    @State private var selected: Selection?
 
     var body: some View {
         let groups = store.projectActivity
         let personas = store.personaActivity
-        let working = store.coordinatorActivityLabel != nil || !groups.isEmpty || !personas.isEmpty
+        let children = store.delegatedChildren
+        let coordinator = store.coordinatorActivityLabel != nil
+        let working = coordinator || !groups.isEmpty || !personas.isEmpty || !children.isEmpty
         DockSlot(present: working,
                  insertion: reduceMotion ? .identity : .activityPillEntrance(anchor: .leading),
                  removal: reduceMotion ? .identity : .activityPillExit(anchor: .leading)) {
             ScrollView(.horizontal) {
-                Button { expanded = true } label: {
-                    HStack(spacing: 8) {
-                        if store.coordinatorActivityLabel != nil {
+                HStack(spacing: 8) {
+                    if coordinator {
+                        card(.coordinator, label: "\(store.nickname) is working", id: "tot.coordinator-working") {
                             CompanionView(working: true).frame(width: 16, height: 16)
-                            Text("\(store.nickname) is working")
-                        } else if groups.count == 1, personas.isEmpty, let group = groups.first, let project = group.project {
-                            ProjectIconView(projectId: group.projectId, size: 16)
-                            let name = project.caseInsensitiveCompare(store.nickname) == .orderedSame ? "\(project) project" : project
-                            Text("\(name) is working")
-                        } else if groups.isEmpty, personas.count == 1, let persona = personas.first {
-                            let profile = store.personaProfiles[persona.id]
-                            PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
-                                        updatedAt: profile?.updatedAt ?? "", size: 16)
-                            Text("\(persona.name) is working")
-                        } else {
-                            Image(systemName: "square.stack").accessibilityHidden(true)
-                            Text(personas.isEmpty && !groups.isEmpty && groups.allSatisfy { $0.projectId != nil }
-                                 ? "Project activity" : "Current activity")
                         }
                     }
-                    .font(.tot(.footnote))
-                    .padding(.horizontal, 12).frame(minHeight: 36)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .frame(minHeight: 44).contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Shows current work, project bots and workers")
-                .accessibilityIdentifier("tot.coordinator-working")
-                .padding(.horizontal, 4)
+                    ForEach(groups) { group in
+                        let label = group.active && store.phase == "Connected" && !group.needsAnswer && !group.needsApproval
+                            ? group.project.map { "\($0) is working" } ?? "Project work"
+                            : group.label(connected: store.phase == "Connected")
+                        card(.project(group), label: label, id: "tot.project-activity.\(group.id)",
+                             hint: "Shows this project's bot and workers") {
+                            ProjectIconView(projectId: group.projectId, size: 16)
+                        }
+                    }
+                    ForEach(personas) { persona in
+                        let profile = store.personaProfiles[persona.id]
+                        card(.persona(persona), label: "\(persona.name) is working", id: "tot.persona-activity.\(persona.id)") {
+                            PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                                        updatedAt: profile?.updatedAt ?? "", size: 16)
+                        }
+                    }
+                    ForEach(children) { child in
+                        card(.child(child), label: child.title, id: "tot.child-activity.\(child.id)") {
+                            Image(systemName: "bubble.left").accessibilityHidden(true)
+                        }
+                    }
+                }.padding(.horizontal, 4)
             }
             .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .accessibilityIdentifier("tot.task-cards")
         }
         .animation(reduceMotion ? nil : .smooth(duration: DockContraction.duration), value: working)
-        .sheet(isPresented: $expanded) {
+        .sheet(item: $selected) { selection in
             NavigationStack {
-                List {
-                    if let coordinator = store.coordinatorActivityLabel {
-                        Section(coordinator) {
-                            if store.delegatedChildren.isEmpty { Text("Working") }
-                            ForEach(store.delegatedChildren) { child in
-                                LabeledContent(child.title, value: child.status.capitalized)
-                            }
-                        }
-                    }
-                    ForEach(groups) { group in
-                        Section { Text(group.project ?? "Project work").font(.headline) }
-                        ProjectActivityRows(group: group, action: $action)
-                    }
+                switch selection {
+                case .project(let group):
+                    ProjectActivityView(group: group)
+                case .persona(let persona):
                     if let environment = store.personaEnvironment {
-                        ForEach(personas) { persona in
-                            PersonaActivityRows(persona: persona, environment: environment)
-                        }
+                        List { PersonaActivityRows(persona: persona, environment: environment) }
+                            .phoneListSurface().navigationTitle(persona.name).inlineNavigationTitle()
+                            .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+                            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selected = nil } } }
                     }
-                    if !working { Text("No active work").foregroundStyle(.secondary) }
+                case .coordinator, .child:
+                    List {
+                        if case .child(let child) = selection {
+                            LabeledContent(child.title, value: children.first { $0.id == child.id }?.status.capitalized ?? "No active work")
+                        } else {
+                            Text(coordinator ? "Working" : "No active work")
+                        }
+                    }.phoneListSurface().navigationTitle("Current work").inlineNavigationTitle()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selected = nil } } }
                 }
-                .phoneListSurface()
-                .navigationTitle("Current work").inlineNavigationTitle()
-                .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { expanded = false } } }
-                .workerActionDialog(action: $action)
             }.sheetSizing().presentationBackground(theme.background)
         }
+    }
+
+    private func card(_ selection: Selection, label: String, id: String, hint: String = "Shows work details",
+                      @ViewBuilder icon: () -> some View) -> some View {
+        Button { selected = selection } label: {
+            HStack(spacing: 8) { icon(); Text(label).font(.tot(.footnote)) }
+                .padding(.horizontal, 12).frame(minHeight: 36)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .frame(minHeight: 44).contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(hint)
+        .accessibilityIdentifier(id)
     }
 }
 

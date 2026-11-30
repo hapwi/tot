@@ -328,7 +328,8 @@ final class ViewportTests: XCTestCase {
         capture("native-thread-card-details")
         app.buttons["Done"].tap()
         app.buttons["Working"].tap()
-        XCTAssertTrue(app.buttons["tot.coordinator-working"].exists, "Project work keeps the single activity button visible")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.project-activity.'")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["tot.coordinator-working"].exists)
         capture("native-thread-and-project-cards")
     }
 
