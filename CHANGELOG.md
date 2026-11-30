@@ -66,6 +66,10 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
+## 0.73.2 candidate
+
+- Foundry publication checks can use the project's installed npm dependencies when they match the reviewed lockfile. You can verify changes that need those packages without redoing preview approval.
+
 ## 0.73.1 - 2026-11-30
 
 Published as [`v0.73.1`](https://github.com/hapwi/tot/releases/tag/v0.73.1) from `d28e39df2f15aa8de0a26df89c1ec0b972094470`. GitHub release `463103847` was marked Latest stable with twelve verified assets.
