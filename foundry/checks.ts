@@ -62,7 +62,7 @@ export async function checkProjectSnapshot(
   if (typeof command !== "string" || !command.trim() || command.length > 8192)
     throw new Error("Supply a check command of up to 8192 characters.");
   const copy = sharedProjectWork(store, actor, { ...args, action: "materialize" });
-  if (!("path" in copy) || !("snapshot" in copy) || !copy.path)
+  if (!("path" in copy) || !copy.path || !("snapshot" in copy) || typeof copy.snapshot !== "string")
     throw new Error("Select a managed snapshot.");
   try {
     const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]

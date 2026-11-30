@@ -158,7 +158,7 @@ export async function preparePublication(
       )
         continue;
       throw new Error(
-        "Publication conflict in " + file.path + ". Reconcile the changed preview base.",
+        "Publication conflict in " + file.path + ". Read publication-status, then use reconcile-publication on this exact group.",
       );
     }
     if (approved)
@@ -172,13 +172,13 @@ export async function preparePublication(
           throw new Error(
             "Publication conflict in " +
               file.path +
-              ". Remote contents differ from the approved sibling group.",
+            ". Remote contents differ from the approved sibling group. Use reconcile-publication.",
           );
       }
     for (const file of snapshotRecord(store, head).files)
       if (!before.has(file.path) && paths.has(file.path))
         throw new Error(
-          "Publication conflict in " + file.path + ". The remote already contains that path.",
+          "Publication conflict in " + file.path + ". The remote already contains that path. Use reconcile-publication.",
         );
     patch = exportPatch(store, applyBase, head, workspace);
     await git(temp, ["apply", "--check", "--index", "--", patch]);

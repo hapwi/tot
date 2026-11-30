@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Store } from "../src/store.ts";
-import { saveSnapshot, snapshotRecord } from "./snapshots.ts";
+import { importCommit, saveSnapshot, snapshotRecord } from "./snapshots.ts";
 import type { Assignment, Board } from "./workspace.ts";
 import { matchingPreparedCommit, type PreparedPublication } from "./publication.ts";
+import { reconcileFiles } from "./reconciliation.ts";
 
 type Evidence = {
   /** Legacy checks were scoped by the immutable group and did not repeat its snapshot. */
@@ -47,6 +48,7 @@ type Group = {
   streams: string[];
   dependencies: Record<string, string[]>;
   reviewReason?: string;
+  reconciledFrom?: { group: string; token: string; commit: string };
   checks: Evidence[];
   preparations: PreparedPublication[];
   links: Link[];
@@ -63,7 +65,7 @@ export function listGroups(store: Store, board: Scope) {
     .statement("SELECT value FROM settings WHERE key GLOB ? ORDER BY rowid")
     .all(prefix(board) + "*")
     .map((row) => {
-      const { id, snapshot, assignments, streams, checks, preparations, links } = JSON.parse(
+      const { id, snapshot, assignments, streams, reconciledFrom, checks, preparations, links } = JSON.parse(
         String(row.value),
       ) as Group;
       return {
@@ -71,6 +73,7 @@ export function listGroups(store: Store, board: Scope) {
         snapshot,
         assignments,
         streams,
+        reconciledFrom,
         checks: checks.length,
         preparations: preparations.length,
         pullRequests: links.map((l) => l.url),
@@ -274,15 +277,56 @@ export function recordGroupCheck(
     group.checks.push(evidence);
   });
 }
+export function reconcileGroup(
+  store: Store, board: Board, id: string, root: string, target: { commit: string; token: string },
+  runId: string, resolutions: unknown, path: unknown,
+) {
+  return store.transaction(() => {
+    const original = groupRecord(store, board, id, true);
+    const base = importCommit(store, root, target.commit, [], true);
+    const { files, conflicts } = reconcileFiles(
+      store, snapshotRecord(store, original.base).files, snapshotRecord(store, original.snapshot).files,
+      base, resolutions, path,
+    );
+    if (conflicts.length) return { status: "conflict" as const, baseCommit: target.commit, conflicts };
+    const previous = new Map(base.map((file) => [file.path, file]));
+    if (base.length === files.length && files.every((file) =>
+      previous.get(file.path)?.blob === file.blob && previous.get(file.path)?.mode === file.mode))
+      return { status: "no-changes" as const, baseCommit: target.commit };
+    const group = createHash("sha256").update(JSON.stringify([
+      "reconciled", id, target.token, files,
+    ])).digest("hex");
+    let saved = store.get<Group>(prefix(board) + group);
+    if (!saved) {
+      const newBase = saveSnapshot(store, {
+        parent: null, reason: "Publication base from " + target.commit, actor: board.owner,
+        runId, files: base,
+      });
+      const snapshot = saveSnapshot(store, {
+        parent: newBase, reason: "Reconciled publication review", actor: board.owner,
+        runId, files,
+      });
+      saved = {
+        ...original, id: group, base: newBase, snapshot,
+        reconciledFrom: { group: id, ...target }, checks: [], preparations: [], links: [],
+      };
+      store.set(prefix(board) + group, saved);
+    }
+    return {
+      status: "reconciled" as const, group, snapshot: saved.snapshot, baseCommit: target.commit,
+    };
+  });
+}
 export function checkedGroup(store: Store, board: Board, id: unknown) {
   const group = groupRecord(store, board, id, true);
   if (!group.assignments.every((id) => board.assignments.some((a) => a.id === id && a.status === "integrated")))
     throw new Error("Integrate this exact group before preparing publication.");
-  if (group.base !== publicationGroupBase(board, group.assignments))
+  if (!group.reconciledFrom && group.base !== publicationGroupBase(board, group.assignments))
     throw new Error("The publication group has a different export base. Plan and check it again.");
   const latest = new Map(
     group.checks
-      .filter((check) => check.snapshot === undefined || check.snapshot === group.snapshot)
+      .filter((check) => check.snapshot === group.snapshot ||
+        (!group.reconciledFrom && check.snapshot === undefined))
       .map((check) => [check.command, check]),
   );
   const evidence = [...latest.values()];

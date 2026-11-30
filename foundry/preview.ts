@@ -29,6 +29,7 @@ type Selection = {
   queuedRuns?: Record<string, string>;
   handoffs?: Record<string, string>;
   whole: boolean;
+  reconciled?: true;
   head: string;
   runId: string;
 };
@@ -216,15 +217,19 @@ export function updatePreview(
       args.revision !== board.revision
     )
       throw new Error("Assignments changed. Review the selection again.");
+    const group = args.group === undefined ? null : groupRecord(store, board, args.group, true);
+    if (group && (!group.reconciledFrom || args.whole || args.ids !== undefined))
+      throw new Error("Select only the reconciled publication group.");
     const whole = args.whole === true;
     if (whole && (board.completed?.outcome !== "reviewed" || args.ids !== undefined))
       throw new Error("Choose the finished workspace or select individual handoffs.");
-    if (!whole && (!Array.isArray(args.ids) || args.ids.some((id) => typeof id !== "string")))
+    if (!whole && !group && (!Array.isArray(args.ids) || args.ids.some((id) => typeof id !== "string")))
       throw new Error("Explicitly select completed assignments.");
-    const ids: string[] = whole
+    const ids: string[] = group ? [...group.assignments] : whole
       ? board.assignments.filter((a) => a.status === "integrated").map((a) => a.id)
       : [...new Set(args.ids as string[])];
     const plan =
+      group ? { groups: [group], includedDependencies: [] } :
       !whole && ids.length
         ? planGroups(store, board, ids, runId, args.together, args.evidence, true)
         : { groups: [], includedDependencies: [] };
@@ -275,6 +280,7 @@ export function updatePreview(
       ),
       head: board.head,
       whole,
+      ...(group && { reconciled: true }),
       runId,
     };
     preview.version++;
@@ -365,6 +371,8 @@ export function approvedPreview(store: Store, board: Board, group?: string) {
   if (group && !p.current.groups.includes(group)) {
     const selection = p.current;
     const proposed = groupRecord(store, board, group);
+    if (proposed.reconciledFrom || selection.groups.some((id) => groupRecord(store, board, id).reconciledFrom))
+      throw new Error("Approve this exact selection in Foundry preview before preparing publication.");
     const reviewed = entries(store, selection.snapshot);
     const selected = entries(store, proposed.snapshot);
     // A new PR grouping may use only the same handed-off work and the same reviewed bytes.
@@ -404,7 +412,8 @@ export function advancePreview(store: Store, load: () => Board, source: string) 
     try {
       const latest = load();
       let current = previewStatus(store, latest);
-      if (current?.autoInclude === false) return;
+      if (current?.autoInclude === false || current?.current?.reconciled || current?.pending?.reconciled)
+        return;
       if (current?.pending)
         current = updatePreview(
           store,

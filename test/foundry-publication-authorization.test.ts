@@ -9,7 +9,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { runProjectWork } from "../foundry/actions.ts";
-import { recordGroupCheck } from "../foundry/groups.ts";
+import { groupRecord, recordGroupCheck } from "../foundry/groups.ts";
 import { approvePreview, previewStatus, updatePreview } from "../foundry/preview.ts";
 import { contributorKey, sharedProjectWork, storedBoard, type WorkspaceActor } from "../foundry/workspace.ts";
 import { bindActingFor } from "../src/acting-for.ts";
@@ -104,8 +104,102 @@ function fixture(t: test.TestContext) {
     readFileSync(join(root, "base.txt"), "utf8"),
     readFileSync(join(root, "pending.txt"), "utf8"),
   ];
-  return { dir, store, root, secret, secretFile, remote, workspace, registeredState };
+  const advanceRemote = (updates: Record<string, string>) => {
+    const peer = join(dir, "peer-" + readdirSync(dir).length);
+    git(root, "clone", "-q", remote, peer);
+    git(peer, "config", "user.name", "Fixture");
+    git(peer, "config", "user.email", "fixture@example.invalid");
+    for (const [path, text] of Object.entries(updates)) writeFileSync(join(peer, path), text);
+    git(peer, "add", ".");
+    git(peer, "commit", "-qm", "Advance remote");
+    git(peer, "push", "-q", "origin", "main");
+  };
+  return { dir, store, root, secret, secretFile, remote, workspace, registeredState, advanceRemote };
 }
+
+test("the same Foundry owner can reconcile a publication conflict without changing the checkout or borrowing approval", async (t) => {
+  if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap")) {
+    t.skip("Requires the Linux Foundry checker");
+    return;
+  }
+  const f = fixture(t);
+  const w = f.workspace("a");
+  const originalCheckout = f.registeredState();
+  await runProjectWork(f.store, w.actor, { action: "open" });
+  w.propose("fix", { "base.txt": "reviewed\n", "added.txt": "new work\n" }, "Fix");
+  w.finish();
+  const [original] = w.plan();
+  const check = { command: "test -s added.txt", group: original.id };
+  assert.equal(Reflect.get(await w.run("check", check), "passed"), true);
+  const originalApproval = w.approve();
+  const staleToken = await w.status();
+  f.advanceRemote({ "base.txt": "current\n", "upstream.txt": "keep remote addition\n" });
+  const selection = { group: original.id, snapshot: original.snapshot, token: await w.status() };
+  await assert.rejects(w.run("prepare-publication", selection), /base.txt.*reconcile-publication/);
+  await assert.rejects(w.run("reconcile-publication", { ...selection, token: staleToken }), /base changed/);
+  const nonOwner = { ...w.actor, threadId: "not-the-owner" };
+  await assert.rejects(
+    runProjectWork(f.store, nonOwner, w.at("reconcile-publication", selection)), /integration owner/,
+  );
+  const conflict = await w.run("reconcile-publication", { ...selection, path: "base.txt" });
+  assert.ok("conflicts" in conflict && conflict.conflicts);
+  assert.deepEqual(conflict.conflicts, [{
+    path: "base.txt",
+    base: { text: "base\n", size: 5 },
+    current: { text: "current\n", size: 8 },
+    reviewed: { text: "reviewed\n", size: 9 },
+  }]);
+  await assert.rejects(w.run("reconcile-publication", {
+    ...selection, resolutions: { "upstream.txt": "take-reviewed" },
+  }), /Only resolve paths/);
+  const resolve = {
+    ...selection, resolutions: { "base.txt": { text: "current\nreviewed\n" } },
+  };
+  const next = await w.run("reconcile-publication", resolve);
+  assert.ok("status" in next && next.status === "reconciled");
+  assert.notEqual(next.snapshot, original.snapshot);
+  assert.deepEqual(await w.run("reconcile-publication", resolve), next);
+  assert.equal(previewStatus(f.store, w.board())?.approved?.snapshot, originalApproval.approved?.snapshot);
+  assert.equal(groupRecord(f.store, w.board(), original.id).checks.length, 1);
+  const candidate = { group: next.group, snapshot: next.snapshot, token: selection.token };
+  await assert.rejects(w.run("prepare-publication", candidate), /Run passing checks/);
+  const result = await w.run("check", {
+    ...candidate, command: "test -s added.txt && test -s upstream.txt && grep -x reviewed base.txt",
+  });
+  assert.equal(Reflect.get(result, "passed"), true);
+  await assert.rejects(w.run("prepare-publication", candidate), /Approve this exact selection/);
+  const selected = updatePreview(f.store, w.board(), f.root, {
+    group: next.group, revision: w.board().revision, previewVersion: originalApproval.version,
+  }, w.actor.runId);
+  assert.equal(selected.current?.snapshot, next.snapshot);
+  approvePreview(f.store, w.board(), selected.version, next.snapshot);
+  const prep = await w.run("prepare-publication", candidate);
+  assert.ok("path" in prep && prep.path);
+  assert.equal(git(prep.path, "diff", "--cached", "--name-only"), "added.txt\nbase.txt");
+  assert.equal(readFileSync(join(prep.path, "base.txt"), "utf8"), "current\nreviewed\n");
+  assert.equal(readFileSync(join(prep.path, "upstream.txt"), "utf8"), "keep remote addition\n");
+  assert.deepEqual(f.registeredState(), originalCheckout);
+  f.advanceRemote({ "later.txt": "new remote tip\n" });
+  await assert.rejects(w.run("prepare-publication", { ...candidate, token: await w.status() }), /base moved/);
+});
+
+test("Foundry reconciles non-overlapping upstream and reviewed edits to one file", async (t) => {
+  const f = fixture(t);
+  const w = f.workspace("a");
+  f.advanceRemote({ "base.txt": "first\nsecond\nthird\nfourth\nfifth\n" });
+  await runProjectWork(f.store, w.actor, { action: "open" });
+  w.propose("fix", { "base.txt": "first\nsecond\nthird\nfourth\nreviewed\n" }, "Fix");
+  w.finish();
+  const [original] = w.plan();
+  f.advanceRemote({ "base.txt": "upstream\nsecond\nthird\nfourth\nfifth\n" });
+  const next = await w.run("reconcile-publication", {
+    group: original.id, snapshot: original.snapshot, token: await w.status(),
+  });
+  assert.ok("status" in next && next.status === "reconciled");
+  const copy = w.decide("materialize", { group: next.group, snapshot: next.snapshot });
+  assert.ok("path" in copy && copy.path);
+  assert.equal(readFileSync(join(copy.path, "base.txt"), "utf8"), "upstream\nsecond\nthird\nfourth\nreviewed\n");
+});
 
 test("combined fork preparation and export include inherited changes without folding them into independent groups", async (t) => {
   const f = fixture(t);

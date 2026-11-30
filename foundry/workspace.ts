@@ -606,7 +606,8 @@ export function sharedProjectWork(
       );
     });
   }
-  if (action === "publication-status" || action === "prepare-publication") {
+  if (action === "publication-status" || action === "prepare-publication" ||
+      action === "reconcile-publication") {
     const board = load();
     lead(board);
     if (!board.initialSnapshot) throw new Error("Choose a Tot-managed workspace.");
@@ -614,6 +615,17 @@ export function sharedProjectWork(
       return { publication: { kind: "status" as const, root: actor.root } };
     revision(board);
     const source = publicationSource(board);
+    if (action === "reconcile-publication") {
+      if (!managed || source.checkout !== board.checkout || board.completed?.outcome !== "reviewed")
+        throw new Error("Reconcile from the owner of the finished managed workspace.");
+      const group = groupRecord(store, source, args.group, true);
+      if (args.snapshot !== group.snapshot || typeof args.token !== "string")
+        throw new Error("Supply the exact group snapshot and live publication token.");
+      return { publication: {
+        kind: "reconcile" as const, board, group: group.id, root: actor.root,
+        token: args.token, snapshot: group.snapshot,
+      } };
+    }
     const group = args.group === undefined ? null : checkedGroup(store, source, args.group);
     if (!group && board.assignments.some((a) => a.stream || a.dependsOn?.length))
       throw new Error("Plan the selected streams and review each group before preparation.");
@@ -633,6 +645,8 @@ export function sharedProjectWork(
       sourceRevision: source.revision,
     };
     const token = typeof args.token === "string" ? args.token : null;
+    if (group?.reconciledFrom && group.reconciledFrom.token !== token)
+      throw new Error("The remote base moved after reconciliation. Reconcile again before preparation.");
     let preview: ReturnType<typeof approvedPreview> | undefined;
     let authorization: PublicationAuthorization;
     if (
@@ -674,7 +688,7 @@ export function sharedProjectWork(
         workspace: root,
         base,
         head,
-        inherited: source.initialSnapshot!,
+        inherited: group?.reconciledFrom ? base : source.initialSnapshot!,
         group: group?.id,
         groupCheckout: group ? source.checkout : undefined,
         paths,
