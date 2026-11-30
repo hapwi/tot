@@ -794,7 +794,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /one async delegate_task per ready assignment in this turn/);
   assert.match(instructions, /After dispatching all ready assignments/);
   assert.match(instructions, /A settled or merged worker is read-only history/);
-  assert.match(instructions, /tot_project_preview commands, then run-command/);
+  assert.match(instructions, /owning worker run the command or manage the preview/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
@@ -809,7 +809,8 @@ test("a project bot delegates in its project and keeps authority when the native
   const botFindings = await f.invoke("tot_thread_findings", { query: "calendar endpoint" }, claims);
   assert.equal(botFindings.result.structuredContent.matches[0].messageId, "previous-calendar-findings");
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
-  assert.ok(tools.some((tool: {name:string})=>tool.name==="tot_project_preview"));
+  assert.match(instructions, /tot_project_preview commands, then run-command/);
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_preview"));
   const previewScripts=t.mock.method(f.chat.rpc,"previewScripts",async()=>[]);
   try {
     const empty=await f.invoke("tot_project_preview",{action:"commands"},claims);
