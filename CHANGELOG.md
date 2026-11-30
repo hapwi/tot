@@ -64,7 +64,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.71.2 candidate
+## 0.71.2 - 2026-11-30
+
+Published as [`v0.71.2`](https://github.com/hapwi/tot/releases/tag/v0.71.2) from `e7f8d6639dbc7723e83d92a4904e1bdef7e7cc27`. GitHub release `462783631` was marked Latest stable with twelve verified assets.
 
 - Each active project has its own card above the composer. Open a project card to see its bot and workers. The blue orb appears on the assistant’s own card while it works.
 
