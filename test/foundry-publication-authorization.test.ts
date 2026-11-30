@@ -232,6 +232,55 @@ test("only a passing exact sandbox rerun supersedes an actual failed group check
   assert.doesNotThrow(prep);
 });
 
+test("Foundry checks mount matching local dependencies read-only for the exact group", async (t) => {
+  if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap")) {
+    t.skip("Linux bubblewrap is required for real check receipts");
+    return;
+  }
+  const f = fixture(t);
+  const w = f.workspace("a");
+  const lock = (app: string, dependency: string) => JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": { version: app },
+      "node_modules/preview-fixture": { version: dependency },
+    },
+  });
+  const lockPath = join(f.root, "package-lock.json");
+  writeFileSync(lockPath, lock("1.0.0", "2.0.0"));
+  sharedProjectWork(f.store, w.actor, { action: "open", paths: ["base.txt", "package-lock.json"] });
+  w.propose("task", { "checked.txt": "checked\n" }, "Checked");
+  w.finish();
+  const [group] = w.plan();
+  const modules = join(f.root, "node_modules", "preview-fixture");
+  mkdirSync(modules, { recursive: true });
+  writeFileSync(join(modules, "index.js"), 'module.exports = "locked value";');
+  const installedLock = join(f.root, "node_modules", ".package-lock.json");
+  writeFileSync(installedLock, lock("1.0.0", "3.0.0"));
+  const command = `test ! -e '${f.root}' && test ! -e .git && node -e 'if (require("preview-fixture") !== "locked value") process.exit(1)' && ! touch node_modules/preview-fixture/changed`;
+  const check = () => w.run("check", { group: group.id, snapshot: group.snapshot, command });
+
+  writeFileSync(lockPath, lock("1.0.1", "3.0.0"));
+  const mismatch = await check();
+  if ("stderr" in mismatch && typeof mismatch.stderr === "string" &&
+      /bwrap: .*?(?:operation not permitted|no permissions|namespace)/i.test(mismatch.stderr)) {
+    t.skip("The outer test sandbox does not permit bubblewrap namespaces");
+    return;
+  }
+  assert.ok("passed" in mismatch && !mismatch.passed);
+  assert.ok("stderr" in mismatch && String(mismatch.stderr).includes("Cannot find module"));
+
+  writeFileSync(lockPath, lock("1.0.1", "2.0.0"));
+  const staleInstall = await check();
+  assert.ok("passed" in staleInstall && !staleInstall.passed);
+
+  writeFileSync(installedLock, lock("1.0.0", "2.0.0"));
+  const matched = await check();
+  assert.ok("passed" in matched && matched.passed, JSON.stringify(matched));
+  assert.equal(Reflect.get(matched, "snapshot"), group.snapshot);
+  assert.equal(existsSync(join(modules, "changed")), false);
+});
+
 type PublicationFixture = ReturnType<typeof fixture>;
 type PublicationWorkspace = ReturnType<PublicationFixture["workspace"]>;
 
