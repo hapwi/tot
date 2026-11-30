@@ -109,6 +109,14 @@ export async function stageHostBundle(root: string, output: string) {
     join(output, "bin/Node-LICENSE.txt"),
   );
   await chmod(join(output, "bin/node"), 0o755);
+  if (process.platform === "linux") {
+    // The Foundry sandbox binds npm from the same distribution as the host's Node.
+    const npm = join(dirname(dirname(process.execPath)), "lib/node_modules/npm");
+    await cp(npm, join(output, "lib/node_modules/npm"), {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+  }
   buildTailnet(root, join(output, "bin/tot-tailnet"));
   execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
     cwd: output,
