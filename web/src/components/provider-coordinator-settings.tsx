@@ -1,3 +1,4 @@
+import { ChoicePicker } from "@/components/choice-picker";
 import { useState } from "react";
 import { post, type CoordinatorStatus } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -112,20 +113,13 @@ function ChoiceSelect({
   return (
     <Field>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <select
+      <ChoicePicker
         id={id}
-        aria-label={label}
-        className="h-9 rounded-md border bg-background px-2 text-sm"
+        label={label}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">{placeholder}</option>
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
+        onChange={onChange}
+        options={[{ value: "", label: placeholder }, ...options]}
+      />
     </Field>
   );
 }

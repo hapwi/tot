@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Foundry teams start with the project’s tracked working files. Contributors can send messages to a teammate or the whole workspace, read earlier exchanges and see each other’s proposed edits. The project bot can read the team’s discussion.
+
+- Project activity keeps Foundry assignments under the project bot. Workspace controls and browser previews have distinct actions. Project bots can open their running app directly in the requesting browser.
+- Memory, provider, routine and workspace settings use Tot’s shared controls for dropdowns and choices. Worker reports that explicitly say work is blocked show that status.
+
 - Foundry can import an exact Git commit without changing the registered checkout. A withdrawn source-only workspace can retry with corrected inputs and keep its earlier snapshot.
 
 - Project bots can list their project’s pull requests and start local dev servers directly. When they delegate work, they report the outcome in their own replies. Worker reports stay in the project’s work history.

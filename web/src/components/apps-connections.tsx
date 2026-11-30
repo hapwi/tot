@@ -1,3 +1,4 @@
+import { Switch } from "@/components/ui/switch";
 import { useEffect, useState, type ComponentProps } from "react";
 import { AppsConnections as ProviderPlugins } from "@/components/provider-plugins";
 import { Button } from "@/components/ui/button";
@@ -180,21 +181,21 @@ function SharedConnections({ active }: { active: boolean }) {
                 const granted = connection.grants.includes(sessionKey(session));
                 return (
                   <label key={sessionKey(session)} className="flex items-start gap-2 text-sm">
-                    <input
-                      type="checkbox"
+                    <Switch
+                      size="sm"
                       checked={granted}
                       disabled={
                         busy ||
                         (!granted && (!session.supported || connection.status !== "connected"))
                       }
-                      onChange={(event) =>
+                      onCheckedChange={(checked) =>
                         void action(() =>
                           post("/api/app-connections/grant", {
                             id: connection.id,
                             environmentId: session.environmentId,
                             threadId: session.threadId,
                             providerInstanceId: session.providerInstanceId,
-                            allowed: event.target.checked,
+                            allowed: checked,
                           }),
                         )
                       }

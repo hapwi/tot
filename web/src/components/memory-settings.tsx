@@ -1,3 +1,5 @@
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { ChoicePicker } from "@/components/choice-picker";
 import { useEffect, useState } from "react";
 import { BrainIcon, SearchIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -238,33 +240,30 @@ export function MemorySettings({ active }: { active: boolean }) {
             </Button>
           ))}
         </div>
-        <select
-          aria-label="Memory scope"
-          className="max-w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
+        <ChoicePicker
+          label="Memory scope"
           value={scope}
-          onChange={(e) => {
-            setScope(e.target.value);
+          options={[
+            { value: "", label: "All projects and you" },
+            ...(result?.data.scopes ?? []).map((s) => ({ value: s.id, label: s.title })),
+          ]}
+          onChange={(value) => {
+            setScope(value);
             setPage(0);
           }}
-        >
-          <option value="">All projects and you</option>
-          {result?.data.scopes.map((s) => (
-            <option value={s.id} key={s.id}>
-              {s.title}
-            </option>
-          ))}
-        </select>
+        />
       </div>
-      <label className="flex h-9 items-center gap-2 rounded-lg border border-border px-3 focus-within:border-ring">
-        <SearchIcon aria-hidden className="size-4 text-muted-foreground" />
-        <input
+      <InputGroup>
+        <InputGroupAddon>
+          <SearchIcon aria-hidden />
+        </InputGroupAddon>
+        <InputGroupInput
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search memory"
           placeholder={view === "history" ? "Search memory history" : "Search memory"}
-          className="min-w-0 flex-1 bg-transparent text-sm outline-none"
         />
-      </label>
+      </InputGroup>
       {error && (
         <SurfaceState kind="error" message={error} onRetry={() => setVersion((n) => n + 1)} />
       )}

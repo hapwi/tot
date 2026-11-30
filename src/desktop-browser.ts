@@ -1365,6 +1365,19 @@ export class DesktopBrowsers {
         }
       }
     }
+    if (name === "preview_open" && args.open === true) {
+      if (!channel || !tab.localTabId) throw new Error("The desktop could not show the preview tab.");
+      const current = () => {
+        discovery?.assertCurrent();
+        if (this.connected(clientId).response !== channel || this.runtime !== runtime || tab.closed)
+          throw this.connectionChanged();
+      };
+      const shown = await this.requestTab(clientId, channel, current, {
+        operation: "reveal", localTabId: tab.localTabId,
+        binding: { threadId: tab.threadId, tabId: tab.tabId },
+      });
+      if (shown.status !== "revealed") throw new Error("The desktop could not show the preview tab.");
+    }
     if (reused && !keepPage && typeof args.url === "string") {
       const navigated = await this.runDeviceOperation(tab, "preview_navigate", {
         tabId: tab.tabId,

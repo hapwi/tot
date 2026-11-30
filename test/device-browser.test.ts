@@ -1320,6 +1320,7 @@ test("idle project workers hand off one same-origin development page and close i
     }
     return tab;
   });
+  const revealed: string[] = [];
   const write = device.res.write.bind(device.res);
   t.mock.method(device.res, "write", ((line: string) => {
     write(line);
@@ -1335,6 +1336,10 @@ test("idle project workers hand off one same-origin development page and close i
           type: "attached", ...command.target, localTabId: command.localTabId,
         });
         reply = { status: "claimed" };
+      } else if (command.operation === "reveal") {
+        assert.deepEqual(command.binding, pages.get(command.localTabId)?.binding);
+        revealed.push(command.localTabId);
+        reply = { status: "revealed" };
       } else {
         pages.delete(command.localTabId);
         reply = { status: "closed" };
@@ -1363,7 +1368,9 @@ test("idle project workers hand off one same-origin development page and close i
   assert.equal(pages.get(samePage!)?.binding.threadId, "worker-two");
   assert.deepEqual(calls, ["preview_status", "preview_status"]);
   assert.equal(requests.filter((request) => request.name === "preview.open").length, 2, "one page with two bindings");
+  assert.deepEqual(revealed, []);
   await browse("worker-two", { url, reuseExistingTab: false, open: true });
+  assert.deepEqual(revealed, [[...pages.keys()].at(-1)]);
   browsers.workerActivity("worker-two", projectId, false);
   t.mock.timers.tick(12000);
   await new Promise((resolve) => setImmediate(resolve));
