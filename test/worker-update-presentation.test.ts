@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { splitWorkerTitle, workerFiles, workerUpdate } from "../web/src/lib/chat/worker-update.ts";
+import { splitWorkerTitle, workerFiles, workerResultPreview, workerUpdate } from "../web/src/lib/chat/worker-update.ts";
 
 const id = `tot-fact:${"a".repeat(40)}`;
 const text =
@@ -145,4 +145,27 @@ test("older worker excerpts keep their limitation without exposing character cou
     assert.match(result.result, /This saved report is incomplete/);
     assert.equal(workerUpdate("ordinary-message", saved), null);
   }
+});
+
+
+test("a long worker report shows the result first and keeps repository details on demand", () => {
+  const lead = "The Polls page is now centred. I checked it on desktop and mobile.";
+  const handoff = "The fix is committed locally on pre-release as ed5c231. Nothing was pushed or deployed.";
+  const detail = "**What changed**\n\n" + "The shared admin layout centres the title and page. ".repeat(8);
+  const report = workerUpdate(
+    id,
+    text.replace("This test thread is ready.", `${lead} ${handoff}\n\n${detail}`),
+  )!;
+  assert.equal(workerResultPreview(report), lead);
+  assert.ok(report.result.includes(handoff));
+  assert.ok(report.result.includes(detail.trimEnd()));
+  assert.equal(workerResultPreview(workerUpdate(id, text)!), null);
+});
+
+test("collapsed prose keeps a short preview link clickable and leaves rich results visible", () => {
+  const lead = "Open the [dev preview](https://example.com/polls).";
+  const longReport = "Technical notes about the project. ".repeat(12);
+  const report = workerUpdate(id, text.replace("This test thread is ready.", lead + "\n\n" + longReport))!;
+  assert.equal(workerResultPreview(report), lead);
+  assert.equal(workerResultPreview({ ...report, result: report.result + '\n\n```tot-result\n{}\n```' }), null);
 });

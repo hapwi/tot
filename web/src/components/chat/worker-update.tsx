@@ -10,7 +10,7 @@ import {
 import type { ReactNode } from "react";
 import { Markdown } from "@/components/markdown";
 import { CopyButton } from "@/components/copy-button";
-import { splitWorkerTitle, type WorkerUpdate } from "@/lib/chat/worker-update";
+import { splitWorkerTitle, workerResultPreview, type WorkerUpdate } from "@/lib/chat/worker-update";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
@@ -46,9 +46,8 @@ export function WorkerFilesCard({
 }
 
 /**
- * A completed run reads as a reply from its worker: a small attribution line, then the result
- * itself, with any rich result cards in place. Nothing the user came for sits behind a disclosure.
- * It opens the exact thread run that produced it.
+ * Keep the outcome and rich result cards in the conversation. Longer worker handoffs
+ * are available on demand, and the Thread action still opens the exact originating run.
  */
 export function WorkerUpdateCard({
   update,
@@ -69,6 +68,7 @@ export function WorkerUpdateCard({
   const unreported = update.unreported;
   const Icon = deriveWorkerUpdateCardIcon(update, unreported);
   const result = update.result;
+  const preview = workerResultPreview(update);
   const tone = deriveWorkerUpdateCardTone(update, unreported);
   const status = update.failed ? "Needs attention" : unreported ? "No result" : "Finished";
   return (
@@ -106,9 +106,18 @@ export function WorkerUpdateCard({
             The worker stopped before reporting a result. Its last note: “{update.result}”
           </p>
         ) : (
-          <Markdown text={result} resultCards />
+          <Markdown text={preview ?? result} resultCards />
         )}
       </div>
+      {preview && (
+        <details className="group col-start-2 min-w-0">
+          <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1 rounded text-xs text-muted-foreground hover:text-foreground focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+            <ChevronDownIcon aria-hidden className="size-3 group-open:rotate-180" />
+            Worker details
+          </summary>
+          <Markdown text={result} resultCards />
+        </details>
+      )}
       <div className="col-start-2 -ml-2 flex min-w-0 flex-wrap items-center gap-1">
         <Button
           variant="ghost"

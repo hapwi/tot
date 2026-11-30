@@ -32,6 +32,25 @@ struct WorkerResult {
         return name
     }
 
+    var compactPreview: String? {
+        guard !unreported, result.count > 320,
+              result.range(of: #"(?m)^\s*```tot-result\b"#, options: .regularExpression) == nil else { return nil }
+        let firstParagraph = result.components(separatedBy: "\n\n").first ?? ""
+        let lead = firstParagraph.replacingOccurrences(
+            of: #"\s+(?:the (?:fix|change|work) (?:is|was) )?committed locally\b.*$"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lead.isEmpty else { return "The worker left a detailed report." }
+        guard lead.count > 220 else { return lead }
+        let plain = (try? AttributedString(markdown: lead, options: .init(interpretedSyntax: .inlineOnly)))
+            .map { String($0.characters) } ?? lead
+        guard plain.count > 220 else { return plain }
+        let clipped = plain.prefix(219)
+        let end = clipped.lastIndex(where: \.isWhitespace) ?? clipped.endIndex
+        return clipped[..<end].trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+
     var status: String { failed ? "Needs attention" : unreported ? "No result" : "Finished" }
     var summary: String {
         unreported ? "The worker stopped before reporting a result." : String(result.split(separator: "\n").first ?? "")

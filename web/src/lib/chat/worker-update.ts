@@ -12,7 +12,11 @@ export type WorkerUpdate = {
 };
 
 function outcomeSummary(text: string) {
-  const summary = plainSummary(text);
+  const withoutCommit = text.replace(
+    /\s+(?:the (?:fix|change|work) (?:is|was) )?committed locally\b[\s\S]*$/i,
+    "",
+  );
+  const summary = plainSummary(withoutCommit);
   if (!summary) return null;
   const details =
     /(?:[,;]?\s+(?:in|at|on)\s+)?(?<!\S)(?:\/[^\s,;]+|[A-Za-z]:\\[^\s,;]+)|(?:[,;]?\s+)?\b(?:checkout|worktree|branch)\s*[:=]\s*\S+|(?:[,;]?\s+)?\bbase(?: HEAD)?\s*[:=]?\s+[a-f0-9]{7,40}\b|\s+on\s+(?:feat|fix|chore|docs|refactor|test)\/\S+/i.exec(
@@ -108,6 +112,17 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
     result: visible,
     body,
   };
+}
+
+/** Short replies and inline result cards already read in place. Keep long handoffs on demand. */
+export function workerResultPreview(update: WorkerUpdate): string | null {
+  if (update.unreported || update.result.length <= 320 || /^\s*```tot-result\b/m.test(update.result))
+    return null;
+  const firstParagraph = update.result.split(/\n\s*\n/, 1)[0]!.trim();
+  if (update.summary && plainSummary(firstParagraph, Infinity) === update.summary) {
+    return firstParagraph;
+  }
+  return update.summary ?? "The worker left a detailed report.";
 }
 
 export type TaskReport = {
