@@ -179,6 +179,29 @@ export const sharedWorkTool: McpTool = {
   },
 };
 
+export const projectReviewTool: McpTool = {
+  name: "tot_foundry_review",
+  description: "Recover a reviewed Foundry release yourself, in its existing workspace. Use list to find the exact owner, group and snapshot. Reconcile uses the current remote base and never needs worker write access. If paths conflict, pass path for details, then resolve against the returned baseCommit. Check the returned group in Foundry's isolated runner, then use preview to show it for any required approval. Prepare stages a private Git checkout only after the exact checks and approval. This tool never commits, pushes, or approves.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["action"],
+    properties: {
+      action: { enum: ["list", "reconcile", "check", "preview", "prepare"] },
+      owner: { type: "string" },
+      group: { type: "string" },
+      snapshot: { type: "string" },
+      path: { type: "string" },
+      baseCommit: { type: "string", description: "Exact remote commit returned with the conflicts." },
+      resolutions: {
+        type: "object",
+        description: "Only conflicted paths. Use take-current, take-reviewed, {text}, or {find, replace}.",
+      },
+      command: { type: "string", description: "Relevant check for this exact snapshot, run in the isolated checker." },
+    },
+  },
+};
+
 export const projectPreviewTool: McpTool = {
   name: "tot_project_preview",
   description:

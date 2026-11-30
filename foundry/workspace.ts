@@ -62,6 +62,8 @@ export type WorkspaceActor = {
   threadId: string;
   runId: string;
   parentId: string | null;
+  /** Host-verified project bot review scope, never set from tool arguments. */
+  reviewBot?: string;
 };
 type Version = { blob: string | null; threadId: string; runId: string; at: string };
 type DraftBase = { base: string | null; mode: number; versions: Version[] };
@@ -345,6 +347,10 @@ export function sharedProjectWork(
   trustedRequest: TrustedHostPublicationRequest | null = null,
 ) {
   const action = args.action;
+  if (actor.reviewBot && (!args.group || typeof args.group !== "string" ||
+      args.workspace !== undefined ||
+      !["reconcile-publication", "materialize", "update-preview", "recover-preview", "prepare-publication"].includes(String(action))))
+    throw new Error("Project bots can only recover, check or prepare an exact Foundry review.");
   if (action === "close" && args.retire === true)
     return retireWorkspace(store, actor, args, boardKey(actor.environmentId, actor.checkout),
       label(args.evidence, 2000));
@@ -379,7 +385,8 @@ export function sharedProjectWork(
   };
   const load = () => {
     const board = store.get<Board>(key);
-    if (!board || board.projectId !== actor.projectId || board.originId !== actor.originId)
+    if (!board || board.projectId !== actor.projectId || board.originId !== actor.originId ||
+        (actor.reviewBot && (!managed || actor.reviewBot !== board.projectBot)))
       throw new Error("Open a team in this isolated checkout first.");
     const stat = lstatSync(root, { bigint: true });
     if (board.directoryIdentity !== `${stat.dev}:${stat.ino}`)
@@ -394,7 +401,7 @@ export function sharedProjectWork(
     store.set("act-as-revision", randomUUID());
   };
   const lead = (board: Board) => {
-    if (board.owner !== actor.threadId)
+    if (board.owner !== actor.threadId && !actor.reviewBot)
       throw new Error("Only the integration owner can make this decision.");
   };
   const revision = (board: Board) => {
@@ -573,12 +580,13 @@ export function sharedProjectWork(
   };
   if (action === "preview-status" || action === "update-preview" || action === "recover-preview") {
     const board = load();
-    member(board);
-    if (action === "preview-status")
+    if (action === "preview-status") {
+      member(board);
       return {
         preview: previewStatus(store, publicationSource(board)),
         waiting: previewQueue(store, publicationSource(board)),
       };
+    }
     lead(board);
     revision(board);
     return { preview: updatePreview(store, board, actor.root, args, actor.runId) };

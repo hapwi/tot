@@ -11,6 +11,7 @@ import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedW
 import { runProjectWork } from "../foundry/actions.ts";
 import { groupRecord, recordGroupCheck } from "../foundry/groups.ts";
 import { approvePreview, previewCatalog, previewStatus, updatePreview } from "../foundry/preview.ts";
+import { projectReview } from "../foundry/project-review.ts";
 import { contributorKey, sharedProjectWork, storedBoard, type WorkspaceActor } from "../foundry/workspace.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import { Store } from "../src/store.ts";
@@ -226,6 +227,67 @@ test("Foundry reconciles clean edits and targeted resolutions in a full-size cha
   assert.ok("path" in resolvedCopy && resolvedCopy.path);
   assert.equal(readFileSync(join(resolvedCopy.path, "base.txt"), "utf8"),
     "upstream\n" + body + "upstream-end\nreviewed\n");
+});
+
+test("the project bot recovers, checks and previews a finished release in the original workspace", async (t) => {
+  const f = fixture(t), source = f.workspace("a");
+  await runProjectWork(f.store, source.actor, { action: "open" });
+  source.propose("fix", { "base.txt": "reviewed\n" }, "Fix");
+  source.finish();
+  const [original] = source.plan();
+  const originalApproval = source.approve();
+  const root = source.actor.managedRoot!;
+  const originalFolders = readdirSync(root);
+  const originalCheckout = f.registeredState();
+  f.advanceRemote({ "upstream.txt": "keep upstream\n" });
+  const bot = {
+    projectId: source.actor.projectId, environmentId: source.actor.environmentId,
+    threadId: source.actor.parentId!, runId: "project-bot-run", botThreads: [source.actor.parentId!],
+    root: f.root, managedRoot: root,
+  };
+  let held = false;
+  const call = (args: Args) => projectReview(f.store, bot, args, (origin) => {
+    if (origin) assert.equal(origin, source.actor.originId);
+    if (origin && held) throw new Error("Original request held");
+  });
+  const listed = await call({ action: "list" });
+  assert.ok("reviews" in listed && listed.reviews?.[0]?.group === original.id);
+  const recovery = { action: "reconcile", owner: source.actor.threadId, group: original.id, snapshot: original.snapshot };
+  await assert.rejects(call({ ...recovery, owner: "other-worker" }), /exact workspace owner/);
+  await assert.rejects(call({ ...recovery, snapshot: "unrelated" }), /review changed/);
+  held = true;
+  await assert.rejects(call(recovery), /Original request held/);
+  held = false;
+  const next = await call(recovery);
+  assert.ok("status" in next && next.status === "reconciled");
+  assert.equal(previewStatus(f.store, source.board())?.approved?.snapshot, originalApproval.approved?.snapshot);
+  assert.deepEqual(await call(recovery), next);
+  const candidate = { owner: source.actor.threadId, group: next.group, snapshot: next.snapshot };
+  assert.deepEqual(await call({ ...candidate, action: "reconcile" }), next);
+  await assert.rejects(call({ ...candidate, action: "prepare" }), /Run passing checks/);
+  if (process.platform === "linux" && existsSync("/usr/bin/bwrap")) {
+    const check = await call({
+      ...candidate, action: "check", command: "grep -qx reviewed base.txt && test -s upstream.txt",
+    });
+    assert.equal(Reflect.get(check, "passed"), true);
+  } else {
+    recordGroupCheck(f.store, source.board(), next.group, {
+      snapshot: next.snapshot, runId: bot.runId, command: "fixture", at: new Date().toISOString(),
+      passed: true, exitCode: 0, output: "",
+    });
+  }
+  await assert.rejects(call({ ...candidate, action: "prepare" }), /Approve this exact selection/);
+  await call({ ...candidate, action: "preview" });
+  const preview = previewStatus(f.store, source.board())!;
+  assert.equal(preview.current?.snapshot, next.snapshot);
+  assert.equal(preview.approved, undefined);
+  approvePreview(f.store, source.board(), preview.version, next.snapshot);
+  assert.equal(Reflect.get(await call({ ...candidate, action: "preview" }), "approved"), true);
+  const prepared = await call({ ...candidate, action: "prepare" });
+  assert.ok("path" in prepared && prepared.path);
+  assert.equal(git(prepared.path, "diff", "--cached", "--name-only"), "base.txt");
+  assert.deepEqual(readdirSync(root), originalFolders);
+  assert.deepEqual(f.registeredState(), originalCheckout);
 });
 
 test("a release worker can reconcile an exact reviewed fork without changing the original workspace", async (t) => {

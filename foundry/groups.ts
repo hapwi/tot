@@ -279,7 +279,7 @@ export function recordGroupCheck(
 }
 export function reconcileGroup(
   store: Store, board: Board, source: Board, id: string, root: string, target: { commit: string; token: string },
-  runId: string, resolutions: unknown, path: unknown,
+  runId: string, resolutions: unknown, path: unknown, actor: string,
 ) {
   return store.transaction(() => {
     const original = groupRecord(store, source, id, true);
@@ -302,11 +302,11 @@ export function reconcileGroup(
     let saved = store.get<Group>(prefix(board) + group);
     if (!saved) {
       const newBase = saveSnapshot(store, {
-        parent: null, reason: "Publication base from " + target.commit, actor: board.owner,
+        parent: null, reason: "Publication base from " + target.commit, actor,
         runId, files: base,
       });
       const snapshot = saveSnapshot(store, {
-        parent: newBase, reason: "Reconciled publication review", actor: board.owner,
+        parent: newBase, reason: "Reconciled publication review", actor,
         runId, files,
       });
       saved = {
