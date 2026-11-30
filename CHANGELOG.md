@@ -64,7 +64,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.71.4 candidate
+## 0.71.4 - 2026-11-30
+
+Published as [`v0.71.4`](https://github.com/hapwi/tot/releases/tag/v0.71.4) from `746cf60a867c953b7c18d55134e5363c5711441e`. GitHub release `462815048` was marked Latest stable with twelve verified assets.
 
 - Long worker updates now show the outcome first. Open Worker details for the full report, including checks and repository information.
 
