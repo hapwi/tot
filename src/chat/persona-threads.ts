@@ -1469,15 +1469,16 @@ export class PersonaThreads {
           };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
           if (!workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
-          const environment = this.main.session()?.environmentId;
+          const summary = handoff && result.messageId === handoff.summaryId ? handoff : null;
+          const environment = summary ? this.main.session()?.environmentId : undefined;
           const relayed =
             workerUpdateDelivered || (alreadyPublished && !attachments.length)
               ? true
               : await this.main
                   .recordFact({
                     messageId: result.messageId,
-                    context: handoff && result.messageId === handoff.summaryId && environment
-                      ? projectWorkerDetailContext(projection, handoff.input, environment) : undefined,
+                    context: summary && environment
+                      ? projectWorkerDetailContext(projection, summary.input, environment) : undefined,
                     text: alreadyPublished || !text ? `[[act-as:${id}]]` : `[[act-as:${id}]]\n\n${text}`,
                     attempt: 1,
                     ...(attachments.length ? { attachments } : {}),

@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Fresh project-bot worktrees and Foundry teams start from the remote default branch. Existing assignments keep their source, and a Foundry team can explicitly start from local edits or a release commit.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -76,6 +74,7 @@ Foundry teams can coordinate in the workspace and see their development app runn
 - Foundry teams start with the project’s tracked files. Contributors can message a teammate or the whole workspace, read earlier exchanges, and see each other’s proposed edits. The project bot can read that discussion.
 - Project activity groups Foundry assignments under their project bot. The bot can open its running app directly in your browser.
 - Foundry can start from an exact Git commit without changing the registered checkout. A withdrawn workspace with no recorded work can retry with corrected source and keep its earlier snapshot.
+- Fresh project-bot worktrees and Foundry teams start from the remote default branch. Existing assignments keep their source, and a Foundry team can explicitly start from local edits or a release commit.
 - Project bots can list their project’s pull requests and start local dev servers directly. They summarize completed assignments in their own replies. Expand **Worker details** to read the original reports and open the workers’ threads.
 - Memory, provider, routine, and workspace settings use the same choice controls. Worker reports that explicitly say work is blocked show that status.
 
