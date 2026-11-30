@@ -898,6 +898,11 @@ test("non-Git teams recover streamed versions, fork and import reviewed handoffs
   const next = { ...owner("c"), originId: "future-request" };
   assert.throws(() => call(next, "open", { workspace: one.checkout }), /outside/);
   call(next, "open", { workspace: one.checkout, snapshot: board(one).head });
+  const batch = Array.from({ length: 64 }, (_, i) => `generated/${i}.ts`);
+  assign(next, "batch", batch);
+  assert.equal(board(next).assignments[0]!.files.length, 64);
+  assert.throws(() => assign(next, "directory", ["generated"]), /overlaps assignment batch/);
+  decide(next, "withdraw", { id: "batch", evidence: "Retain the reviewed snapshot for export." });
   decide(next, "finish", { evidence: "Rechecked the unchanged reviewed snapshot" });
   const later = decide(next, "export");
   assert.equal(Reflect.get(later, "base"), initial);

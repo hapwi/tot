@@ -663,13 +663,10 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       lead(board);
       const id = label(args.id, 64),
         title = label(args.title, 1000);
-      if (
-        !/^[a-zA-Z0-9_-]+$/.test(id) ||
-        !Array.isArray(args.paths) ||
-        args.paths.length < 1 ||
-        args.paths.length > 32
-      )
-        throw new Error("Choose a stable assignment ID and 1–32 exact paths.");
+      if (!/^[a-zA-Z0-9_-]+$/.test(id) || !Array.isArray(args.paths) || args.paths.length < 1)
+        throw new Error("Choose a stable assignment ID and at least one exact path.");
+      if (!board.initialSnapshot && args.paths.length > 32)
+        throw new Error("Linked checkout assignments support up to 32 exact paths.");
       const paths = args.paths.map((path) =>
         board.initialSnapshot ? projectPath(path) : label(path, 240),
       );
@@ -686,20 +683,34 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         )
           throw new Error("That assignment ID already has a different scope.");
       } else {
-        const occupied = board.assignments.filter(
-          (item) => !["integrated", "withdrawn"].includes(item.status),
-        );
+        const exact = new Map<string, string>();
+        const parents = new Map<string, string>();
+        function claim(path: string, owner: string) {
+          const key = path.normalize("NFC").toLowerCase();
+          const tokens = key.split("/");
+          let ancestor = "";
+          let holder = exact.get(key) ?? parents.get(key);
+          for (const part of tokens.slice(0, -1)) {
+            ancestor = ancestor ? ancestor + "/" + part : part;
+            holder ??= exact.get(ancestor);
+            parents.set(ancestor, owner);
+          }
+          if (holder) throw new Error(path + " overlaps assignment " + holder + ".");
+          exact.set(key, owner);
+        }
+        for (const active of board.assignments) {
+          if (active.status === "integrated" || active.status === "withdrawn") continue;
+          for (const file of active.files) claim(file.path, active.id);
+        }
+        const manifest = board.initialSnapshot && snapshotRecord(store, board.head);
+        const entries = manifest ? new Map(manifest.files.map((f) => [f.path, f])) : null;
         const files: FileDraft[] = [];
         for (const path of paths) {
-          const overlaps = (other: string) => {
-            const p = path.normalize("NFC").toLowerCase(),
-              q = other.normalize("NFC").toLowerCase();
-            return p === q || p.startsWith(q + "/") || q.startsWith(p + "/");
-          };
-          const holder = occupied.find((item) => item.files.some((file) => overlaps(file.path)));
-          if (holder || files.some((file) => overlaps(file.path)))
-            throw new Error(`${path} overlaps assignment ${holder?.id ?? id}.`);
-          const { text, blob, mode } = currentFile(board, path);
+          claim(path, id);
+          const entry = entries?.get(path);
+          const { text, blob, mode } = entries
+            ? { text: null, blob: entry?.blob ?? null, mode: entry?.mode ?? 0o644 }
+            : snapshot(root, path);
           if (blob && !board.initialSnapshot) store.set(`shared-work-blob:${blob}`, text);
           files.push({ path, base: blob, mode, versions: [] });
         }
