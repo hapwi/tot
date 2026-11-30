@@ -285,6 +285,9 @@ export class StateProjector {
       : [];
     return {
       ...row,
+      ...(row.role === "assistant" && row.id.includes(":act-as-reply:") && {
+        workerDetails: store.get(`message-worker-details:${row.id}`) ?? undefined,
+      }),
       delivery: row.role === "user" && row.work_id ? store.get(`send-intent:${row.work_id}`) : null,
       reply_to_message_id: store.get(`message-reply:${row.id}`),
       reply_to: store.get(`message-reply-target:${row.id}`),

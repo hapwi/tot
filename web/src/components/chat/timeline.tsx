@@ -40,7 +40,8 @@ import { desktopBridge } from "@/lib/workbench-bridge";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { MessageResults } from "./message-extras";
 import { EarlierReport } from "@/components/task-outcome";
-import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
+import { projectWorkerDetails } from "../../../../src/shared/project-worker-details";
+import { ProjectWorkerDetails, WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
 import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
 import { resultStacks, type Stack } from "@/lib/chat/result-stacks";
 import { Activity, ConversationNotices } from "./activity";
@@ -214,7 +215,10 @@ const MessageItem = memo(function MessageItem({
         sectionState={{ text, report, visibleText, streaming, item, session, attachments }}
       />
       {personaId && item.type === "assistant_message" && (
-        <WorktreeCleanupCards messageId={item.messageId} />
+        <>
+          <ProjectWorkerDetails reports={projectWorkerDetails(source)} />
+          <WorktreeCleanupCards messageId={item.messageId} />
+        </>
       )}
     </>
   );
