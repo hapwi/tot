@@ -2,6 +2,7 @@ import { useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ProjectDevLinks } from "@/components/workbench/project-dev-links";
+import { WorkspacePreviewSummary } from "@/components/workbench/workspace-preview";
 import { ChevronRightIcon } from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
 import type { PersonaSummary } from "@/lib/act-as";
@@ -18,6 +19,29 @@ const teamStatus: Record<string, string> = {
   withdrawn: "Withdrawn",
 };
 
+export const hasWorkspaceActivity = (persona: PersonaSummary) =>
+  Boolean(
+    (persona.hasWorkspacePreview && persona.projectId) ||
+      persona.teams?.some(
+        (team) =>
+          !team.assignments.length || team.assignments.some((task) => task.status !== "withdrawn"),
+      ),
+  );
+
+export function workspaceCardLabel(persona: PersonaSummary) {
+  const assignments = persona.teams?.flatMap((team) => team.assignments) ?? [];
+  const count = (status: string) => assignments.filter((task) => task.status === status).length;
+  const ready = count("ready");
+  if (ready)
+    return ready === 1 ? "1 assignment ready for review" : `${ready} assignments ready for review`;
+  if (count("applying")) return `${persona.name} is integrating`;
+  const open = count("assigned") + count("editing");
+  if (open) return open === 1 ? "1 assignment in progress" : `${open} assignments in progress`;
+  if (persona.teams?.some((team) => !team.assignments.length)) return "Waiting for assignments";
+  if (count("integrated")) return "Work integrated";
+  return `${persona.name} workspace`;
+}
+
 export function ProjectWorkspaceDetails({
   persona,
   close,
@@ -27,31 +51,37 @@ export function ProjectWorkspaceDetails({
 }) {
   const navigation = useContext(LocalNavigationContext);
   const environmentId = useDirectChat()?.environmentId;
-  const teams = (persona.teams ?? []).filter((team) =>
-    team.assignments.some((task) => task.status !== "withdrawn"),
+  const teams = (persona.teams ?? []).filter(
+    (team) =>
+      !team.assignments.length || team.assignments.some((task) => task.status !== "withdrawn"),
   );
+  const projectId = persona.projectId;
 
   return (
-    <section aria-label="Assignments">
-      {persona.projectId && <ProjectDevLinks projectId={persona.projectId} onOpen={close} />}
-      {persona.hasWorkspacePreview && persona.projectId && navigation?.workspacePreview && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            close();
-            navigation.workspacePreview!(persona.projectId!);
-          }}
-        >
-          View workspace
-        </Button>
+    <section aria-label={persona.name + " workspace"}>
+      {projectId && <ProjectDevLinks projectId={projectId} onOpen={close} />}
+      {persona.hasWorkspacePreview && projectId && (
+        <WorkspacePreviewSummary
+          projectId={projectId}
+          onOpenPreview={
+            navigation?.workspacePreview
+              ? () => {
+                  close();
+                  navigation.workspacePreview!(projectId);
+                }
+              : undefined
+          }
+        />
       )}
       {teams.map((team) => (
         <div key={team.owner} className="py-1">
-          {teams.length > 1 && (
+          {(teams.length > 1 || persona.hasWorkspacePreview) && (
             <h3 className="px-2 pb-1.5 text-ui-xs font-medium text-muted-foreground">
               {team.title}
             </h3>
+          )}
+          {!team.assignments.length && (
+            <p className="px-2 text-ui-xs text-muted-foreground">Waiting for assignments</p>
           )}
           {team.assignments.map((task) => (
             <Collapsible key={task.id} className="group/assignment">

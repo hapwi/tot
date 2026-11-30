@@ -25,7 +25,7 @@ export type PersonaWorkerSummary = {
   driverKind?: string | null;
 };
 export type PersonaSummary = Persona & {
-  hasWorkspacePreview?:boolean;
+  hasWorkspacePreview?: boolean;
   teams?: {
     owner: string;
     title: string;
@@ -71,12 +71,23 @@ const catalog = createPersonaCatalog(async () => {
 export function refreshPersonas() {
   return catalog.refresh().finally(syncPoll);
 }
-// While a persona works, the list refreshes so its card and reply state stay current.
+const settledAssignment = new Set(["integrated", "withdrawn"]);
+/** A team still changes while it waits for assignments or any assignment is unsettled. */
+const teamOpen = (item: PersonaSummary) =>
+  Boolean(
+    item.teams?.some(
+      (team) =>
+        !team.assignments.length ||
+        team.assignments.some((task) => !settledAssignment.has(task.status)),
+    ),
+  );
+// While a persona works, or an idle project's team still changes, the list refreshes so its card,
+// assignments and reply state stay current.
 let poll: ReturnType<typeof setInterval> | null = null;
 function syncPoll() {
   const wanted =
     catalog.subscriberCount > 0 &&
-    catalog.getSnapshot().some((item) => personaStatus(item).state !== "ready");
+    catalog.getSnapshot().some((item) => personaStatus(item).state !== "ready" || teamOpen(item));
   if (wanted && !poll) poll = setInterval(() => void refreshPersonas(), 3000);
   if (!wanted && poll) {
     clearInterval(poll);

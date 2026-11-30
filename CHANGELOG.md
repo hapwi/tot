@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can start a Foundry development server before the first handoff. Its process appears in Agent terminals, and the project activity card shows live workspace status and the running app.
+
 - Foundry teams start with the project’s tracked working files. Contributors can send messages to a teammate or the whole workspace, read earlier exchanges and see each other’s proposed edits. The project bot can read the team’s discussion.
 
 - Project activity keeps Foundry assignments under the project bot. Workspace controls and browser previews have distinct actions. Project bots can open their running app directly in the requesting browser.

@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { createInterface } from "node:readline";
-import { mkdirSync, mkdtempSync, existsSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 type Service = {
+  owner: string;
   name: string;
   id: string;
   command: string;
@@ -21,6 +22,32 @@ type Service = {
 type Runtime = ReturnType<typeof createRuntime>;
 const runtimes = new Map<string, Runtime>();
 const history = new Map<string, Map<string, Service>>();
+const terminalListeners = new Set<() => void>();
+export function watchPreviewTerminals(listener: () => void) {
+  terminalListeners.add(listener);
+  return () => terminalListeners.delete(listener);
+}
+function terminalsChanged() {
+  for (const listener of terminalListeners) listener();
+}
+export function previewTerminals() {
+  return [...runtimes].flatMap(([cwd, runtime]) =>
+    [...runtime.jobs.values()].filter((s) => s.state !== "stopped").map((s) => ({
+      terminalId: "foundry:" + s.id,
+      threadId: s.owner,
+      name: s.name,
+      cwd,
+      status: s.state === "starting" ? "starting" : "running",
+      exitCode: null,
+    })),
+  );
+}
+export function stopPreviewTerminal(threadId: unknown, terminalId: unknown) {
+  const row = previewTerminals().find((r) => r.threadId === threadId && r.terminalId === terminalId);
+  if (!row) throw new Error("The selected Foundry service is no longer running.");
+  stopPreviewServer(row.cwd, row.name);
+  return { closed: true };
+}
 const publicState = (s: Service) => ({
   name: s.name,
   url: s.url,
@@ -52,7 +79,9 @@ function createRuntime(path: string, source: string) {
     throw new Error(
       "Managed project commands require Linux with bubblewrap. Use the preview folder for independent local review.",
     );
-  const dir = mkdtempSync(join(tmpdir(), "tot-relay-"));
+  const root = mkdtempSync(join(tmpdir(), "tot-relay-"));
+  const dir = join(root, "sockets");
+  mkdirSync(dir);
   // Mount distribution tools and the installed project dependencies read-only. Writable caches,
   // the process table, loopback and HOME belong exclusively to this preview.
   mkdirSync(join(path, "node_modules"), { recursive: true });
@@ -61,6 +90,8 @@ function createRuntime(path: string, source: string) {
   const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
     .filter(existsSync)
     .flatMap((p) => ["--ro-bind", realpathSync(p), p]);
+  const hosts = join(root, "hosts");
+  writeFileSync(hosts, "127.0.0.1 localhost\n", { mode: 0o600 });
   const child = spawn(
     "/usr/bin/bwrap",
     [
@@ -69,6 +100,9 @@ function createRuntime(path: string, source: string) {
       "--unshare-all",
       "--clearenv",
       ...system,
+      "--ro-bind",
+      hosts,
+      "/etc/hosts",
       "--proc",
       "/proc",
       "--dev",
@@ -118,7 +152,8 @@ function createRuntime(path: string, source: string) {
   const terminate = () => {
     for (const job of jobs.values()) closeRelay(job);
     if (runtimes.get(path)?.child === child) runtimes.delete(path);
-    rmSync(dir, { recursive: true, force: true });
+    terminalsChanged();
+    rmSync(root, { recursive: true, force: true });
   };
   child.once("error", terminate);
   child.once("close", terminate);
@@ -136,6 +171,7 @@ function createRuntime(path: string, source: string) {
       s.exit = value;
       closeRelay(s);
       jobs.delete(id);
+      terminalsChanged();
       if (!jobs.size) child.stdin!.end();
     }
   });
@@ -155,6 +191,7 @@ export async function startPreviewServer(
   command: string,
   port: number | null,
   name: string,
+  owner: string,
 ) {
   if (
     !command.trim() ||
@@ -171,6 +208,7 @@ export async function startPreviewServer(
     throw new Error("This command or port is already running in the preview.");
   const s: Service = {
     name,
+    owner,
     command,
     port,
     url: "",
@@ -184,6 +222,7 @@ export async function startPreviewServer(
   const saved = history.get(path) ?? new Map();
   saved.set(name, s);
   history.set(path, saved);
+  terminalsChanged();
   try {
     if (port) {
       const relay = join(r.dir, s.id),
@@ -225,6 +264,7 @@ export async function startPreviewServer(
     }
     if (s.state !== "running" && s.state !== "started")
       throw new Error(s.output.trim() || "Command exited or did not respond on the selected port.");
+    terminalsChanged();
     return publicState(s);
   } catch (error) {
     stopPreviewServer(path, name);

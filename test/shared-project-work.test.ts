@@ -1641,3 +1641,50 @@ test("concurrent completed handoffs feed a stopped or running preview, preserve 
   assert.equal(await (await fetch(b.service.url)).text(), "local");
   assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
 });
+
+test("Vite resolves private localhost and publishes its preview terminal through stop", async (t) => {
+  if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap")) {
+    t.skip("Linux bubblewrap required");
+    return;
+  }
+  const { previewCommandAction } = await import("../foundry/commands.ts");
+  const { storedBoard } = await import("../foundry/workspace.ts");
+  const { stopPreviewServer, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } =
+    await import("../foundry/processes.ts");
+  const f = setup(t);
+  const managed = managedSource(f);
+  writeFileSync(join(f.root, "package.json"), JSON.stringify({ scripts: { dev: "vite" } }));
+  writeFileSync(join(f.root, "index.html"), "<title>Synthetic preview</title>");
+  symlinkSync(join(process.cwd(), "node_modules"), join(f.root, "node_modules"), "dir");
+  managed.call("open", { paths: ["package.json", "index.html"] });
+  const board = storedBoard(f.store, f.actor.environmentId, managed.checkout);
+  const owner = board.owner;
+  assert.equal(previewStatus(f.store, board)?.current, undefined);
+  const result = await previewCommandAction(f.store, board, f.root, [], {
+    action: "run-command",
+    command: "npm:dev",
+  });
+  assert.ok("service" in result && result.service);
+  const service = result.service;
+  const path = previewStatus(f.store, board)!.path;
+  t.after(() => stopPreviewServer(path));
+  assert.equal(service.state, "running");
+  assert.match(await (await fetch(service.url)).text(), /Synthetic preview/);
+  const row = previewTerminals().find((t) => t.cwd === path)!;
+  assert.equal(row.threadId, owner);
+  assert.equal(row.status, "running");
+  assert.throws(() => stopPreviewTerminal("another-owner", row.terminalId), /no longer running/);
+  const stopped = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Terminal did not close")), 5000);
+    const unwatch = watchPreviewTerminals(() => {
+      if (!previewTerminals().some((t) => t.terminalId === row.terminalId)) {
+        clearTimeout(timer);
+        unwatch();
+        resolve();
+      }
+    });
+    t.after(() => { unwatch(); });
+  });
+  stopPreviewTerminal(owner, row.terminalId);
+  await stopped;
+});

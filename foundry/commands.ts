@@ -1,7 +1,7 @@
 import type { Board } from "./workspace.ts";
 import type { Store } from "../src/store.ts";
 import { readVersion, snapshotRecord } from "./snapshots.ts";
-import { assertPreviewInputs, previewStatus, verifyPreviewFiles } from "./preview.ts";
+import { assertPreviewInputs, previewStatus, verifyPreviewFiles, updatePreview } from "./preview.ts";
 import { previewServices, startPreviewServer, stopPreviewServer } from "./processes.ts";
 export type RunCommand = {
   id: string;
@@ -18,13 +18,14 @@ export function previewCommands(
   scripts: readonly ProjectCommandScript[] = [],
 ) {
   const preview = previewStatus(store, board);
-  if (!preview?.current) return [];
-  const manifest = snapshotRecord(store, preview.current.snapshot);
+  const snapshot = preview?.current?.snapshot ?? board.initialSnapshot;
+  if (!snapshot) return [];
+  const manifest = snapshotRecord(store, snapshot);
   const commands: RunCommand[] = [];
   const add = (id: string, name: string, definition: string, origin: string) => {
     if (!name.trim() || !definition.trim() || definition.length > 8192) return;
     const match = definition.match(/(?:^|\s)--port(?:=|\s+)(\d{2,5})(?:\s|$)/);
-    commands.push({ id, name, definition, origin, port: match ? Number(match[1]) : null });
+    commands.push({ id, name, definition, origin, port: match ? Number(match[1]) : /^vite(?: dev)?$/.test(definition.trim()) ? 5173 : null });
   };
   for (const s of scripts) add("project:" + s.id, s.name, s.command, "Project settings");
   for (const f of manifest.files) {
@@ -63,19 +64,19 @@ export async function previewCommandAction(
   scripts: readonly ProjectCommandScript[],
   args: Record<string, unknown>,
 ) {
-  const preview = previewStatus(store, board);
-  if (!preview?.current) throw new Error("Create or recover the combined workspace preview first.");
+  let preview = previewStatus(store, board);
   const commands = previewCommands(store, board, scripts);
   if (args.action === "commands")
-    return { folder: preview.path, commands, services: previewServices(preview.path) };
+    return { folder: preview?.path ?? null, commands, services: preview ? previewServices(preview.path) : [] };
   if (args.action === "stop-command") {
     if (typeof args.command !== "string")
       throw new Error("Choose the exact preview service to stop.");
+    if (!preview) throw new Error("No preview service is running.");
     stopPreviewServer(preview.path, args.command);
     return { stopping: args.command };
   }
   if (args.action !== "run-command") throw new Error("Unknown preview command action.");
-  if (preview.pending)
+  if (preview?.pending)
     throw new Error("Recover the interrupted preview before starting a command.");
   const q = typeof args.command === "string" ? args.command.trim() : "";
   const matches = commands.filter((c) => c.id === q || c.name.toLowerCase() === q.toLowerCase());
@@ -85,7 +86,23 @@ export async function previewCommandAction(
         ? "Choose the command ID from commands to distinguish its definitions."
         : "No verified project command matches. Check Project settings, package.json or an imported literal alias definition.",
     );
-  const cmd = matches[0]!;
+  let cmd = matches[0]!;
+  if (!preview?.current) {
+    updatePreview(store, board, source, {
+      revision: board.revision,
+      previewVersion: preview?.version ?? 0,
+      ...(board.completed?.outcome === "reviewed" ? { whole: true } : {
+        ids: board.assignments.filter((a) => a.status === "ready" || a.status === "integrated").map((a) => a.id),
+        automatic: true,
+      }),
+    }, board.owner);
+    preview = previewStatus(store, board);
+    if (!preview?.current) throw new Error("The combined preview is unavailable.");
+    const current = previewCommands(store, board, scripts).find((item) => item.id === cmd.id);
+    if (!current || current.definition !== cmd.definition)
+      throw new Error("The command changed in the combined preview. List commands again.");
+    cmd = current;
+  }
   verifyPreviewFiles(store, preview);
   const files = snapshotRecord(store, preview.current.snapshot).files;
   assertPreviewInputs(files);
@@ -100,6 +117,7 @@ export async function previewCommandAction(
     cmd.id.startsWith("npm:") ? "npm run " + cmd.name : cmd.definition,
     port,
     cmd.id,
+    board.owner,
   );
   return { service, snapshot: preview.current.snapshot, origin: cmd.origin };
 }
