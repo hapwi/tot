@@ -370,8 +370,8 @@ export function writeSnapshotFile(store: Store, file: Entry, dest: string) {
     closeSync(fd);
   }
 }
-function writeTree(store: Store, id: string, path: string) {
-  for (const file of snapshotRecord(store, id).files) {
+function writeFiles(store: Store, files: readonly Entry[], path: string) {
+  for (const file of files) {
     const dest = join(path, projectPath(file.path));
     mkdirSync(dirname(dest), { recursive: true });
     writeSnapshotFile(store, file, dest);
@@ -380,7 +380,7 @@ function writeTree(store: Store, id: string, path: string) {
 export function materialize(store: Store, id: string, root: string) {
   const path = mkdtempSync(join(root, "review-"));
   try {
-    writeTree(store, id, path);
+    writeFiles(store, snapshotRecord(store, id).files, path);
     return path;
   } catch (e) {
     rmSync(path, { recursive: true, force: true });
@@ -405,12 +405,21 @@ export function exportPatch(store: Store, base: string, head: string, root: stri
   const path = join(root, "review-" + randomUUID() + ".patch");
   try {
     git(["init", "--bare", "-q", join(temp, "git")], temp);
-    const trees = [base, head].map((id, i) => {
+    const sides = [base, head].map((id) => snapshotRecord(store, id).files);
+    const byPath = sides.map((files) => new Map(files.map((file) => [file.path, file])));
+    const changed = new Set([...byPath[0]!.keys(), ...byPath[1]!.keys()].filter((name) => {
+      const before = byPath[0]!.get(name), after = byPath[1]!.get(name);
+      return before?.blob !== after?.blob || ((before?.mode ?? 0) & 0o111) !== ((after?.mode ?? 0) & 0o111);
+    }));
+    // Untouched paths are identical on both sides and cannot contribute to a Git patch.
+    // Keep deletions, additions and mode changes so Git still builds the exact binary diff.
+    const trees = sides.map((files, i) => {
+      const delta = files.filter((file) => changed.has(file.path));
       const dir = join(temp, String(i));
       mkdirSync(dir);
-      writeTree(store, id, dir);
+      writeFiles(store, delta, dir);
       git(["read-tree", "--empty"], dir);
-      for (const file of snapshotRecord(store, id).files) {
+      for (const file of delta) {
         const blob = git(
           ["hash-object", "-w", "--no-filters", "--", join(dir, file.path)],
           dir,

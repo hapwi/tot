@@ -1,6 +1,6 @@
 import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
 import { projectReview } from "../../foundry/project-review.ts";
-import { resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
+import { hasPendingPublicationReview, resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
 import { previewServices } from "../../foundry/processes.ts";
@@ -9,6 +9,7 @@ import { canIsolateProject } from "./project-history.ts";
 import { projectTeams, projectTeamTitle, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
+import { ownerRequestId } from "../request-owner.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -1060,9 +1061,10 @@ export class NativeMcp {
       if (followup) {
         if (args.resumeRunId !== undefined)
           throw new Error("Use tot_worker_control with the user's exact resume instruction.");
-        const { thread, runs, runtimeRequests } = await this.chat.rpc.request("orchestration.getThreadProjection", {
+        const worker = await this.chat.rpc.request("orchestration.getThreadProjection", {
           threadId: String(args.threadId),
         });
+        const { thread, runs } = worker;
         if (thread.id === args.threadId && thread.id.startsWith("tot-project-bot:"))
           throw new Error("This target is a project bot. t3_thread_send steers your own workers. Handle requests about your project here. An example from another project does not change the assignment.");
         if (
@@ -1084,7 +1086,7 @@ export class NativeMcp {
           throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
         if (stop || this.chat.store.get(`closed-worker:${this.chat.requireSession().environmentId}:${thread.id}`))
           throw new Error("This worker is stopped or unavailable.");
-        if (runtimeRequests.some((request) => request.status === "pending"))
+        if (hasPendingPublicationReview(worker, latest?.id))
           throw new Error("The worker has a pending decision.");
         const queued = runs.filter((run) => run.status === "queued");
         if (queued.some((run) => run.queueHeld) || (queued.length && (!latest || terminalRunStatuses.has(latest.status))))
@@ -1106,6 +1108,38 @@ export class NativeMcp {
         if (isolation === "shared" && workspace === resolve(projectRoot))
           isolation = args.predecessorTaskId !== undefined ? "worktree" : "managed";
         isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "managed";
+      }
+      if (writing && isolation === "managed" && bot?.sourceWorkId &&
+          projection.thread.projectId && args.predecessorTaskId === undefined) {
+        const { store } = this.chat;
+        const env = this.chat.requireSession().environmentId;
+        const request = ownerRequestId(store, bot.sourceWorkId);
+        const existing = projectTeams(store, env, projection.thread.projectId, projection.thread.id)
+          .filter((team) => team.initialSnapshot && !team.completed &&
+            ownerRequestId(store, team.originId) === request &&
+            !store.get(`stop:${team.originId}`) && !continuationGate(store, team.originId))
+          .flatMap((team) => projection.subagents
+            .filter((task) => task.childThreadId === team.owner && task.origin === "app_owned" &&
+              ["pending", "running", "waiting", "completed"].includes(task.status))
+            .map((task) => ({ team, task })));
+        if (existing.length === 1) {
+          const { team, task } = existing[0]!;
+          const current = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: team.owner });
+          const thread = current.thread;
+          const run = current.runs.findLast((run) => run.status !== "queued");
+          assertCurrent();
+          if (thread.id === team.owner && thread.projectId === projection.thread.projectId &&
+              thread.lineage.parentThreadId === projection.thread.id &&
+              thread.lineage.relationshipToParent === "subagent" && thread.worktreePath === team.checkout &&
+              !thread.archivedAt && !thread.deletedAt && !thread.settledAt &&
+              thread.settledOverride !== "settled" && !(run && store.get(`stopped-run:${run.id}`)) &&
+              !store.get(`closed-worker:${env}:${thread.id}`)) {
+            const value = { status: "existing-workspace", started: false, taskId: task.id,
+              childThreadId: thread.id, title: projectTeamTitle(team),
+              next: "Continue the existing integration owner with t3_thread_send. No new worker or workspace was started." };
+            return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+          }
+        }
       }
       assertCurrent();
       workerReport?.assertCurrent();

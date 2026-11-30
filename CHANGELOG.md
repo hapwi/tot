@@ -68,6 +68,12 @@
 
 ## 0.73.6 candidate
 
+- An unanswered question from an unrelated older run no longer blocks a Foundry release you authorized in chat. Retrying the same clean reconciliation reuses its saved result instead of scanning the project again.
+
+- When a Foundry workspace is already open for the same request, the project bot keeps working with its owner instead of starting a duplicate team.
+
+- Foundry exports only the files that changed, so preparing a small review no longer copies the entire project into a temporary Git index.
+
 - Project chats show when your message is sending or queued, and mark the bot as working only once it starts.
 
 ## 0.73.5 - 2026-11-30

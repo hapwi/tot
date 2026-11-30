@@ -23,15 +23,14 @@ export async function resolveProjectBotPublicationAuthority(
   const session = chat.session();
   if (!session || !binding || binding.stopped || binding.route !== "persona" ||
       !binding.messageId || !binding.projectId || binding.threadId !== projection.thread.id ||
-      binding.projectId !== projection.thread.projectId || binding.environmentId !== session.environmentId ||
-      hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id))
+      binding.projectId !== projection.thread.projectId || binding.environmentId !== session.environmentId)
     return null;
   const { environmentId, originId, projectId, threadId: owner, dispatch, messageId } = binding;
   const target = { environmentId, threadId: owner, messageId };
   const main = await chat.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
   const message = main.messages.find((item) => item.id === originId);
-  if (!message || main.thread.id !== session.threadId || main.thread.archivedAt || main.thread.deletedAt ||
-      hasPendingPublicationReview(main, message.runId)) return null;
+  if (!message || main.thread.id !== session.threadId || main.thread.archivedAt || main.thread.deletedAt)
+    return null;
   const composerKey = "project-bot-input:" + originId;
   const receipt = chat.store.get<string>(composerKey);
   const text = userRequestText(message, session, binding, receipt);
@@ -39,6 +38,9 @@ export async function resolveProjectBotPublicationAuthority(
   if (!text || !normalized || (!chatShip.test(normalized) && !getShipped.test(normalized) &&
       !explicitlyAuthorizesPublication(text)))
     return null;
+  if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
+      hasPendingPublicationReview(main, message.runId))
+    throw new Error("A decision for this release is still pending. No Git changes were made by this step.");
   const assertCurrent = () => {
     const live = chat.session();
     if (!live || live.id !== session.id || live.epoch !== session.epoch ||
@@ -121,12 +123,29 @@ function userRequestText(
     submittedText === text ? text : null;
 }
 
-export const hasPendingPublicationReview = (
+export function hasPendingPublicationReview(
   projection: ChatProjection,
   ...runIds: (string | null | undefined)[]
-) => !Array.isArray(projection.runtimeRequests) || projection.runtimeRequests.some(
-  (request) => request.status === "pending" && (!request.runId || runIds.includes(request.runId)),
-);
+) {
+  if (!Array.isArray(projection.runtimeRequests)) return true;
+  const scope = new Set(runIds.filter((id): id is string => typeof id === "string" && !!id));
+  return projection.runtimeRequests.some((request) => {
+    if (request.status !== "pending") return false;
+    // Native requests are keyed by an execution node, not a run. Old completed
+    // executions can retain pending entries even when they don't own this release.
+    const node = projection.nodes?.find((item) => item.id === request.nodeId);
+    const legacyRun = Reflect.get(request, "runId");
+    const turn = request.providerTurnId &&
+      projection.providerTurns?.find((item) => item.id === request.providerTurnId);
+    const attempt = turn && projection.attempts?.find((item) => item.id === turn.runAttemptId);
+    const owner = node?.runId ?? projection.runs?.find((run) =>
+      run.rootNodeId === (node?.rootNodeId ?? request.nodeId))?.id ??
+      (attempt ? attempt.runId : null) ??
+      (typeof legacyRun === "string" && legacyRun ? legacyRun : null);
+    // An unidentified request still fails closed. Only proven unrelated runs are ignored.
+    return !owner || scope.has(owner);
+  });
+}
 
 export async function resolveFoundryPublicationAuthority(
   chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
