@@ -1,5 +1,4 @@
-import { preparePublication, publicationStatus } from "./project-publication.ts";
-import { checkProjectSnapshot } from "./project-check.ts";
+import { runProjectWork } from "./project-work-actions.ts";
 import { openWorkspaceCredential } from "../../backend/packages/shared/src/totWorkspaceCredential.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
@@ -369,23 +368,7 @@ export async function appConnectionGateway(
             );
           guard();
         }
-        const operation =
-          args.action === "check"
-            ? await checkProjectSnapshot(chat.store, actor, args)
-            : sharedProjectWork(chat.store, actor, args);
-        const plan = "publication" in operation ? operation.publication : undefined;
-        const value = plan
-          ? plan.kind === "status"
-            ? await publicationStatus(plan.root)
-            : await preparePublication(
-                chat.store,
-                plan.root,
-                plan.workspace,
-                plan.base,
-                plan.head,
-                plan.token,
-              )
-          : operation;
+        const value = await runProjectWork(chat.store, actor, args, guard);
         if ("assignment" in value && value.assignment) {
           const { assignment, clientRequestId } = value;
           const latest = (await currentSession()).projection;

@@ -1052,3 +1052,201 @@ test("review and publication survive local divergence and stale or conflicting r
   assert.equal(board().head, snapshot);
   assert.deepEqual(mainState(), initial);
 });
+
+test("one workspace selects dependent and independent streams, checks each PR tree and recovers its release trace", async (t) => {
+  const { runProjectWork } = await import("../src/chat/project-work-actions.ts");
+  const { recordGroupPreparation } = await import("../src/chat/project-streams.ts");
+  const f = setup(t),
+    parent = join(f.data, "teams"),
+    checkout = join(parent, "a".repeat(64));
+  mkdirSync(checkout, { recursive: true });
+  const actor = { ...f.actor, managedRoot: parent, checkout },
+    remote = join(f.data, "fixture.git");
+  git(f.root, "clone", "--bare", f.root, remote);
+  git(f.root, "remote", "add", "origin", remote);
+  const initialMain = git(f.root, "rev-parse", "main");
+  const owner = (action: string, args: Args = {}) =>
+    sharedProjectWork(f.store, actor, { action, ...args });
+  const board = () => teamSummary(f.store, actor.environmentId, checkout)!;
+  const run = (action: string, args: Args = {}) =>
+    runProjectWork(f.store, actor, { action, revision: board().revision, ...args });
+  owner("open", { paths: ["second.js"] });
+  const propose = (
+    id: string,
+    path: string,
+    text: string,
+    stream: string,
+    dependsOn: string[] = [],
+  ) => {
+    owner("assign", {
+      id,
+      title: id,
+      brief: "Save exact content for " + id,
+      paths: [path],
+      stream,
+      dependsOn,
+    });
+    const member = {
+      ...actor,
+      parentId: actor.threadId,
+      runId: id + "-run",
+      threadId:
+        "thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3A" +
+        contributorKey(actor.threadId, checkout, id),
+    };
+    const seen = sharedProjectWork(f.store, member, { action: "read", id, path });
+    sharedProjectWork(f.store, member, {
+      action: "write",
+      id,
+      path,
+      version: Reflect.get(seen, "version"),
+      text,
+    });
+    sharedProjectWork(f.store, member, {
+      action: "handoff",
+      id,
+      evidence: "Checked exact content for " + id,
+    });
+  };
+  propose("core", "api.txt", "42", "API");
+  propose("contract", "contract.txt", "42", "Contract", ["core"]);
+  propose("docs", "guide.txt", "Guide", "Documentation");
+  await assert.rejects(run("integrate", { id: "contract" }), /prerequisite/);
+  for (const id of ["core", "docs", "contract"]) await run("integrate", { id });
+  propose("amend", "api.txt", "43", "Correction");
+  await run("integrate", { id: "amend" });
+  propose("pending", "future.txt", "later", "Later");
+  await assert.rejects(run("plan-publication", { ids: ["pending"] }), /integrated/);
+  const planned = await run("plan-publication", { ids: ["docs", "contract", "amend"] });
+  assert.ok("includedDependencies" in planned && planned.includedDependencies);
+  assert.deepEqual(planned.includedDependencies, ["core"]);
+  const groups = planned.groups;
+  const api = groups.find((g) => g.assignments.includes("contract"))!,
+    docs = groups.find((g) => g.assignments.includes("docs"))!;
+  assert.deepEqual(api.assignments, ["core", "contract", "amend"]);
+  assert.deepEqual(api.dependencies.amend, ["core"]);
+  assert.deepEqual(docs.assignments, ["docs"]);
+  assert.equal(groups.length, 2);
+  const consolidated = await run("plan-publication", {
+    ids: ["docs", "contract"],
+    together: ["docs", "contract"],
+    evidence: "Review contract and usage guide as one public change",
+  });
+  assert.ok("includedDependencies" in consolidated && consolidated.groups?.length === 1);
+  assert.deepEqual(consolidated.groups[0]?.assignments, ["core", "docs", "contract"]);
+  const observe = await run("publication-status");
+  assert.ok("token" in observe);
+  const prep = (group: string) => run("prepare-publication", { group, token: observe.token });
+  await assert.rejects(prep(docs.id), /passing checks/);
+  if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap")) {
+    t.diagnostic("Command checks and preparation require Linux bubblewrap");
+    return;
+  }
+  for (const [id, command] of [
+    [
+      api.id,
+      'test "$(cat api.txt)" = 43 && test "$(cat contract.txt)" = 42 && test ! -e guide.txt && test ! -e future.txt',
+    ],
+    [docs.id, 'test "$(cat guide.txt)" = Guide && test ! -e api.txt'],
+  ]) {
+    const result = await run("check", { group: id, command });
+    assert.ok("passed" in result && result.passed, JSON.stringify(result));
+  }
+  const [one, two] = await Promise.all([prep(api.id), prep(docs.id)]);
+  assert.ok(
+    "tree" in one &&
+      typeof one.tree === "string" &&
+      "branch" in two &&
+      "tree" in two &&
+      typeof two.tree === "string",
+  );
+  assert.notEqual(one.branch, two.branch);
+  assert.equal(git(one.path, "diff", "--cached", "--name-only"), "api.txt\ncontract.txt");
+  assert.equal(git(two.path, "diff", "--cached", "--name-only"), "guide.txt");
+  // Provider observations below are fixtures. Both candidate Git commits and their trees are real.
+  git(two.path, "config", "user.name", "Fixture");
+  git(two.path, "config", "user.email", "fixture@example.invalid");
+  git(two.path, "commit", "-qm", "Selected guide");
+  const commit = git(two.path, "rev-parse", "HEAD"),
+    repository = "fixture/project";
+  recordGroupPreparation(f.store, board(), docs.id, { ...two, repository });
+  const now = new Date().toISOString(),
+    url = "https://github.com/" + repository + "/pull/17",
+    mergeCommit = "c".repeat(40);
+  const card = {
+    id: "fixture-pr",
+    workId: "w",
+    host: "github.com",
+    repository,
+    number: 17,
+    url,
+    headBranch: two.branch,
+    baseBranch: two.baseBranch,
+    headCommit: initialMain,
+    source: "github_live" as const,
+    state: "merged",
+    mergeCommit,
+    checkedAt: now,
+  };
+  f.store.set("pull-request-cards", [card]);
+  const trace = async () => {
+    const value = await run("trace-group", { group: docs.id });
+    assert.ok("contributions" in value);
+    return value;
+  };
+  assert.deepEqual((await trace()).links, []);
+  f.store.set("pull-request-cards", [{ ...card, headCommit: commit }]);
+  assert.equal((await trace()).links[0]?.commit, commit);
+  assert.deepEqual((await trace()).releases, []);
+  f.store.set("release-events", [
+    {
+      id: "r",
+      workId: "w",
+      projectId: actor.projectId,
+      projectTitle: "Fixture",
+      version: "1.0.0",
+      status: "shipped",
+      shippedAt: now,
+      summary: "Fixture",
+      changes: [],
+      checks: [],
+      repositoryUrl: "https://github.com/" + repository,
+      commit: mergeCommit,
+      commitUrl: "",
+      verification: "github_default_branch_and_package_version",
+    },
+  ]);
+  const recovered = new Store(f.data);
+  try {
+    const value = await runProjectWork(recovered, actor, { action: "trace-group", group: docs.id });
+    assert.ok("contributions" in value);
+    assert.equal(value.contributions[0]!.handoff?.runId, "docs-run");
+    assert.match(value.contributions[0]!.brief, /exact content/);
+    assert.equal(value.checks[0]?.passed, true);
+    assert.equal(value.releases[0]?.version, "1.0.0");
+    assert.equal(value.preparations[0]?.tree, two.tree);
+  } finally {
+    recovered.close();
+  }
+  await run("integrate", { id: "pending" });
+  await assert.rejects(prep(docs.id), /changed/);
+  assert.equal((await trace()).links[0]?.url, url);
+  await run("finish", { evidence: "Reviewed integrated deliverables" });
+  const next = {
+    ...actor,
+    checkout: join(parent, "b".repeat(64)),
+    threadId: "new-lead",
+    originId: "later",
+  };
+  mkdirSync(next.checkout);
+  sharedProjectWork(f.store, next, { action: "open", workspace: checkout, snapshot: board().head });
+  const prior = await runProjectWork(f.store, next, {
+    action: "trace-group",
+    workspace: checkout,
+    group: docs.id,
+  });
+  assert.ok("contributions" in prior && prior.releases[0]?.id === "r");
+  assert.equal(git(f.root, "rev-parse", "main"), initialMain);
+  assert.equal(git(remote, "rev-parse", "main"), initialMain);
+  assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
+});

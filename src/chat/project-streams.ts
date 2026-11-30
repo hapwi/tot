@@ -1,0 +1,326 @@
+import { createHash } from "node:crypto";
+import type { Store } from "../store.ts";
+import { saveSnapshot, snapshotRecord } from "./project-snapshots.ts";
+import type { Assignment, Board } from "./shared-project-work.ts";
+import { matchingPreparedCommit, type PreparedPublication } from "./project-publication.ts";
+
+type Evidence = {
+  command: string;
+  runId: string;
+  at: string;
+  passed: boolean;
+  exitCode: number | string | null;
+  output: string;
+};
+type Link = {
+  url: string;
+  repository: string;
+  number: number;
+  commit: string;
+  mergeCommit: string | null;
+  checkedAt: string;
+};
+type Group = {
+  id: string;
+  head: string;
+  base: string;
+  snapshot: string;
+  assignments: string[];
+  streams: string[];
+  dependencies: Record<string, string[]>;
+  reviewReason?: string;
+  checks: Evidence[];
+  preparations: PreparedPublication[];
+  links: Link[];
+};
+type Scope = Pick<Board, "environmentId" | "projectId" | "checkout" | "originId" | "head">;
+const prefix = (board: Scope) =>
+  "project-pr-group:" +
+  createHash("sha256")
+    .update(JSON.stringify([board.environmentId, board.projectId, board.checkout, board.originId]))
+    .digest("hex") +
+  ":";
+export function listGroups(store: Store, board: Scope) {
+  return store
+    .statement("SELECT value FROM settings WHERE key GLOB ? ORDER BY rowid")
+    .all(prefix(board) + "*")
+    .map((row) => {
+      const { id, snapshot, assignments, streams, checks, preparations, links } = JSON.parse(
+        String(row.value),
+      ) as Group;
+      return {
+        id,
+        snapshot,
+        assignments,
+        streams,
+        checks: checks.length,
+        preparations: preparations.length,
+        pullRequests: links.map((l) => l.url),
+      };
+    });
+}
+export function groupRecord(store: Store, board: Scope, id: unknown, current = false) {
+  const group = typeof id === "string" && store.get<Group>(prefix(board) + id);
+  if (!group) throw new Error("Choose a publication group from this workspace.");
+  if (current && group.head !== board.head)
+    throw new Error("The integrated workspace changed. Plan and check this selection again.");
+  return group;
+}
+function updateGroup(store: Store, board: Scope, id: string, change: (group: Group) => void) {
+  return store.transaction(() => {
+    const group = groupRecord(store, board, id);
+    change(group);
+    store.set(prefix(board) + id, group);
+    return group;
+  });
+}
+
+export function planGroups(
+  store: Store,
+  board: Board,
+  selection: unknown,
+  runId: string,
+  together?: unknown,
+  reason?: unknown,
+) {
+  const base = board.initialSnapshot;
+  if (!base) throw new Error("Choose a managed workspace.");
+  const byId = new Map(board.assignments.map((a) => [a.id, a]));
+  const ordered: Assignment[] = [];
+  for (let cursor = board.head; cursor !== base;) {
+    const snapshot = snapshotRecord(store, cursor),
+      task = byId.get(snapshot.reason);
+    if (
+      !snapshot.parent ||
+      !task?.integrated ||
+      task.status !== "integrated" ||
+      (task.integrated.snapshot && task.integrated.snapshot !== cursor)
+    )
+      throw new Error(
+        "Selection crosses a restore or unattributed snapshot. Fork this reviewed state as a new base before planning individual changes.",
+      );
+    ordered.push(task);
+    cursor = snapshot.parent;
+  }
+  ordered.reverse();
+  const ids = selection ?? ordered.map((task) => task.id);
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.some((id) => typeof id !== "string" || byId.get(id)?.status !== "integrated")
+  )
+    throw new Error("Select integrated assignment IDs for publication.");
+  const dependencies = new Map<string, string[]>(),
+    lastWriter = new Map<string, string>();
+  for (const task of ordered) {
+    const deps = new Set(task.dependsOn);
+    for (const file of task.files) {
+      const path = file.path.normalize("NFC").toLowerCase();
+      const previous = lastWriter.get(path);
+      if (previous) deps.add(previous);
+      lastWriter.set(path, task.id);
+    }
+    dependencies.set(task.id, [...deps]);
+  }
+  const chosen = new Set<string>(ids);
+  for (const id of chosen)
+    for (const dep of dependencies.get(id) ?? []) {
+      if (!dependencies.has(dep))
+        throw new Error("Resolve dependency " + dep + " before preparation.");
+      chosen.add(dep);
+    }
+  // Connected components of the selected work. A declared stream shares one review purpose.
+  const adjacent = new Map([...chosen].map((id) => [id, new Set<string>()]));
+  const connect = (a: string, b: string) => {
+    adjacent.get(a)!.add(b);
+    adjacent.get(b)!.add(a);
+  };
+  if (together !== undefined) {
+    if (
+      !Array.isArray(together) ||
+      new Set(together).size < 2 ||
+      together.some((id) => !chosen.has(id)) ||
+      typeof reason !== "string" ||
+      !reason.trim() ||
+      reason.length > 2000
+    )
+      throw new Error("Select assignments to review together and supply the shared review reason.");
+    for (const id of together.slice(1)) connect(together[0], id);
+  }
+  const streams = new Map<string, string>();
+  for (const id of chosen) {
+    const stream = byId.get(id)!.stream;
+    if (stream) {
+      const peer = streams.get(stream);
+      if (peer) connect(id, peer);
+      streams.set(stream, id);
+    }
+    for (const dep of dependencies.get(id) ?? []) connect(id, dep);
+  }
+  const groups: Group[] = [];
+  const seen = new Set<string>();
+  for (const start of chosen) {
+    if (seen.has(start)) continue;
+    const component = new Set([start]);
+    for (const id of component) {
+      seen.add(id);
+      for (const peer of adjacent.get(id)!) component.add(peer);
+    }
+    const tasks = ordered.filter((t) => component.has(t.id)),
+      assignments = tasks.map((t) => t.id);
+    const reviewReason =
+      Array.isArray(together) && component.has(together[0]) ? String(reason).trim() : undefined;
+    const id = createHash("sha256")
+      .update(JSON.stringify([board.head, assignments, reviewReason]))
+      .digest("hex");
+    let group = store.get<Group>(prefix(board) + id);
+    if (!group) {
+      const files = new Map(snapshotRecord(store, base).files.map((file) => [file.path, file]));
+      for (const task of tasks)
+        for (const file of task.files) {
+          if ((files.get(file.path)?.blob ?? null) !== file.base)
+            throw new Error("A selected base is missing for " + file.path);
+          const last = file.versions.at(-1),
+            blob = last ? last.blob : file.base;
+          if (blob === null) files.delete(file.path);
+          else files.set(file.path, { path: file.path, blob, mode: file.mode });
+        }
+      const snapshot = saveSnapshot(store, {
+        parent: base,
+        reason: "Publication review",
+        actor: board.owner,
+        runId,
+        files: [...files.values()],
+      });
+      group = {
+        id,
+        head: board.head,
+        base,
+        snapshot,
+        assignments,
+        reviewReason,
+        streams: [...new Set(tasks.map((t) => t.stream ?? t.id))],
+        dependencies: Object.fromEntries(assignments.map((id) => [id, dependencies.get(id)!])),
+        checks: [],
+        preparations: [],
+        links: [],
+      };
+      store.set(prefix(board) + id, group);
+    }
+    groups.push(group);
+  }
+  return {
+    groups: groups.map(({ id, assignments, streams, dependencies, snapshot, reviewReason }) => ({
+      id,
+      assignments,
+      streams,
+      dependencies,
+      snapshot,
+      reviewReason,
+    })),
+    includedDependencies: [...chosen].filter((id) => !ids.includes(id)),
+  };
+}
+export function recordGroupCheck(store: Store, board: Scope, id: string, evidence: Evidence) {
+  updateGroup(store, board, id, (g) => g.checks.push(evidence));
+}
+export function checkedGroup(store: Store, board: Board, id: unknown) {
+  const group = groupRecord(store, board, id, true);
+  const latest = new Map(group.checks.map((check) => [check.command, check.passed]));
+  if (!latest.size || [...latest.values()].includes(false))
+    throw new Error("Run passing checks on this exact group before preparing it.");
+  return group;
+}
+export function recordGroupPreparation(
+  store: Store,
+  board: Scope,
+  id: string,
+  receipt: PreparedPublication,
+) {
+  updateGroup(store, board, id, (g) => g.preparations.push(receipt));
+}
+
+export async function traceGroup(store: Store, board: Board, id: string) {
+  const group = groupRecord(store, board, id);
+  const observed: Link[] = [];
+  for (const prep of group.preparations) {
+    for (const pr of store.get("pull-request-cards", [])) {
+      if (
+        !prep.repository ||
+        pr.source !== "github_live" ||
+        pr.error ||
+        pr.host !== "github.com" ||
+        pr.repository.toLowerCase() !== prep.repository.toLowerCase() ||
+        pr.headBranch !== prep.branch ||
+        pr.baseBranch !== prep.baseBranch ||
+        !pr.headCommit
+      )
+        continue;
+      const prior = group.links.some(
+        (link) => link.url === pr.url && link.commit === pr.headCommit,
+      );
+      if (!prior && !(await matchingPreparedCommit(prep, pr.headCommit))) continue;
+      observed.push({
+        url: pr.url,
+        repository: pr.repository,
+        number: pr.number,
+        commit: pr.headCommit,
+        mergeCommit: pr.state?.toLowerCase() === "merged" ? (pr.mergeCommit ?? null) : null,
+        checkedAt: pr.checkedAt,
+      });
+    }
+  }
+  const saved = observed.length
+    ? updateGroup(store, board, id, (g) => {
+        for (const link of observed) {
+          const index = g.links.findIndex((l) => l.url === link.url && l.commit === link.commit);
+          if (index < 0) g.links.push(link);
+          else if (g.links[index]!.checkedAt <= link.checkedAt) g.links[index] = link;
+        }
+      })
+    : group;
+  const releases = store
+    .get("release-events", [])
+    .filter(
+      (r) =>
+        r.projectId === board.projectId &&
+        r.status === "shipped" &&
+        r.verification === "github_default_branch_and_package_version" &&
+        saved.links.some(
+          (pr) =>
+            pr.mergeCommit &&
+            r.repositoryUrl.toLowerCase() === "https://github.com/" + pr.repository.toLowerCase() &&
+            (r.commit === pr.mergeCommit ||
+              store
+                .get("release-coverages", [])
+                .some(
+                  (c) =>
+                    c.releaseId === r.id &&
+                    c.projectId === board.projectId &&
+                    c.environmentId === board.environmentId &&
+                    c.verification === "accepted_result_and_shipped_commit_ancestry" &&
+                    c.pullRequests.some((p) => p.url === pr.url && p.commit === pr.mergeCommit),
+                )),
+        ),
+    );
+  return {
+    ...saved,
+    contributions: saved.assignments.map((id) => {
+      const a = board.assignments.find((a) => a.id === id)!;
+      return {
+        id,
+        title: a.title,
+        stream: a.stream,
+        brief: a.brief ?? a.title,
+        threadId: a.threadId,
+        target: a.target ? JSON.parse(a.target) : null,
+        files: a.files.map((f) => ({ path: f.path, versions: f.versions })),
+        handoff: a.handedOff,
+        evidence: a.evidence,
+        integrated: a.integrated,
+        imported: a.imported,
+      };
+    }),
+    releases: releases.map((r) => ({ id: r.id, version: r.version, commit: r.commit })),
+  };
+}

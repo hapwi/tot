@@ -1,3 +1,4 @@
+import { parseGithubRemote } from "../github-deployment-history.ts";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -69,6 +70,8 @@ export async function preparePublication(
   base: string,
   head: string,
   token: unknown,
+  selectedPaths?: string[],
+  revalidate = () => {},
 ) {
   const target = await remoteBase(root);
   if (token !== target.token)
@@ -118,7 +121,9 @@ export async function preparePublication(
         }),
     );
     const imported = new Set(before.files.map((file) => file.path));
+    const selected = selectedPaths && new Set(selectedPaths);
     for (const file of before.files) {
+      if (selected && !selected.has(file.path)) continue;
       const entry = paths.get(file.path);
       const mode = file.mode & 0o111 ? "100755" : "100644";
       if (
@@ -142,9 +147,13 @@ export async function preparePublication(
     await git(temp, ["apply", "--index", "--", patch]);
     if ((await remoteBase(root)).token !== token)
       throw new Error("Remote moved during preparation. Recheck the base before publication.");
+    const tree = (await git(temp, ["write-tree"])).trim();
+    revalidate();
     renameSync(temp, final);
     return {
       path: final,
+      tree,
+      repository: parseGithubRemote(target.url)?.fullName ?? null,
       branch,
       baseCommit: target.commit,
       baseBranch: target.branch,
@@ -162,5 +171,17 @@ export async function preparePublication(
     );
   } finally {
     if (patch) rmSync(patch, { force: true });
+  }
+}
+
+export type PreparedPublication = Awaited<ReturnType<typeof preparePublication>>;
+/** A branch name alone does not identify which changes were published. */
+export async function matchingPreparedCommit(prep: PreparedPublication, commit: string) {
+  if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(commit)) return false;
+  try {
+    const metadata = (await git(prep.path, ["show", "-s", "--format=%P%n%T", commit])).trim();
+    return metadata === prep.baseCommit + "\n" + prep.tree;
+  } catch {
+    return false;
   }
 }

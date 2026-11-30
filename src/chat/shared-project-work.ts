@@ -1,3 +1,4 @@
+import { checkedGroup, groupRecord, listGroups, planGroups } from "./project-streams.ts";
 import { assertSeparateManagedWorkspace } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
   chunkSize,
@@ -57,9 +58,11 @@ type FileDraft = DraftBase & {
   upload?: { base: string | null; parts: string[]; size: number };
   previous?: DraftBase[];
 };
-type Assignment = {
+export type Assignment = {
   id: string;
   title: string;
+  stream?: string;
+  dependsOn?: string[];
   brief?: string; // Older assignments used their title as the entire brief.
   files: FileDraft[];
   status: "assigned" | "editing" | "ready" | "applying" | "integrated" | "withdrawn";
@@ -67,14 +70,14 @@ type Assignment = {
   evidence?: string;
   decision?: string;
   handedOff?: { runId: string; at: string };
-  integrated?: { threadId: string; runId: string; at: string };
+  integrated?: { snapshot?: string; threadId: string; runId: string; at: string };
   dispatchSession?: string;
   imported?: { workspace: string; assignment: string; revision: number };
   target?: string;
   taskId?: string;
   progress?: { text: string; runId: string; at: string };
 };
-type Board = {
+export type Board = {
   originId: string;
   projectId: string;
   environmentId: string;
@@ -244,7 +247,7 @@ export function projectTeamActivity(store: Store, projectId: string, ownerThread
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
   description:
-    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a managed workspace open optionally takes source files or directories to seed or a workspace to fork. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
+    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a managed workspace open optionally takes source files or directories to seed or a workspace to fork. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. Use stream and dependsOn on assignments. When asked to publish, plan-publication with the selected ids and revision groups connected work. Review membership and included dependencies. Run check with each group and command, then prepare-publication with that group and the live token. trace-group retrieves assignments, checks, preparations and observed PR or release receipts. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -259,6 +262,8 @@ export const sharedWorkTool: McpTool = {
           "tree",
           "materialize",
           "check",
+          "plan-publication",
+          "trace-group",
           "publication-status",
           "prepare-publication",
           "export",
@@ -301,6 +306,27 @@ export const sharedWorkTool: McpTool = {
       sourceId: { type: "string" },
       sourceRevision: { type: "integer" },
       snapshot: { type: "string" },
+      together: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          "Selected assignments to review together for one additional purpose, with evidence explaining why.",
+      },
+      stream: {
+        type: "string",
+        description: "Shared review purpose. Independent purposes can be separate PRs.",
+      },
+      dependsOn: {
+        type: "array",
+        items: { type: "string" },
+        description: "Prerequisite assignment IDs.",
+      },
+      ids: {
+        type: "array",
+        items: { type: "string" },
+        description: "Integrated assignments selected for publication planning.",
+      },
+      group: { type: "string", description: "Exact publication group ID from plan-publication." },
       command: {
         type: "string",
         description:
@@ -474,6 +500,46 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     )
       throw new Error("This thread is outside the team.");
   };
+  const publicationSource = (local: Board) => {
+    if (args.workspace === undefined) return local;
+    if (local.forkedFrom?.workspace !== args.workspace || local.head !== local.forkedFrom.snapshot)
+      throw new Error(
+        "Use a fresh fork of the exact reviewed workspace to recover its publication groups.",
+      );
+    const source = store.get<Board>(boardKey(actor.environmentId, local.forkedFrom.workspace));
+    if (
+      !source ||
+      source.projectId !== local.projectId ||
+      source.projectBot !== local.projectBot ||
+      source.head !== local.head ||
+      source.completed?.outcome !== "reviewed"
+    )
+      throw new Error("The reviewed publication source changed.");
+    return source;
+  };
+  if (action === "plan-publication" || action === "trace-group") {
+    return store.transaction(() => {
+      const board = load();
+      member(board);
+      if (action === "trace-group") {
+        if (args.group === undefined)
+          return { groups: listGroups(store, publicationSource(board)) };
+        const source = publicationSource(board);
+        const group = groupRecord(store, source, args.group);
+        return { trace: { board: source, id: group.id } };
+      }
+      lead(board);
+      revision(board);
+      return planGroups(
+        store,
+        publicationSource(board),
+        args.ids,
+        actor.runId,
+        args.together,
+        args.evidence,
+      );
+    });
+  }
   if (action === "publication-status" || action === "prepare-publication") {
     const board = load();
     lead(board);
@@ -481,15 +547,25 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     if (action === "publication-status")
       return { publication: { kind: "status" as const, root: actor.root } };
     revision(board);
-    if (board.completed?.outcome !== "reviewed")
+    const group =
+      args.group === undefined ? null : checkedGroup(store, publicationSource(board), args.group);
+    if (!group && board.assignments.some((a) => a.stream || a.dependsOn?.length))
+      throw new Error("Plan the selected streams and review each group before preparation.");
+    if (!group && board.completed?.outcome !== "reviewed")
       throw new Error("Finish the local review before preparing publication.");
     return {
       publication: {
         kind: "prepare" as const,
         root: actor.root,
         workspace: root,
-        base: board.exportBase ?? board.initialSnapshot,
-        head: board.head,
+        base: group?.base ?? board.exportBase ?? board.initialSnapshot,
+        head: group?.snapshot ?? board.head,
+        group: group?.id,
+        paths:
+          group &&
+          publicationSource(board)
+            .assignments.filter((a) => group.assignments.includes(a.id))
+            .flatMap((a) => a.files.map((f) => f.path)),
         token: args.token,
       },
     };
@@ -501,6 +577,10 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     lead(board);
     revision(board);
     if (!board.initialSnapshot) throw new Error("Choose a Tot-managed workspace.");
+    if (action === "materialize" && args.group !== undefined) {
+      const group = groupRecord(store, publicationSource(board), args.group, true);
+      return { snapshot: group.snapshot, path: materialize(store, group.snapshot, root) };
+    }
     const id = args.snapshot ?? board.head;
     if (typeof id !== "string") throw new Error("Choose a snapshot from history.");
     if (action === "export") {
@@ -716,11 +796,25 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         board.initialSnapshot ? projectPath(path) : label(path, 240),
       );
       const prior = board.assignments.find((item) => item.id === id);
+      const stream = args.stream === undefined ? prior?.stream : label(args.stream, 120);
+      const deps = args.dependsOn ?? prior?.dependsOn ?? [];
+      if (
+        !Array.isArray(deps) ||
+        deps.some(
+          (id) =>
+            typeof id !== "string" ||
+            !board.assignments.some((t) => t.id === id && t.status !== "withdrawn"),
+        )
+      )
+        throw new Error("Choose existing prerequisite assignment IDs.");
+      const dependsOn = [...new Set<string>(deps)].sort();
       const brief = prior && args.brief === undefined ? (prior.brief ?? prior.title) : args.brief;
       if (typeof brief !== "string" || !brief.trim() || brief.length > 64000)
         throw new Error("Provide the contributor's complete brief (up to 64,000 characters).");
       if (prior) {
         if (
+          stream !== prior.stream ||
+          JSON.stringify(dependsOn) !== JSON.stringify(prior.dependsOn ?? []) ||
           prior.imported ||
           prior.title !== title ||
           (prior.brief ?? prior.title) !== brief ||
@@ -759,7 +853,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
           if (blob && !board.initialSnapshot) store.set(`shared-work-blob:${blob}`, text);
           files.push({ path, base: blob, mode, versions: [] });
         }
-        board.assignments.push({ id, title, brief, files, status: "assigned" });
+        board.assignments.push({ id, title, brief, stream, dependsOn, files, status: "assigned" });
         save(board);
       }
       return {
@@ -842,6 +936,12 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       if (task.status === "integrated") return visible(board);
       if (board.initialSnapshot) {
         revision(board);
+        if (
+          task.dependsOn?.some(
+            (id) => !board.assignments.some((a) => a.id === id && a.status === "integrated"),
+          )
+        )
+          throw new Error("Integrate prerequisite assignments before this handoff.");
         if (task.status !== "ready") throw new Error("Choose a ready handoff.");
         const entries = new Map(snapshotRecord(store, board.head).files.map((f) => [f.path, f]));
         for (const file of task.files) {
@@ -887,7 +987,12 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         assertGit(board);
       }
       task.status = "integrated";
-      task.integrated = { threadId: actor.threadId, runId: actor.runId, at: timestamp() };
+      task.integrated = {
+        ...(board.initialSnapshot ? { snapshot: board.head } : {}),
+        threadId: actor.threadId,
+        runId: actor.runId,
+        at: timestamp(),
+      };
     } else if (action === "withdraw" || action === "revise") {
       lead(board);
       revision(board);
