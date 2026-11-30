@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Foundry can import an exact Git commit without changing the registered checkout. A withdrawn source-only workspace can retry with corrected inputs and keep its earlier snapshot.
+
 - Project bots can list their project’s pull requests and start local dev servers directly. When they delegate work, they report the outcome in their own replies. Worker reports stay in the project’s work history.
 
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
