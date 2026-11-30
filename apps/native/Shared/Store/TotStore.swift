@@ -325,7 +325,6 @@ final class TotStore {
     }
     var coordinatorActivityLabel: String? {
         let label = "\(nickname) Chat"
-        if !delegatedChildren.isEmpty { return label }
         if conversationTarget != nil {
             guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
         } else {

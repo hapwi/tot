@@ -64,13 +64,13 @@ try {
     const trigger = row.getByRole("button", { name: "View Tot activity" });
     await trigger.waitFor();
     assert.doesNotMatch(await row.innerText(), timer);
-    await trigger.click();
-    const menu = page.getByRole("dialog", { name: "Tot activity" });
     for (const name of ["Research", "Fixture lead"]) {
+      await row.getByRole("button", { name: `View ${name} activity` }).click();
+      const menu = page.getByRole("dialog", { name: `${name} activity` });
       await menu.getByRole("region", { name, exact: true }).getByText(timer).first().waitFor();
+      await page.keyboard.press("Escape");
     }
-    await page.keyboard.press("Escape");
-    console.log("PASS elapsed times appear inside the shared activity popover");
+    console.log("PASS each owner's card opens its own elapsed times");
   }
   if (projectBotOnly) {
     const at = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 10_000).toISOString();
@@ -83,6 +83,10 @@ try {
           { threadId: "build", title: "Build customer view", startedAt: at(2), status: "running", driverKind: "codex" },
           { threadId: "review", title: "Review layout", startedAt: at(4), status: "running" },
         ],
+      }, {
+        id: "football-bot", name: "nfl-pickem", projectId: "football", projectBot: true,
+        threads: [{ threadId: "football-lead", waitingForWorkers: true }],
+        workers: [{ threadId: "poll", title: "Build mandatory admin poll", status: "running" }],
       }],
     } }));
     await page.route("**/api/project-icon?projectId=tot-project*", (route) => route.fulfill({
@@ -91,7 +95,7 @@ try {
     }));
     await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&project-only");
     const pill = page.getByRole("button", { name: "View Tot project activity" });
-    await pill.getByText("Tot project is working", { exact: true }).waitFor();
+    await pill.getByText("Tot is working", { exact: true }).waitFor();
     assert.equal(await pill.locator("canvas").count(), 0, "the coordinator orb is absent");
     await pill.locator("img").waitFor({ state: "visible" });
     assert.doesNotMatch(await pill.innerText(), /\d+m/);
@@ -110,10 +114,23 @@ try {
     }, background);
     assert.match(await menu.getByRole("button", { name: /Review layout/ }).innerText(), /4m \d+s/);
     assert.equal(await pill.locator("img").getAttribute("src"), await menu.getByRole("button", { name: /Project bot/ }).locator("img").getAttribute("src"));
-    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity");
-    await page.getByRole("button", { name: "View project activity", exact: true }).getByText("Project activity").waitFor();
+    assert.equal(await menu.getByText("Build mandatory admin poll").count(), 0);
+    await page.keyboard.press("Escape");
+    const football = page.getByRole("button", { name: "View nfl-pickem activity" });
+    await football.getByText("nfl-pickem is working").waitFor();
+    await football.click();
+    const footballDetails = page.getByRole("dialog", { name: "nfl-pickem activity" });
+    await footballDetails.getByText("Build mandatory admin poll").waitFor();
+    assert.equal(await footballDetails.getByText("Build customer view").count(), 0);
+    const assistant = page.getByRole("button", { name: "View Tot activity", exact: true });
+    assert.equal(await assistant.count(), 0, "idle assistant has no card");
+    await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&project-only&active");
+    await assistant.locator("canvas").waitFor();
+    await pill.locator("img").waitFor();
+    await football.waitFor();
+    assert.equal(await page.getByText("Tot is working", { exact: true }).count(), 2);
     assert.deepEqual(errors, []);
-    console.log("PASS project-owned activity uses its own name and icon, groups multiple projects and retains worker details");
+    console.log("PASS project-owned activity uses its own name and icon, separates simultaneous projects and retains worker details");
   }
   const artifacts = resolve(process.env.TOT_ACTIVITY_FIXTURE_OUTPUT ?? "/tmp/tot-activity-cards");
   await mkdir(artifacts, { recursive: true });
@@ -146,14 +163,14 @@ try {
     assert.equal(await own.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
     assert.notEqual(
       await page
-        .locator('[data-slot="tot-working-card"]')
+        .locator('[data-slot="tot-working-card"]').first()
         .evaluate((el) => getComputedStyle(el).transitionDuration),
       "0s",
       "motion-enabled cards retain their entrance/exit transition",
     );
-    const project = page.getByRole("button", { name: "View Tot activity" });
+    const project = page.getByRole("button", { name: "View Project 0 activity" });
     await project.click();
-    await page.getByRole("dialog", { name: "Tot activity" }).waitFor();
+    await page.getByRole("dialog", { name: "Project 0 activity" }).waitFor();
     assert.equal(
       await page.getByRole("button", { name: "Project task 0", exact: true }).count(),
       1,
@@ -163,7 +180,7 @@ try {
       id: "worker-0",
       environmentId: "worker-env",
     });
-    await page.getByRole("dialog", { name: "Tot activity" }).waitFor({ state: "hidden" });
+    await page.getByRole("dialog", { name: "Project 0 activity" }).waitFor({ state: "hidden" });
     await project.click();
     await page.getByRole("button", { name: "Pause Project task 0", exact: true }).first().click();
     await page.waitForFunction(
@@ -177,8 +194,8 @@ try {
       runId: "run-0",
       environmentId: "worker-env",
     });
-    assert.equal(await row.getByRole("button").count(), 1, "only the Tot activity button sits above the composer");
-    assert.equal(await row.evaluate((el) => el.scrollWidth > el.clientWidth), false);
+    assert.equal(await row.getByRole("button").count(), 5, "the assistant and four project cards sit above the composer");
+    if (width <= 390) assert.ok(await row.evaluate((el) => el.scrollWidth > el.clientWidth));
     await page.keyboard.press("Escape");
     // Verify the actual virtualized transcript can scroll its last row above the dock.
     await page.evaluate(() => (window as any).connectionFixture.history());
@@ -209,7 +226,7 @@ try {
     );
     assert.equal(
       await page
-        .locator('[data-slot="tot-working-card"]')
+        .locator('[data-slot="tot-working-card"]').first()
         .evaluate((el) => getComputedStyle(el).transitionDuration),
       "0s",
     );

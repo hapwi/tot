@@ -118,7 +118,7 @@ export function groupBackgroundActivity(rows: readonly BackgroundActivityItem[])
   >();
   for (const row of rows) {
     const id = row.project
-      ? `project:${JSON.stringify([row.project.environmentId ?? null, row.project.id])}`
+      ? `project:${JSON.stringify([row.agent?.environmentId ?? row.project.environmentId ?? null, row.project.id])}`
       : row.id;
     const group = groups.get(id);
     if (group) {

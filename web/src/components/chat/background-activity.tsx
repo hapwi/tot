@@ -1,9 +1,9 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
-import { type ReactNode, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePersonas, type PersonaSummary, type PersonaWorkerSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
-import { LayersIcon, MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
+import { MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { useWarmThread } from "@/hooks/use-native-thread";
@@ -43,7 +43,6 @@ import {
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
-const threadKey = (agent: Agent) => JSON.stringify([agent.environmentId, agent.threadId]);
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
@@ -62,25 +61,31 @@ export function BackgroundActivity() {
   const name = prefs.nickname.trim() || "Tot";
   const personas = usePersonas();
   const environmentId = session?.environmentId;
-  const { projectAgents, groupedAgents } = useMemo(() => {
-    const projectAgents = new Map<string, Agent[]>();
-    const groupedAgents = new Set<string>();
-    if (environmentId && navigation) {
-      for (const persona of personas) {
-        if (!persona.projectBot) continue;
-        const members = projectBotActivityAgents(persona, agents, environmentId);
-        projectAgents.set(persona.id, members);
-        for (const member of members) groupedAgents.add(threadKey(member));
-      }
-    }
-    return { projectAgents, groupedAgents };
-  }, [agents, environmentId, navigation, personas]);
+  const { sections, groupedThreads } = useMemo(() => {
+    const groupedThreads = new Set<string>();
+    const sections = personas.flatMap((persona) => {
+      const projectAgents =
+        persona.projectBot && environmentId
+          ? projectBotActivityAgents(persona, agents, environmentId)
+          : undefined;
+      const section = personaDetails(persona, agents, projectAgents, environmentId);
+      if (!section.active) return [];
+      for (const root of section.roots) groupedThreads.add(root.threadId);
+      for (const id of section.workers.keys()) groupedThreads.add(id);
+      return [{ persona, projectAgents, ...section }];
+    });
+    return { sections, groupedThreads };
+  }, [agents, environmentId, personas]);
   const { projection, run, local, rows } = chatActivityRows({
     chat,
     session,
-    agents: groupedAgents.size
-      ? agents.filter((agent) => !groupedAgents.has(threadKey(agent)))
-      : agents,
+    groupedThreads,
+    agents:
+      environmentId && groupedThreads.size
+        ? agents.filter(
+            (agent) => agent.environmentId !== environmentId || !groupedThreads.has(agent.threadId),
+          )
+        : agents,
     projects,
     agentsLive: !agentsError,
     name,
@@ -112,137 +117,129 @@ export function BackgroundActivity() {
     });
     await Promise.all([store.loadAgents(), store.refresh()]);
   };
-  const sections = useMemo(
-    () =>
-      personas
-        .map((persona) => ({
-          persona,
-          ...personaDetails(persona, agents, projectAgents.get(persona.id), environmentId),
-        }))
-        .filter((section) => section.active),
-    [personas, agents, projectAgents, environmentId],
+  const groups = new Map(
+    groupBackgroundActivity(rows.filter((row) => !row.id.startsWith("coordinator:"))).map(
+      (group) => [group.id, group],
+    ),
   );
-  const background = rows.filter((row) => !row.id.startsWith("coordinator:"));
-  const owner = activityOwner(
-    foregroundWorking,
-    name,
-    sections.map(({ persona }) => persona),
-    background,
-    environmentId,
+  const stale = (chat?.status === "disconnected" || agentsError) && (
+    <p role="status" className="px-2 text-ui-xs text-muted-foreground">
+      Connection lost. Showing the last reported activity.
+    </p>
   );
-
+  const details = (members: BackgroundActivityItem[], close: () => void) => (
+    <BackgroundActivityCards
+      rows={members}
+      onAgentAction={onAgentAction}
+      onOpenAgent={(agent) => {
+        close();
+        navigation?.thread(agent.threadId, agent.environmentId ?? undefined, agent);
+      }}
+    />
+  );
   const since =
     run &&
     projection?.messages.some((message) => message.id === run.userMessageId && message.notification)
       ? (run.startedAt ?? run.requestedAt)
       : workStartedAt(run, chat?.pending?.submittedAt);
   return (
-    <WorkingCard
-      visible={foregroundWorking || sections.length > 0 || background.length > 0}
-      name={owner.name}
-      label={owner.label}
-      avatar={owner.avatar}
-      attention={false}
-      animate={animate}
-      mood={mood}
-    >
-      {(close) => (
-        <>
-          {(chat?.status === "disconnected" || agentsError) && (
-            <p role="status" className="px-2 text-ui-xs text-muted-foreground">
-              Connection lost. Showing the last reported activity.
-            </p>
-          )}
-          {foregroundWorking && (
+    <>
+      <WorkingCard
+        visible={foregroundWorking}
+        name={name}
+        label={`${name} is working`}
+        attention={false}
+        animate={animate}
+        mood={mood}
+      >
+        {() => (
+          <>
+            {stale}
             <div className="flex items-center justify-between gap-2 px-2 py-1 text-ui-xs">
-              <span>{coordinator?.label ?? `${name} is working`}</span>
+              <span>{coordinator?.label ?? name}</span>
               {since && <AgentElapsed status="running" startedAt={since} />}
             </div>
-          )}
-          {sections.map((section) => (
-            <PersonaActivityDetails
-              key={section.persona.id}
-              {...section}
-              projectAgents={projectAgents.get(section.persona.id)}
-              environmentId={environmentId}
-              close={close}
-              onAgentAction={onAgentAction}
-            />
-          ))}
-          {background.length > 0 && (
-            <BackgroundActivityCards
-              rows={background}
-              onAgentAction={onAgentAction}
-              onOpenAgent={(agent) => {
-                close();
-                navigation?.thread(agent.threadId, agent.environmentId ?? undefined, agent);
-              }}
-            />
-          )}
-          {!foregroundWorking && !sections.length && !background.length && (
-            <p className="p-2 text-ui-xs">No active work</p>
-          )}
-        </>
-      )}
-    </WorkingCard>
+          </>
+        )}
+      </WorkingCard>
+      {sections.map((section) => {
+        const { persona } = section;
+        const isProject = persona.projectBot && persona.projectId;
+        const key = isProject
+          ? `project:${JSON.stringify([environmentId ?? null, persona.projectId])}`
+          : persona.id;
+        const extra = groups.get(key);
+        groups.delete(key);
+        const owner =
+          persona.projectBot && persona.name.toLowerCase() === name.toLowerCase()
+            ? `${persona.name} project`
+            : persona.name;
+        return (
+          <WorkingCard
+            key={persona.id}
+            visible
+            name={owner}
+            label={`${persona.name} is working`}
+            avatar={<PersonaIcon persona={persona} className="size-4 shrink-0 rounded-sm" />}
+            attention={false}
+            animate={animate}
+            mood={mood}
+          >
+            {(close) => (
+              <>
+                {stale}
+                <PersonaActivityDetails
+                  {...section}
+                  environmentId={environmentId}
+                  close={close}
+                  onAgentAction={onAgentAction}
+                />
+                {extra && details(extra.members, close)}
+              </>
+            )}
+          </WorkingCard>
+        );
+      })}
+      {[...groups.values()].map(({ id, row, members }) => {
+        const project = row.project;
+        const title = project?.title ?? row.title;
+        const owner =
+          project && title.toLowerCase() === name.toLowerCase() ? `${title} project` : title;
+        const label =
+          project &&
+          members.some(
+            (member) => !member.attention && !(member.agent && isPausedWorker(member.agent)),
+          )
+            ? `${title} is working`
+            : row.label;
+        return (
+          <WorkingCard
+            key={id}
+            visible
+            name={owner}
+            label={label}
+            avatar={
+              project ? (
+                <ProjectFavicon project={project} className="size-4" />
+              ) : (
+                <MessageCircleIcon aria-hidden className="size-4" />
+              )
+            }
+            attention={row.attention}
+            animate={animate}
+            mood={mood}
+          >
+            {(close) => (
+              <>
+                {stale}
+                {details(members, close)}
+              </>
+            )}
+          </WorkingCard>
+        );
+      })}
+    </>
   );
-}
-
-function activityOwner(
-  foreground: boolean,
-  nickname: string,
-  personas: PersonaSummary[],
-  background: BackgroundActivityItem[],
-  environmentId?: string,
-) {
-  if (foreground) return { name: nickname, label: `${nickname} is working` };
-
-  const owners = new Map<string, { name: string; project: boolean; avatar: ReactNode }>();
-  const projectKey = (id: string, environment?: string | null) => JSON.stringify([environment, id]);
-  for (const persona of personas) {
-    const key =
-      persona.projectBot && persona.projectId
-        ? projectKey(persona.projectId, environmentId)
-        : `persona:${persona.id}`;
-    owners.set(key, {
-      name: persona.name,
-      project: Boolean(persona.projectBot),
-      avatar: <PersonaIcon persona={persona} className="size-4 shrink-0 rounded-sm" />,
-    });
-  }
-  for (const row of background) {
-    if (!row.project) continue;
-    const key = projectKey(row.project.id, row.agent?.environmentId ?? row.project.environmentId);
-    if (!owners.has(key))
-      owners.set(key, {
-        name: row.project.title,
-        project: true,
-        avatar: <ProjectFavicon project={row.project} className="size-4" />,
-      });
-  }
-  const knownOwners = [...owners.values()];
-  if (background.every((row) => row.project) && knownOwners.length) {
-    if (knownOwners.length === 1) {
-      const owner = knownOwners[0]!;
-      const name =
-        owner.project && owner.name.trim().toLowerCase() === nickname.trim().toLowerCase()
-          ? `${owner.name} project`
-          : owner.name;
-      return { name, label: `${name} is working`, avatar: owner.avatar };
-    }
-    if (knownOwners.every((owner) => owner.project)) {
-      return {
-        name: "project",
-        label: "Project activity",
-        avatar: <LayersIcon aria-hidden className="size-4" />,
-      };
-    }
-  }
-  return {
-    name: "current",
-    label: "Current activity",
-    avatar: <LayersIcon aria-hidden className="size-4" />,
-  };
 }
 
 const personaThreadRow =
@@ -612,6 +609,7 @@ function chatActivityRows({
   agents,
   projects,
   agentsLive,
+  groupedThreads,
   name,
 }: {
   chat: ReturnType<NonNullable<ReturnType<typeof useDirectChat>>["getState"]> | null;
@@ -619,6 +617,7 @@ function chatActivityRows({
   agents: Parameters<typeof backgroundActivity>[0]["agents"];
   projects: Parameters<typeof backgroundActivity>[0]["projects"];
   agentsLive: boolean;
+  groupedThreads: ReadonlySet<string>;
   name: string;
 }) {
   const projection = chat?.projection;
@@ -635,7 +634,10 @@ function chatActivityRows({
   const model = run?.modelSelection.model;
   const local = Boolean(chat && chatWorking(chat));
   const rows = backgroundActivity({
-    children: projection?.subagents ?? [],
+    children:
+      projection?.subagents.filter(
+        (child) => !child.childThreadId || !groupedThreads.has(child.childThreadId),
+      ) ?? [],
     agents,
     projects,
     chatEnvironmentId: session?.environmentId,
