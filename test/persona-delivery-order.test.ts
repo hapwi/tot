@@ -11,8 +11,6 @@ import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 import { workerResultLinks } from "../src/worker-facts.ts";
-import { workerUpdate } from "../web/src/lib/chat/worker-update.ts";
-import { timelineTurns } from "../web/src/lib/chat/turns.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import {
   nativeMessage,
@@ -27,7 +25,6 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   const store = new Store(directory),
     actAs = new ActAs(directory, store);
   store.set("project-bot-relay-started-at", projectRelayStart);
-  store.set("project-worker-result-started-at", projectRelayStart);
   actAs.save({ id: "reviewer", name: "Code Reviewer", instructions: "Review the requested code." });
   let dispatches = 0;
   const messages: {
@@ -425,7 +422,7 @@ async function seedWorkerCompletion(f: ReturnType<typeof fixture>) {
   return { bot, threadId };
 }
 
-test("a worker completion follows an unrelated steered reply as one distinct result", async (t) => {
+test("the project bot delivers its worker assessment and a later steered reply separately", async (t) => {
   const f = fixture(t);
   const { bot, threadId } = await seedWorkerCompletion(f);
   const changes = await f.threads.send(bot.id, "Improve the Changes view.", "changes", "changes");
@@ -452,36 +449,46 @@ test("a worker completion follows an unrelated steered reply as one distinct res
   await check();
   await check();
 
-  const entries = [...f.replies.entries()];
-  assert.equal(entries.length, 2);
-  assert.equal(entries[0]![1], `[[act-as:${bot.id}]]\n\nI included Changes in the design pass.`);
-  const [resultId, body] = entries[1]!;
-  assert.deepEqual(workerUpdate(resultId, body), {
-    title: "Calendar: Remove Synara notices",
-    failed: false, unreported: false,
-    summary: "Removed Synara notices locally. Release is on hold.",
-    result: "Removed Synara notices locally. Release is on hold.",
-    body: "> Removed Synara notices locally. Release is on hold.",
-  });
-  assert.deepEqual(workerResultLinks(f.store), [{
-    messageId: resultId, environmentId: "host", threadId: "license-worker",
-    runId: "exact-worker-run", title: "Calendar: Remove Synara notices",
-  }]);
-  assert.equal(f.recorded.filter((id) => id === resultId).length, 1);
-  const timeline = entries.map(([id, text]) => ({
-    kind: "message", key: id,
-    row: { item: { type: "assistant_message", messageId: id, text, streaming: false } },
-  })) as Parameters<typeof timelineTurns>[0];
-  const { marks } = timelineTurns(timeline);
-  assert.equal(marks.get(entries[0]![0])?.head, true);
-  assert.equal(marks.has(resultId), false, "the card is outside the ordinary reply group");
+  assert.deepEqual([...f.replies], [
+    ["act-as-reply:handoff:handoff", `[[act-as:${bot.id}]]\n\nThe Synara notices were removed.`],
+    ["act-as-reply:handoff", `[[act-as:${bot.id}]]\n\nI included Changes in the design pass.`],
+  ]);
+  assert.equal(f.recorded.length, 2);
+  assert.deepEqual(workerResultLinks(f.store), []);
 });
 
-test("a ready worker result waits for the main reply but not for a second model reply", async (t) => {
+test("one project bot reply can address a worker handoff and a user follow-up together", async (t) => {
   const f = fixture(t);
-  const { threadId } = await seedWorkerCompletion(f);
+  const { bot, threadId } = await seedWorkerCompletion(f);
+  const followup = await f.threads.send(bot.id, "And the release?", "release", "release");
+  f.projection.messages.push(
+    nativeMessage(followup.messageId!, { threadId, runId: "handoff", createdAt: "2026-11-29T10:18:00Z" }),
+    nativeMessage("combined", {
+      threadId, runId: "handoff", role: "assistant", createdAt: "2026-11-29T10:18:01Z",
+      text: "The notices are removed locally. The release is paused.",
+    }),
+  );
+  f.projection.runs[1]!.status = "completed";
   const check = () => (f.threads as unknown as { check(scope: Set<string>): Promise<void> }).check(new Set([threadId]));
+  await check();
+  f.restart();
+  await check();
+  assert.deepEqual([...f.replies], [["act-as-reply:handoff",
+    `[[act-as:${bot.id}]]\n\nThe notices are removed locally. The release is paused.`]]);
+  assert.equal(f.recorded.length, 1);
+});
+
+test("a worker result stays private until its project bot answers and the main reply finishes", async (t) => {
+  const f = fixture(t);
+  const { bot, threadId } = await seedWorkerCompletion(f);
+  const check = () => (f.threads as unknown as { check(scope: Set<string>): Promise<void> }).check(new Set([threadId]));
+  await check();
+  assert.deepEqual([...f.replies], []);
   f.mainSession.activeRunId = "current-main-reply";
+  f.projection.messages.push(nativeMessage("bot-assessment", {
+    threadId, role: "assistant", runId: "handoff", text: "Licensing is cleaned up locally. The release is still paused.",
+  }));
+  f.projection.runs[1]!.status = "completed";
   await check();
   assert.deepEqual([...f.replies], []);
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -489,11 +496,10 @@ test("a ready worker result waits for the main reply but not for a second model 
   f.store.set("chat-session:session", f.mainSession);
   t.mock.timers.tick(100);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  const entries = [...f.replies.entries()];
-  assert.deepEqual(entries.flatMap(([id, body]) => workerUpdate(id, body)?.result ?? []), [
-    "Removed Synara notices locally. Release is on hold.",
-  ]);
-  assert.equal(f.projection.runs[1]!.status, "running");
+  await check();
+  assert.deepEqual([...f.replies], [["act-as-reply:handoff",
+    `[[act-as:${bot.id}]]\n\nLicensing is cleaned up locally. The release is still paused.`]]);
+  assert.equal(f.recorded.length, 1);
 });
 
 test("catch-up retains historical bot replies and publishes a new handoff after restart", async (t) => {

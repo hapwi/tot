@@ -123,6 +123,7 @@ function fixture(t: test.TestContext) {
   writeFileSync(secretFile, secret);
   t.mock.method(chat.rpc, "runtime", () => ({
     environmentId: "native",
+    baseDir: directory,
     secretFile,
     workspace: directory,
   }));
@@ -796,7 +797,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /one async delegate_task per ready assignment in this turn/);
   assert.match(instructions, /After dispatching all ready assignments/);
   assert.match(instructions, /A settled or merged worker is read-only history/);
-  assert.match(instructions, /list existing project terminals with tot_terminal/);
+  assert.match(instructions, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
@@ -837,6 +838,20 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.deepEqual(listing.result.structuredContent.entries.map((entry: {name: string}) => entry.name), ["index.html"]);
   assert.equal((await files({ action: "read", path: "index.html" })).result.structuredContent.text, "<h1>Calendar</h1>");
   assert.equal((await files({ action: "read", path: "../outside" })).result.isError, true);
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_pull_requests"));
+  const rpcRequest = f.chat.rpc.request.bind(f.chat.rpc);
+  const lookups: unknown[] = [];
+  const prLookup = t.mock.method(f.chat.rpc, "request", async (method: string, input: any) => {
+    if (method !== "pullRequests.list") return rpcRequest(method as never, input as never);
+    lookups.push(input.projectIds);
+    return { entries: [], errors: [], providers: [], truncated: false, nextCursors: {} };
+  });
+  const projectPrList = await f.invoke("tot_pull_requests", {}, claims);
+  assert.deepEqual(projectPrList.result.structuredContent.pullRequests, []);
+  assert.equal(projectPrList.result.structuredContent.complete, true);
+  assert.equal((await f.invoke("tot_pull_requests", { projectIds: ["another"] }, claims)).result.isError, true);
+  assert.deepEqual(lookups, [["project"]]);
+  prLookup.mock.restore();
   const directControl = (evidence: string) =>
     f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
   assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);

@@ -198,20 +198,6 @@ export interface WorkerResultLink {
   runId: string;
   title?: string;
 }
-export type ProjectWorkerResult = WorkerResultLink & {
-  title: string;
-  status: "completed" | "failed" | "cancelled" | "interrupted";
-  text: string | null;
-};
-
-export function projectWorkerResultText(result: ProjectWorkerResult) {
-  const completed = result.status === "completed";
-  const text = result.text?.trim() || (completed
-    ? "The worker finished without a written result."
-    : `The worker run was ${result.status}.`);
-  return `**Worker update** · Run ${completed ? "completed" : "failed"} · ${result.title}\n\n${quote(text)}\n\n_Reported by the worker._`;
-}
-
 export function workerResultLinks(store: Store, limit = 100): WorkerResultLink[] {
   return (
     store.db

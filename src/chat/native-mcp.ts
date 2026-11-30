@@ -747,7 +747,7 @@ export class NativeMcp {
       assertCurrent();
       if (args.action !== "commands" && !selected)
         throw new Error(
-          "Choose a workspace owner from commands. If none exists, create a managed preview of this project's sources.",
+          "Choose the Foundry preview owner from commands. Use tot_terminal when the requested server belongs to an ordinary project checkout.",
         );
       const value = selected
         ? await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args)
