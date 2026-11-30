@@ -3,8 +3,8 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
-/** Refreshes the default tracking ref and advances an unused local default without changing a checkout. */
-export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) {
+/** Refreshes only the remote-tracking ref. Local branches and checkouts belong to the user. */
+export async function refreshDefaultTrackingRef(cwd: string, signal?: AbortSignal) {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   // A server started from a worker's Git environment must still use this project's repository.
   for (const name of [
@@ -17,7 +17,7 @@ export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) 
     delete env[name];
   const git = async (...args: string[]) =>
     (
-      await exec("git", ["--no-optional-locks", ...args], {
+      await exec("git", ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", ...args], {
         cwd,
         signal,
         timeout: 12_000,
@@ -31,7 +31,6 @@ export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) 
   const remotes = (await git("remote")).trim().split("\n").filter(Boolean);
   const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : null;
   if (!remote) return "unavailable";
-  const inventory = new Set((await git("worktree", "list", "--porcelain", "-z")).split("\0"));
   const refs = (await git("for-each-ref", "--format=%(refname)%09%(upstream)", "refs/heads")).split(
     "\n",
   );
@@ -67,20 +66,10 @@ export async function syncLocalDefaultBranch(cwd: string, signal?: AbortSignal) 
     "--",
   ];
   if (remoteTip.trim() !== tip) await git(...fetch, remote, `+${localRef}:${trackingRef}`);
-  if (inventory.has(`branch ${localRef}`)) return "checked-out";
   const localTip = (await git("rev-parse", "--verify", localRef)).trim();
   const fetchedTip = (await git("rev-parse", "--verify", trackingRef)).trim();
   if (localTip === fetchedTip) return "current";
-  const canFastForward = await git("merge-base", "--is-ancestor", localTip, fetchedTip).then(
-    () => true,
-    (error: { code?: number | string }) => {
-      if (error.code === 1) return false;
-      throw error;
-    },
-  );
-  if (!canFastForward) return "local-commits";
-  // A local, non-forced fetch enforces fast-forward at the write and also refuses any
-  // branch checked out in a linked worktree, including one opened after the inventory.
-  await git(...fetch, ".", `${fetchedTip}:${localRef}`);
-  return "updated";
+  const [ahead, behind] = (await git("rev-list", "--left-right", "--count", localTip + "..." + fetchedTip))
+    .trim().split(/\s+/).map(Number);
+  return ahead && behind ? "diverged" : ahead ? "ahead" : "behind";
 }

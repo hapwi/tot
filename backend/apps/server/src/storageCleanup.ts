@@ -605,15 +605,6 @@ const make = Effect.gen(function* () {
       yield* fs.writeFileString(temporary, JSON.stringify(value));
       yield* fs.rename(temporary, journalPath!);
     });
-    /**
-     * Why the project's own checkout was not fast-forwarded, when it was not. That checkout is the
-     * user's: on another branch, with local changes or with work running, it is left exactly as it
-     * is, and the delivered worktree's closeout still completes. (Tot: before, this held every
-     * closeout in the project as "kept" and its branches were never removed.)
-     */
-    let mainLeft: string | null = null;
-    const mainOutcome = () =>
-      mainLeft ? `main checkout left as is (${mainLeft})` : "main synchronized";
     const finalize = Effect.fnUntraced(function* (workspaceRoot: string, commonDir: string) {
       if (!target) return "missing exact closeout target";
       const repository = yield* git.execute({
@@ -691,75 +682,7 @@ const make = Effect.gen(function* () {
           branch: null,
         });
       }
-      mainLeft = yield* withWorkspaceLease(
-        workspaceRoot,
-        Effect.gen(function* () {
-          const mainObstruction = Effect.fnUntraced(function* () {
-            const latest = yield* readThreads(true);
-            if (
-              latest.threads.some(
-                (shell) =>
-                  (shell.worktreePath === null ||
-                    path.resolve(shell.worktreePath) === path.resolve(workspaceRoot)) &&
-                  shell.projectId === target.projectId &&
-                  !storageCleanupThreadIdle({ ...shell, worktreePath: workspaceRoot }, now),
-              )
-            )
-              return "main checkout has active work";
-            if (hasTerminal(workspaceRoot)) return "main checkout has an open terminal";
-            const sessions = yield* sql<{ payload_json: string }>`
-          SELECT payload_json FROM orchestration_v2_projection_provider_sessions WHERE status != 'stopped'
-        `;
-            for (const row of sessions) {
-              const session = yield* decodeCleanupSession(row.payload_json);
-              if (
-                (path.resolve(session.cwd) === path.resolve(workspaceRoot) ||
-                  inside(workspaceRoot, session.cwd)) &&
-                (yield* providerSessions.isLive(session.id))
-              )
-                return "main checkout has a live provider session";
-            }
-            return null;
-          });
-          const obstruction = yield* mainObstruction();
-          if (obstruction) return obstruction;
-          const remote = yield* git.resolvePrimaryRemoteName(workspaceRoot);
-          const main = yield* git.resolveDefaultBranchName(workspaceRoot, remote);
-          if (!main) return "default branch unavailable for main synchronization";
-          if (yield* branchChanged(workspaceRoot, main))
-            return "main checkout is on another branch";
-          const dirty = yield* localChangesReason(workspaceRoot, {
-            worktreeKeepWhen: "uncommitted-changes",
-          } as WorktreeCleanupRules);
-          if (dirty) return `main checkout ${dirty}`;
-          yield* git.fetchRemoteTrackingBranch({
-            cwd: workspaceRoot,
-            remoteName: remote,
-            remoteBranch: main,
-          });
-          const status = yield* git.execute({
-            operation: "StorageCleanup.mainAncestor",
-            cwd: workspaceRoot,
-            args: ["merge-base", "--is-ancestor", "HEAD", `refs/remotes/${remote}/${main}`],
-            allowNonZeroExit: true,
-          });
-          if (status.exitCode !== 0) return "main checkout has unmerged local commits";
-          const changed = yield* mainObstruction();
-          if (changed) return changed;
-          if (yield* branchChanged(workspaceRoot, main))
-            return "main checkout branch changed during fetch";
-          const finalChanges = yield* localChangesReason(workspaceRoot, {
-            worktreeKeepWhen: "uncommitted-changes",
-          } as WorktreeCleanupRules);
-          if (finalChanges) return `main checkout ${finalChanges}`;
-          yield* cleanupGit(
-            workspaceRoot,
-            ["-c", "merge.autostash=false", "merge", "--ff-only", "--no-overwrite-ignore", `refs/remotes/${remote}/${main}`],
-            "git merge --ff-only",
-          );
-          return null;
-        }),
-      );
+
       return null;
     });
     if (
@@ -798,7 +721,7 @@ const make = Effect.gen(function* () {
           entries.push({
             ...entry,
             outcome: reason ? "kept" : "removed",
-            reason: reason ?? `Delivered checkout closed out; ${mainOutcome()}.`,
+            reason: reason ?? `Delivered checkout closed out; main checkout left as is.`,
           });
         }),
       ).pipe(
@@ -1255,7 +1178,7 @@ const make = Effect.gen(function* () {
           const reason = yield* finalize(project.workspaceRoot, saved.commonDir);
           if (reason)
             return keep(`worktree removed; ${reason}`);
-          removalReason = target.discardLocalChanges ? `delivered checkout and authorized local files removed; ${mainOutcome()}` : `delivered checkout closed out; ${mainOutcome()}`;
+          removalReason = target.discardLocalChanges ? `delivered checkout and authorized local files removed; main checkout left as is` : `delivered checkout closed out; main checkout left as is`;
         }
         entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
         yield* gitManager.invalidateStatus(project.workspaceRoot);
