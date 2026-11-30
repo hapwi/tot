@@ -116,3 +116,34 @@ private struct WorkerResultActionStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.55 : 1)
     }
 }
+
+struct ProjectWorkerDetailsView: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    @State private var selected: WorkerReference?
+    let reports: [ChatMessage.WorkerDetail]
+
+    var body: some View {
+        DisclosureGroup(reports.count == 1 ? "Worker details" : "Worker details (\(reports.count))") {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(reports) { report in
+                    Text(report.title).font(.tot(.subheadline, weight: .semibold))
+                    ResultMarkdown(text: report.text.isEmpty ? "Worker run \(report.status)." : report.text, resultDetails: true)
+                    if report.truncated { Text("The full report is in the worker thread.") }
+                    Button("Open worker thread") {
+                        selected = store.threadReference(threadId: report.threadId, environmentId: report.environmentId)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.tot(.footnote))
+        .tint(theme.mutedForeground)
+        .sheet(item: $selected) { reference in
+            NavigationStack {
+                WorkerThreadView(worker: reference)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { selected = nil } } }
+            }.sheetSizing()
+        }
+    }
+}

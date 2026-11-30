@@ -719,6 +719,7 @@ export interface Settings {
   [key: `chat-request:${string}`]: SavedChatRequest;
   [key: `chat-decision:${string}`]: { phase: string; requestId: string; sessionId: string };
   [key: `artifacts:${string}`]: (VisualArtifact & { threadId?: string; createdAt?: string })[];
+  [key: `message-worker-details:${string}`]: import("./project-worker-details.ts").ProjectWorkerDetail[];
   [key: `message-artifacts:${string}`]: string[];
   [key: `chat-upload:${string}`]: {
     attachmentId: string;

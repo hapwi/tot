@@ -1,3 +1,4 @@
+import { projectWorkerDetails } from "../shared/project-worker-details.ts";
 import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
 import { requestCommand } from "../request-commands.ts";
@@ -3202,6 +3203,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const workId = row ? (JSON.parse(String(row.value)).event?.workId ?? null) : null,
       work = workId ? this.work(workId) : null;
     const id = `tot-chat-message:${session.environmentId}:${message.id}`;
+    const details = projectWorkerDetails(message);
+    if (details.length) this.store.set(`message-worker-details:${id}`, details);
     this.rememberThreadImages(id, message, session);
     this.store.put("messages", {
       id,

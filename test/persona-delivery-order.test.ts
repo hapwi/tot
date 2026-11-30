@@ -10,6 +10,7 @@ import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
+import { projectWorkerDetails } from "../src/shared/project-worker-details.ts";
 import { workerResultLinks } from "../src/worker-facts.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import {
@@ -45,6 +46,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
   const recorded: string[] = [];
+  const contexts = new Map<string, { records: readonly unknown[] }>();
   const visuals = new Map<string, unknown>();
   const followThroughs: { runId: string; sourceWorkId?: string }[] = [];
   let loseAcceptance = false;
@@ -106,8 +108,9 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
         };
       },
     },
-    recordFact: async (fact: { messageId: string; text: string; visual?: unknown }) => {
+    recordFact: async (fact: { messageId: string; text: string; visual?: unknown; context?: { records: readonly unknown[] } }) => {
       recorded.push(fact.messageId);
+      if (fact.context) contexts.set(fact.messageId, fact.context);
       if (fact.visual) visuals.set(fact.messageId, fact.visual);
       else replies.set(fact.messageId, fact.text);
       return fact;
@@ -164,6 +167,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     projection,
     replies,
     recorded,
+    contexts,
     visuals,
     followThroughs,
     childResults,
@@ -455,6 +459,12 @@ test("the project bot delivers its worker assessment and a later steered reply s
   ]);
   assert.equal(f.recorded.length, 2);
   assert.deepEqual(workerResultLinks(f.store), []);
+  const id = "act-as-reply:handoff:handoff";
+  const details = projectWorkerDetails({ id, role: "assistant", creationSource: "server", context: f.contexts.get(id) });
+  assert.deepEqual(details.map(r => [r.threadId, r.runId, r.text]), [
+    ["license-worker", "exact-worker-run", "Removed Synara notices locally. Release is on hold."],
+  ]);
+  assert.equal(f.contexts.has("act-as-reply:handoff"), false, "the later steered reply is unrelated");
 });
 
 test("one project bot reply can address a worker handoff and a user follow-up together", async (t) => {
@@ -476,11 +486,20 @@ test("one project bot reply can address a worker handoff and a user follow-up to
   assert.deepEqual([...f.replies], [["act-as-reply:handoff",
     `[[act-as:${bot.id}]]\n\nThe notices are removed locally. The release is paused.`]]);
   assert.equal(f.recorded.length, 1);
+  assert.equal(f.contexts.get("act-as-reply:handoff")?.records.length, 1);
 });
 
 test("a worker result stays private until its project bot answers and the main reply finishes", async (t) => {
   const f = fixture(t);
   const { bot, threadId } = await seedWorkerCompletion(f);
+  const wake = f.projection.messages.find(message => "delegatedCompletion" in message) as ChatProjection["messages"][number];
+  wake.delegatedCompletion!.taskIds.push("docs-task", "license-task");
+  for (const id of ["docs", "unrelated"]) {
+    f.childResults.subagents.push({ ...f.childResults.subagents[0], id: id + "-task",
+      childThreadId: id + "-worker", title: id, result: id === "docs" ? "x".repeat(8001) : "unrelated" });
+    f.childResults.contextTransfers.push({ ...f.childResults.contextTransfers[0]!, id: id + "-transfer",
+      sourceThreadId: id + "-worker", sourcePoint: { ...f.childResults.contextTransfers[0]!.sourcePoint, runId: id + "-run" } });
+  }
   const check = () => (f.threads as unknown as { check(scope: Set<string>): Promise<void> }).check(new Set([threadId]));
   await check();
   assert.deepEqual([...f.replies], []);
@@ -500,6 +519,11 @@ test("a worker result stays private until its project bot answers and the main r
   assert.deepEqual([...f.replies], [["act-as-reply:handoff",
     `[[act-as:${bot.id}]]\n\nLicensing is cleaned up locally. The release is still paused.`]]);
   assert.equal(f.recorded.length, 1);
+  const id = "act-as-reply:handoff";
+  const details = projectWorkerDetails({ id, role: "assistant", creationSource: "server", context: f.contexts.get(id) });
+  assert.deepEqual(details.map(r => r.threadId), ["license-worker", "docs-worker"]);
+  assert.equal(details[1]?.text.length, 8000);
+  assert.equal(details[1]?.truncated, true);
 });
 
 test("catch-up retains historical bot replies and publishes a new handoff after restart", async (t) => {

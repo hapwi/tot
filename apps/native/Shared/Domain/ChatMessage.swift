@@ -17,6 +17,12 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
             HTMLVisualReference(attachmentId: id, title: title, height: height ?? 480, heights: heights)
         }
     }
+    struct WorkerDetail: Codable, Equatable, Identifiable, Sendable {
+        let title, threadId, runId, environmentId, status, text: String
+        let truncated: Bool
+        var id: String { runId }
+    }
+    var workerDetails: [WorkerDetail]? = nil
     var artifacts: [Artifact]? = nil
     var streaming: Bool?
     var photos: [Photo]?

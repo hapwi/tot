@@ -235,6 +235,9 @@ struct ResponseView: View {
                             replyText(message, lead: leads.contains(message.id))
                         }
                         if message.personaReply != nil {
+                            if let reports = message.workerDetails, !reports.isEmpty {
+                                ProjectWorkerDetailsView(reports: reports)
+                            }
                             ForEach(store.state?.coordinator?.worktreeCleanups?.filter { $0.messageId == message.sourceID } ?? []) { card in
                                 WorktreeCleanupCard(card: card)
                             }

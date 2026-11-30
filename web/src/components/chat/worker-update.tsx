@@ -7,7 +7,10 @@ import {
   MessagesSquareIcon,
   ReplyIcon,
 } from "@/components/icons";
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import type { ProjectWorkerDetail } from "../../../../src/shared/project-worker-details";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Markdown } from "@/components/markdown";
 import { CopyButton } from "@/components/copy-button";
 import { splitWorkerTitle, workerResultPreview, type WorkerUpdate } from "@/lib/chat/worker-update";
@@ -16,6 +19,33 @@ import { Button } from "@/components/ui/button";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { ProjectFavicon } from "@/components/agent-task";
 import { useKnownProjects } from "@/state/selectors";
+
+export function ProjectWorkerDetails({ reports }: { reports: ProjectWorkerDetail[] }) {
+  const navigation = useContext(LocalNavigationContext);
+  if (!reports.length) return null;
+  return (
+    <Collapsible className="group mt-1">
+      <CollapsibleTrigger asChild>
+        <Button size="xs" variant="ghost" className="text-muted-foreground">
+          <ChevronDownIcon aria-hidden className="size-3 group-data-[state=closed]:-rotate-90" />
+          Worker details{reports.length > 1 && ` (${reports.length})`}
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-3 border-l pl-3">
+        {reports.map(report => (
+          <section key={report.runId}>
+            <h4 className="text-ui font-medium">{report.title}</h4>
+            {report.text ? <Markdown text={report.text} /> : <p>Worker run {report.status}.</p>}
+            {report.truncated && <p className="text-xs text-muted-foreground">The full report is in the worker thread.</p>}
+            {navigation && <Button variant="link" size="xs" onClick={() => navigation.thread(report.threadId, report.environmentId)}>
+              Open worker thread
+            </Button>}
+          </section>
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
 export function WorkerFilesCard({
   caption,

@@ -1,3 +1,4 @@
+import { workerDetailKind } from "../shared/project-worker-details.ts";
 import { isRecord } from "../shared/json.ts";
 import { createHash } from "node:crypto";
 import type { Persona } from "../act-as.ts";
@@ -111,6 +112,33 @@ export function projectBots(store: Pick<Store, "get">): Persona[] {
       instructions: "",
     };
   });
+}
+
+/** Publish only the completed assignments named in this server-generated wake. */
+export function projectWorkerDetailContext(projection: ChatProjection, input: ChatProjection["messages"][number], environmentId: string) {
+  const wake = input.delegatedCompletion;
+  if (!wake || input.createdBy !== "agent" || input.creationSource !== "server") return undefined;
+  const records = [...new Set(wake.taskIds)].flatMap(id => {
+    const task = projection.subagents.find(item => item.id === id);
+    if (!task?.childThreadId || !task.completedAt || task.origin !== "app_owned" ||
+        task.threadId !== projection.thread.id || task.runId !== wake.parentRunId ||
+        task.completionDelivery?.state === "disposed" ||
+        !["completed", "failed", "cancelled", "interrupted"].includes(task.status)) return [];
+    const matches = (projection.contextTransfers ?? []).filter(row => row.type === "subagent_result" &&
+      row.status === "consumed" && row.sourceThreadId === task.childThreadId &&
+      row.targetThreadId === projection.thread.id && row.targetRunId === task.runId &&
+      row.createdAt === task.completedAt);
+    const runId = matches.length === 1 && matches[0]?.sourcePoint?.runId;
+    if (!runId) return [];
+    const text = task.result?.trim() ?? "";
+    const title = task.title?.trim().slice(0, 200) || "Worker result";
+    return [{ version: 1 as const, contextId: createHash("sha256").update(id).digest("hex"),
+      label: title, kind: workerDetailKind, payload: {
+        title, threadId: task.childThreadId, runId, environmentId, status: task.status,
+        text: text.slice(0, 8000), truncated: text.length > 8000,
+      } }];
+  });
+  return records.length ? { version: 1 as const, records: records.slice(0, 200) } : undefined;
 }
 
 /** A child-result run derives its authority from the actual originating input, not its result text. */

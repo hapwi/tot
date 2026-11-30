@@ -11,7 +11,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerThreads } from "./project-bots.ts";
+import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, projectWorkerThreads } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 
@@ -168,6 +168,7 @@ function handoffReplies(projection: ChatProjection, run: Run, replies: ReturnTyp
   const foreground = steer ? replies.filter(reply => !earlier.includes(reply)) : [];
   const separate = Boolean(steer && earlier.length);
   return {
+    input,
     summary: earlier.length ? earlier : foreground,
     foreground,
     summaryId: separate ? `act-as-reply:${run.id}:handoff` : `act-as-reply:${run.id}`,
@@ -1468,12 +1469,15 @@ export class PersonaThreads {
           };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
           if (!workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
+          const environment = this.main.session()?.environmentId;
           const relayed =
             workerUpdateDelivered || (alreadyPublished && !attachments.length)
               ? true
               : await this.main
                   .recordFact({
                     messageId: result.messageId,
+                    context: handoff && result.messageId === handoff.summaryId && environment
+                      ? projectWorkerDetailContext(projection, handoff.input, environment) : undefined,
                     text: alreadyPublished || !text ? `[[act-as:${id}]]` : `[[act-as:${id}]]\n\n${text}`,
                     attempt: 1,
                     ...(attachments.length ? { attachments } : {}),
@@ -1598,6 +1602,7 @@ export class PersonaThreads {
         const relayed = await this.main.recordFact({
           messageId,
           text: `[[act-as:${id}]]\n\n${shared}`,
+          context: projectWorkerDetailContext(projection, input, session.environmentId),
           attempt: 1,
           ...(attachments.length ? { attachments } : {}),
         }, () => {
