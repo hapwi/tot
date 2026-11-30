@@ -71,6 +71,17 @@ function fixture(t: test.TestContext) {
       for (const [path, text] of Object.entries(files)) {
         const read = sharedProjectWork(store, contributor, { action: "read", id, path });
         const version = Reflect.get(read, "version");
+        const bytes = text === null ? null : Buffer.from(text);
+        if (bytes && bytes.length > 256 * 1024) {
+          const size = 192 * 1024;
+          for (let offset = 0; offset < bytes.length; offset += size)
+            sharedProjectWork(store, contributor, {
+              action: "chunk", id, path, version, offset,
+              text: bytes.subarray(offset, offset + size).toString("base64"),
+              final: offset + size >= bytes.length,
+            });
+          continue;
+        }
         sharedProjectWork(store, contributor, {
           action: text === null ? "remove" : "write", id, path, text, version,
         });
@@ -183,22 +194,38 @@ test("the same Foundry owner can reconcile a publication conflict without changi
   await assert.rejects(w.run("prepare-publication", { ...candidate, token: await w.status() }), /base moved/);
 });
 
-test("Foundry reconciles non-overlapping upstream and reviewed edits to one file", async (t) => {
+test("Foundry reconciles clean edits and targeted resolutions in a full-size changelog", async (t) => {
   const f = fixture(t);
   const w = f.workspace("a");
-  f.advanceRemote({ "base.txt": "first\nsecond\nthird\nfourth\nfifth\n" });
+  const body = Array.from({ length: 6000 }, (_, i) => `Published change number ${i} with a long description.\n`).join("");
+  assert.ok(Buffer.byteLength(body) > 256 * 1024);
+  f.advanceRemote({ "base.txt": "first\n" + body + "last\n" });
   await runProjectWork(f.store, w.actor, { action: "open" });
-  w.propose("fix", { "base.txt": "first\nsecond\nthird\nfourth\nreviewed\n" }, "Fix");
+  w.propose("fix", { "base.txt": "first\n" + body + "reviewed\n" }, "Fix");
   w.finish();
   const [original] = w.plan();
-  f.advanceRemote({ "base.txt": "upstream\nsecond\nthird\nfourth\nfifth\n" });
+  f.advanceRemote({ "base.txt": "upstream\n" + body + "last\n" });
   const next = await w.run("reconcile-publication", {
     group: original.id, snapshot: original.snapshot, token: await w.status(),
   });
   assert.ok("status" in next && next.status === "reconciled");
   const copy = w.decide("materialize", { group: next.group, snapshot: next.snapshot });
   assert.ok("path" in copy && copy.path);
-  assert.equal(readFileSync(join(copy.path, "base.txt"), "utf8"), "upstream\nsecond\nthird\nfourth\nreviewed\n");
+  assert.equal(readFileSync(join(copy.path, "base.txt"), "utf8"), "upstream\n" + body + "reviewed\n");
+
+  f.advanceRemote({ "base.txt": "upstream\n" + body + "upstream-end\n" });
+  const reconcile = { group: original.id, snapshot: original.snapshot, token: await w.status() };
+  await assert.rejects(w.run("reconcile-publication", {
+    ...reconcile, resolutions: { "base.txt": { find: "Published change number ", replace: "Ambiguous" } },
+  }), /exactly one passage/);
+  const resolved = await w.run("reconcile-publication", {
+    ...reconcile, resolutions: { "base.txt": { find: "\nupstream-end\n", replace: "\nupstream-end\nreviewed\n" } },
+  });
+  assert.ok("status" in resolved && resolved.status === "reconciled");
+  const resolvedCopy = w.decide("materialize", { group: resolved.group, snapshot: resolved.snapshot });
+  assert.ok("path" in resolvedCopy && resolvedCopy.path);
+  assert.equal(readFileSync(join(resolvedCopy.path, "base.txt"), "utf8"),
+    "upstream\n" + body + "upstream-end\nreviewed\n");
 });
 
 test("combined fork preparation and export include inherited changes without folding them into independent groups", async (t) => {

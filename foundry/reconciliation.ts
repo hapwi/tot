@@ -1,27 +1,28 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Store } from "../src/store.ts";
 import {
-  chunkSize, projectPath, readVersion, saveBytes, writeSnapshotFile, type ProjectSnapshot,
+  chunkSize, projectPath, readTextVersion, readVersion, saveBytes, type ProjectSnapshot,
 } from "./snapshots.ts";
 
 type Entry = ProjectSnapshot["files"][number];
 const same = (a?: Entry, b?: Entry) => a?.blob === b?.blob && a?.mode === b?.mode;
+const mergeLimit = 2 * 1024 * 1024;
 
 function mergeText(store: Store, base: Entry, current: Entry, reviewed: Entry) {
-  const texts = [current, base, reviewed].map((file) => readVersion(store, file.blob));
-  if (texts.some((file) => !("text" in file))) return null;
+  const texts = [current, base, reviewed].map((file) => readTextVersion(store, file.blob, mergeLimit));
+  if (texts.some((text) => text === null)) return null;
   const working = mkdtempSync(join(store.directory, "project-merge-"));
   try {
     const names = ["current", "base", "reviewed"];
-    [current, base, reviewed].forEach((file, i) =>
-      writeSnapshotFile(store, file, join(working, names[i]!)),
+    texts.forEach((text, i) =>
+      writeFileSync(join(working, names[i]!), text!, { flag: "wx", mode: 0o600 }),
     );
     try {
       const result = execFileSync("git", ["merge-file", "--stdout", "--", ...names], {
         cwd: working, env: { PATH: process.env.PATH }, timeout: 5000,
-        maxBuffer: 3 * chunkSize, stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 3 * mergeLimit, stdio: ["ignore", "pipe", "pipe"],
       });
       return saveBytes(store, result);
     } catch (error) {
@@ -32,6 +33,24 @@ function mergeText(store: Store, base: Entry, current: Entry, reviewed: Entry) {
   } finally {
     rmSync(working, { recursive: true, force: true });
   }
+}
+
+function resolutionText(store: Store, path: string, current: Entry | undefined, value: object) {
+  const { text, find, replace } = value as { text?: unknown; find?: unknown; replace?: unknown };
+  if (typeof text === "string") {
+    if (Buffer.byteLength(text) > chunkSize || text.includes("\0"))
+      throw new Error("Supply text of at most 192 KiB to resolve " + path);
+    return text;
+  }
+  if (typeof find !== "string" || !find || typeof replace !== "string" ||
+      Buffer.byteLength(find) + Buffer.byteLength(replace) > chunkSize ||
+      find.includes("\0") || replace.includes("\0"))
+    throw new Error("Supply replacement text or a small find and replace for " + path);
+  const original = current && readTextVersion(store, current.blob, mergeLimit);
+  const at = original?.indexOf(find) ?? -1;
+  if (original == null || at < 0 || original.indexOf(find, at + 1) >= 0)
+    throw new Error("Match exactly one passage in the current version of " + path);
+  return original.slice(0, at) + replace + original.slice(at + find.length);
 }
 
 /** Starts from the remote tree and applies only the exact reviewed delta. */
@@ -71,13 +90,10 @@ export function reconcileFiles(
         resolutions.delete(path);
         if (resolution === "take-current") next = current;
         else if (resolution === "take-reviewed") next = reviewed;
-        else if (resolution && typeof resolution === "object" &&
-            typeof (resolution as { text?: unknown }).text === "string") {
-          const content = Buffer.from((resolution as { text: string }).text);
-          if (content.length > chunkSize || content.includes(0))
-            throw new Error("Supply text of at most 192 KiB to resolve " + path);
+        else if (resolution && typeof resolution === "object") {
+          const content = Buffer.from(resolutionText(store, path, current, resolution));
           next = { path, blob: saveBytes(store, content), mode: mode ?? current?.mode ?? reviewed?.mode ?? 0o644 };
-        } else throw new Error("Choose take-current, take-reviewed or replacement text for " + path);
+        } else throw new Error("Choose take-current, take-reviewed or a text edit for " + path);
       } else {
         conflicts.push({
           path,
