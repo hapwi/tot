@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can list their project’s pull requests and start local dev servers directly. When they delegate work, they report the outcome in their own replies. Worker reports stay in the project’s work history.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

@@ -14,6 +14,7 @@ import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
+import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
 import { inspectProjectFiles, projectFilesTool } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
@@ -4107,7 +4108,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
-            ...(registeredPersona() && projectBot ? [projectMemoryTool, projectFilesTool] : []),
+            ...(registeredPersona() && projectBot ? [projectMemoryTool, projectFilesTool, {
+              ...projectPullRequestsTool,
+              description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
+            }] : []),
             ...(child
               ? []
               : [
@@ -4197,6 +4201,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             id: body.id,
             result: { content: [{ type: "text", text: JSON.stringify(value) }] },
           });
+        }
+        if (child && params.name === projectPullRequestsTool.name) {
+          const projectId = childProjection?.thread.projectId;
+          if (!registeredPersona() || !projectBot || !projectId)
+            throw new Error("Only a registered project bot can read its project’s pull requests.");
+          const args = (params.arguments ?? {}) as Record<string, unknown>;
+          if (args.projectIds !== undefined &&
+              !(Array.isArray(args.projectIds) && args.projectIds.length === 1 && args.projectIds[0] === projectId))
+            throw new Error("This bot can only read pull requests for its own project.");
+          const value = await readRegisteredProjectPullRequests(this.rpc, { ...args, projectIds: [projectId] }, assertInvocation);
+          assertInvocation();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
         }
         if (params.name === projectFilesTool.name) {
           if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)

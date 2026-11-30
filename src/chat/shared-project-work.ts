@@ -133,7 +133,7 @@ export const sharedWorkTool: McpTool = {
 export const projectPreviewTool: McpTool = {
   name: "tot_project_preview",
   description:
-    "Manage this project's combined development preview. List workspaces and their verified commands. On a user request to run a dev server, backend or alias (including CVX), run its exact project command here. If no matching definition exists, report it. Services share private loopback. Stop one named service without stopping its peers.",
+    "Manage this project's combined development preview. List workspaces and their verified commands. For a Foundry preview, run its exact dev server, backend or alias command here. Use tot_terminal for ordinary project checkout servers. If no matching definition exists, report it. Services share private loopback. Stop one named service without stopping its peers.",
   inputSchema: {
     type: "object",
     properties: {
