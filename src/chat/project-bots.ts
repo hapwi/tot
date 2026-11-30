@@ -11,8 +11,8 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Supply a workspace owner from the team list to read its internal discussion, and its before cursor for older messages. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
+  inputSchema: { type: "object", properties: { owner: { type: "string" }, before: { type: "integer", minimum: 1 } }, additionalProperties: false },
 };
 
 type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];

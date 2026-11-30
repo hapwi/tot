@@ -64,6 +64,8 @@ test("a persona uses its active run model even when reused provider metadata nam
 test("a reopened worker paints saved history with the host's live status, never 'Syncing'", () => {
   const agent = { status: "completed", runId: "run-1", attention: null };
   const stale = { status: "running" };
+  assert.equal(nativeThreadStatus({ stream: "live", loaded: true, run: null, agent,
+    lastRunStatus: "completed", lastReply: "Blocked before implementation." }).label, "Blocked");
   for (const stream of ["connecting", "synchronizing"] as const)
     assert.deepEqual(nativeThreadStatus({ stream, loaded: true, run: stale, agent }), {
       label: "Finished",

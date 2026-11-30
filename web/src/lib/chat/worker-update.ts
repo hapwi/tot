@@ -4,12 +4,18 @@ import { plainSummary } from "../outcomes.ts";
 export type WorkerUpdate = {
   title: string;
   failed: boolean;
+  blocked?: true;
   /** The run ended on a one-line statement of intent ("I'll trace…") without reporting a result. */
   unreported: boolean;
   summary: string | null;
   result: string;
   body: string;
 };
+
+/** An explicit outcome heading from the worker, independent of the provider run ending. */
+export function reportsBlocked(text: string) {
+  return /^(?:\*\*)?Blocked(?:\*\*)?(?:[.:\s]*$|[.:—]| before\b| on\b| by\b)/i.test(text.trimStart().split("\n", 1)[0] ?? "");
+}
 
 function outcomeSummary(text: string) {
   const withoutCommit = text.replace(
@@ -107,6 +113,7 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
   return {
     title: subject || (failed ? "Worker problem" : "Worker result"),
     failed,
+    ...(reportsBlocked(result) ? { blocked: true as const } : {}),
     unreported,
     summary: outcomeSummary(result),
     result: visible,

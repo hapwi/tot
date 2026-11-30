@@ -126,6 +126,16 @@ function managedSource(f: ReturnType<typeof setup>, id = "a") {
   return { actor, checkout, call, board };
 }
 
+test("a new Foundry workspace shares all tracked working files by default", (t) => {
+  const f = setup(t);
+  const source = managedSource(f);
+  source.call("open");
+  assert.deepEqual(Reflect.get(source.call("tree"), "files").map((f: {path: string}) => f.path), ["first.js", "second.js"]);
+  assert.equal(Reflect.get(source.call("inspect", {path: "first.js"}), "text"), "unfinished user work");
+  const initial = source.board();
+  assert.deepEqual(source.call("open"), initial);
+});
+
 test("managed source imports the pinned Git tree instead of stale, dirty registered files", (t) => {
   const f = setup(t);
   const source = managedSource(f);
@@ -243,7 +253,7 @@ test("managed source retries an empty board but never replaces a board with with
   const f = setup(t);
   const source = managedSource(f);
   const sourceCommit = git(f.root, "rev-parse", "HEAD");
-  source.call("open");
+  source.call("open", { paths: [] });
   assert.throws(() => source.call("open", { sourceCommit }), /team changed/);
   source.call("open", { sourceCommit, revision: source.board().revision });
   assert.equal(
@@ -825,6 +835,23 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
       assert.equal((await request(actor, {}, name)).isError, true);
   }
   assert.equal(nativeMutations, 2);
+  const message = { action: "discuss", id: "b", text: "The first export is named alpha." };
+  assert.ok(!(await request(a, message)).isError);
+  assert.ok(!(await request(a, message)).isError);
+  const peerRead = await request(b, { action: "read", id: "a" });
+  const [note] = peerRead.structuredContent.workspaceMessages;
+  assert.equal(peerRead.structuredContent.workspaceMessages.length, 1);
+  assert.deepEqual([note.from, note.assignment, note.to, note.text], [a.threadId, "a", "b", message.text]);
+  assert.equal((await request(b, { action: "discuss", id: "unknown", text: "question" })).isError, true);
+  for (let i = 0; i < 12; i++) {
+    assert.ok(!(await request(b, { action: "discuss", text: "Update " + i })).isError);
+  }
+  const newest = (await request(f.actor, { action: "discussion" })).structuredContent;
+  assert.equal(newest.messages.length, 12);
+  assert.equal(newest.messages.at(-1).text, "Update 11");
+  const older = (await request(a, { action: "discussion", before: newest.before })).structuredContent;
+  assert.deepEqual(older.messages, [note]);
+  assert.equal(older.before, null);
   const progress = await request(a, {
     action: "progress",
     id: "a",

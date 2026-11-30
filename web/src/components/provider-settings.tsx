@@ -1,3 +1,4 @@
+import { ChoicePicker } from "@/components/choice-picker";
 import { useEffect, useState } from "react";
 import {
   CheckIcon,
@@ -515,17 +516,12 @@ function AddProvider({ drivers, report }: { drivers: string[]; report: Report })
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               Provider
-              <select
-                className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              <ChoicePicker
+                label="Provider"
                 value={driver}
-                onChange={(event) => setDriver(event.target.value)}
-              >
-                {drivers.map((value) => (
-                  <option key={value} value={value}>
-                    {providerLabel(value)}
-                  </option>
-                ))}
-              </select>
+                onChange={setDriver}
+                options={drivers.map((value) => ({ value, label: providerLabel(value) }))}
+              />
             </label>
             <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
               Instance ID

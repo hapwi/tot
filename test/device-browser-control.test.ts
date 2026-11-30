@@ -160,6 +160,19 @@ test("a user’s shared tab remains interactive until explicitly claimed", async
   assert.equal(f.device.controlOf(f.page.id), null, "using an unclaimed tab does not reserve it");
 });
 
+test("an explicit preview reveals the bound desktop page and preserves its controller", async (t) => {
+  const f = await fixture(t, { totOpened: true });
+  const revealed: string[] = [];
+  f.device.revealPage = (id) => { revealed.push(id); };
+  const device = f.device as unknown as { manageTabs(command: unknown): Promise<unknown> };
+  const reveal = (threadId: string) => device.manageTabs({ operation: "reveal",
+    localTabId: f.page.id, binding: { threadId, tabId: "tab" } });
+  assert.deepEqual(await reveal("unrelated"), { error: "changed" });
+  assert.deepEqual(await reveal("thread"), { status: "revealed" });
+  assert.deepEqual(revealed, [f.page.id]);
+  assert.equal(f.device.controlOf(f.page.id), "tot");
+});
+
 test("claiming a user's tab holds it for Tot", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const f = await fixture(t);

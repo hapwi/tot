@@ -1,3 +1,4 @@
+import { Switch } from "@/components/ui/switch";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -440,11 +441,11 @@ export function SimulatorSurfaceView({
                 </p>
               </div>
               <label className="flex items-center gap-2 text-ui">
-                <input
-                  type="checkbox"
+                <Switch
+                  size="sm"
                   checked={useSshAlias}
                   disabled={Boolean(busy)}
-                  onChange={(event) => setUseSshAlias(event.target.checked)}
+                  onCheckedChange={(checked) => setUseSshAlias(checked)}
                 />
                 Use an existing SSH alias on the Tot host
               </label>
@@ -486,13 +487,12 @@ export function SimulatorSurfaceView({
             </form>
             {enabled && (
               <label className="flex items-start gap-2.5 border-t pt-4 text-sm">
-                <input
-                  type="checkbox"
+                <Switch
+                  size="sm"
                   checked={state.agentAccessEnabled}
                   disabled={Boolean(busy)}
-                  className="mt-0.5 size-4 accent-primary"
-                  onChange={(event) =>
-                    void act("Updating agent access…", () => configure(true, event.target.checked))
+                  onCheckedChange={(checked) =>
+                    void act("Updating agent access…", () => configure(true, checked))
                   }
                 />
                 <span>

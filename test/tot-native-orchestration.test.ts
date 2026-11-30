@@ -9,6 +9,7 @@ import { providerInstructions } from "../src/provider/instructions.ts";
 import { ActAs } from "../src/act-as.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
+import { sharedProjectWork } from "../foundry/workspace.ts";
 import { controlProjectWorker } from "../src/chat/project-worker-control.ts";
 import {
   isTotConversationThread,
@@ -852,6 +853,20 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.equal((await f.invoke("tot_pull_requests", { projectIds: ["another"] }, claims)).result.isError, true);
   assert.deepEqual(lookups, [["project"]]);
   prLookup.mock.restore();
+  const routes = t.mock.method(f.chat.terminals, "pages", async () => [{name: "Calendar", url: "https://calendar.test:9460", projectId: "project"}]);
+  f.store.set("work-client:direct-main", { browserClientId: "desktop" });
+  const opened: unknown[] = [];
+  f.chat.nativeMcp.browsers = { call: async (client: string, thread: string, name: string, args: unknown) => {
+    opened.push({client, thread, name, args});
+    return { content: [] };
+  } } as never;
+  const open = (url: string) => f.invoke("tot_project_preview", {action: "open", url}, claims);
+  assert.equal((await open("https://other.test/")).result.isError, true);
+  const preview = await open("https://calendar.test:9460/schedule");
+  assert.notEqual(preview.result.isError, true, JSON.stringify(preview.result));
+  assert.deepEqual(opened, [{ client: "desktop", thread: threadId, name: "preview_open",
+    args: { url: "https://calendar.test:9460/schedule", open: true } }]);
+  routes.mock.restore();
   const directControl = (evidence: string) =>
     f.invoke("tot_worker_control", { action: "set-model", evidence }, claims);
   assert.match((await directControl(directText)).result.content[0].text, /Choose an exact Tot worker thread/);
@@ -933,6 +948,15 @@ test("a project bot delegates in its project and keeps authority when the native
     ],
     archivedThreads: [],
   }));
+  const discussionPath = join(f.directory, "discussion");
+  git("worktree", "add", "-qb", "team-notes", discussionPath);
+  const owner = { environmentId: "native", projectId: "project", parentId: threadId, threadId: "team-owner",
+    checkout: discussionPath, root, originId: "direct-main", runId: "integration-run" };
+  sharedProjectWork(f.store, owner, { action: "open" });
+  sharedProjectWork(f.store, owner, { action: "discuss", text: "Calendar interface agreed." });
+  const notes = await f.invoke("tot_project_workers", { owner: owner.threadId }, claims);
+  assert.equal(notes.result.structuredContent?.messages[0].text, "Calendar interface agreed.", JSON.stringify(notes.result));
+  assert.equal((await f.invoke("tot_project_workers", { owner: "another-project" }, claims)).result.isError, true);
   const inventory = await f.invoke("tot_project_workers", {}, claims);
   const shipSkill = await f.invoke("tot_skills", { action: "read", id: "hapstack:ship" }, claims);
   assert.equal(shipSkill.result.structuredContent?.id, "hapstack:ship");
@@ -1096,8 +1120,7 @@ test("a project bot delegates in its project and keeps authority when the native
     { task: "Work with the uncommitted preview.", isolation: "shared" },
     claims,
   );
-  assert.equal(shared.result.isError, true);
-  assert.match(JSON.stringify(shared.result), /outside the registered checkout/);
+  assert.equal(shared.result.structuredContent.isolation, "managed");
   const review = await f.invoke(
     "delegate_task",
     { task: "Review the preview.", role: "review", mode: "wait", timeoutMs: 360000 },

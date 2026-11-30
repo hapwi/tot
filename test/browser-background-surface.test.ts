@@ -46,12 +46,12 @@ test("automation tabs register without revealing or switching the work area", ()
   const actions: WorkbenchAction[] = [];
   const snapshot: {
     workAreaSessionId: string;
-    tabs: Pick<PreviewTab, "id" | "origin" | "projectId" | "retainedOnReload">[];
+    tabs: Pick<PreviewTab, "id" | "origin" | "projectId" | "retainedOnReload" | "revealRequestId">[];
   } = {
     workAreaSessionId: "first-session",
     tabs: [{ id: "automation", origin: "tot", projectId: null }],
   };
-  const seen = { current: new Set<string>() };
+  const seen = { current: new Map<string, string | undefined>() };
   const areaSession = { current: undefined };
   const apply = new Function(
     "useEffect",
@@ -61,7 +61,7 @@ test("automation tabs register without revealing or switching the work area", ()
     `${functionCode}; return useOpenedPreviews`,
   )(
     (effect: () => void) => effect(),
-    (initial: unknown) => (initial instanceof Set ? seen : areaSession),
+    (initial: unknown) => (initial instanceof Map ? seen : areaSession),
     () => ({ snapshot }),
     surfaces,
   );
@@ -79,6 +79,12 @@ test("automation tabs register without revealing or switching the work area", ()
   snapshot.tabs.push({ id: "another-background-tab", origin: "tot", projectId: null });
   apply(dispatch);
   assert.equal(state.activeId, active, "automation preserves the user's current surface");
+  snapshot.tabs[0].revealRequestId = "explicit-preview";
+  apply(dispatch);
+  assert.equal(state.activeId, "browser:automation");
+  state = workbenchReducer(state, { type: "open", surface: surfaces.file("project", "README.md") });
+  apply(dispatch);
+  assert.equal(state.activeId, active, "an acknowledged preview never steals focus again");
   snapshot.tabs.push({ id: "user-popup", origin: "popup", projectId: null });
   apply(dispatch);
   assert.equal(state.activeId, "browser:user-popup");

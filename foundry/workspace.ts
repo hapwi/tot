@@ -16,6 +16,7 @@ import {
   readVersion,
   importCommit,
   importPaths,
+  importTrackedFiles,
   snapshotRecord,
   saveSnapshot,
   materialize,
@@ -65,7 +66,7 @@ type FileDraft = DraftBase & {
   upload?: { base: string | null; parts: string[]; size: number };
   previous?: DraftBase[];
 };
-type SourceSeed = { paths: string[]; commit?: string };
+type SourceSeed = { paths: string[]; commit?: string; tracked?: true };
 type Completion = { outcome: "reviewed" | "withdrawn"; evidence: string; runId: string; at: string };
 export type Assignment = {
   id: string;
@@ -234,6 +235,23 @@ export function projectTeams(store: Store, environment: string, projectId: strin
     .map((row) => visible(JSON.parse(String(row.value)) as Board));
 }
 
+type WorkspaceMessage = { from: string; assignment?: string; to?: string; text: string; at: string };
+const discussionPrefix = (environment: string, checkout: string) =>
+  `shared-project-message:${hash(JSON.stringify([environment, checkout]))}:`;
+
+export function workspaceDiscussion(store: Store, environment: string, checkout: string, before?: unknown) {
+  if (before !== undefined && (typeof before !== "number" || !Number.isSafeInteger(before) || before < 1))
+    throw new Error("Use the before cursor from the previous page of messages.");
+  const rows = store.statement(
+    "SELECT rowid AS cursor, value FROM settings WHERE key GLOB ? AND rowid < ? ORDER BY rowid DESC LIMIT 13",
+  ).all(discussionPrefix(environment, checkout) + "*", before ?? Number.MAX_SAFE_INTEGER);
+  const messages = rows.slice(0, 12).reverse().map(row => ({
+    ...JSON.parse(String(row.value)) as WorkspaceMessage,
+    cursor: Number(row.cursor),
+  }));
+  return { messages, before: rows.length > 12 ? messages[0].cursor : null };
+}
+
 /** Compact activity for the project picker, including pending reviews after a worker settles. */
 export function projectTeamActivity(store: Store, projectId: string, ownerThreads: string[]) {
   const env = store.get("chat-t3-runtime")?.environmentId;
@@ -358,6 +376,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       paths:
         managed && Array.isArray(args.paths) ? [...new Set(args.paths.map(projectPath))].sort() : [],
       ...(commit === undefined ? {} : { commit: commit.toLowerCase() }),
+      ...(managed && !fork && !explicitSeed ? { tracked: true as const } : {}),
     };
     const seedSnapshot = (parent: string | null) => {
       const sourceRoot = realpathSync(actor.root);
@@ -370,7 +389,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         runId: actor.runId,
         files: seed.commit
           ? importCommit(store, sourceRoot, seed.commit, seed.paths)
-          : importPaths(store, sourceRoot, seed.paths),
+          : seed.tracked ? importTrackedFiles(store, sourceRoot) : importPaths(store, sourceRoot, seed.paths),
       });
     };
     return store.transaction(() => {
@@ -605,6 +624,21 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
   return store.transaction(() => {
     const board = load();
     member(board);
+    if (action === "discuss") {
+      if (board.completed) throw new Error("This workspace is closed.");
+      const text = label(args.text, 2000);
+      if (args.id !== undefined) taskOf(board);
+      const to = args.id as string | undefined;
+      const messageKey = discussionPrefix(actor.environmentId, root) + hash(JSON.stringify([actor.threadId, actor.runId, to, text]));
+      if (!store.get(messageKey))
+        store.set(messageKey, {
+          from: actor.threadId,
+          assignment: board.assignments.find((item) => item.threadId === actor.threadId)?.id,
+          to, text, at: timestamp(),
+        } satisfies WorkspaceMessage);
+      return { posted: true };
+    }
+    if (action === "discussion") return workspaceDiscussion(store, actor.environmentId, root, args.before);
     if (action === "status")
       return {
         ...visible(board),
@@ -718,6 +752,10 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
           (action === "close" && board.completed.outcome === "withdrawn"))
       )
         return visible(board);
+      if (action === "assign" && owner && board.initialSnapshot &&
+          board.completed.outcome === "withdrawn" && !board.assignments.length && !board.forkedFrom &&
+          board.head === board.initialSnapshot && !previewStatus(store, board))
+        throw new Error(`This workspace was withdrawn before anyone was assigned. Call open with revision ${board.revision} and the intended sourceCommit or paths, then retry assign.`);
       throw new Error("This team's local review is complete.");
     }
     if (action === "import-handoff") {

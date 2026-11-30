@@ -1,3 +1,4 @@
+import { reportsBlocked } from "./chat/worker-update.ts";
 import type { Agent } from "./api.ts";
 import type { ChatProjection } from "../../../src/chat/contracts.ts";
 import { isAgentExecuting } from "../../../src/work-execution.ts";
@@ -77,12 +78,19 @@ export function knownThreadAgent(
 export function nativeThreadStatus(input: {
   stream: "connecting" | "synchronizing" | "live" | "disconnected" | "closed";
   loaded: boolean;
+  lastReply?: string;
+  lastRunStatus?: string;
   run: { status: string } | null;
   agent: Pick<Agent, "status" | "runId" | "attention">;
 }): { label: string; running: boolean } {
   if (input.stream === "live") {
     const run = input.run;
-    if (!run) return { label: "Finished", running: false };
+    if (!run) {
+      const status = input.lastRunStatus;
+      const label = status === "failed" ? "Failed" : status === "interrupted" || status === "cancelled" ? "Stopped"
+        : reportsBlocked(input.lastReply ?? "") ? "Blocked" : "Finished";
+      return { label, running: false };
+    }
     return { label: run.status === "waiting" ? "Waiting for input" : "Working", running: true };
   }
   if (!input.loaded) return { label: "Loading…", running: false };

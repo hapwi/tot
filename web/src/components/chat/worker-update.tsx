@@ -70,7 +70,7 @@ export function WorkerUpdateCard({
   const result = update.result;
   const preview = workerResultPreview(update);
   const tone = deriveWorkerUpdateCardTone(update, unreported);
-  const status = update.failed ? "Needs attention" : unreported ? "No result" : "Finished";
+  const status = update.blocked ? "Blocked" : update.failed ? "Needs attention" : unreported ? "No result" : "Finished";
   return (
     <article
       data-slot="worker-update"
@@ -153,7 +153,8 @@ export function WorkerUpdateCard({
 function deriveWorkerUpdateCardTone(
   update: WorkerUpdate,
   unreported: boolean,
-): "text-destructive" | "text-muted-foreground" | "text-(--tot-settled)" {
+): "text-(--tot-waiting)" | "text-destructive" | "text-muted-foreground" | "text-(--tot-settled)" {
+  if (update.blocked) return "text-(--tot-waiting)";
   return update.failed
     ? "text-destructive"
     : unreported
@@ -174,5 +175,5 @@ function deriveWorkerUpdateCardIcon(
   > &
     import("react").RefAttributes<SVGSVGElement>
 > {
-  return update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;
+  return update.blocked ? CircleDashedIcon : update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;
 }
