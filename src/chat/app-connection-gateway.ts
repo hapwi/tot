@@ -443,9 +443,11 @@ export async function appConnectionGateway(
               chat.store,
               actor,
               args,
-              args.action === "prepare-publication" || args.action === "check" ? guardedBinding : guard,
+              ["prepare-publication", "reconcile-publication", "check"].includes(String(args.action))
+                ? guardedBinding : guard,
               scripts,
-              args.action === "prepare-publication" ? refreshPublicationSession : undefined,
+              args.action === "prepare-publication" || args.action === "reconcile-publication"
+                ? refreshPublicationSession : undefined,
               args.action === "prepare-publication" && !contributor
                 ? () => resolveFoundryPublicationAuthority(chat, binding, parentId, run)
                 : undefined,

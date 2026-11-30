@@ -1,11 +1,11 @@
-import { freshProjectCommit } from "../backend/packages/shared/src/projectGitSource.ts";
+import { freshProjectCommit, remoteBase } from "../backend/packages/shared/src/projectGitSource.ts";
 import { realpathSync } from "node:fs";
 import { previewCommandAction, type ProjectCommandScript } from "./commands.ts";
 import { advancePreview } from "./preview.ts";
 import type { Store } from "../src/store.ts";
 import { checkProjectSnapshot } from "./checks.ts";
 import { preparePublication, publicationStatus, type TrustedHostPublicationRequest } from "./publication.ts";
-import { recordGroupCheck, recordGroupPreparation, traceGroup } from "./groups.ts";
+import { reconcileGroup, recordGroupCheck, recordGroupPreparation, traceGroup } from "./groups.ts";
 import { isManagedTeamRoot, PublicationPreviewRequired, sharedProjectWork, storedBoard, teamSummary } from "./workspace.ts";
 
 type HostPublicationAuthority = {
@@ -87,6 +87,20 @@ export async function runProjectWork(
   if (!("publication" in operation) || !operation.publication) return operation;
   const plan = operation.publication;
   if (plan.kind === "status") return publicationStatus(plan.root);
+  if (plan.kind === "reconcile") {
+    const target = await remoteBase(plan.root);
+    if (target.token !== plan.token || await freshProjectCommit(plan.root) !== target.commit ||
+        (await remoteBase(plan.root)).token !== plan.token)
+      throw new Error("The publication base changed. Read publication-status and reconcile again.");
+    await refreshPublicationSession?.();
+    guard();
+    const now = sharedProjectWork(store, actor, args);
+    if (!("publication" in now) || now.publication?.kind !== "reconcile" ||
+        now.publication.group !== plan.group || now.publication.snapshot !== plan.snapshot)
+      throw new Error("The review changed during reconciliation.");
+    return reconcileGroup(store, now.publication.board, plan.group, plan.root,
+      { commit: target.commit, token: target.token }, actor.runId, args.resolutions, args.path);
+  }
   if (plan.authorization.kind === "preview-approval") trusted = null;
   guard();
   const receipt = await preparePublication(
