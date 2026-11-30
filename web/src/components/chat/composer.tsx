@@ -36,7 +36,7 @@ import { PersonaIcon } from "@/components/act-as";
 import { ProjectFavicon } from "@/components/agent-task";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
-import { isPersonaDeliveryTimeout } from "@/lib/chat/persona-outbox";
+import { isPersonaDeliveryTimeout, isProjectBotRecipient } from "@/lib/chat/persona-outbox";
 import { localAttachment } from "@/lib/chat/attachment-draft";
 import { clipboardImages } from "@/lib/clipboard-images";
 import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
@@ -809,7 +809,7 @@ function useDirectComposerController({
     ]);
   }
   async function deliverPersona(item: import("@/lib/chat/persona-outbox").PersonaSend) {
-    return post(
+    const receipt = await post<{ delivered?: boolean }>(
       "/api/act-as/message",
       {
         id: item.recipient.id,
@@ -825,6 +825,8 @@ function useDirectComposerController({
       },
       AbortSignal.timeout(30000),
     );
+    if (isProjectBotRecipient(item.recipient) && receipt?.delivered !== true)
+      throw new Error("The host did not confirm project bot delivery.");
   }
   async function send() {
     if (shell.getState().meta?.coordinator?.backend === "paused") return;
@@ -903,6 +905,7 @@ function useDirectComposerController({
             id: recipient.id,
             name: recipient.name,
             text: personaText,
+            ...(projectRecipient || target?.projectBot ? { projectBot: true } : {}),
             ...(reply?.payload.personaId === recipient.id
               ? { replyTo: reply.payload.messageId }
               : {}),

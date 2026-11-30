@@ -1,8 +1,19 @@
 import type { PendingMessage } from "./session.ts";
 
 export type PersonaSend = PendingMessage & {
-  recipient: { id: string; name: string; text: string; replyTo?: string; participants?: string[] };
+  recipient: {
+    id: string;
+    name: string;
+    text: string;
+    replyTo?: string;
+    participants?: string[];
+    projectBot?: true;
+  };
+  awaitingActivity?: true;
 };
+export const isProjectBotRecipient = (recipient: PersonaSend["recipient"]) =>
+  recipient.projectBot === true || recipient.id.startsWith("project:");
+
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 export type ReadPersonaAcceptance = (item: PersonaSend) => Promise<boolean>;
 export const isPersonaDeliveryTimeout = (error: unknown) =>
@@ -60,7 +71,7 @@ export class PersonaOutbox {
     };
   };
   private save(items: PersonaSend[]) {
-    // Persist before changing the composer or making a request. Accepted rows only bridge timeline replay.
+    // Persist before changing the composer or making a request. Accepted rows only bridge client replay or refresh.
     const pending = items.filter((item) => item.phase !== "accepted");
     if (pending.length) this.storage.setItem(this.key, JSON.stringify(pending));
     else this.storage.removeItem(this.key);
@@ -80,9 +91,17 @@ export class PersonaOutbox {
   }
   observe(visible: Set<string>) {
     const next = this.items.filter(
-      (item) => item.phase !== "accepted" || !visible.has(item.command.messageId),
+      (item) =>
+        item.phase !== "accepted" || item.awaitingActivity || !visible.has(item.command.messageId),
     );
     if (next.length !== this.items.length) this.save(next);
+  }
+  activityRefreshed(messageIds: ReadonlySet<string>) {
+    if (this.closed) return;
+    const received = (item: PersonaSend) =>
+      item.phase === "accepted" && item.awaitingActivity && messageIds.has(item.command.messageId);
+    if (this.items.some(received))
+      this.save(this.items.map((item) => received(item) ? { ...item, awaitingActivity: undefined } : item));
   }
   private update(messageId: string, phase: PersonaSend["phase"]) {
     if (this.closed || !this.items.some((item) =>
@@ -91,7 +110,15 @@ export class PersonaOutbox {
       return false;
     this.save(
       this.items.map((item) =>
-        item.command.messageId === messageId ? { ...item, phase } : item,
+        item.command.messageId === messageId
+          ? {
+              ...item,
+              phase,
+              ...(phase === "accepted" && isProjectBotRecipient(item.recipient)
+                ? { awaitingActivity: true }
+                : {}),
+            }
+          : item,
       ),
     );
     return true;

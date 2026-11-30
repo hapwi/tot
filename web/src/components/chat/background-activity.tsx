@@ -1,7 +1,7 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
-import { useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { usePersonas, type PersonaSummary, type PersonaWorkerSummary } from "@/lib/act-as";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { refreshPersonas, usePersonas, type PersonaSummary, type PersonaWorkerSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { MessageCircleIcon, PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
@@ -23,6 +23,7 @@ import {
   isPausedWorker,
   personaThreadAgents,
   projectBotActivityAgents,
+  projectBotDeliveryActivity,
   waitingForDelegation,
   type BackgroundActivityItem,
 } from "@/lib/chat/background-activity";
@@ -75,6 +76,19 @@ export function BackgroundActivity() {
   const { animate, prefs } = usePreferences();
   const name = prefs.nickname.trim() || "Tot";
   const personas = usePersonas();
+  const sends = chat?.personaSends;
+  const delivery = useMemo(() => projectBotDeliveryActivity(sends ?? [], personas), [sends, personas]);
+  useEffect(() => {
+    const received = new Set(sends?.flatMap((item) =>
+      item.phase === "accepted" && item.awaitingActivity ? [item.command.messageId] : [],
+    ));
+    if (!session || !received.size) return;
+    let current = true;
+    void refreshPersonas().then(() => {
+      if (current) session.personas.activityRefreshed(received);
+    });
+    return () => { current = false; };
+  }, [session, sends]);
   const environmentId = session?.environmentId;
   const agentsLive = !agentsError;
   const { sections, groupedThreads, threads } = useMemo(() => {
@@ -99,14 +113,17 @@ export function BackgroundActivity() {
       for (const id of managed) groupedThreads.add(id);
       const section = personaDetails(persona, agents, projectAgents, environmentId, managed);
       const summary = workspaceSummary(groups);
-      if (!section.active && !summary) return [];
+      if (persona.projectBot)
+        for (const root of personaThreads(persona)) groupedThreads.add(root.threadId);
+      if (!section.active && !summary && !delivery.has(persona.id)) return [];
       for (const root of section.roots) groupedThreads.add(root.threadId);
       for (const id of section.workers.keys()) groupedThreads.add(id);
       for (const id of workspaceThreads(groups)) groupedThreads.add(id);
       return [{ persona, projectAgents, groups, summary, ...section }];
     });
     return { sections, groupedThreads, threads };
-  }, [agents, agentsLive, environmentId, personas]);
+  }, [agents, agentsLive, delivery, environmentId, personas]);
+  const sectionIds = new Set(sections.map(({ persona }) => persona.id));
   const { projection, run, local, rows } = chatActivityRows({
     chat,
     session,
@@ -213,7 +230,8 @@ export function BackgroundActivity() {
         const busy = work.roots.some((root) => root.working && !root.attention) ||
           [...work.workers.values()].some((worker) => !worker.attention && !worker.paused) ||
           extraWorking || Boolean(summary?.working);
-        const label = attentionLabel(request) ?? (summary?.attention ? summary.label : null) ??
+        const label = delivery.get(persona.id)?.label ??
+          attentionLabel(request) ?? (summary?.attention ? summary.label : null) ??
           (extra?.row.attention ? extra.row.label : null) ?? summary?.label ??
           (busy ? `${persona.name} is working` : work.waiting ? "Waiting for worker results" :
             [...work.workers.values()].some((worker) => worker.paused) ? "Worker paused" : extra?.row.label ?? "Working");
@@ -233,7 +251,7 @@ export function BackgroundActivity() {
             {(close) => (
               <>
                 {stale}
-                {(work.active || workspaces.length > 0) && (
+                {(work.active || workspaces.length > 0 || work.roots.some((root) => root.queued)) && (
                   <PersonaActivityDetails
                     {...work}
                     persona={persona}
@@ -259,6 +277,17 @@ export function BackgroundActivity() {
           </WorkingCard>
         );
       })}
+      {[...delivery].filter(([id]) => !sectionIds.has(id)).map(([id, receipt]) => (
+        <WorkingCard
+          key={id}
+          visible
+          {...receipt}
+          avatar={<MessageCircleIcon aria-hidden className="size-4" />}
+          attention={false}
+          animate={animate}
+          mood="idle"
+        />
+      ))}
       {[...groups.values()].map(({ id, row, members }) => {
         const project = row.project;
         const title = project?.title ?? row.title;
@@ -317,8 +346,6 @@ function personaDetails(
         const live = projectAgents?.find((agent) => agent.threadId === root.threadId);
         return {
           ...root,
-          working:
-            root.working || (!root.waitingForWorkers && personaWorkerActive(live?.status ?? "")),
           attention: live?.attention ?? root.attention,
         };
       })
@@ -356,7 +383,9 @@ function personaDetails(
       agent,
       paused: isPausedWorker(agent),
     });
-  const currentRoots = roots.filter((root) => root.working || root.waitingForWorkers || root.attention);
+  const currentRoots = roots.filter(
+    (root) => root.working || root.queued || root.waitingForWorkers || root.attention,
+  );
   return {
     roots: currentRoots.length ? currentRoots : roots.slice(0, 1),
     workers,
@@ -458,7 +487,7 @@ function PersonaActivityDetails({
                   ? "Waiting for worker results"
                   : root.working
                     ? "Working"
-                    : "Ready")}
+                    : root.queued ? "Queued" : "Ready")}
               {root.working && !root.attention && root.startedAt && (
                 <AgentElapsed status="running" startedAt={root.startedAt} />
               )}
