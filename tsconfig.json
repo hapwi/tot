@@ -29,7 +29,7 @@
   },
   "include": [
     "src",
-    "project-work",
+    "foundry",
     "scripts",
     "test",
     "desktop",

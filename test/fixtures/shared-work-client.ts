@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { Store } from "../../src/store.ts";
-import { sharedProjectWork } from "../../project-work/workspace.ts";
+import { sharedProjectWork } from "../../foundry/workspace.ts";
 
 const store = new Store(process.argv[2]!);
 process.once(
@@ -26,7 +26,7 @@ process.once(
       syncBuiltinESMExports();
     }
     try {
-      const { runProjectWork } = await import("../../project-work/actions.ts");
+      const { runProjectWork } = await import("../../foundry/actions.ts");
       process.send!({ value: await runProjectWork(store, message.actor, message.args) });
     } catch (error) {
       process.send!({ error: error instanceof Error ? error.message : String(error) });

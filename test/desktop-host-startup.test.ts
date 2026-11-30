@@ -25,7 +25,7 @@ test("released host source loads host links without the development checkout", a
       name.startsWith("vendor/hapstack/") ||
       name.startsWith("vendor/shadcn/") ||
       bundledWorkspaceContracts.includes(name) ||
-      name.startsWith("project-work/") ||
+      name.startsWith("foundry/") ||
       name === "scripts/desktop-host-session.ts" ||
       name === "package.json",
   );

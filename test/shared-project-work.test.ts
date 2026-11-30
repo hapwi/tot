@@ -3,7 +3,7 @@ import {
   previewBoards,
   previewStatus,
   updatePreview,
-} from "../project-work/preview.ts";
+} from "../foundry/preview.ts";
 import { assertManagedCleanupOwners } from "../src/managed-worktree-cleanup.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -26,7 +26,7 @@ import {
   sharedProjectWork,
   teamDispatch,
   teamSummary,
-} from "../project-work/workspace.ts";
+} from "../foundry/workspace.ts";
 
 type Actor = Parameters<typeof sharedProjectWork>[1];
 type Args = Record<string, unknown>;
@@ -943,8 +943,8 @@ test("non-Git teams recover streamed versions, fork and import reviewed handoffs
 });
 
 test("review and publication survive local divergence and stale or conflicting remote tips without changing main", async (t) => {
-  const { checkProjectSnapshot } = await import("../project-work/checks.ts");
-  const { publicationStatus, preparePublication } = await import("../project-work/publication.ts");
+  const { checkProjectSnapshot } = await import("../foundry/checks.ts");
+  const { publicationStatus, preparePublication } = await import("../foundry/publication.ts");
   const { assertSeparateManagedWorkspace } =
     await import("../backend/packages/shared/src/totManagedWorkspace.ts");
   const f = setup(t),
@@ -1080,8 +1080,8 @@ test("review and publication survive local divergence and stale or conflicting r
 });
 
 test("one workspace selects dependent and independent streams, checks each PR tree and recovers its release trace", async (t) => {
-  const { runProjectWork } = await import("../project-work/actions.ts");
-  const { recordGroupPreparation } = await import("../project-work/groups.ts");
+  const { runProjectWork } = await import("../foundry/actions.ts");
+  const { recordGroupPreparation } = await import("../foundry/groups.ts");
   const f = setup(t),
     parent = join(f.data, "teams"),
     checkout = join(parent, "a".repeat(64));
@@ -1309,11 +1309,11 @@ test("one workspace selects dependent and independent streams, checks each PR tr
 });
 
 test("concurrent completed handoffs feed a stopped or running preview, preserve conflicts and run only declared project services", async (t) => {
-  const { runProjectWork } = await import("../project-work/actions.ts");
-  const { previewCommandAction } = await import("../project-work/commands.ts");
-  const { storedBoard } = await import("../project-work/workspace.ts");
-  const { previewQueue } = await import("../project-work/preview.ts");
-  const { stopPreviewServer } = await import("../project-work/processes.ts");
+  const { runProjectWork } = await import("../foundry/actions.ts");
+  const { previewCommandAction } = await import("../foundry/commands.ts");
+  const { storedBoard } = await import("../foundry/workspace.ts");
+  const { previewQueue } = await import("../foundry/preview.ts");
+  const { stopPreviewServer } = await import("../foundry/processes.ts");
   const f = setup(t),
     managedRoot = join(f.data, "managed"),
     checkout = join(managedRoot, "c".repeat(64));

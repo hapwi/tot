@@ -1,6 +1,6 @@
 import { projectPreviewTool } from "./shared-project-work.ts";
-import { previewCommandAction, previewCommands } from "../../project-work/commands.ts";
-import { previewBoards, previewStatus } from "../../project-work/preview.ts";
+import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
+import { previewBoards, previewStatus } from "../../foundry/preview.ts";
 import { canIsolateProject } from "./project-history.ts";
 import { projectTeams, teamSummary } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";

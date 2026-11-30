@@ -25,7 +25,7 @@ Managed worktree closeout uses `tot_cleanup` with an exact target, or the record
 
 Independent threads can run concurrently; sharing a provider can still mean sharing its capacity and rate limits. This change does not establish a measured live latency improvement or remove model reasoning time.
 
-## Managed project workspaces
+## Foundry workspaces
 
 Ask the project bot to start a team, name its deliverable and tell it when to hold a handoff for review. The bot delegates an integration owner with `isolation: "managed"`. Codex and Claude Agent contributors can share the same workspace. An independent group can use another workspace under the same project request. Routine collaboration uses the host's SQLite database and requires no Git repository or GitHub connection.
 
@@ -39,7 +39,7 @@ Use `tree` and `history` to inspect a snapshot and its provenance. To recover an
 
 ### Reviewing the running app
 
-Open **Preview** in the project work area, or **Open workspace preview** in its activity. A completed handoff queues its exact proposal for the stable preview folder. Eligible handoffs can appear while other contributors are drafting. The underlying assignments remain ready until their owner integrates them. A sibling workspace can contribute through an explicit handoff import. Choose individual handoffs or an entire finished workspace, or disable automatic additions to hold a selection. An interrupted write keeps its intent. Resolve any reported external file conflicts and resume the update. The server can be stopped while the folder changes.
+Open **Preview** in the project work area, or **Open Foundry preview** in its activity. A completed handoff queues its exact proposal for the stable preview folder. Eligible handoffs can appear while other contributors are drafting. The underlying assignments remain ready until their owner integrates them. A sibling workspace can contribute through an explicit handoff import. Choose individual handoffs or an entire finished workspace, or disable automatic additions to hold a selection. An interrupted write keeps its intent. Resolve any reported external file conflicts and resume the update. The server can be stopped while the folder changes.
 
 Use **Project command** to run a declared package script, registered command or imported literal alias. The project bot uses `tot_project_preview` for the same operation. Inspect the definition in its reported source. The host reads simple literal alias declarations from `.aliases`, `.bash_aliases`, `.zsh_aliases` or `aliases.sh` included in the snapshot. It never sources a login shell. An ambiguous name requires the exact command ID. A missing alias or unavailable dependency is reported. Handoffs containing local environment files, npm credentials or netrc configuration stay outside the preview, including while services are running. Select the HTTP port for a web service or leave it empty to start a background process. In the latter case, process startup alone does not confirm application readiness.
 
