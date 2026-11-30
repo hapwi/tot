@@ -201,7 +201,7 @@ function fixture(t: test.TestContext) {
           ...(input as { arguments: object }).arguments,
           // The native send contract returns the exact run it started or steered.
           ...((input as { name: string }).name === "t3_thread_send"
-            ? { runId: "child-send-run" }
+            ? { runId: "child-send-run", messageId: "child-send-message", status: "running", delivery: "started" }
             : {}),
         },
       };
@@ -886,6 +886,8 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  const delegateTool = tools.find((tool: { name: string }) => tool.name === "delegate_task");
+  assert.match(delegateTool?.description, /existing owner.*one direct worker.*one Foundry integration owner.*not a reason to create a replacement/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_registry"));
   const shadcn = await f.invoke("tot_shadcn_skill", { document: "rules/composition.md" }, claims);
@@ -1275,6 +1277,149 @@ test("a project bot delegates in its project and keeps authority when the native
     (await f.invoke("delegate_task", { task: "Try another fix." }, claims)).result.isError,
     true,
   );
+});
+
+function signedWorkerFixture(t: test.TestContext) {
+  const f = fixture(t);
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("discovery", { projects: [{ id: "project", title: "Fixture", workspaceRoot: f.directory }] });
+  const botId = "tot-project-bot:tool-fixture";
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.bindThread(actAs.recipient("project:project").id, botId);
+  f.store.set(`act-as-thread-project:${botId}`, "project");
+  const bot = nativeProjection({
+    thread: nativeThread(botId, { projectId: "project", creationSource: "server" }),
+    runs: [nativeRun("bot-run", botId, "running", {
+      userMessageId: "bot-original", providerThreadId: "bot-provider",
+    })],
+    providerThreads: [{
+      id: "bot-provider", providerSessionId: "bot-session", providerInstanceId: "fixture-provider",
+    }] as ChatProjection["providerThreads"],
+  });
+  f.projections.set(botId, bot);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId: botId, messageId: "bot-original",
+    projectId: "project", originId: "input", route: "persona", dispatch: "original",
+  });
+  f.store.set(`persona-request-kind:${botId}:bot-original`, "user");
+  const call = (name: string, args: Record<string, unknown>) =>
+    f.invoke(name, args, { threadId: botId, runtimeProviderSessionId: "bot-session" });
+  return { ...f, botId, call };
+}
+
+test("signed project bot send distinguishes queued work, native refusal and verified acceptance", async (t) => {
+  const f = signedWorkerFixture(t);
+  const threadId = "delivery-fixture";
+  const run = nativeRun("delivery-run", threadId, "queued", { startedAt: null });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [run],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId: run.id, projectId: "project",
+    originId: "input", route: "child", dispatch: "queued-worker",
+  });
+  const send = (clientRequestId = "title-fix") =>
+    f.call("t3_thread_send", { threadId, message: "Keep the title visible.", clientRequestId });
+  const control = (args: Record<string, unknown>) =>
+    f.call("tot_worker_control", { ...args, threadId, runId: run.id });
+  const startedAt = performance.now();
+  assert.equal((await control({ action: "read" })).result.structuredContent.status, "queued");
+  const instruction = {
+    action: "follow-up", evidence: "Ask Grok to research this", message: "Keep the title visible.",
+    clientRequestId: "queued-follow-up",
+  };
+  assert.match((await control(instruction)).result.content[0].text, /already has queued work/);
+  assert.match((await control({ ...instruction, mode: "queue" })).result.content[0].text, /Choose auto, steer or restart/);
+  const queuedStart = performance.now();
+  const queued = await send();
+  const queuedMs = performance.now() - queuedStart;
+  assert.equal(queued.result.isError, true);
+  assert.match(queued.result.content[0].text, /held or queued work/);
+  assert.equal(f.nativeCalls.length, 0);
+
+  const mode = () => {
+    const native = f.nativeCalls.at(-1)?.arguments as Record<string, unknown>;
+    return { mode: native.mode, id: native.clientRequestId };
+  };
+  const client = f.chat.nativeMcp.client({});
+  const nativeCall = client.rpc.bind(client);
+  const entered = Promise.withResolvers<void>();
+  const resolveRefusal = Promise.withResolvers<void>();
+  let response = "refusal";
+  const calls: string[] = [];
+  t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (...params: Parameters<typeof client.rpc>) => {
+      const reply = await nativeCall(...params);
+      if (params[0] !== "tools/call") return reply;
+      calls.push(response);
+      if (response === "refusal") {
+        entered.resolve();
+        await resolveRefusal.promise;
+        return { isError: true, content: [{ type: "text", text: "This worker cannot take steering in its current state. Nothing was queued." }] };
+      }
+      assert.ok(isRecord(reply.structuredContent));
+      if (response === "unverified")
+        return { ...reply, structuredContent: { ...reply.structuredContent, threadId: "mismatched-worker" } };
+      return { content: [{ type: "text", text: JSON.stringify({
+        ...reply.structuredContent, taskId: "accepted-native-task", delivery: "started",
+      }) }] };
+    },
+  }));
+  run.status = "starting";
+  const activeStart = performance.now();
+  const pending = send();
+  await Promise.race([
+    entered.promise,
+    pending.then(({ result }) => assert.fail(JSON.stringify(result))),
+  ]);
+  const activeEntered = performance.now();
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
+  resolveRefusal.resolve();
+  const rejected = await pending;
+  const activeMs = performance.now() - activeStart;
+  assert.equal(rejected.result.isError, true);
+  assert.match(rejected.result.content[0].text, /Nothing was queued/);
+  assert.deepEqual(calls, ["refusal"]);
+  assert.deepEqual(mode(), { mode: "steer_or_start", id: "title-fix" });
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
+
+  run.status = "completed";
+  response = "unverified";
+  const unverified = await send("unverified-title-fix");
+  assert.equal(unverified.result.isError, true);
+  assert.match(unverified.result.content[0].text, /acceptance is unconfirmed/);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
+  response = "accepted";
+  assert.equal((await send("idle-title-fix")).result.structuredContent.delivery, "started");
+  assert.deepEqual(mode(), { mode: "steer_or_start", id: "idle-title-fix" });
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" })?.taskId, "accepted-native-task");
+
+  const beforeRejections = calls.length;
+  run.status = "interrupted";
+  f.store.set(`stopped-run:${run.id}`, { threadId, stopMode: "pause", requestedAt: new Date().toISOString() });
+  assert.match((await send()).result.content[0].text, /worker is paused/);
+  assert.match((await f.call("t3_thread_send", { threadId, message: "Resume.", resumeRunId: run.id })).result.content[0].text, /exact resume instruction/);
+  f.store.delete(`stopped-run:${run.id}`);
+  worker.runtimeRequests.push({ status: "pending" } as ChatProjection["runtimeRequests"][number]);
+  assert.match((await send()).result.content[0].text, /pending decision/);
+  worker.runtimeRequests.pop();
+  worker.runs.push(nativeRun("held-delivery", threadId, "queued", { queueHeld: true }));
+  assert.match((await send()).result.content[0].text, /held or queued work/);
+  worker.runs.pop();
+  worker.thread.projectId = "other-project";
+  assert.equal((await send()).result.isError, true);
+  worker.thread.projectId = "project";
+  worker.thread.settledAt = new Date().toISOString();
+  assert.match((await send()).result.content[0].text, /settled or unavailable/);
+  assert.equal(calls.length, beforeRejections);
+  assert.deepEqual(calls, ["refusal", "unverified", "accepted"]);
+  t.diagnostic(JSON.stringify({ queuedRefusalMs: queuedMs, nativeActiveEntryMs: activeEntered - activeStart,
+    activeRefusalMs: activeMs, fixtureTotalMs: performance.now() - startedAt, nativeCalls: calls }));
 });
 
 test("Tot arms a native worker's verified provider reset without a scheduling request", async (t) => {

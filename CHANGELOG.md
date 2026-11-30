@@ -66,6 +66,10 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
+## 0.73.6 candidate
+
+- Project chats show when your message is sending or queued, and mark the bot as working only once it starts.
+
 ## 0.73.5 - 2026-11-30
 
 Published as [`v0.73.5`](https://github.com/hapwi/tot/releases/tag/v0.73.5) from `cb0fff8f78ab1badc35b4d3d54d64a503af04b93`. GitHub release `463899453` was marked Latest stable with twelve verified assets.

@@ -158,15 +158,15 @@ export async function controlProjectWorker(
   const projection = await rpc.request("orchestration.getThreadProjection", { threadId });
   current();
   const { thread, runs } = projection;
-  const run = runs.findLast((item) => item.status !== "queued");
+  const run = runs.findLast((item) => item.status !== "queued") ?? runs.at(-1);
   const target = { environmentId, threadId };
   const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId);
   if (thread.id !== threadId || !owner || !run)
-    throw new Error("Choose a live or paused worker in this Tot project.");
+    throw new Error("Choose a live, queued or paused worker in this Tot project.");
   const stop = store.get(`stopped-run:${run.id}`);
   const paused =
     typeof stop === "object" && stop?.threadId === threadId && stop.stopMode === "pause";
-  const active = !terminalRunStatuses.has(run.status);
+  const active = run.status !== "queued" && !terminalRunStatuses.has(run.status);
   const interrupted = ["interrupted", "cancelled"].includes(run.status);
   const queue = runs
     .filter((item) => item.status === "queued")
@@ -230,7 +230,6 @@ export async function controlProjectWorker(
     action === "follow-up" &&
     deliveryMode !== "auto" &&
     deliveryMode !== "steer" &&
-    deliveryMode !== "queue" &&
     deliveryMode !== "restart"
   )
     throw new Error("Choose auto, steer or restart for this follow-up.");
@@ -257,6 +256,12 @@ export async function controlProjectWorker(
   if (run.id !== runId && !replay)
     throw new Error("The worker moved to another run. Read its current state.");
   if (owner.stopped) throw new Error("The user stopped this worker's original request.");
+  if (
+    !replay &&
+    (run.status === "queued" ||
+      (action === "follow-up" && !active && !paused && queue.length && !queue.some((item) => item.held)))
+  )
+    throw new Error("The worker already has queued work. Read its state again after that work starts.");
   if (projection.runtimeRequests.some((request) => request.status === "pending"))
     throw new Error("The worker has a pending decision.");
   const savedModel = nativeModelSelection(thread.modelSelection);

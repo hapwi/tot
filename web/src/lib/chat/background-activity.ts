@@ -3,6 +3,7 @@ import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { Agent, Project } from "../api.ts";
 import type { PersonaSummary } from "../act-as.ts";
 import { personaActivityWorkers, personaThreads } from "../persona-presentation.ts";
+import { isProjectBotRecipient, type PersonaSend } from "./persona-outbox.ts";
 export { waitingForDelegation } from "../../../../src/shared/live-thread.ts";
 
 export type BackgroundActivityItem = {
@@ -20,6 +21,31 @@ export type BackgroundActivityItem = {
   completedAt?: string | null;
   agent?: Agent;
 };
+
+export function projectBotDeliveryActivity(
+  sends: readonly PersonaSend[],
+  personas: readonly Pick<PersonaSummary, "id" | "name" | "projectId" | "projectBot" | "queued">[],
+) {
+  const bots = personas.filter((persona) => persona.projectBot);
+  const rows = new Map<string, { name: string; label: string }>();
+  for (const bot of bots)
+    if (bot.queued) rows.set(bot.id, { name: bot.name, label: `Queued for ${bot.name}` });
+  for (const send of sends) {
+    const { recipient, phase } = send;
+    if (
+      (phase !== "sending" && !(phase === "accepted" && send.awaitingActivity)) ||
+      !isProjectBotRecipient(recipient)
+    ) continue;
+    const bot = bots.find((item) =>
+      item.id === recipient.id || (item.projectId && `project:${item.projectId}` === recipient.id),
+    );
+    const id = bot?.id ?? recipient.id;
+    const name = bot?.name ?? recipient.name;
+    if (phase === "sending") rows.set(id, { name, label: `Sending to ${name}` });
+    else if (!rows.has(id)) rows.set(id, { name, label: `Received by ${name}` });
+  }
+  return rows;
+}
 
 /** Worker and persona execution belong to their own cards, independent of Tot's foreground turn. */
 export function activityWorking(input: {

@@ -50,6 +50,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   const visuals = new Map<string, unknown>();
   const followThroughs: { runId: string; sourceWorkId?: string }[] = [];
   let loseAcceptance = false;
+  let dispatchGate: (() => Promise<void>) | undefined;
   let leadModel = "main-chat-model";
   let projectionReads = 0;
   const projectThreads = new Map<
@@ -140,6 +141,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       messages.push(command);
       dispatches++;
       if (loseAcceptance) throw Error("Acknowledgement lost");
+      if (dispatchGate) await dispatchGate();
       if (replyBeforeAck) {
         // A retained request's completion callback can beat acknowledgement reconciliation.
         store.set(`act-as-result:${command.messageId}`, {
@@ -180,6 +182,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     },
     dispatches: () => dispatches,
     loseAcceptance: (value = true) => (loseAcceptance = value),
+    gateDispatch: (gate: () => Promise<void>) => (dispatchGate = gate),
     restart: () => {
       threads.close();
       threads = new PersonaThreads(main as never, actAs);
@@ -298,6 +301,148 @@ test("project bot history displays the original request without the old dispatch
   assert.equal(projectBotMessageText(brief), request);
   assert.equal(projectBotMessageText(request), request);
   assert.equal(projectBotMessageText("You manage the calendar.\n\nRequest:\nKeep my wording."), "You manage the calendar.\n\nRequest:\nKeep my wording.");
+});
+
+test("project bot receipt precedes native start and terminal reply", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  let onItem!: (item: unknown) => void;
+  t.mock.method(T3ChatClient.prototype, "request", (
+    tag: string, _input: unknown, options: { onItem: (item: unknown) => void },
+  ) => {
+    assert.equal(tag, "orchestration.subscribeShell");
+    onItem = options.onItem;
+    return new Promise(() => {});
+  });
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  const dispatchEntered = Promise.withResolvers<void>();
+  const dispatchCommit = Promise.withResolvers<void>();
+  const providerStart = Promise.withResolvers<void>();
+  const terminalEvent = Promise.withResolvers<void>();
+  const times: Record<string, number> = {};
+  f.gateDispatch(async () => {
+    times.dispatchEntered = performance.now();
+    dispatchEntered.resolve();
+    await dispatchCommit.promise;
+    times.dispatchCommitted = performance.now();
+  });
+
+  const source = "recorded-project-input";
+  f.projection.messages.push({ id: source, role: "user" });
+  times.sourceFactRecorded = performance.now();
+  const send = f.threads.send(bot.id, "Check the calendar.", source, source);
+  const duplicate = f.threads.send(bot.id, "Check the calendar.", source, source);
+  await dispatchEntered.promise;
+  assert.equal(f.threads.activity(bot.id).working, false);
+  assert.equal(f.threads.activity(bot.id).queued, undefined);
+  assert.equal(await f.threads.deliveryAccepted(bot.id, source, "thread", "host"), false);
+  dispatchCommit.resolve();
+  const receipt = await send;
+  times.acceptanceReturned = performance.now();
+  assert.equal(receipt.delivered, true);
+  assert.equal(receipt.status, "queued");
+  assert.deepEqual(await duplicate, receipt);
+  assert.equal(f.dispatches(), 1);
+  assert.equal(await f.threads.deliveryAccepted(bot.id, source, "thread", "host"), true);
+  assert.equal(f.threads.activity(bot.id).queued, true, "a committed receipt is not a running turn");
+  assert.equal(f.threads.activity(bot.id).working, false);
+  assert.deepEqual(f.recorded, [], "acceptance does not add a chat message");
+
+  const thread = { ...nativeThread(receipt.threadId!), ...f.projectThreads.get(receipt.threadId!) };
+  const run = { id: "calendar-run", userMessageId: receipt.messageId!, status: "queued", startedAt: null as string | null };
+  f.projection.runs.push(run);
+  const shellUpdate = () => ({
+    ...thread,
+    status: run.status,
+    activeRunId: ["starting", "running"].includes(run.status) ? run.id : null,
+    activityRunStatus: ["starting", "running"].includes(run.status) ? run.status : null,
+    activityRunStartedAt: run.startedAt,
+    latestRunStartedAt: run.startedAt,
+  });
+  const emit = () => onItem({ kind: "thread.updated", location: "active", thread: shellUpdate() });
+  const activity = () => f.threads.activity(bot.id).threads[0]!;
+  onItem({ kind: "snapshot", snapshot: { threads: [shellUpdate()] } });
+  assert.equal(activity().queued, true);
+  assert.equal(activity().working, false);
+
+  run.status = "starting";
+  emit();
+  assert.equal(activity().queued, true);
+  assert.equal(activity().working, false, "an interruptible starting run has not begun executing");
+  assert.equal(activity().startedAt, null);
+  const execution = (async () => {
+    await providerStart.promise;
+    run.status = "running";
+    run.startedAt = new Date().toISOString();
+    times.nativeRunningObserved = performance.now();
+    emit();
+    await terminalEvent.promise;
+    run.status = "failed";
+    times.nativeFailureObserved = performance.now();
+    emit();
+  })();
+  await new Promise<void>((resolve) => setTimeout(resolve, 40));
+  providerStart.resolve();
+  await Promise.resolve();
+  assert.equal(activity().working, true);
+  assert.equal(activity().queued, undefined);
+  assert.equal(activity().startedAt, run.startedAt);
+  assert.equal(f.threads.activity(bot.id).working, true);
+  assert.deepEqual(f.recorded, []);
+
+  terminalEvent.resolve();
+  await execution;
+  assert.equal(activity().working, false);
+  assert.equal(activity().queued, undefined);
+  assert.equal(f.threads.activity(bot.id).startedAt, null);
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  times.terminalRelayed = performance.now();
+  assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
+  assert.deepEqual([...f.replies.entries()], [
+    ["act-as-reply:calendar-run", `[[act-as:${bot.id}]]\n\nCalendar could not finish (failed).`],
+  ]);
+  assert.equal((await f.threads.send(bot.id, "Check the calendar.", source, source)).status, "already_replied");
+  assert.equal(f.dispatches(), 1);
+
+  const elapsed = (from: string, to: string) => +(times[to]! - times[from]!).toFixed(2);
+  t.diagnostic(JSON.stringify({
+    sourceFactFixtureRecordedToAcceptanceReturnedMs: elapsed("sourceFactRecorded", "acceptanceReturned"),
+    dispatchEntryToFixtureCommitMs: elapsed("dispatchEntered", "dispatchCommitted"),
+    dispatchFixtureCommitToAcceptanceReturnedMs: elapsed("dispatchCommitted", "acceptanceReturned"),
+    acceptanceReturnedToNativeRunningEventMs: elapsed("acceptanceReturned", "nativeRunningObserved"),
+    nativeFailureEventToTerminalRelayMs: elapsed("nativeFailureObserved", "terminalRelayed"),
+  }));
+});
+
+test("project bot dispatch rejection is not acceptance; a pre-start failure clears the queue after restart", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const source = "project-input-retry";
+  f.projection.messages.push({ id: source, role: "user" });
+  f.loseAcceptance();
+  await assert.rejects(f.threads.send(bot.id, "Check the calendar.", source, source), /Acknowledgement lost/);
+  assert.equal(await f.threads.deliveryAccepted(bot.id, source, "thread", "host"), false);
+  assert.equal(f.threads.activity(bot.id).working, false);
+  assert.equal(f.threads.activity(bot.id).queued, undefined);
+  assert.deepEqual(f.recorded, []);
+
+  f.restart();
+  f.loseAcceptance(false);
+  const receipt = await f.threads.send(bot.id, "Check the calendar.", source, source);
+  assert.deepEqual(f.messages[0], f.messages[1], "the same native command is retried");
+  const run = { id: "pre-start-failure", userMessageId: receipt.messageId!, status: "starting" };
+  f.projection.runs.push(run);
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.threads.activity(bot.id).queued, true);
+  assert.equal(f.threads.activity(bot.id).working, false);
+  run.status = "failed";
+  await check();
+  assert.equal(f.threads.activity(bot.id).queued, undefined);
+  assert.equal(f.threads.activity(bot.id).working, false);
+  assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
+  assert.deepEqual(f.recorded, ["act-as-reply:pre-start-failure"]);
 });
 
 test("follow-ups queued by a busy provider keep separate results in the project bot thread", async (t) => {

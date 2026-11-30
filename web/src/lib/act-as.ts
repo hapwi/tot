@@ -13,6 +13,7 @@ export type PersonaThreadSummary = {
   threadId: string;
   title?: string;
   working?: boolean;
+  queued?: true;
   waitingForWorkers?: boolean;
   startedAt?: string | null;
   attention?: "approval" | "question";
@@ -38,6 +39,7 @@ export type PersonaSummary = Persona & {
   workers?: PersonaWorkerSummary[];
   threadId?: string | null;
   working?: boolean;
+  queued?: true;
   startedAt?: string | null;
   attention?: "approval" | "question";
   imageGenerations?: ActiveImageGeneration[];
@@ -83,7 +85,9 @@ let poll: ReturnType<typeof setInterval> | null = null;
 function syncPoll() {
   const wanted =
     catalog.subscriberCount > 0 &&
-    catalog.getSnapshot().some((item) => personaStatus(item).state !== "ready" || teamOpen(item));
+    catalog.getSnapshot().some(
+      (item) => (item.projectBot && item.queued) || personaStatus(item).state !== "ready" || teamOpen(item),
+    );
   if (wanted && !poll) poll = setInterval(() => void refreshPersonas(), 3000);
   if (!wanted && poll) {
     clearInterval(poll);

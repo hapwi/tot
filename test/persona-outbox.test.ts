@@ -8,6 +8,7 @@ import {
 import { ChatSession, chatMessageCommand, chatWorking } from "../web/src/lib/chat/session.ts";
 import { nativeProjection, nativeThread } from "./fixtures/native-projection.ts";
 import type { ChatRpc } from "../web/src/lib/chat/rpc.ts";
+import { activityWorking, projectBotDeliveryActivity } from "../web/src/lib/chat/background-activity.ts";
 
 function fixture() {
   const values = new Map<string, string>();
@@ -177,4 +178,80 @@ test("closing an old conversation cannot overwrite receipts from a replacement s
       .map((item) => item.command.messageId),
     ["first", "new"],
   );
+});
+
+test("project bot activity distinguishes sending, receipt, host queue and observed execution", async () => {
+  const f = fixture();
+  const bot = {
+    id: "project-bot-calendar",
+    name: "Calendar Studio",
+    projectBot: true as const,
+    projectId: "calendar",
+  };
+  const staged = f.message("calendar-request");
+  staged.recipient = { ...staged.recipient, id: "project:calendar", name: bot.name };
+  f.outbox.stage(staged);
+  f.outbox.stage(f.message("other-persona"));
+  let confirm!: () => void;
+  const attempt = f.outbox.deliver(staged.command.messageId, () => new Promise<void>((resolve) => {
+    confirm = resolve;
+  }));
+  const rows = (persona: typeof bot & { queued?: true } = bot) =>
+    [...projectBotDeliveryActivity(f.outbox.getState(), [persona])];
+  assert.deepEqual(rows(), [[bot.id, { name: bot.name, label: "Sending to Calendar Studio" }]]);
+  assert.deepEqual(
+    [...projectBotDeliveryActivity(f.outbox.getState(), [])],
+    [["project:calendar", { name: bot.name, label: "Sending to Calendar Studio" }]],
+  );
+
+  const echoed = new Set([staged.command.messageId]);
+  f.outbox.observe(echoed);
+  assert.equal(rows()[0][1].label, "Sending to Calendar Studio", "an echo is not acceptance");
+  await Promise.resolve();
+  confirm();
+  await attempt;
+  f.outbox.observe(echoed);
+  assert.deepEqual(rows(), [[bot.id, { name: bot.name, label: "Received by Calendar Studio" }]]);
+  assert.deepEqual(f.restore().getState().map((item) => item.command.messageId), ["other-persona"]);
+
+  const queued = { ...bot, queued: true as const, working: false };
+  assert.deepEqual(rows(queued), [[bot.id, { name: bot.name, label: "Queued for Calendar Studio" }]]);
+  f.outbox.activityRefreshed(echoed);
+  f.outbox.observe(echoed);
+  assert.deepEqual(rows(queued), [[bot.id, { name: bot.name, label: "Queued for Calendar Studio" }]]);
+  assert.deepEqual(activityWorking({ foregroundWorking: false, rows: [], personas: [queued] }), {
+    tot: false, personas: false,
+  });
+  const running = { ...bot, working: true };
+  assert.deepEqual(rows(running), [], "the receipt no longer overrides the native working card");
+  assert.deepEqual(activityWorking({ foregroundWorking: false, rows: [], personas: [running] }), {
+    tot: false, personas: true,
+  });
+
+});
+
+test("an unconfirmed project bot message only shows a receipt after acceptance is reconciled", async () => {
+  const f = fixture();
+  let accepted = false;
+  const outbox = f.restore(async () => accepted);
+  const message = f.message("project-reply");
+  const bot = {
+    id: "project-bot-calendar",
+    name: "Calendar Studio",
+    projectBot: true as const,
+    projectId: "calendar",
+  };
+  message.recipient = { ...message.recipient, id: bot.id, projectBot: true };
+  outbox.stage(message);
+  await assert.rejects(
+    outbox.deliver(message.command.messageId, async () => { throw new Error("Lost delivery response"); }),
+    /Lost delivery response/,
+  );
+  assert.equal(outbox.getState()[0].phase, "unconfirmed");
+  assert.deepEqual([...projectBotDeliveryActivity(outbox.getState(), [bot])], []);
+  accepted = true;
+  await outbox.reconcile();
+  assert.deepEqual([...projectBotDeliveryActivity(outbox.getState(), [bot])], [
+    [bot.id, { name: bot.name, label: "Received by Calendar Studio" }],
+  ]);
 });

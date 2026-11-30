@@ -229,14 +229,23 @@ export class NativeMcp {
       projectWorkerControlTool,
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
-        .map((tool) =>
-          tool.name === "t3_thread_send"
-            ? {
-                ...withoutDeliveryMode(tool),
-                description: "Steer the exact existing worker with only the changed instruction. If idle, continue it immediately. If it cannot accept in-place steering, report the refusal. Do not queue the instruction.",
-              }
-            : tool,
-        ),
+        .map((tool) => {
+          if (tool.name === "delegate_task")
+            return {
+              ...tool,
+              description: `${tool.description ?? "Delegate project work."} Keep a correction or follow-up with its existing owner. Use one direct worker for a focused serial deliverable. Use one Foundry integration owner when the user asks for shared review or independent contributors need it. A steer refusal is not a reason to create a replacement worker or team.`,
+            };
+          if (tool.name !== "t3_thread_send") return tool;
+          const send = withoutDeliveryMode(tool);
+          const schema = send.inputSchema;
+          const { resumeRunId: _resume, ...properties } = isRecord(schema?.properties)
+            ? schema.properties : {};
+          return {
+            ...send,
+            ...(schema ? { inputSchema: { ...schema, properties } } : {}),
+            description: "Steer the exact existing worker with only the changed instruction. If idle, continue it immediately. If it cannot accept in-place steering, report the refusal. Do not queue the instruction or resume a stopped worker.",
+          };
+        }),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
         ? [
             worktreeCleanupTool,
@@ -1049,7 +1058,9 @@ export class NativeMcp {
           ? this.chat.personaCollaboration.owner(claims, projection)
           : null;
       if (followup) {
-        const { thread, runs } = await this.chat.rpc.request("orchestration.getThreadProjection", {
+        if (args.resumeRunId !== undefined)
+          throw new Error("Use tot_worker_control with the user's exact resume instruction.");
+        const { thread, runs, runtimeRequests } = await this.chat.rpc.request("orchestration.getThreadProjection", {
           threadId: String(args.threadId),
         });
         if (thread.id === args.threadId && thread.id.startsWith("tot-project-bot:"))
@@ -1071,6 +1082,13 @@ export class NativeMcp {
         const stop = latest && this.chat.store.get(`stopped-run:${latest.id}`);
         if (typeof stop === "object" && stop?.stopMode === "pause")
           throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
+        if (stop || this.chat.store.get(`closed-worker:${this.chat.requireSession().environmentId}:${thread.id}`))
+          throw new Error("This worker is stopped or unavailable.");
+        if (runtimeRequests.some((request) => request.status === "pending"))
+          throw new Error("The worker has a pending decision.");
+        const queued = runs.filter((run) => run.status === "queued");
+        if (queued.some((run) => run.queueHeld) || (queued.length && (!latest || terminalRunStatuses.has(latest.status))))
+          throw new Error("The worker has held or queued work. No follow-up was sent.");
       }
       let isolation = args.isolation;
       const writing = delegate && !["research", "review"].includes(String(args.role));
@@ -1129,8 +1147,22 @@ export class NativeMcp {
       const result = await (writing && isolation === "shared" && workspace && projectRoot
         ? this.startSharedProjectWorker(projection, workspace, projectRoot, assertCurrent, start)
         : start());
-      if (bot && !result.isError && isRecord(result.structuredContent)) {
-        const value = result.structuredContent;
+      let receipt = result.structuredContent;
+      if (followup && !result.isError && receipt === undefined) {
+        const text = result.content?.find((item) => item.type === "text")?.text;
+        if (text) {
+          try { receipt = JSON.parse(text); } catch {}
+        }
+      }
+      if (followup && !result.isError &&
+          (!isRecord(receipt) || receipt.threadId !== args.threadId ||
+            typeof receipt.runId !== "string" || !receipt.runId ||
+            typeof receipt.messageId !== "string" || !receipt.messageId ||
+            typeof receipt.status !== "string" || !receipt.status ||
+            !["started", "steered", "queued", "restarted"].some((delivery) => receipt.delivery === delivery)))
+        throw new Error("Native worker send acceptance is unconfirmed. Read the exact worker before retrying.");
+      if (bot && !result.isError && isRecord(receipt)) {
+        const value = receipt;
         const threadId = delegate ? value.childThreadId : args.threadId;
         const environmentId = this.chat.requireSession().environmentId;
         if (
@@ -1144,12 +1176,12 @@ export class NativeMcp {
             environmentId,
             threadId,
             ...(followup ? { runId: String(value.runId) } : {}),
-            ...(delegate ? { taskId: String(value.taskId) } : {}),
+            ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
             projectId: projection.thread.projectId,
             dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
           });
       }
-      return result;
+      return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
     const retained =
       typeof args.tabId === "string"
