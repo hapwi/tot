@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Each active project has its own card above the composer. Open a project card to see its bot and workers. The blue orb appears on the assistant’s own card while it works.
-
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
 
 - Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.
@@ -65,6 +63,10 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.71.2 candidate
+
+- Each active project has its own card above the composer. Open a project card to see its bot and workers. The blue orb appears on the assistant’s own card while it works.
 
 ## 0.71.1 - 2026-11-29
 
