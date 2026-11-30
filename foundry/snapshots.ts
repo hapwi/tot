@@ -221,7 +221,7 @@ export function importTrackedFiles(store: Store, root: string) {
   return files;
 }
 
-export function importCommit(store: Store, root: string, commit: string, paths: string[]): Entry[] {
+export function importCommit(store: Store, root: string, commit: string, paths: string[], trackedOnly = false): Entry[] {
   const git = (args: string[], io?: { input: string; output: number }) =>
     execFileSync("git", ["--no-optional-locks", "--no-replace-objects", "-C", root, ...args], {
       env: {
@@ -234,8 +234,6 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
       input: io?.input,
       stdio: [io ? "pipe" : "ignore", io?.output ?? "pipe", "pipe"],
     });
-  if (git(["rev-parse", "--show-prefix"]).toString().trim())
-    throw new Error("A pinned source needs the registered folder to be the Git repository root.");
   let resolved: string;
   try {
     resolved = git(["rev-parse", "--verify", "--end-of-options", commit + "^{commit}"])
@@ -247,7 +245,7 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
     );
   }
   if (resolved !== commit) throw new Error("The source ID must identify an exact Git commit.");
-  const listed = git(["ls-tree", "-r", "-l", "-z", "--full-tree", commit]);
+  const listed = git(["ls-tree", "-r", "-l", "-z", commit, "--", "."]);
   const listing = listed.toString("utf8");
   if (!Buffer.from(listing).equals(listed)) throw new Error("Git source paths must be UTF-8.");
   const requested = new Set(paths);
@@ -270,8 +268,10 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
     if (!selected) continue;
     projectPath(path);
     const [mode, type, oid, length] = record.slice(0, tab).split(/ +/);
-    if (type !== "blob" || (mode !== "100644" && mode !== "100755"))
+    if (type !== "blob" || (mode !== "100644" && mode !== "100755")) {
+      if (trackedOnly) continue;
       throw new Error("Pinned source supports regular files only: " + path);
+    }
     const size = Number(length);
     if (!oid || !Number.isSafeInteger(size) || size < 0) throw new Error("Invalid Git tree entry.");
     if (!blobs.has(oid)) blobs.set(oid, { size });
@@ -279,7 +279,10 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
   }
   for (const path of requested)
     if (!matched.has(path)) throw new Error("Source path not found at " + commit + ": " + path);
-  if (!files.length) throw new Error("The pinned source contains no selected regular files.");
+  if (!files.length) {
+    if (trackedOnly) return [];
+    throw new Error("The pinned source contains no selected regular files.");
+  }
 
   // Spool the Git batch to disk so a whole repository does not have to fit in a subprocess buffer.
   const temp = mkdtempSync(join(store.directory, "project-import-"));
