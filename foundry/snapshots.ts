@@ -200,6 +200,27 @@ export function importPaths(store: Store, root: string, paths: unknown[]) {
   return [...entries.values()];
 }
 
+/** Default managed teams share the tracked working files, including local edits. */
+export function importTrackedFiles(store: Store, root: string) {
+  let listing: Buffer;
+  try {
+    listing = execFileSync("git", ["--no-optional-locks", "-C", root, "ls-files", "--cached", "-z", "--", "."], {
+      timeout: 15000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    throw new Error("Could not list the project's tracked files. Open with the project paths to import.");
+  }
+  const paths = listing.toString("utf8");
+  if (!Buffer.from(paths).equals(listing)) throw new Error("Git source paths must be UTF-8.");
+  const files: Entry[] = [];
+  for (const name of new Set(paths.split("\0").filter(Boolean))) {
+    const path = projectPath(name);
+    if (lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile())
+      files.push(importFile(store, root, path));
+  }
+  return files;
+}
+
 export function importCommit(store: Store, root: string, commit: string, paths: string[]): Entry[] {
   const git = (args: string[], io?: { input: string; output: number }) =>
     execFileSync("git", ["--no-optional-locks", "--no-replace-objects", "-C", root, ...args], {

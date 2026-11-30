@@ -1,3 +1,4 @@
+import { ChoicePicker } from "@/components/choice-picker";
 import { useMemo, useState, type ReactNode } from "react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Routine, RoutineSchedule } from "@/lib/api";
@@ -32,8 +33,6 @@ const TIME_KINDS: [TimeKind, string][] = [
 
 const FIELD = "flex min-w-0 flex-col gap-1.5";
 const LABEL = "text-xs font-medium text-foreground/80";
-const SELECT =
-  "h-8 w-full min-w-0 rounded-lg border border-border bg-muted/60 px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
 
 function validZone(timeZone: string) {
   try {
@@ -314,18 +313,12 @@ export function RoutineEditor({
                 className="w-24"
                 onChange={(event) => setEvery({ ...interval, amount: event.target.value })}
               />
-              <select
-                aria-label="Unit"
+              <ChoicePicker
+                label="Unit"
                 value={interval.unit}
-                className={cn(SELECT, "w-32")}
-                onChange={(event) => setEvery({ ...interval, unit: event.target.value as Unit })}
-              >
-                {UNITS.map(([unit, , label]) => (
-                  <option key={unit} value={unit}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+                options={UNITS.map(([value, , label]) => ({ value, label }))}
+                onChange={(unit) => setEvery({ ...interval, unit: unit as Unit })}
+              />
             </div>
           </div>
         )}
@@ -373,22 +366,14 @@ export function RoutineEditor({
           <div className="grid gap-4 sm:grid-cols-2">
             <label className={FIELD}>
               <span className={LABEL}>When</span>
-              <select
+              <ChoicePicker
+                label="When"
                 value={schedule.event}
-                className={SELECT}
+                options={EVENTS.map(([value, label]) => ({ value, label }))}
                 onChange={(event) =>
-                  setSchedule({
-                    ...schedule,
-                    event: event.target.value as (typeof EVENTS)[number][0],
-                  })
+                  setSchedule({ ...schedule, event: event as (typeof EVENTS)[number][0] })
                 }
-              >
-                {EVENTS.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             <label className={FIELD}>
               <span className={LABEL}>Maximum runs per day</span>

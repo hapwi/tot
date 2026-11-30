@@ -28,6 +28,7 @@ import {
 } from "@/lib/chat/background-activity";
 import { cn } from "@/lib/utils";
 import { useCompanionMood } from "@/hooks/use-companion-mood";
+import { ProjectDevLinks } from "@/components/workbench/project-dev-links";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking, foregroundChatRun } from "@/lib/chat/session";
 import { WorkingCard } from "./working-indicator";
@@ -55,10 +56,6 @@ const groupWorking = (members: BackgroundActivityItem[]) =>
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
-  return <BackgroundWorkers />;
-}
-
-function BackgroundWorkers() {
   const store = useTotStore();
   const navigation = useContext(LocalNavigationContext);
   const session = useDirectChat();
@@ -224,6 +221,7 @@ function BackgroundWorkers() {
                   />
                 )}
                 {extra && details(extra.members, close)}
+                {isProject && !workspace && <ProjectDevLinks projectId={isProject} onOpen={close} />}
                 {workspace && (
                   <div
                     className={cn((work.active || extra) && "border-t border-border pt-1")}

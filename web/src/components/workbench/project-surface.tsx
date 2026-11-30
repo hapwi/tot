@@ -1,3 +1,4 @@
+import { ProjectDevLinks } from "./project-dev-links";
 import { WorkspacePreview } from "./workspace-preview";
 import { usePersonas } from "@/lib/act-as";
 import { RefreshCwIcon } from "@/components/icons";
@@ -20,7 +21,7 @@ const views: { id: ProjectView; label: string }[] = [
   { id: "brief", label: "Brief" },
   { id: "files", label: "Files" },
   { id: "changes", label: "Changes" },
-  {id:"preview",label:"Preview"},
+  { id: "preview", label: "Workspace" },
   { id: "changelog", label: "Changelog" },
   { id: "pull-requests", label: "Pull requests" },
 ];
@@ -142,6 +143,7 @@ export function ProjectSurfaceView({
               </TabsTrigger>
             ))}
           </TabsList>
+          <ProjectDevLinks projectId={project.id} />
           {surface.view !== "preview" && surface.view !== "pull-requests" && surface.view !== "brief" && <div className="ml-auto flex max-w-full min-w-0 justify-end">
             <WorkspacePicker
               projectId={project.id}

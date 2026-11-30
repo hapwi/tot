@@ -78,9 +78,12 @@ export function NativeAgentThread({
           (!item.environmentId || item.environmentId === environmentId),
       ),
     ) ?? agent;
+  const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
   const { label, running } = nativeThreadStatus({
     stream: state.status,
     loaded: Boolean(state.projection),
+    lastRunStatus: latestRun?.status,
+    lastReply: !projectionRun && latestRun ? state.projection?.messages.findLast(m => m.runId === latestRun.id && m.role === "assistant" && !m.streaming)?.text : undefined,
     run: projectionRun,
     agent: shellAgent,
   });
@@ -88,7 +91,6 @@ export function NativeAgentThread({
   const parentThreadId = nativeThread?.lineage.parentThreadId ?? shellAgent.parentThreadId;
   const parentTitle = useStoreSelector((shell) => shell.agents?.agents.find((item) =>
     item.threadId === parentThreadId && item.environmentId === environmentId)?.title);
-  const latestRun = state.projection?.runs.findLast((item) => item.status !== "queued");
   const catalog = useStoreSelector((shell) => {
     const catalog = shell.meta?.coordinator?.composerCatalog;
     return catalog?.environmentId === environmentId ? catalog : null;

@@ -3,7 +3,7 @@ import { previewCommandAction, previewCommands } from "../../foundry/commands.ts
 import { previewServices } from "../../foundry/processes.ts";
 import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
 import { canIsolateProject } from "./project-history.ts";
-import { projectTeams, teamSummary } from "./shared-project-work.ts";
+import { projectTeams, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { nativeToolAllowed, projectBotExecutionTool, toolBoundaryMessage } from "../tool-boundaries.ts";
@@ -735,44 +735,65 @@ export class NativeMcp {
       );
       const env = this.chat.rpc.runtime().environmentId;
       if (!project || !env) throw new Error("Project unavailable.");
-      const scripts = await this.chat.rpc.previewScripts(project);
       const bot = this.chat.actAs?.threadOwner(projection.thread.id);
       const owners = bot ? this.chat.actAs!.threadIdsOf(bot.id) : [projection.thread.id];
       const boards = previewBoards(this.chat.store, env, project.id, owners);
-      const preferred = preferredPreviewBoard(this.chat.store, boards);
-      const selected =
-        typeof args.owner === "string"
-          ? boards.find((b) => b.owner === args.owner)
-          : preferred;
-      assertCurrent();
-      if (args.owner !== undefined && (typeof args.owner !== "string" || !selected))
-        throw new Error("Unknown workspace owner.");
-      if (args.action !== "commands" && !selected)
-        throw new Error(
-          "Choose the Foundry preview owner from commands. Use tot_terminal when the requested server belongs to an ordinary project checkout.",
-        );
-      const defaultOwner = preferred?.owner ?? null;
-      const listAll = args.action === "commands" && args.owner === undefined && boards.length !== 1;
-      const value = selected && !listAll
-        ? {
-            defaultOwner,
-            owner: selected.owner,
-            ...await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args),
+      if (args.action === "open") {
+        const url = typeof args.url === "string" ? URL.parse(args.url) : null;
+        if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
+          throw new Error("Choose a verified project dev URL.");
+        const pages = await this.chat.terminals.pages(undefined, new Set(), undefined, project.id);
+        const urls = pages.map((page) => page.url);
+        for (const board of boards) {
+          const preview = previewStatus(this.chat.store, board);
+          if (!preview?.current) continue;
+          for (const service of previewServices(preview.path)) {
+            if (service.state === "running" && service.url) urls.push(service.url);
           }
-        : {
-            defaultOwner,
-            workspaces: boards.map((b) => ({
-              owner: b.owner,
-              title: b.branch,
-              services: previewServices(previewStatus(this.chat.store, b)?.path ?? ""),
-              commands: previewCommands(this.chat.store, b, scripts),
-            })),
-          };
-      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+        }
+        if (!urls.some((address) => URL.parse(address)?.origin === url.origin))
+          throw new Error("That server is not a running preview of this project. Check its terminal output and available pages.");
+        assertCurrent();
+        name = "tot_browser_open";
+        args = { url: url.href, open: true };
+      } else {
+        const scripts = await this.chat.rpc.previewScripts(project);
+        const preferred = preferredPreviewBoard(this.chat.store, boards);
+        const selected =
+          typeof args.owner === "string"
+            ? boards.find((b) => b.owner === args.owner)
+            : preferred;
+        assertCurrent();
+        if (args.owner !== undefined && (typeof args.owner !== "string" || !selected))
+          throw new Error("Unknown workspace owner.");
+        if (args.action !== "commands" && !selected)
+          throw new Error(
+            "Choose the Foundry preview owner from commands. Use tot_terminal when the requested server belongs to an ordinary project checkout.",
+          );
+        const defaultOwner = preferred?.owner ?? null;
+        const listAll = args.action === "commands" && args.owner === undefined && boards.length !== 1;
+        const value = selected && !listAll
+          ? {
+              defaultOwner,
+              owner: selected.owner,
+              ...await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args),
+            }
+          : {
+              defaultOwner,
+              workspaces: boards.map((b) => ({
+                owner: b.owner,
+                title: b.branch,
+                services: previewServices(previewStatus(this.chat.store, b)?.path ?? ""),
+                commands: previewCommands(this.chat.store, b, scripts),
+              })),
+            };
+        return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+      }
     }
     if (workers) {
-      if (Object.keys(args).length) throw new Error("The worker list uses this project's identity.");
-      return this.projectWorkers(projection, assertCurrent);
+      if (Object.keys(args).some((key) => key !== "owner" && key !== "before"))
+        throw new Error("The worker list uses this project's identity.");
+      return this.projectWorkers(projection, assertCurrent, args);
     }
     if (workerControl && isRecord(claims)) {
       if (args.action !== "read" && args.action !== "list") {
@@ -960,6 +981,8 @@ export class NativeMcp {
         const { thread, runs } = await this.chat.rpc.request("orchestration.getThreadProjection", {
           threadId: String(args.threadId),
         });
+        if (thread.id === args.threadId && thread.id.startsWith("tot-project-bot:"))
+          throw new Error("This target is a project bot. t3_thread_send steers your own workers. Handle requests about your project here. An example from another project does not change the assignment.");
         if (
           thread.id !== args.threadId ||
           thread.projectId !== projection.thread.projectId ||
@@ -992,7 +1015,7 @@ export class NativeMcp {
         projectRoot = project.workspaceRoot;
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
         if (isolation === "shared" && workspace === resolve(projectRoot))
-          throw new Error("Choose managed isolation to share work outside the registered checkout.");
+          isolation = args.predecessorTaskId !== undefined ? "worktree" : "managed";
         isolation ??= (await canIsolateProject(workspace)) ? "worktree" : "managed";
       }
       assertCurrent();
@@ -1013,7 +1036,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Coordinate this Tot-managed workspace through tot_shared_work. Open it with the requested source paths or fork a sibling snapshot. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Coordinate this Tot-managed workspace through tot_shared_work. Open it to share the tracked project tree with your contributors. Use sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1137,12 +1160,18 @@ export class NativeMcp {
     }
   }
 
-  private async projectWorkers(projection: ChatProjection, assertCurrent: () => void) {
+  private async projectWorkers(projection: ChatProjection, assertCurrent: () => void, args: Record<string, unknown>) {
     const { threads } = await this.chat.rpc.shellSnapshot();
     assertCurrent();
     const workers = projectWorkerAssignments(projection, threads);
     const environment = this.chat.requireSession().environmentId;
     const teams = projectTeams(this.chat.store, environment, projection.thread.projectId, projection.thread.id);
+    if (args.owner !== undefined || args.before !== undefined) {
+      const team = teams.find(team => team.owner === args.owner);
+      if (!team) throw new Error("Choose a workspace owner from this project's team list.");
+      const value = workspaceDiscussion(this.chat.store, environment, team.checkout, args.before);
+      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
     const value = { workers, teams };
     return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }

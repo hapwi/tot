@@ -19,6 +19,11 @@ test("only server fact identities with the generated report format become compac
   });
 });
 
+test("a worker that explicitly reports a blocker does not display successful completion", () => {
+  assert.equal(workerUpdate(id, text.replace("This test thread is ready.", "Blocked before implementation. The source is missing."))?.blocked, true);
+  assert.equal(workerUpdate(id, text.replace("This test thread is ready.", "Fixed the issue that blocked implementation."))?.blocked, undefined);
+});
+
 test("a completed worker's short change summary is visible without expanding its evidence", () => {
   const update = workerUpdate(
     id,

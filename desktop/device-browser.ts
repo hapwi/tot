@@ -55,6 +55,7 @@ export class DeviceBrowser {
   hosting: boolean;
   create: (url: string, key: DesktopBrowserKey) => Promise<Page>;
   pages: () => Page[];
+  revealPage?: (id: string) => void;
   closePage: (id: string) => Promise<unknown>;
   resizePage?: (
     id: string,
@@ -85,6 +86,7 @@ export class DeviceBrowser {
     create: DeviceBrowser["create"];
     pages: DeviceBrowser["pages"];
     closePage: DeviceBrowser["closePage"];
+    revealPage?: DeviceBrowser["revealPage"];
     resizePage?: DeviceBrowser["resizePage"];
     displayScale?: DeviceBrowser["displayScale"];
     changed: () => void;
@@ -621,7 +623,7 @@ export class DeviceBrowser {
       if (
         typeof command.requestId !== "string" ||
         command.requestId.length > 128 ||
-        !["list", "close", "claim", "resize"].includes(String(command.operation))
+        !["list", "close", "claim", "resize", "reveal"].includes(String(command.operation))
       )
         return;
       const reply = await this.manageTabs(command as BrowserTabCommand, connection);
@@ -736,7 +738,7 @@ export class DeviceBrowser {
         })),
       };
     }
-    if (command.operation === "resize") {
+    if (command.operation === "resize" || command.operation === "reveal") {
       const tab = this.attached.get(command.localTabId);
       if (
         !tab ||
@@ -745,6 +747,11 @@ export class DeviceBrowser {
         desktopBrowserKey(tab.key) !== desktopBrowserKey(command.binding)
       )
         return { error: "changed" };
+      if (command.operation === "reveal") {
+        if (tab.closing || !this.revealPage) return { error: "unavailable" };
+        this.revealPage(tab.id);
+        return { status: "revealed" };
+      }
       if (tab.closing || tab.controller !== "tot" || tab.pendingCommands > 0)
         return { error: "busy" };
       if (!this.resizePage) return { error: "failed" };

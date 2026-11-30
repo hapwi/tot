@@ -1,3 +1,4 @@
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { post, type ModelOption, type ModelOptionValues, type TotState } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { selectionValues } from "@/lib/model-options";
@@ -65,23 +66,22 @@ export function ModelEffort({
         <span className="px-1 py-1 text-xs font-medium text-muted-foreground">Reasoning</span>
       )}
       {control.effort ? (
-        control.effort.options.map((choice) => (
-          <label
-            key={choice.id}
-            className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-2 text-xs hover:bg-muted has-checked:bg-muted has-disabled:opacity-50"
-          >
-            <input
-              type="radio"
-              name="tot-model-effort"
-              value={choice.id}
-              checked={control.value === choice.id}
-              disabled={disabled}
-              onChange={() => control.change(choice.id)}
-              className="size-3 accent-current"
-            />
-            <span>{choice.label}</span>
-          </label>
-        ))
+        <RadioGroup
+          value={typeof control.value === "string" ? control.value : ""}
+          onValueChange={control.change}
+          disabled={disabled}
+          aria-label="Reasoning effort"
+        >
+          {control.effort.options.map((choice) => (
+            <label
+              key={choice.id}
+              className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-2 text-xs hover:bg-muted has-checked:bg-muted has-disabled:opacity-50"
+            >
+              <RadioGroupItem value={choice.id} aria-label={choice.label} />
+              <span>{choice.label}</span>
+            </label>
+          ))}
+        </RadioGroup>
       ) : (
         <span className="px-1 py-2 text-xs text-muted-foreground">
           This model has no effort setting.

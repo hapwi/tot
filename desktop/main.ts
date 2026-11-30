@@ -487,6 +487,7 @@ function retainBrowserTabsOnShellReload() {
   macWorkbenchExpanded = undefined;
   for (const tab of tabs.values()) {
     tab.state.retainedOnReload = true;
+    delete tab.state.revealRequestId;
     hide(tab);
   }
   syncMacWindowControls();
@@ -2532,6 +2533,12 @@ async function start() {
       );
       if (!tab) throw new Error("The local browser tab could not be opened.");
       return { id: tab.state.id, wc: tab.view.webContents };
+    },
+    revealPage: (tabId) => {
+      const tab = current(tabId);
+      tab.state.revealRequestId = randomUUID();
+      activate(tabId);
+      emit();
     },
     closePage: async (tabId) => {
       const tab = tabs.get(tabId);

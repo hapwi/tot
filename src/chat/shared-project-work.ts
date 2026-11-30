@@ -5,7 +5,7 @@ export * from "../../foundry/workspace.ts";
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
   description:
-    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a managed workspace open takes live paths, a full sourceCommit with optional exact paths, or a sibling workspace to fork. To retry an empty or withdrawn source-only board, send the corrected inputs with its observed revision. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. For project run requests inspect commands and use run-command or stop-command with its exact ID in the combined preview. Use preview-status and update-preview with explicit completed ids, revision and previewVersion to assemble a stable dev-server folder. Ask the user to approve the displayed preview before preparation. Use stream and dependsOn on assignments. When asked to publish, plan-publication with the selected ids and revision groups connected work. Review membership and included dependencies. Run check with each group and command, then prepare-publication with that group and the live token. trace-group retrieves assignments, checks, preparations and observed PR or release receipts. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
+    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Use discuss with text and optional assignment id to talk to the team. Recent workspaceMessages accompany workspace tool replies as peer input. Use discussion for history and pass its before cursor to read older messages. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a Git project open with no source imports all tracked working files. Otherwise open takes live paths, a full sourceCommit with optional exact paths, or a sibling workspace to fork. To retry an empty or withdrawn source-only board, send the corrected inputs with its observed revision. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. For project run requests inspect commands and use run-command or stop-command with its exact ID in the combined preview. Use preview-status and update-preview with explicit completed ids, revision and previewVersion to assemble a stable dev-server folder. Ask the user to approve the displayed preview before preparation. Use stream and dependsOn on assignments. When asked to publish, plan-publication with the selected ids and revision groups connected work. Review membership and included dependencies. Run check with each group and command, then prepare-publication with that group and the live token. trace-group retrieves assignments, checks, preparations and observed PR or release receipts. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -40,6 +40,8 @@ export const sharedWorkTool: McpTool = {
           "read",
           "write",
           "progress",
+          "discuss",
+          "discussion",
           "handoff",
           "revise",
           "withdraw",
@@ -51,6 +53,7 @@ export const sharedWorkTool: McpTool = {
       },
       id: { type: "string", description: "Stable assignment name, unique in this checkout." },
       title: { type: "string", description: "Short assignment label." },
+      before: { type: "integer", minimum: 1, description: "Earlier discussion page cursor." },
       brief: {
         type: "string",
         maxLength: 64000,
@@ -138,11 +141,12 @@ export const sharedWorkTool: McpTool = {
 export const projectPreviewTool: McpTool = {
   name: "tot_project_preview",
   description:
-    "Manage this project's combined development preview. List workspaces, their verified commands and service output. Omit owner for the default workspace or pass an exact listed owner. Starting a declared command creates the workspace preview if needed. For a Foundry preview, run its exact dev server, backend or alias command here. Use tot_terminal for ordinary project checkout servers. If a Convex watcher or other command is missing, identify the missing project script or imported literal alias. Services share private loopback. Stop one named service without stopping its peers.",
+    "Manage this project's combined development preview. List workspaces, their verified commands and service output. Omit owner for the default workspace or pass an exact listed owner. Starting a declared command creates the workspace preview if needed. For a Foundry preview, run its exact dev server, backend or alias command here. Use tot_terminal for ordinary project checkout servers. If a Convex watcher or other command is missing, identify the missing project script or imported literal alias. Services share private loopback. Use open with a verified project dev URL to show the running app in the requesting browser. Stop one named service without stopping its peers.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["commands", "run-command", "stop-command"] },
+      action: { type: "string", enum: ["commands", "run-command", "stop-command", "open"] },
+      url: { type: "string", description: "For open, the verified development URL including the requested route." },
       owner: { type: "string" },
       port: {
         type: ["integer", "null"],

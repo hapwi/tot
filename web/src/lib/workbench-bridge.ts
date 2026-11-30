@@ -61,6 +61,7 @@ export type PreviewTab = {
   colorScheme?: ColorScheme;
   origin?: PreviewOrigin;
   retainedOnReload?: boolean;
+  revealRequestId?: string;
   requestId?: string | null;
   creationKey?: string | null;
   viewport?: BrowserViewport | null;
