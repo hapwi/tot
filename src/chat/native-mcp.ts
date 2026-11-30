@@ -1,5 +1,6 @@
 import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
 import { projectReview } from "../../foundry/project-review.ts";
+import { resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
 import { previewServices } from "../../foundry/processes.ts";
@@ -769,7 +770,21 @@ export class NativeMcp {
             current.thread.interactionMode === "plan" || !live || live.stopped ||
             live.originId !== request?.originId || live.dispatch !== request?.dispatch)
           throw new Error("The project review request changed.");
-      });
+      }, async () => resolveProjectBotPublicationAuthority(
+        this.chat, request, await this.childScope(claims, true), activeRun,
+      ));
+      if ("pullRequest" in value && value.pullRequest) {
+        const url = value.pullRequest.url;
+        try {
+          const link = await this.client(claims).rpc("tools/call", {
+            name: "link_pull_request", arguments: { url },
+          });
+          if (isRecord(link) && link.isError) throw new Error("Link refused");
+        } catch {
+          const result = { ...value, linkPending: true };
+          return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
+        }
+      }
       return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
     }
     if (previewCommand) {

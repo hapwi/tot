@@ -12,6 +12,10 @@ import { runProjectWork } from "../foundry/actions.ts";
 import { groupRecord, recordGroupCheck } from "../foundry/groups.ts";
 import { approvePreview, previewCatalog, previewStatus, updatePreview } from "../foundry/preview.ts";
 import { projectReview } from "../foundry/project-review.ts";
+import { pushPreparedReview } from "../foundry/pull-request.ts";
+import type { PreparedPublication } from "../foundry/publication.ts";
+import { resolveProjectBotPublicationAuthority } from "../src/chat/foundry-publication-authority.ts";
+import { projectBotBinding } from "../src/chat/project-bots.ts";
 import { contributorKey, sharedProjectWork, storedBoard, type WorkspaceActor } from "../foundry/workspace.ts";
 import { bindActingFor } from "../src/acting-for.ts";
 import { Store } from "../src/store.ts";
@@ -555,6 +559,7 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
       route: "persona", environmentId: a.environmentId, threadId: a.parentId, messageId: botRun.userMessageId,
       projectId: a.projectId, originId: a.originId, dispatch: "act-as-pending:project-bot",
     });
+    main.messages = main.messages.filter((item) => item.id !== a.originId);
     main.messages.push(nativeMessage(a.originId, {
       threadId: main.thread.id, runId: main.runs[0].id, text: request,
     }));
@@ -620,8 +625,59 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, expected);
   };
-  return { call, refused, recordUserRequest, dispatch };
+  return { call, refused, recordUserRequest, dispatch, chat, projectBot, botRun };
 }
+
+test("signed chat shipment lets the project bot reuse and push the exact tree without a Workspace approval", async (t) => {
+  const f = fixture(t), w = f.workspace("a");
+  await runProjectWork(f.store, w.actor, { action: "open" });
+  w.propose("fix", { "base.txt": "reviewed\n" }, "Fix");
+  w.finish();
+  const [group] = w.plan();
+  recordGroupCheck(f.store, w.board(), group.id, {
+    snapshot: group.snapshot, command: "grep -qx reviewed base.txt", runId: w.actor.runId,
+    at: new Date().toISOString(), passed: true, exitCode: 0, output: "",
+  });
+  const gw = await signedGateway(f, w);
+  const threadId = w.actor.parentId!;
+  const actor = {
+    projectId: w.actor.projectId, environmentId: w.actor.environmentId, threadId,
+    runId: gw.botRun.id, root: f.root, managedRoot: w.actor.managedRoot!, botThreads: [threadId],
+  };
+  const authority = () => resolveProjectBotPublicationAuthority(
+    gw.chat, projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId),
+    gw.projectBot, gw.botRun,
+  );
+  const exact = { group: group.id, snapshot: group.snapshot, owner: w.actor.threadId };
+  const call = (args: Args) => projectReview(f.store, actor, { ...exact, ...args }, () => {}, undefined, authority);
+  gw.recordUserRequest("Ship this release only after I approve the Foundry preview.");
+  assert.equal(await authority(), null);
+  await assert.rejects(call({ action: "open-pr", title: "Fix review" }), /instruction in chat/);
+  gw.recordUserRequest("get it shipped please");
+  assert.ok(await authority());
+  gw.recordUserRequest("Yeah, we need to ship and release once this is done, please.");
+  assert.ok(await authority());
+  const prep = await call({ action: "prepare" }) as PreparedPublication;
+  assert.equal(prep.authorization?.kind, "trusted-host-request");
+  assert.equal(previewStatus(f.store, w.board()), null);
+  assert.equal((await call({ action: "prepare" }) as PreparedPublication).path, prep.path);
+  const before = f.registeredState();
+  const guard = async () => {
+    const current = await authority();
+    if (!current) throw new Error("Shipment held");
+    current.assertCurrent();
+  };
+  const foreign = "refs/heads/" + prep.branch;
+  f.store.set("stop:" + w.actor.originId, { reason: "User stopped" });
+  await assert.rejects(pushPreparedReview(f.root, w.checkout, prep, "Fix review", guard), /Shipment held/);
+  assert.equal(git(f.remote, "for-each-ref", foreign), "");
+  f.store.delete("stop:" + w.actor.originId);
+  const commit = await pushPreparedReview(f.root, w.checkout, prep, "Fix review", guard);
+  assert.equal(git(f.remote, "rev-parse", foreign), commit);
+  assert.equal(git(f.remote, "show", "-s", "--format=%P%n%T", commit), prep.baseCommit + "\n" + prep.tree);
+  assert.equal(await pushPreparedReview(f.root, w.checkout, prep, "Do not duplicate", guard), commit);
+  assert.deepEqual(f.registeredState(), before);
+});
 
 test("signed worker fields and shipment routing cannot replace a user's requested preview approval", async (t) => {
   const f = fixture(t);

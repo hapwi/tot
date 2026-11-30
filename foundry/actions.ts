@@ -4,8 +4,8 @@ import { previewCommandAction, type ProjectCommandScript } from "./commands.ts";
 import { advancePreview } from "./preview.ts";
 import type { Store } from "../src/store.ts";
 import { checkProjectSnapshot } from "./checks.ts";
-import { preparePublication, publicationStatus, type TrustedHostPublicationRequest } from "./publication.ts";
-import { reconcileGroup, recordGroupCheck, recordGroupPreparation, traceGroup } from "./groups.ts";
+import { preparePublication, preparedTreeIsCurrent, publicationStatus, type TrustedHostPublicationRequest } from "./publication.ts";
+import { groupRecord, reconcileGroup, recordGroupCheck, recordGroupPreparation, traceGroup } from "./groups.ts";
 import { isManagedTeamRoot, PublicationPreviewRequired, sharedProjectWork, storedBoard, teamSummary } from "./workspace.ts";
 
 type HostPublicationAuthority = {
@@ -65,8 +65,13 @@ export async function runProjectWork(
   }
   let trusted: HostPublicationAuthority | null = null;
   let operation: ReturnType<typeof sharedProjectWork>;
+  if (actor.reviewBot && args.action === "prepare-publication") {
+    trusted = await resolvePublicationAuthority?.() ?? null;
+    guard();
+    trusted?.assertCurrent();
+  }
   try {
-    operation = sharedProjectWork(store, actor, args, remoteCommit);
+    operation = sharedProjectWork(store, actor, args, remoteCommit, trusted?.request);
   } catch (error) {
     if (!(error instanceof PublicationPreviewRequired) || !resolvePublicationAuthority) throw error;
     trusted = await resolvePublicationAuthority();
@@ -104,6 +109,16 @@ export async function runProjectWork(
   }
   if (plan.authorization.kind === "preview-approval") trusted = null;
   guard();
+  if (actor.reviewBot && plan.group && plan.groupCheckout) {
+    const board = storedBoard(store, actor.environmentId, plan.groupCheckout);
+    const previous = groupRecord(store, board, plan.group, true).preparations.findLast((prep) =>
+      prep.snapshot === plan.head && prep.authorization?.token === plan.token);
+    if (previous && await preparedTreeIsCurrent(plan.workspace, previous)) {
+      guard();
+      trusted?.assertCurrent();
+      return { ...previous, authorization: plan.authorization };
+    }
+  }
   const receipt = await preparePublication(
     store,
     plan.root,

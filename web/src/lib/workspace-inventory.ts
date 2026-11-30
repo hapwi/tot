@@ -157,3 +157,20 @@ export function createWorkspaceInventory<T>(source: InventorySource<T>) {
     },
   };
 }
+
+type PreviewChoice = {
+  isDefault: boolean;
+  running: boolean;
+  workspace: {
+    services: readonly { state: string }[];
+    preview?: { pending?: unknown } | null;
+    waiting?: object | null;
+    reviewed?: boolean;
+  };
+};
+
+export function currentWorkspaces<T extends PreviewChoice>(states: readonly T[]) {
+  return states.filter(({ isDefault, running, workspace }) => isDefault || running ||
+    workspace.services.some((service) => service.state === "starting") ||
+    !!workspace.preview?.pending || (!workspace.reviewed && Object.keys(workspace.waiting ?? {}).length > 0));
+}

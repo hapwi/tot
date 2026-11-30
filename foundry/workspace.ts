@@ -657,7 +657,16 @@ export function sharedProjectWork(
       throw new Error("The remote base moved after reconciliation. Reconcile again before preparation.");
     let preview: ReturnType<typeof approvedPreview> | undefined;
     let authorization: PublicationAuthorization;
-    if (
+    const botRequest = actor.reviewBot && trustedRequest?.route === "project-bot" &&
+      trustedRequest.owner === actor.threadId && trustedRequest.projectId === board.projectId &&
+      trustedRequest.environmentId === board.environmentId && trustedRequest.runId === actor.runId;
+    if (botRequest && token && group?.exactCheckSnapshots && args.snapshot === group.snapshot &&
+        (board.completed?.outcome === "reviewed" || group.reconciledFrom)) {
+      // Existing visual approval can provide sibling-group provenance, but is not needed.
+      try { preview = approvedPreview(store, source, group.id); } catch { /* optional */ }
+      authorization = { ...trustedRequest!, ...scope, kind: "trusted-host-request",
+        group: group.id, checkBasis: group.checkBasis, token };
+    } else if (
       managed && group && group.exactCheckSnapshots &&
       source.checkout === board.checkout && board.completed?.outcome === "reviewed" &&
       args.snapshot === group.snapshot && token && !previewStatus(store, source)?.approved

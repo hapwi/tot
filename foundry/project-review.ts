@@ -1,8 +1,9 @@
 import type { Store } from "../src/store.ts";
 import { runProjectWork } from "./actions.ts";
-import { groupRecord, listGroups } from "./groups.ts";
+import { checkedGroup, groupRecord, listGroups, recordGroupPullRequest } from "./groups.ts";
 import { previewBoards, previewStatus } from "./preview.ts";
-import { publicationStatus } from "./publication.ts";
+import { publicationStatus, type PreparedPublication, type TrustedHostPublicationRequest } from "./publication.ts";
+import { openPreparedPullRequest } from "./pull-request.ts";
 import { isManagedTeamRoot, projectTeamTitle, storedBoard } from "./workspace.ts";
 
 type ReviewActor = {
@@ -16,7 +17,7 @@ type ReviewActor = {
 };
 const actions = new Map([
   ["reconcile", "reconcile-publication"], ["check", "check"],
-  ["preview", "update-preview"], ["prepare", "prepare-publication"],
+  ["preview", "update-preview"], ["prepare", "prepare-publication"], ["open-pr", "prepare-publication"],
 ]);
 
 /** The bot acts on an exact saved group, not as its worker or as a new workspace owner. */
@@ -26,6 +27,7 @@ export async function projectReview(
   args: Record<string, unknown>,
   assertCurrent: (originId?: string) => void,
   refresh?: () => Promise<void>,
+  resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
@@ -72,10 +74,18 @@ export async function projectReview(
       throw new Error("This review changed. Read list and choose the current snapshot.");
   };
   guard();
+  const shipment = action === "open-pr" ? await resolveShipment?.() : null;
+  if (action === "open-pr" && !shipment)
+    throw new Error("Opening a pull request needs the user's instruction in chat. No Workspace approval is needed.");
+  const title = typeof args.title === "string" ? args.title.trim() : "";
+  const body = typeof args.body === "string" ? args.body : "";
+  if (action === "open-pr" && (!title || title.length > 150 || /[\r\n\x00]/.test(title) ||
+      body.length > 12000 || body.includes("\0")))
+    throw new Error("Supply a short pull request title and an optional concise description.");
   const workerArgs: Record<string, unknown> = {
     action: operation, group, snapshot, revision: board.revision,
   };
-  if (action === "reconcile" || action === "prepare") {
+  if (action === "reconcile" || operation === "prepare-publication") {
     const remote = await publicationStatus(actor.root);
     guard();
     if (action === "reconcile" && args.resolutions !== undefined && args.baseCommit !== remote.commit)
@@ -106,8 +116,30 @@ export async function projectReview(
   }, workerArgs, guard, [], async () => {
     await refresh?.();
     guard();
-  });
+  }, resolveShipment);
   guard();
+  if (shipment && action === "open-pr") {
+    const prep = result as PreparedPublication;
+    if (prep.authorization?.kind !== "trusted-host-request" ||
+        prep.authorization.route !== "project-bot" ||
+        prep.authorization.requestDigest !== shipment.request.requestDigest)
+      throw new Error("Run passing checks on this exact snapshot before opening its pull request.");
+    const verifyShipment = async () => {
+      await refresh?.();
+      guard();
+      const current = await resolveShipment?.();
+      if (!current || current.request.requestDigest !== shipment.request.requestDigest ||
+          checkedGroup(store, storedBoard(store, board.environmentId, board.checkout), group).checkBasis !==
+            prep.authorization?.checkBasis)
+        throw new Error("The release instruction or passing check evidence changed.");
+      shipment.assertCurrent();
+      current.assertCurrent();
+    };
+    const pull = await openPreparedPullRequest(actor.root, board.checkout, prep, title, body,
+      shipment.request.privateOnly === true, verifyShipment);
+    recordGroupPullRequest(store, board, group, { ...pull, authorization: prep.authorization });
+    return { owner, group, snapshot, pullRequest: pull };
+  }
   if (action === "reconcile") return { owner, ...result };
   if (action === "preview") return { owner, group, snapshot, approved: false };
   if (action === "check" && "stdout" in result && "stderr" in result) {
