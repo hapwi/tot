@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.73.2 candidate
+## 0.73.2 - 2026-11-30
+
+Published as [`v0.73.2`](https://github.com/hapwi/tot/releases/tag/v0.73.2) from `f43239cbe6b6823a375f84d85958b5df1f61f0e1`. GitHub release `463231768` was marked Latest stable with twelve verified assets.
 
 - Foundry publication checks can use the project's installed npm dependencies when they match the reviewed lockfile. You can verify changes that need those packages without redoing preview approval.
 - The Foundry Workspace tab opens on paired Macs and other devices with full control.
