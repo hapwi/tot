@@ -154,6 +154,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   totManagedWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   totManagedWorktreeDiscard: Schema.optionalKey(Schema.Boolean),
   totSharedProjectWork: Schema.optionalKey(Schema.Boolean),
+  totSharedProjectDrivers: Schema.optionalKey(Schema.Array(Schema.String)),
   totProjectBotWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   /** server.runStorageCleanup accepts a projectId scope. Absent servers would sweep everything. */
   totProjectStorageCleanup: Schema.optionalKey(Schema.Boolean),

@@ -39,7 +39,7 @@ struct ProjectActivity: Identifiable {
             grouped[key]?.agents.append(agent)
         }
         if let botEnvironment {
-            for (projectId, bot) in bots.sorted(by: { $0.key < $1.key }) where bot.isWorking || bot.needsInput {
+            for (projectId, bot) in bots.sorted(by: { $0.key < $1.key }) where bot.isWorking || bot.needsInput || !bot.teams.isEmpty {
                 let key = "project:\(botEnvironment):\(projectId)"
                 if grouped[key] == nil {
                     order.append(key)
@@ -65,6 +65,7 @@ struct ProjectActivity: Identifiable {
         if needsApproval { return name.map { "\($0) · Needs approval" } ?? "Needs approval" }
         if needsAnswer { return name.map { "\($0) · Needs your answer" } ?? "Needs your answer" }
         if paused { return name.map { "Paused in \($0)" } ?? "Paused" }
+        if !active, bot?.teams.isEmpty == false { return name.map { "\($0) · Project workspace" } ?? "Project workspace" }
         if sameName, let name { return name }
         return project.map { "Working in \($0)" } ?? "Project work"
     }

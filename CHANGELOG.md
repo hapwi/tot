@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Project teams can share an isolated checkout, see who owns each file and review proposed changes together. Each contributor receives the full instructions behind its short assignment title. Handing off work saves it locally. The integration owner chooses when to apply it.
-
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
 
 - Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
+
+- Codex and Claude Agent can share a Tot-managed project workspace or work in separate ones. Project activity shows assignments, file ownership and pending reviews. Contributors receive their full brief and save changes locally. An owner can review a handoff, integrate it into a versioned snapshot, restore an earlier version and export reviewed changes to Git.
 
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.
 

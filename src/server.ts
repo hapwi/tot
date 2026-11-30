@@ -99,6 +99,7 @@ import { PreviewRequests } from "./preview-requests.ts";
 import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
+import { projectTeamActivity } from "./chat/shared-project-work.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
@@ -2914,6 +2915,7 @@ const server = createServer(async (req, res) => {
           ...bot,
           threadId: actAs.threadOf(bot.id),
           ...personaThreads.activity(bot.id),
+          teams: projectTeamActivity(store, bot.projectId!, actAs.threadIdsOf(bot.id)),
         })),
         personas: actAs.list().map((persona) => ({
           ...persona,

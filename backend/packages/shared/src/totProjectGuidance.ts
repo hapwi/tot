@@ -47,3 +47,6 @@ export const HTML_RENDER_DESIGN_GUIDE = [
 export function contributorSlot(threadId?: string | null) {
   return threadId && /^thread:delegated-task:command%3Amcp%3A.+%3Adelegate-task%3A(tot-team-[a-f0-9]{32})$/.exec(threadId)?.[1];
 }
+
+/** Drivers with a native tool boundary for shared-work contributors. */
+export const sharedContributorDrivers: readonly string[] = ["codex", "claudeAgent"];

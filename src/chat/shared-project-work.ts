@@ -1,6 +1,18 @@
+import {
+  chunkSize,
+  projectPath,
+  saveBytes,
+  putChunk,
+  fileObject,
+  readVersion,
+  importPaths,
+  snapshotRecord,
+  saveSnapshot,
+  materialize,
+  exportPatch,
+} from "./project-snapshots.ts";
 import { contributorSlot } from "../../backend/packages/shared/src/totProjectGuidance.ts";
-// Team members share one linked checkout. Proposed file versions live in Tot until the owner
-// accepts a handoff. The saved apply intent is replayable after a partial filesystem write.
+// Managed teams integrate immutable snapshots. Existing linked worktrees retain their apply journal.
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,6 +41,7 @@ const git = (cwd: string, args: string[]) =>
 type Actor = {
   environmentId: string;
   originId: string;
+  managedRoot?: string;
   projectId: string;
   checkout: string;
   root: string;
@@ -36,9 +49,13 @@ type Actor = {
   runId: string;
   parentId: string | null;
 };
-type Version = { blob: string; threadId: string; runId: string; at: string };
+type Version = { blob: string | null; threadId: string; runId: string; at: string };
 type DraftBase = { base: string | null; mode: number; versions: Version[] };
-type FileDraft = DraftBase & { path: string; previous?: DraftBase[] };
+type FileDraft = DraftBase & {
+  path: string;
+  upload?: { base: string | null; parts: string[]; size: number };
+  previous?: DraftBase[];
+};
 type Assignment = {
   id: string;
   title: string;
@@ -51,6 +68,7 @@ type Assignment = {
   handedOff?: { runId: string; at: string };
   integrated?: { threadId: string; runId: string; at: string };
   dispatchSession?: string;
+  imported?: { workspace: string; assignment: string; revision: number };
   target?: string;
   taskId?: string;
   progress?: { text: string; runId: string; at: string };
@@ -60,6 +78,9 @@ type Board = {
   projectId: string;
   environmentId: string;
   projectBot: string;
+  initialSnapshot?: string;
+  forkedFrom?: { workspace: string; snapshot: string };
+  exportBase?: string;
   directoryIdentity: string;
   owner: string;
   checkout: string;
@@ -113,7 +134,8 @@ function snapshot(root: string, path: string) {
     throw new Error("Choose a UTF-8 text file.");
   return { blob: hash(bytes), text, mode: stat.mode & 0o777 };
 }
-const lastBlob = (file: FileDraft) => file.versions.at(-1)?.blob ?? file.base;
+const lastBlob = (file: FileDraft) =>
+  file.versions.length ? file.versions[file.versions.length - 1]!.blob : file.base;
 function gitState(root: string) {
   return {
     head: git(root, ["rev-parse", "--verify", "HEAD"]).trim(),
@@ -181,10 +203,36 @@ export function projectTeams(store: Store, environment: string, projectId: strin
     .map((row) => visible(JSON.parse(String(row.value)) as Board));
 }
 
+/** Compact activity for the project picker, including pending reviews after a worker settles. */
+export function projectTeamActivity(store: Store, projectId: string, ownerThreads: string[]) {
+  const env = store.get("chat-t3-runtime")?.environmentId;
+  if (!env) return [];
+  return ownerThreads.flatMap((bot) =>
+    projectTeams(store, env, projectId, bot)
+      .filter((board) => !board.completed)
+      .map((board) => ({
+        owner: board.owner,
+        title: board.branch,
+        revision: board.revision,
+        assignments: board.assignments.map((task) => ({
+          id: task.id,
+          title: task.title,
+          status: task.status,
+          provider: task.target
+            ? (JSON.parse(task.target)?.providerInstanceId as string | undefined)
+            : undefined,
+          threadId: task.threadId,
+          files: task.files.map((file) => ({ path: file.path, edits: file.edits })),
+          detail: task.evidence ?? task.progress?.text ?? task.decision,
+        })),
+      })),
+  );
+}
+
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
   description:
-    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. No action commits or publishes.",
+    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. In a managed workspace open optionally takes source files or directories to seed or a workspace to fork. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. materialize with revision returns a fresh directory for checks. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. No action commits or publishes.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -193,6 +241,15 @@ export const sharedWorkTool: McpTool = {
       action: {
         enum: [
           "open",
+          "workspaces",
+          "history",
+          "restore",
+          "tree",
+          "materialize",
+          "export",
+          "import-handoff",
+          "chunk",
+          "remove",
           "status",
           "assign",
           "inspect",
@@ -219,9 +276,18 @@ export const sharedWorkTool: McpTool = {
       target: {
         type: "object",
         description:
-          "Optional explicit Codex worker target. Defaults to the integration owner’s exact model and effort.",
+          "Native worker target with providerInstanceId, model and optional options. Choose a supported Codex or Claude Agent instance, or omit to inherit the integration owner’s exact selection.",
       },
       paths: { type: "array", items: { type: "string" } },
+      workspace: {
+        type: "string",
+        description: "Exact sibling workspace from workspaces, for open, read or import-handoff.",
+      },
+      sourceId: { type: "string" },
+      sourceRevision: { type: "integer" },
+      snapshot: { type: "string" },
+      offset: { type: "integer" },
+      final: { type: "boolean" },
       path: { type: "string" },
       text: { type: "string" },
       git: {
@@ -245,6 +311,34 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
   const root = realpathSync(actor.checkout),
     key = boardKey(actor.environmentId, root);
   const action = args.action;
+  const managed =
+    !!actor.managedRoot &&
+    dirname(root) === actor.managedRoot &&
+    /^[0-9a-f]{64}$/.test(root.split("/").at(-1)!);
+  const sibling = (board: Board, allowReviewedFork = false) => {
+    if (typeof args.workspace !== "string") throw new Error("Select a workspace from workspaces.");
+    const other = store.get<Board>(boardKey(actor.environmentId, args.workspace));
+    if (
+      !other ||
+      !other.initialSnapshot ||
+      (other.originId !== board.originId &&
+        !(
+          allowReviewedFork &&
+          other.completed?.outcome === "reviewed" &&
+          args.snapshot === other.head
+        )) ||
+      other.projectBot !== board.projectBot ||
+      other.projectId !== board.projectId
+    )
+      throw new Error("The workspace is outside this team request.");
+    return other;
+  };
+  const currentFile = (board: Board, path: string) => {
+    if (!board.initialSnapshot) return snapshot(root, path);
+    projectPath(path);
+    const file = snapshotRecord(store, board.head).files.find((f) => f.path === path);
+    return { blob: file?.blob ?? null, mode: file?.mode ?? 0o644, text: null };
+  };
   const load = () => {
     const board = store.get<Board>(key);
     if (!board || board.projectId !== actor.projectId || board.originId !== actor.originId)
@@ -259,6 +353,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
   const save = (board: Board) => {
     board.revision++;
     store.set(key, board);
+    store.set("act-as-revision", randomUUID());
   };
   const lead = (board: Board) => {
     if (board.owner !== actor.threadId)
@@ -281,13 +376,15 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       !projectBot.startsWith("tot-project-bot:")
     )
       throw new Error("Only a project bot's isolated integration worker can open a team.");
-    const projectRoot = realpathSync(actor.root);
-    const entries = git(projectRoot, ["worktree", "list", "--porcelain", "-z"]).split("\0\0");
-    if (
-      root === projectRoot ||
-      !entries.slice(1).some((entry) => entry.split("\0")[0] === "worktree " + root)
-    )
-      throw new Error("Choose a linked project checkout separate from the normal checkout.");
+    if (!managed) {
+      const projectRoot = realpathSync(actor.root);
+      const entries = git(projectRoot, ["worktree", "list", "--porcelain", "-z"]).split("\0\0");
+      if (
+        root === projectRoot ||
+        !entries.slice(1).some((entry) => entry.split("\0")[0] === "worktree " + root)
+      )
+        throw new Error("Choose a linked project checkout separate from the normal checkout.");
+    }
     return store.transaction(() => {
       if (store.get<Board>(key)) {
         const old = load();
@@ -295,6 +392,18 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         return visible(old);
       }
       const stat = lstatSync(root, { bigint: true });
+      let initialSnapshot: string | undefined;
+      if (managed) {
+        if (args.paths !== undefined && !Array.isArray(args.paths))
+          throw new Error("Select exact files to seed this workspace.");
+        initialSnapshot = saveSnapshot(store, {
+          parent: null,
+          reason: "Initial import",
+          actor: actor.threadId,
+          runId: actor.runId,
+          files: importPaths(store, realpathSync(actor.root), args.paths ?? []),
+        });
+      }
       const board: Board = {
         directoryIdentity: `${stat.dev}:${stat.ino}`,
         projectId: actor.projectId,
@@ -303,10 +412,26 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         projectBot,
         owner: actor.threadId,
         checkout: root,
-        ...gitState(root),
+        ...(initialSnapshot
+          ? {
+              initialSnapshot,
+              head: initialSnapshot,
+              branch: args.title === undefined ? "Project workspace" : label(args.title, 160),
+              index: "",
+            }
+          : gitState(root)),
         revision: 0,
         assignments: [],
       };
+      if (args.workspace !== undefined && managed) {
+        if (args.paths !== undefined) throw new Error("Choose a sibling snapshot or source paths.");
+        const source = sibling(board, true);
+        if (args.snapshot !== undefined && args.snapshot !== source.head)
+          throw new Error("The source snapshot changed. Review its current head.");
+        board.initialSnapshot = board.head = source.head;
+        board.exportBase = source.exportBase ?? source.initialSnapshot;
+        board.forkedFrom = { workspace: source.checkout, snapshot: source.head };
+      }
       save(board);
       return visible(board);
     });
@@ -324,9 +449,33 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     )
       throw new Error("This thread is outside the team.");
   };
+  if (action === "materialize" || action === "export") {
+    // Pin the reviewed immutable objects before doing filesystem IO. Other processes can keep
+    // proposing changes while a large snapshot is being written.
+    const board = load();
+    lead(board);
+    revision(board);
+    if (!board.initialSnapshot) throw new Error("Choose a Tot-managed workspace.");
+    const id = args.snapshot ?? board.head;
+    if (typeof id !== "string") throw new Error("Choose a snapshot from history.");
+    if (action === "export") {
+      if (board.completed?.outcome !== "reviewed" || id !== board.head)
+        throw new Error("Finish the review before exporting the current project snapshot.");
+      const base = board.exportBase ?? board.initialSnapshot;
+      return { base, snapshot: id, path: exportPatch(store, base, id, root) };
+    }
+    for (
+      let cursor: string | null = board.head;
+      cursor;
+      cursor = snapshotRecord(store, cursor).parent
+    ) {
+      if (cursor === id) return { snapshot: id, path: materialize(store, id, root) };
+    }
+    throw new Error("Choose a snapshot in this workspace history.");
+  }
   // Persist the selected versions before touching the filesystem. Once accepted, a replay uses
   // exactly those versions, even if the process stopped between two file replacements.
-  if (action === "integrate")
+  if (action === "integrate" && !managed)
     store.transaction(() => {
       const board = load();
       lead(board);
@@ -353,11 +502,72 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
   return store.transaction(() => {
     const board = load();
     member(board);
-    if (action === "status") return { ...visible(board), git: gitState(root) };
+    if (action === "status")
+      return {
+        ...visible(board),
+        ...(board.initialSnapshot ? { snapshot: board.head } : { git: gitState(root) }),
+      };
+    if (action === "workspaces")
+      return {
+        workspaces: projectTeams(
+          store,
+          board.environmentId,
+          board.projectId,
+          board.projectBot,
+        ).filter((b) => b.originId === board.originId),
+      };
+    if (["history", "tree", "restore"].includes(String(action))) {
+      if (!board.initialSnapshot) throw new Error("Choose a Tot-managed workspace.");
+      const history: {
+        id: string;
+        reason: string;
+        actor: string;
+        runId: string;
+        createdAt?: string;
+      }[] = [];
+      for (let id: string | null = board.head; id;) {
+        const snap = snapshotRecord(store, id);
+        history.push({
+          id,
+          reason: snap.reason,
+          actor: snap.actor,
+          runId: snap.runId,
+          createdAt: snap.createdAt,
+        });
+        id = snap.parent;
+      }
+      if (action === "history") return { history };
+      const id = args.snapshot ?? board.head;
+      if (typeof id !== "string" || !history.some((s) => s.id === id))
+        throw new Error("Choose a snapshot in this workspace history.");
+      if (action === "tree") return { snapshot: id, files: snapshotRecord(store, id).files };
+      lead(board);
+      revision(board);
+      if (
+        board.completed ||
+        board.assignments.some((task) => !["integrated", "withdrawn"].includes(task.status))
+      )
+        throw new Error("Resolve outstanding work in an open workspace before restoring.");
+      board.head = saveSnapshot(store, {
+        parent: board.head,
+        actor: actor.threadId,
+        runId: actor.runId,
+        reason: "Restore " + id + " · " + label(args.evidence, 2000),
+        files: snapshotRecord(store, id).files,
+      });
+      save(board);
+      return visible(board);
+    }
     const owner = board.owner === actor.threadId;
-    if (action === "inspect") return snapshot(root, label(args.path, 240));
+    if (action === "inspect") {
+      const file = currentFile(board, label(args.path, 1024));
+      return board.initialSnapshot
+        ? { ...file, ...readVersion(store, file.blob, Number(args.offset ?? 0)) }
+        : file;
+    }
     if (action === "read") {
-      const task = taskOf(board);
+      const source = args.workspace === undefined ? board : sibling(board);
+      const task = taskOf(source);
       if (args.path === undefined)
         return {
           id: task.id,
@@ -376,6 +586,18 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         )
       )
         throw new Error("Choose a version from this file’s recorded history.");
+      if (source.initialSnapshot)
+        return {
+          ...file,
+          upload: file.upload && { size: file.upload.size, base: file.upload.base },
+          version,
+          ...readVersion(
+            store,
+            typeof version === "string" ? version : null,
+            Number(args.offset ?? 0),
+          ),
+          working: currentFile(source, file.path),
+        };
       const content = (blob: string | null) =>
         blob === null ? null : store.get<string>(`shared-work-blob:${blob}`);
       return {
@@ -395,6 +617,48 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         return visible(board);
       throw new Error("This team's local review is complete.");
     }
+    if (action === "import-handoff") {
+      lead(board);
+      revision(board);
+      if (!board.initialSnapshot) throw new Error("Choose a Tot-managed destination.");
+      const source = sibling(board);
+      if (source.checkout === root || source.revision !== args.sourceRevision)
+        throw new Error("Review the current revision of the other workspace.");
+      const from = source.assignments.find((t) => t.id === args.sourceId);
+      if (!from || !["ready", "integrated"].includes(from.status))
+        throw new Error("Choose a handed-off assignment.");
+      if (board.assignments.some((t) => t.id === args.id))
+        throw new Error("Choose a fresh destination assignment ID.");
+      sharedProjectWork(store, actor, {
+        action: "assign",
+        id: args.id,
+        title: from.title,
+        brief: from.brief ?? from.title,
+        paths: from.files.map((f) => f.path),
+      });
+      const dest = load(),
+        task = taskOf(dest);
+      for (const file of task.files) {
+        const original = from.files.find((f) => f.path === file.path)!;
+        if (file.base !== original.base || file.mode !== original.mode)
+          throw new Error(
+            "Handoff base conflicts with " +
+              file.path +
+              ". Preserve both versions and request a revised proposal.",
+          );
+      }
+      Object.assign(task, {
+        status: "ready",
+        files: from.files,
+        handedOff: from.handedOff,
+        evidence: from.evidence,
+        threadId: from.threadId,
+        target: from.target,
+        imported: { workspace: source.checkout, assignment: from.id, revision: source.revision },
+      });
+      save(dest);
+      return visible(dest);
+    }
     if (action === "assign") {
       lead(board);
       const id = label(args.id, 64),
@@ -406,13 +670,16 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         args.paths.length > 32
       )
         throw new Error("Choose a stable assignment ID and 1–32 exact paths.");
-      const paths = args.paths.map((path) => label(path, 240));
+      const paths = args.paths.map((path) =>
+        board.initialSnapshot ? projectPath(path) : label(path, 240),
+      );
       const prior = board.assignments.find((item) => item.id === id);
       const brief = prior && args.brief === undefined ? (prior.brief ?? prior.title) : args.brief;
       if (typeof brief !== "string" || !brief.trim() || brief.length > 64000)
         throw new Error("Provide the contributor's complete brief (up to 64,000 characters).");
       if (prior) {
         if (
+          prior.imported ||
           prior.title !== title ||
           (prior.brief ?? prior.title) !== brief ||
           JSON.stringify(prior.files.map((f) => f.path)) !== JSON.stringify(paths)
@@ -425,15 +692,15 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         const files: FileDraft[] = [];
         for (const path of paths) {
           const overlaps = (other: string) => {
-            const p = path.toLowerCase(),
-              q = other.toLowerCase();
+            const p = path.normalize("NFC").toLowerCase(),
+              q = other.normalize("NFC").toLowerCase();
             return p === q || p.startsWith(q + "/") || q.startsWith(p + "/");
           };
           const holder = occupied.find((item) => item.files.some((file) => overlaps(file.path)));
           if (holder || files.some((file) => overlaps(file.path)))
             throw new Error(`${path} overlaps assignment ${holder?.id ?? id}.`);
-          const { text, blob, mode } = snapshot(root, path);
-          if (blob) store.set(`shared-work-blob:${blob}`, text);
+          const { text, blob, mode } = currentFile(board, path);
+          if (blob && !board.initialSnapshot) store.set(`shared-work-blob:${blob}`, text);
           files.push({ path, base: blob, mode, versions: [] });
         }
         board.assignments.push({ id, title, brief, files, status: "assigned" });
@@ -447,6 +714,7 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     if (action === "reconcile") {
       lead(board);
       revision(board);
+      if (board.initialSnapshot) throw new Error("Managed snapshots have no Git index.");
       assertGitIdle(board);
       const now = gitState(root);
       if (
@@ -485,19 +753,23 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     if (action === "finish") {
       lead(board);
       revision(board);
-      assertGit(board);
+      if (!board.initialSnapshot) assertGit(board);
       if (
-        !board.assignments.some((task) => task.status === "integrated") ||
+        (!board.forkedFrom && !board.assignments.some((task) => task.status === "integrated")) ||
         board.assignments.some((item) => !["integrated", "withdrawn"].includes(item.status))
       )
         throw new Error("Resolve or explicitly withdraw every outstanding assignment first.");
-      const files = new Map<string, FileDraft>();
-      for (const task of board.assignments.filter((item) => item.status === "integrated"))
-        for (const file of task.files) files.set(file.path, file);
-      for (const file of files.values()) {
-        const current = snapshot(root, file.path);
-        if (current.blob !== lastBlob(file) || current.mode !== file.mode)
-          throw new Error(`The integrated file ${file.path} changed. Review the working checkout.`);
+      if (!board.initialSnapshot) {
+        const files = new Map<string, FileDraft>();
+        for (const task of board.assignments.filter((item) => item.status === "integrated"))
+          for (const file of task.files) files.set(file.path, file);
+        for (const file of files.values()) {
+          const current = currentFile(board, file.path);
+          if (current.blob !== lastBlob(file) || current.mode !== file.mode)
+            throw new Error(
+              `The integrated file ${file.path} changed. Review the working checkout.`,
+            );
+        }
       }
       board.completed = {
         outcome: "reviewed",
@@ -512,31 +784,52 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
     if (action === "integrate") {
       lead(board);
       if (task.status === "integrated") return visible(board);
-      if (task.status !== "applying")
-        throw new Error("This handoff changed during review. Read its current state.");
-      assertGit(board);
-      for (const file of task.files) {
-        const current = snapshot(root, file.path),
-          blob = lastBlob(file);
-        if (current.blob === blob && current.mode === file.mode) continue;
-        if (current.blob !== file.base || current.mode !== file.mode || blob === null)
-          throw new Error(
-            `Integration paused at ${file.path}. Read the current file and use revise with its observed hash to preserve it.`,
-          );
-        const bytes = store.get<string>(`shared-work-blob:${blob}`);
-        if (bytes == null || hash(bytes) !== blob)
-          throw new Error("The saved file version is unavailable.");
-        const target = filePath(root, file.path),
-          tmp = join(dirname(target), ".tot-write-" + randomUUID());
-        try {
-          writeFileSync(tmp, bytes, { flag: "wx", mode: 0o600 });
-          chmodSync(tmp, file.mode);
-          renameSync(tmp, target);
-        } finally {
-          rmSync(tmp, { force: true });
+      if (board.initialSnapshot) {
+        revision(board);
+        if (task.status !== "ready") throw new Error("Choose a ready handoff.");
+        const entries = new Map(snapshotRecord(store, board.head).files.map((f) => [f.path, f]));
+        for (const file of task.files) {
+          const base = entries.get(file.path);
+          if ((base?.blob ?? null) !== file.base || (base?.mode ?? 0o644) !== file.mode)
+            throw new Error("Conflicting version of " + file.path + ". Review both proposals.");
+          const blob = lastBlob(file);
+          if (blob === null) entries.delete(file.path);
+          else entries.set(file.path, { path: file.path, mode: file.mode, blob });
         }
+        board.head = saveSnapshot(store, {
+          parent: board.head,
+          reason: task.id,
+          actor: actor.threadId,
+          runId: actor.runId,
+          files: [...entries.values()],
+        });
+      } else {
+        if (task.status !== "applying")
+          throw new Error("This handoff changed during review. Read its current state.");
+        assertGit(board);
+        for (const file of task.files) {
+          const current = snapshot(root, file.path),
+            blob = lastBlob(file);
+          if (current.blob === blob && current.mode === file.mode) continue;
+          if (current.blob !== file.base || current.mode !== file.mode || blob === null)
+            throw new Error(
+              `Integration paused at ${file.path}. Read the current file and use revise with its observed hash to preserve it.`,
+            );
+          const bytes = store.get<string>(`shared-work-blob:${blob}`);
+          if (bytes == null || hash(bytes) !== blob)
+            throw new Error("The saved file version is unavailable.");
+          const target = filePath(root, file.path),
+            tmp = join(dirname(target), ".tot-write-" + randomUUID());
+          try {
+            writeFileSync(tmp, bytes, { flag: "wx", mode: 0o600 });
+            chmodSync(tmp, file.mode);
+            renameSync(tmp, target);
+          } finally {
+            rmSync(tmp, { force: true });
+          }
+        }
+        assertGit(board);
       }
-      assertGit(board);
       task.status = "integrated";
       task.integrated = { threadId: actor.threadId, runId: actor.runId, at: timestamp() };
     } else if (action === "withdraw" || action === "revise") {
@@ -549,11 +842,13 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
       )
         throw new Error("This assignment can no longer be revised or withdrawn.");
       task.decision = label(args.evidence, 2000);
+      if (task.imported && action === "revise")
+        throw new Error("Withdraw and reimport the revised source handoff.");
       if (action === "withdraw") task.status = "withdrawn";
       else {
-        assertGit(board);
+        if (!board.initialSnapshot) assertGit(board);
         for (const file of task.files) {
-          const current = snapshot(root, file.path);
+          const current = currentFile(board, file.path);
           if (current.blob === file.base && current.mode === file.mode) continue;
           if (
             !args.bases ||
@@ -564,12 +859,14 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
             throw new Error(
               `Read ${file.path} and acknowledge its working hash in bases before revising.`,
             );
-          if (current.blob !== null) store.set(`shared-work-blob:${current.blob}`, current.text);
+          if (!board.initialSnapshot && current.blob !== null)
+            store.set(`shared-work-blob:${current.blob}`, current.text);
           (file.previous ??= []).push({
             base: file.base,
             mode: file.mode,
             versions: file.versions,
           });
+          delete file.upload;
           file.base = current.blob;
           file.mode = current.mode;
           file.versions = [];
@@ -592,11 +889,44 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
         task.progress = { text: label(args.evidence, 1000), runId: actor.runId, at: timestamp() };
         task.status = "editing";
       } else if (action === "handoff") {
+        if (task.files.some((f) => f.upload))
+          throw new Error("Finish uploading each file before handoff.");
         if (!task.files.some((file) => lastBlob(file) !== file.base))
           throw new Error("Save a proposed change before handing off.");
         task.evidence = label(args.evidence, 2000);
         task.handedOff = { runId: actor.runId, at: timestamp() };
         task.status = "ready";
+      } else if (action === "chunk" || action === "remove") {
+        const file = task.files.find((f) => f.path === args.path);
+        if (!board.initialSnapshot || !file || args.version !== lastBlob(file))
+          throw new Error("Read the current version of an owned managed file.");
+        let blob: string | null = null;
+        if (action === "chunk") {
+          if (
+            typeof args.text !== "string" ||
+            args.text.length > (chunkSize * 4) / 3 ||
+            !Number.isSafeInteger(args.offset) ||
+            typeof args.final !== "boolean"
+          )
+            throw new Error("Send a bounded base64 chunk with byte offset and final flag.");
+          const bytes = Buffer.from(args.text, "base64");
+          if (bytes.toString("base64") !== args.text || (!args.final && !bytes.length))
+            throw new Error("Invalid base64 chunk.");
+          const upload = (file.upload ??= { base: lastBlob(file), parts: [], size: 0 });
+          if (args.offset !== upload.size || upload.base !== lastBlob(file))
+            throw new Error("Upload changed. Read the current offset.");
+          upload.parts.push(putChunk(store, bytes));
+          upload.size += bytes.length;
+          if (!args.final) {
+            task.status = "editing";
+            save(board);
+            return { offset: upload.size, version: lastBlob(file) };
+          }
+          blob = fileObject(store, upload.parts);
+        }
+        delete file.upload;
+        file.versions.push({ blob, threadId: actor.threadId, runId: actor.runId, at: timestamp() });
+        task.status = "editing";
       } else if (action === "write") {
         const file = task.files.find((entry) => entry.path === args.path);
         if (
@@ -611,7 +941,9 @@ export function sharedProjectWork(store: Store, actor: Actor, args: Record<strin
           return visible(board);
         if (args.version !== lastBlob(file))
           throw new Error("Stale file version. Read the current proposal before writing.");
-        store.set(`shared-work-blob:${blob}`, args.text);
+        delete file.upload;
+        if (board.initialSnapshot) saveBytes(store, Buffer.from(args.text));
+        else store.set(`shared-work-blob:${blob}`, args.text);
         file.versions.push({ blob, threadId: actor.threadId, runId: actor.runId, at: timestamp() });
         task.status = "editing";
       } else throw new Error("Unknown shared work action.");
@@ -667,6 +999,7 @@ export function teamDispatch(
     task.target = JSON.stringify(target);
     board.revision++;
     store.set(key, board);
+    store.set("act-as-revision", randomUUID());
     return accepted;
   });
 }

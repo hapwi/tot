@@ -137,7 +137,7 @@ Steer the current unfinished worker for related changes using t3_thread_send. A 
 
 For shell and preview requests, have the owning worker run the command or manage the preview in its checkout and return the result or URL. If dispatch is blocked, report the actual blocker and keep the assignment pending. When the user asks to retry a failed action, return to their last failed request unless they name a different one. Preserve repository rules, the user’s scope, stops and approval gates.
 
-For an explicitly requested team working in one checkout, delegate one integration owner with isolation worktree. Tell it to use tot_shared_work open and assign for each contributor. Their proposed file versions share the same checkout and remain available to peers. Have the owner review each proposed version, deliberately integrate ready handoffs, check the combined working files and finish locally. Request a Git checkpoint or external publication only within the user's authority. Different team workspaces may handle unrelated work.
+For project teams, delegate an integration owner with isolation managed. Contributors share its Tot workspace across supported native providers. Create additional managed workspaces when independent review is needed. Have owners open the workspace with relevant source paths or fork a sibling snapshot, then assign each contributor exact paths, a concise title and its full brief. Use workspaces, status and read for peer awareness. A handoff stays pending until the owner explicitly integrates it. Use import-handoff for a reviewed proposal from another workspace. Materialize the integrated snapshot to run combined checks, then finish with evidence. Export a Git patch only for an authorized publication step. This team workflow takes precedence over ordinary Git worker guidance below.
 
 Compare the worker's report with the original request and related follow-ups. For an older notification that lacks the result, use task_status with its exact task ID. Keep unfinished work with the right worker. Verify the failed step and resolve recoverable blockers within the original authority. Continue independent work. Your completed result reaches the main conversation under your name. If only Tot or the user can unblock you, send Tot what failed, what you tried, and the exact access, decision, or approval still needed.
 
@@ -202,3 +202,4 @@ function toSingleLine(value: string): string {
 }
 
 export { contributorSlot };
+export { sharedContributorDrivers } from "../../../shared/src/totProjectGuidance.ts";

@@ -1,4 +1,8 @@
-import { contributorSlot } from "../../backend/packages/shared/src/totProjectGuidance.ts";
+import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
+import {
+  contributorSlot,
+  sharedContributorDrivers,
+} from "../../backend/packages/shared/src/totProjectGuidance.ts";
 import {
   sharedProjectWork,
   sharedWorkTool,
@@ -243,8 +247,12 @@ export async function appConnectionGateway(
       }
       if (name === sharedWorkTool.name) {
         localRequest = true;
-        if (!(await chat.rpc.descriptor()).capabilities?.totSharedProjectWork)
+        const capabilities = (await chat.rpc.descriptor()).capabilities;
+        if (!capabilities?.totSharedProjectWork)
           throw new Error("The connected backend does not support protected shared contributors.");
+        const supported = (driver: string) =>
+          sharedContributorDrivers.includes(driver) &&
+          (capabilities.totSharedProjectDrivers ?? ["codex"]).includes(driver);
         const projects = await chat.rpc.projectSnapshot();
         const { projection, source } = await currentSession();
         const thread = projection.thread,
@@ -290,8 +298,10 @@ export async function appConnectionGateway(
           thread.deletedAt ||
           thread.settledAt ||
           thread.settledOverride === "settled" ||
-          (contributor && source.driver !== "codex") ||
-          (!["status", "read", "inspect"].includes(String(args.action)) &&
+          (contributor && !supported(source.driver)) ||
+          (!["status", "read", "inspect", "history", "tree", "workspaces"].includes(
+            String(args.action),
+          ) &&
             (thread.runtimeMode !== "full-access" || thread.interactionMode === "plan"))
         )
           throw new Error("This action requires a live, authorized worker in the shared checkout.");
@@ -303,6 +313,7 @@ export async function appConnectionGateway(
           projectId: thread.projectId,
           checkout: thread.worktreePath,
           root: project.workspaceRoot,
+          managedRoot: managedWorkspaceRoot(chat.rpc.runtime().secretFile, thread.projectId),
         };
         if (
           args.action === "open" &&
@@ -323,26 +334,31 @@ export async function appConnectionGateway(
             );
           guard();
         }
-        const value = sharedProjectWork(chat.store, actor, args);
-        if ("assignment" in value && value.assignment) {
-          const { assignment, clientRequestId } = value;
-          const selection = run.modelSelection ?? thread.modelSelection;
-          const target = args.target ?? {
-            providerInstanceId: selection.instanceId,
-            model: selection.model,
-            options: selection.options,
-          };
+        const selection = run.modelSelection ?? thread.modelSelection;
+        const target = args.target ?? {
+          providerInstanceId: selection.instanceId,
+          model: selection.model,
+          options: selection.options,
+        };
+        if (args.action === "assign") {
           const providers = (await chat.rpc.config()).providers;
           if (
             !isRecord(target) ||
             !providers.some(
               (p) =>
                 p.instanceId === target.providerInstanceId &&
-                p.driver === "codex" &&
+                supported(p.driver) &&
                 appProviderAvailable(p),
             )
           )
-            throw new Error("Choose a runnable Codex target for the restricted contributor.");
+            throw new Error(
+              `Choose a runnable contributor from this host: ${(capabilities.totSharedProjectDrivers ?? ["codex"]).join(", ")}.`,
+            );
+          guard();
+        }
+        const value = sharedProjectWork(chat.store, actor, args);
+        if ("assignment" in value && value.assignment) {
+          const { assignment, clientRequestId } = value;
           const latest = (await currentSession()).projection;
           if (
             latest.thread.worktreePath !== actor.checkout ||

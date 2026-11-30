@@ -84,7 +84,10 @@ function setup(t: test.TestContext) {
 }
 // Separate OS processes share the same checkout and persistent database. Release all callers
 // only after each has opened its own connection. Use the same Store lock handling as the gateway.
-async function race(data: string, calls: { actor: Actor; args: Args; crash?: boolean }[]) {
+async function race(
+  data: string,
+  calls: { actor: Actor; args: Args; crash?: boolean | "snapshot" }[],
+) {
   const clients: ReturnType<typeof fork>[] = [];
   try {
     for (const _call of calls) {
@@ -402,6 +405,9 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
     options: [{ id: "reasoningEffort", value: "high" }],
   };
   const projections = new Map<string, ReturnType<typeof projection>>();
+  const claudeTarget = { providerInstanceId: "claudeAgent", model: "claude-sonnet-5-5" };
+  const driverOf = (actor: Actor) =>
+    actor.threadId === f.worker("b").threadId ? "claudeAgent" : "codex";
   function projection(actor: Actor) {
     return {
       thread: {
@@ -415,7 +421,12 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
         modelSelection,
       },
       providerThreads: [
-        { id: "p", providerSessionId: "runtime", providerInstanceId: "codex", driver: "codex" },
+        {
+          id: "p",
+          providerSessionId: "runtime",
+          providerInstanceId: driverOf(actor),
+          driver: driverOf(actor),
+        },
       ],
       subagents: [] as { origin: string; threadId: string; childThreadId: string; id: string }[],
       runs: [{ id: actor.runId, providerThreadId: "p", status: "running", modelSelection }],
@@ -436,11 +447,16 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
       const args = payload!.arguments!;
       assert.equal(args.isolation, "shared");
       assert.equal(args.mode, "async");
-      assert.deepEqual(args.target, {
-        providerInstanceId: "codex",
-        model: modelSelection.model,
-        options: modelSelection.options,
-      });
+      assert.deepEqual(
+        args.target,
+        args.clientRequestId === contributorKey(f.actor.threadId, f.checkout, "b")
+          ? claudeTarget
+          : {
+              providerInstanceId: "codex",
+              model: modelSelection.model,
+              options: modelSelection.options,
+            },
+      );
       const id = ["a", "b", "lost"].find(
         (id) => contributorKey(f.actor.threadId, f.checkout, id) === args.clientRequestId,
       )!;
@@ -460,14 +476,25 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
       return { structuredContent: { taskId: "task-" + id, childThreadId: contributor.threadId } };
     },
   };
+  let advertised: string[] | undefined;
   const chat = {
     rpc: {
       runtime: () => ({ environmentId: env, secretFile }),
-      descriptor: async () => ({ capabilities: { totSharedProjectWork: supported } }),
+      descriptor: async () => ({
+        capabilities: {
+          totSharedProjectWork: supported,
+          totSharedProjectDrivers: advertised,
+        },
+      }),
       projectSnapshot: async () => [{ id: "project", workspaceRoot: f.root }],
       shellSnapshot: async () => ({ threads: [] }),
       config: async () => ({
-        providers: [{ instanceId: "codex", enabled: true, installed: true, driver: "codex" }],
+        providers: ["codex", "claudeAgent"].map((driver) => ({
+          instanceId: driver,
+          enabled: true,
+          installed: true,
+          driver,
+        })),
       }),
       request: async (_: string, { threadId }: { threadId: string }) => projections.get(threadId),
     },
@@ -511,7 +538,7 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
         environmentId: env,
         threadId: actor.threadId,
         runtimeProviderSessionId: "runtime",
-        providerInstanceId: "codex",
+        providerInstanceId: driverOf(actor),
         mcpCredentialId: credential,
       }),
     ).toString("base64url");
@@ -539,7 +566,18 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
     b: "Export a named constant beta with value 23.\nPreserve the other worker’s export.",
   };
   const launch = (id: keyof typeof briefs, path: string, brief = briefs[id]) =>
-    request(f.actor, { action: "assign", id, title: "Edit " + path, paths: [path], brief });
+    request(f.actor, {
+      action: "assign",
+      id,
+      title: "Edit " + path,
+      paths: [path],
+      brief,
+      ...(id === "b" ? { target: claudeTarget } : {}),
+    });
+  assert.equal((await launch("b", "second.js")).isError, true);
+  assert.equal(f.status().assignments.length, 0);
+  assert.equal(nativeMutations, 0);
+  advertised = ["codex", "claudeAgent"];
   const launches = await Promise.all([launch("a", "first.js"), launch("b", "second.js")]);
   for (const launch of launches) assert.ok(!launch.isError, JSON.stringify(launch));
   assert.equal(nativeMutations, 2);
@@ -691,4 +729,177 @@ test("a live Git commit and a changed HEAD block integration until local reconci
   });
   f.integrate(id);
   assert.equal(readFileSync(join(f.checkout, "result.txt"), "utf8"), "proposed");
+});
+
+test("non-Git teams recover streamed versions, fork and import reviewed handoffs, restore and export exact bytes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tot-snapshots-")),
+    root = join(dir, "source"),
+    managedRoot = join(dir, "workspaces"),
+    data = join(dir, "state");
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "original"), "uncommitted source\n");
+  let store = new Store(data);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  function owner(id: string): Actor {
+    const checkout = join(managedRoot, id.repeat(64));
+    mkdirSync(checkout, { recursive: true });
+    return {
+      environmentId: "env",
+      originId: "request",
+      projectId: "project",
+      managedRoot,
+      checkout,
+      root,
+      threadId: "owner-" + id,
+      parentId: "tot-project-bot:project",
+      runId: "run-" + id,
+    };
+  }
+  function worker(actor: Actor, id: string): Actor {
+    return {
+      ...actor,
+      parentId: actor.threadId,
+      threadId:
+        "thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3A" +
+        contributorKey(actor.threadId, actor.checkout, id),
+    };
+  }
+  const one = owner("a"),
+    two = owner("b");
+  const call = (actor: Actor, action: string, args: Args = {}) =>
+    sharedProjectWork(store, actor, { action, ...args });
+  const board = (actor: Actor) => teamSummary(store, actor.environmentId, actor.checkout)!;
+  const decide = (actor: Actor, action: string, args: Args = {}) =>
+    call(actor, action, { revision: board(actor).revision, ...args });
+  call(one, "open", { paths: ["src"], title: "Assembly" });
+  call(two, "open", { workspace: one.checkout, title: "Separate design" });
+  const initial = board(one).head;
+  assert.equal(board(two).head, initial);
+  const assign = (actor: Actor, id: string, paths: string[]) =>
+    call(actor, "assign", {
+      id,
+      title: id,
+      brief: "Save exact bytes, then report the check.",
+      paths,
+    });
+  assign(one, "left", ["src/left"]);
+  assign(one, "right", ["src/right"]);
+  assert.throws(() => assign(one, "overlap", ["SRC/left/nested"]), /overlaps/);
+  const writes = ["left", "right"].map((id) => ({
+    actor: worker(one, id),
+    args: { action: "write", id, path: "src/" + id, version: null, text: id },
+  }));
+  assert.deepEqual(
+    (await race(data, writes)).map((result) => result.error),
+    [undefined, undefined],
+  );
+  for (const id of ["left", "right"])
+    call(worker(one, id), "handoff", { id, evidence: "Checked " + id });
+  assert.equal(board(one).head, initial);
+  const stopped = await race(data, [
+    {
+      actor: one,
+      args: { action: "integrate", id: "left", revision: board(one).revision },
+      crash: "snapshot",
+    },
+  ]);
+  assert.equal(stopped[0]?.exit, 79);
+  assert.equal(board(one).head, initial);
+  assert.ok(board(one).assignments.every((a) => a.status === "ready"));
+  const integrations = await race(
+    data,
+    ["left", "right"].map((id) => ({
+      actor: one,
+      args: { action: "integrate", id, revision: board(one).revision },
+    })),
+  );
+  assert.equal(integrations.filter((r) => !r.error).length, 1);
+  const pending = board(one).assignments.find((a) => a.status === "ready")!;
+  decide(one, "integrate", { id: pending.id });
+  const combined = board(one).head;
+  decide(one, "restore", { snapshot: initial, evidence: "Recover the initial file set" });
+  assert.notEqual(board(one).head, initial);
+  assert.deepEqual(
+    Reflect.get(call(one, "tree"), "files").map((f: { path: string }) => f.path),
+    ["src/original"],
+  );
+  decide(one, "restore", { snapshot: combined, evidence: "Recover both reviewed edits" });
+  assign(two, "binary", ["assets/image.bin", "src/original"]);
+  const w = worker(two, "binary"),
+    bytes = Buffer.alloc(971332);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 37) % 251;
+  const fragment = 150000;
+  for (let offset = 0; offset < bytes.length; offset += fragment) {
+    const args = {
+      id: "binary",
+      path: "assets/image.bin",
+      version: null,
+      offset,
+      final: offset + fragment >= bytes.length,
+      text: bytes.subarray(offset, offset + fragment).toString("base64"),
+    };
+    call(w, "chunk", args);
+    if (offset === 0) {
+      store.close();
+      store = new Store(data);
+      assert.equal(
+        Reflect.get(call(w, "read", { id: "binary", path: args.path }), "upload").size,
+        fragment,
+      );
+      assert.throws(() => call(w, "chunk", args), /offset/i);
+      assert.throws(() => call(w, "handoff", { id: "binary", evidence: "early" }), /upload/);
+    }
+  }
+  const base = Reflect.get(call(w, "read", { id: "binary", path: "src/original" }), "version");
+  call(w, "remove", { id: "binary", path: "src/original", version: base });
+  call(w, "handoff", { id: "binary", evidence: "Checked binary content and deletion." });
+  const peer = call(worker(one, "right"), "read", {
+    workspace: two.checkout,
+    id: "binary",
+    path: "assets/image.bin",
+    offset: 900000,
+  });
+  assert.deepEqual(Buffer.from(Reflect.get(peer, "data"), "base64"), bytes.subarray(900000));
+  assert.equal(Reflect.get(call(one, "workspaces"), "workspaces").length, 2);
+  const importArgs = {
+    workspace: two.checkout,
+    sourceRevision: board(two).revision,
+    sourceId: "binary",
+    id: "incoming",
+  };
+  decide(one, "import-handoff", importArgs);
+  assert.equal(board(one).assignments.at(-1)?.status, "ready");
+  decide(one, "integrate", { id: "incoming" });
+  assert.equal(board(two).head, initial);
+  assert.equal(board(one).assignments.at(-1)?.imported?.workspace, two.checkout);
+  assert.throws(() => decide(one, "import-handoff", { ...importArgs, id: "stale" }), /conflicts/);
+  assert.ok(!board(one).assignments.some((a) => a.id === "stale"));
+  const path = Reflect.get(decide(one, "materialize"), "path");
+  assert.deepEqual(readFileSync(join(path, "assets/image.bin")), bytes);
+  assert.equal(readFileSync(join(path, "src/right"), "utf8"), "right");
+  writeFileSync(join(path, "src/right"), "external write");
+  assert.equal(Reflect.get(call(one, "inspect", { path: "src/right" }), "text"), "right");
+  assert.throws(() => decide(one, "export"), /Finish/);
+  decide(one, "finish", { evidence: "Checked materialized bytes and recovered both edits." });
+  const patch = Reflect.get(decide(one, "export"), "path");
+  assert.equal(readFileSync(join(root, "src/original"), "utf8"), "uncommitted source\n");
+  git(root, "init", "-qb", "main");
+  git(root, "add", ".");
+  git(root, "apply", "--check", "--index", patch);
+  git(root, "apply", "--index", patch);
+  assert.deepEqual(readFileSync(join(root, "assets/image.bin")), bytes);
+  assert.equal(readFileSync(join(root, "src/right"), "utf8"), "right");
+  const h = Reflect.get(call(one, "history"), "history");
+  assert.equal(h.length, 6);
+  assert.equal(h[0].actor, one.threadId);
+  const next = { ...owner("c"), originId: "future-request" };
+  assert.throws(() => call(next, "open", { workspace: one.checkout }), /outside/);
+  call(next, "open", { workspace: one.checkout, snapshot: board(one).head });
+  decide(next, "finish", { evidence: "Rechecked the unchanged reviewed snapshot" });
+  const later = decide(next, "export");
+  assert.equal(Reflect.get(later, "base"), initial);
+  assert.deepEqual(readFileSync(Reflect.get(later, "path")), readFileSync(patch));
 });

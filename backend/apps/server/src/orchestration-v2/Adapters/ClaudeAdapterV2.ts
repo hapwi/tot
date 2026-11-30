@@ -1,6 +1,6 @@
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
-import { isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
+import { contributorSlot, isTotProjectLead, isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   dynamicToolTitle,
@@ -1113,6 +1113,32 @@ export function makeClaudeQueryOptions(input: {
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
+  if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(input.threadId)) {
+    // The SDK sends this server over its control channel. Only the authenticated Tot gateway
+    // may perform project operations. Apply the same policy when resuming the native session.
+    const tot = input.mcpServers?.tot;
+    if (!tot || tot.type !== "http") throw new Error("Missing shared contributor gateway.");
+    return {
+      ...threadIdentity,
+      model: compiledSelection.apiModelId,
+      ...(compiledSelection.effort ? { effort: compiledSelection.effort as ClaudeQueryOptions["effort"] } : {}),
+      ...(input.resumeSessionAt ? { resumeSessionAt: input.resumeSessionAt } : {}),
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      ...(input.settings?.binaryPath ? { pathToClaudeCodeExecutable: input.settings.binaryPath } : {}),
+      ...(input.environment ? { env: input.environment } : {}),
+      tools: [],
+      skills: [],
+      plugins: [],
+      settingSources: [],
+      settings: { disableAllHooks: true },
+      strictMcpConfig: true,
+      mcpServers: { tot },
+      allowedTools: ["mcp__tot__tot_shared_work"],
+      permissionMode: "dontAsk",
+      includePartialMessages: true,
+      systemPrompt: buildRuntimeInstructions({harness:"Claude Code", workspace:input.cwd, threadId:input.threadId}),
+    };
+  }
   const projectLead = isTotProjectLead(input.threadId);
   const selectedTools = projectLead ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
   const selectionSettings =
@@ -8847,6 +8873,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return false;
           }),
           refreshPlugins: () => Effect.gen(function* () {
+            if (process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(input.threadId)) return;
             const live = yield* Ref.get(queryContext);
             if (live === null) return; // The next query reads the current profile.
             if ((yield* Ref.get(activeTurn)) !== null || (yield* liveProcessRunsBackgroundWork(live)))

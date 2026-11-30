@@ -33,7 +33,27 @@ struct PersonaActivity: Equatable, Identifiable, Sendable {
     let name: String
     let mainProjectThreadId: String?
     let threads: [Thread]
+    struct Team: Decodable, Equatable, Identifiable, Sendable {
+        struct Assignment: Decodable, Equatable, Identifiable, Sendable {
+            struct File: Decodable, Equatable, Sendable { let path: String }
+            let id, title, status: String
+            let provider, threadId: String?
+            let files: [File]
+            var statusLabel: String {
+                switch status {
+                case "ready": "Ready for review"
+                case "editing": "In progress"
+                case "applying": "Integrating"
+                default: status.capitalized
+                }
+            }
+        }
+        let owner, title: String
+        let assignments: [Assignment]
+        var id: String { owner }
+    }
     var workers: [Worker] = []
+    var teams: [Team] = []
     var mainProjectThread: Thread? { threads.first { $0.id == mainProjectThreadId } }
     var visibleThreads: [Thread] {
         let active = threads.filter { $0.id != mainProjectThreadId && ($0.isWorking || $0.needsInput || $0.waitingForWorkers == true) }

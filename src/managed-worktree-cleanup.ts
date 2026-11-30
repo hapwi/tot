@@ -72,6 +72,7 @@ export async function cleanupManagedRemoteBranch(
 export function assertManagedCleanupOwners(store: Store, target: ManagedWorktreeCleanup) {
   const environmentId = store.get("chat-t3-runtime")?.environmentId;
   const team = environmentId && teamSummary(store, environmentId, target.path);
+  if (team && team.initialSnapshot) throw new Error("Git cleanup cannot target a Tot-managed snapshot workspace.");
   if (team && !team.completed) throw new Error("The shared checkout still has an open local review.");
   const knownOwners = new Set<string>();
   const targetThreads = new Set(target.threadIds);

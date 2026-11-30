@@ -29,6 +29,26 @@ struct PersonaActivityRows: View {
                     }
                 } header: { Text(persona.name) }
             }
+            ForEach(activity.teams) { team in
+                Section(team.title) {
+                    ForEach(team.assignments) { assignment in
+                        DisclosureGroup {
+                            ForEach(assignment.files, id: \.path) { file in Text(file.path).font(.caption) }
+                            if let threadId = assignment.threadId {
+                                NavigationLink("Open worker thread", value: WorkerReference(threadId: threadId, environmentId: environment, title: assignment.title, status: assignment.status))
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(assignment.title).font(.tot(.subheadline, weight: .medium))
+                                let provider = assignment.provider.map { $0 == "claudeAgent" ? "Claude" : $0 == "codex" ? "Codex" : $0 }
+                                Text([provider, assignment.statusLabel].compactMap { $0 }.joined(separator: " · "))
+                                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                            }
+                        }
+                        .listRowBackground(rowSurface)
+                    }
+                }
+            }
             if !children.isEmpty || !retained.isEmpty {
                 Section {
                     ForEach(children) { child in

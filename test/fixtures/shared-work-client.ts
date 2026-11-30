@@ -9,9 +9,15 @@ process.once(
   (message: {
     actor: Parameters<typeof sharedProjectWork>[1];
     args: Record<string, unknown>;
-    crash?: boolean;
+    crash?: boolean | "snapshot";
   }) => {
-    if (message.crash) {
+    if (message.crash === "snapshot") {
+      const set = store.set.bind(store);
+      store.set = (key, value) => {
+        set(key, value);
+        if (key.startsWith("project-version:snapshot:")) process.exit(79);
+      };
+    } else if (message.crash) {
       const rename = fs.renameSync;
       fs.renameSync = (...args) => {
         rename(...args);

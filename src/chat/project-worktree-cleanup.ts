@@ -108,6 +108,7 @@ export class ProjectWorktreeCleanup {
       );
     const path = resolve(worker.worktreePath);
     const team = teamSummary(this.store, input.environmentId, path);
+    if (team?.initialSnapshot) throw new Error("This is a Tot-managed snapshot workspace. Choose a linked Git checkout for cleanup.");
     if (team && !team.completed)
       throw new Error("This checkout has a shared project review in progress.");
     const cwd = integration?.worktreePath ?? project.workspaceRoot;
@@ -208,6 +209,7 @@ export class ProjectWorktreeCleanup {
       const gate = continuationGate(this.store, offer.originId);
       if (gate) return { status: "pending" as const, reason: gate };
       const team = teamSummary(this.store, offer.environmentId, offer.target.path);
+      if (team?.initialSnapshot) return {status:"pending" as const, reason:"A Tot-managed snapshot workspace cannot be removed as a Git worktree."};
       if (team && !team.completed)
         return {
           status: "pending" as const,

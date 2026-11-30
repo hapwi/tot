@@ -1,4 +1,4 @@
-import { contributorSlot } from "@t3tools/provider-core/server/runtimeInstructions";
+import { contributorSlot, sharedContributorDrivers } from "@t3tools/provider-core/server/runtimeInstructions";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -2152,9 +2152,9 @@ export const layerWithOptions = (
                     instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId, cause,
                   })),
                 )).driver;
-                if (driver !== "codex") return yield* new ProviderSessionOpenError({
+                if (!sharedContributorDrivers.includes(driver)) return yield* new ProviderSessionOpenError({
                   instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId,
-                  cause: "Shared project contributors require the restricted Codex runtime.",
+                  cause: "This provider has no protected shared contributor runtime.",
                 });
               }
               if (existing !== undefined) {
