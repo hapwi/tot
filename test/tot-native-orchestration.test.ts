@@ -11,6 +11,7 @@ import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
 import { sharedProjectWork } from "../foundry/workspace.ts";
+import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { controlProjectWorker } from "../src/chat/project-worker-control.ts";
 import {
   isTotConversationThread,
@@ -1194,6 +1195,31 @@ test("a project bot delegates in its project and keeps authority when the native
     claims,
   );
   assert.equal(racing.result.structuredContent.isolation, "managed");
+  const managedRoot = managedWorkspaceRoot(f.chat.rpc.runtime().secretFile, "project");
+  const sharedPath = join(managedRoot, "a".repeat(64));
+  mkdirSync(sharedPath, { recursive: true });
+  const integration = "calendar-managed-owner";
+  sharedProjectWork(f.store, {
+    environmentId: "native", projectId: "project", parentId: threadId, threadId: integration,
+    checkout: sharedPath, managedRoot, root, originId: "calendar-request", runId: "integration-run",
+  }, { action: "open", paths: ["index.html"] });
+  f.projections.set(integration, nativeProjection({
+    thread: nativeThread(integration, {
+      projectId: "project", worktreePath: sharedPath,
+      lineage: { parentThreadId: threadId, relationshipToParent: "subagent", rootThreadId: threadId },
+    }),
+    runs: [nativeRun("integration-run", integration, "running")],
+  }));
+  project.subagents.push({ ...project.subagents[0]!, id: "managed-task", childThreadId: integration, status: "running" });
+  const launchesBeforeReuse = f.nativeCalls.filter((call) => call.name === "delegate_task").length;
+  const reused = await f.invoke("delegate_task", {
+    task: "Continue the same shared review.", isolation: "managed",
+  }, claims);
+  assert.equal(reused.result.structuredContent?.status, "existing-workspace", JSON.stringify(reused.result));
+  assert.equal(reused.result.structuredContent?.childThreadId, integration);
+  assert.equal(reused.result.structuredContent?.started, false);
+  assert.equal(f.nativeCalls.filter((call) => call.name === "delegate_task").length, launchesBeforeReuse);
+  project.subagents.pop();
   const independent = await f.invoke(
     "delegate_task",
     { task: "Make an independent change on committed source.", isolation: "worktree" },

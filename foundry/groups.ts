@@ -287,6 +287,21 @@ export function reconcileGroup(
     if (!original.reconciledFrom && !original.assignments.every((id) =>
       source.assignments.some((task) => task.id === id && task.status === "integrated")))
       throw new Error("Integrate this exact group before reconciling it.");
+    // Retrying a clean reconciliation is a receipt read, not another full-tree import.
+    // A manual resolution always evaluates the conflict and its supplied bytes.
+    const retryKey = resolutions === undefined && path === undefined
+      ? "project-reconciled-review:" + createHash("sha256").update(JSON.stringify([
+        prefix(board), board.head, prefix(source), id, original.snapshot, target.token,
+      ])).digest("hex")
+      : null;
+    const previousId = retryKey && store.get<string>(retryKey);
+    const previousReview = previousId && store.get<Group>(prefix(board) + previousId);
+    if (previousReview && previousReview.head === board.head &&
+        previousReview.reconciledFrom?.group === id &&
+        previousReview.reconciledFrom.workspace === source.checkout &&
+        previousReview.reconciledFrom.token === target.token)
+      return { status: "reconciled" as const, group: previousReview.id,
+        snapshot: previousReview.snapshot, baseCommit: target.commit };
     const base = importCommit(store, root, target.commit, [], true);
     const { files, conflicts } = reconcileFiles(
       store, snapshotRecord(store, original.base).files, snapshotRecord(store, original.snapshot).files,
@@ -319,6 +334,7 @@ export function reconcileGroup(
       };
       store.set(prefix(board) + group, saved);
     }
+    if (retryKey) store.set(retryKey, group);
     return {
       status: "reconciled" as const, group, snapshot: saved.snapshot, baseCommit: target.commit,
     };

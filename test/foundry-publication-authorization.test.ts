@@ -265,7 +265,15 @@ test("the project bot recovers, checks and previews a finished release in the or
   const next = await call(recovery);
   assert.ok("status" in next && next.status === "reconciled");
   assert.equal(previewStatus(f.store, source.board())?.approved?.snapshot, originalApproval.approved?.snapshot);
+  const statement = f.store.statement.bind(f.store);
+  let importedChunks = 0;
+  const imports = t.mock.method(f.store, "statement", (sql: string) => {
+    if (/^INSERT OR IGNORE INTO project_file_chunks/.test(sql)) importedChunks++;
+    return statement(sql);
+  });
   assert.deepEqual(await call(recovery), next);
+  assert.equal(importedChunks, 0);
+  imports.mock.restore();
   const candidate = { owner: source.actor.threadId, group: next.group, snapshot: next.snapshot };
   assert.deepEqual(await call({ ...candidate, action: "reconcile" }), next);
   await assert.rejects(call({ ...candidate, action: "prepare" }), /Run passing checks/);
@@ -554,14 +562,20 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
     thread: nativeThread("tot-main"),
     runs: [nativeRun("main-run", "tot-main", "completed", { userMessageId: a.originId })],
   });
-  function recordUserRequest(request: string) {
+  function recordUserRequest(request: string, composer = false) {
     bindActingFor(f.store, {
       route: "persona", environmentId: a.environmentId, threadId: a.parentId, messageId: botRun.userMessageId,
       projectId: a.projectId, originId: a.originId, dispatch: "act-as-pending:project-bot",
     });
+    if (composer)
+      f.store.set("project-bot-input:" + a.originId, JSON.stringify([
+        "main-session", "main-epoch", a.environmentId, null, "project-bot", request,
+      ]));
     main.messages = main.messages.filter((item) => item.id !== a.originId);
     main.messages.push(nativeMessage(a.originId, {
-      threadId: main.thread.id, runId: main.runs[0].id, text: request,
+      threadId: main.thread.id, runId: composer ? null : main.runs[0].id,
+      text: composer ? request + '\n\n<tot-act-as>{"invoke":"project-bot"}</tot-act-as>' : request,
+      creationSource: composer ? "server" : "web",
     }));
   }
 
@@ -625,8 +639,44 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, expected);
   };
-  return { call, refused, recordUserRequest, dispatch, chat, projectBot, botRun };
+  return { call, refused, recordUserRequest, dispatch, chat, projectBot, botRun, main };
 }
+
+test("a signed composer ship survives old unrelated decisions but not its own pending decision", async (t) => {
+  const f = fixture(t), w = f.workspace("a");
+  const gw = await signedGateway(f, w);
+  const request = (id: string): ChatProjection["runtimeRequests"][number] => ({
+    id, nodeId: id + "-node", providerTurnId: null, nativeRequestRef: null,
+    kind: "user_input", status: "pending", responseCapability: { type: "message" },
+    createdAt: "2026-10-20T00:00:00Z", resolvedAt: null,
+  });
+  const node = (thread: string, run: string, id: string): ChatProjection["nodes"][number] => ({
+    id: id + "-node", threadId: thread, runId: run, parentNodeId: null, rootNodeId: run + "-root",
+    kind: "user_input_request", status: "waiting", countsForRun: true, providerThreadId: null,
+    providerTurnId: null, nativeItemRef: null, runtimeRequestId: id, checkpointScopeId: null,
+    startedAt: null, completedAt: null,
+  });
+  for (const projection of [gw.projectBot, gw.main]) {
+    const old = nativeRun("older:" + projection.thread.id, projection.thread.id, "completed");
+    projection.runs.push(old);
+    const id = "old-question:" + projection.thread.id;
+    projection.nodes.push(node(projection.thread.id, old.id, id));
+    projection.runtimeRequests.push(request(id));
+  }
+  gw.recordUserRequest("ship", true);
+  const authority = () => resolveProjectBotPublicationAuthority(
+    gw.chat, projectBotBinding(f.store, w.actor.environmentId, gw.projectBot, gw.botRun.id),
+    gw.projectBot, gw.botRun,
+  );
+  assert.ok(await authority());
+  const pending = request("current-question");
+  gw.projectBot.runtimeRequests.push(pending);
+  gw.projectBot.nodes.push(node(gw.projectBot.thread.id, gw.botRun.id, pending.id));
+  await assert.rejects(authority(), /decision for this release is still pending/);
+  gw.projectBot.runtimeRequests.pop();
+  gw.projectBot.runtimeRequests.push(request("unmapped-question"));
+  await assert.rejects(authority(), /decision for this release is still pending/);
+});
 
 test("signed chat shipment lets the project bot reuse and push the exact tree without a Workspace approval", async (t) => {
   const f = fixture(t), w = f.workspace("a");
