@@ -8,11 +8,6 @@
 
 - On iPhone, adding a speaker to the composer opens the keyboard after the transcript's current layout update.
 
-- Review completed handoffs together in a stable development preview. Run verified project commands and supporting services there, hot reload eligible changes, and approve the exact source selection for PR preparation.
-- A workspace can track separate streams and prepare focused PR groups with their assignments, dependencies, checks and observed shipment history.
-- Workspace review can prepare a private feature branch from a verified remote tip. Startup refresh and delivered-worktree cleanup preserve the local default branch and working files.
-- Codex and Claude Agent can share a Tot-managed project workspace or work in separate ones. Project activity shows assignments, file ownership and pending reviews. Contributors receive their full brief and save changes locally. An owner can review a handoff, integrate it into a versioned snapshot, restore an earlier version and export reviewed changes to Git.
-
 - On iPhone, Dictate stays available beside Stop while Tot responds. Finishing dictation restores the composer controls without sliding them into place.
 
 - On iPhone, Provider limits keeps the last reset credit count visible while checking for updates.
@@ -68,6 +63,14 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.72.0 candidate
+
+- Foundry tracks project work in local, versioned workspaces.
+- Review completed handoffs together in a stable development preview. Run verified project commands and supporting services there, hot reload eligible changes, and approve the exact source selection for PR preparation.
+- A workspace can track separate streams and prepare focused PR groups with their assignments, dependencies, checks and observed shipment history.
+- Workspace review can prepare a private feature branch from a verified remote tip. Startup refresh and delivered-worktree cleanup preserve the local default branch and working files.
+- Codex and Claude Agent can share a Tot-managed project workspace or work in separate ones. Project activity shows assignments, file ownership and pending reviews. Contributors receive their full brief and save changes locally. An owner can review a handoff, integrate it into a versioned snapshot, restore an earlier version and export reviewed changes to Git.
 
 ## 0.71.4 - 2026-11-30
 
