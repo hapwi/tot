@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.72.0 candidate
+## 0.72.0 - 2026-11-30
+
+Published as [`v0.72.0`](https://github.com/hapwi/tot/releases/tag/v0.72.0) from `0bed96701da1635d62e8fe0cf2780b4c1a668f8a`. GitHub release `462841754` was marked Latest stable with twelve verified assets.
 
 - Foundry tracks project work in local, versioned workspaces.
 - Review completed handoffs together in a stable development preview. On a Linux host with bubblewrap and local dependencies, run declared project commands and supporting services there. A watching dev server picks up eligible changes. Approve the source selection before preparing PRs.
