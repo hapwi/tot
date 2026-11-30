@@ -172,24 +172,35 @@ export function preferredPreviewBoard(store: Store, boards: Board[]) {
   return selected?.board;
 }
 export function previewCatalog(store: Store, boards: Board[]) {
-  return boards.map((b) => ({
-    owner: b.owner,
-    title: projectTeamTitle(b),
-    workspaceRef: identity(b).slice(0, 8),
-    revision: b.revision,
-    reviewed: b.completed?.outcome === "reviewed",
-    preview: previewStatus(store, b),
-    waiting: previewQueue(store, b),
-    assignments: b.assignments
-      .filter((a) => a.status === "ready" || a.status === "integrated")
-      .map((a) => ({
+  return boards.map((b) => {
+    const preview = previewStatus(store, b);
+    const group = preview?.current?.reconciled
+      ? groupRecord(store, b, preview.current.groups[0]) : null;
+    return {
+      owner: b.owner,
+      title: projectTeamTitle(b),
+      workspaceRef: identity(b).slice(0, 8),
+      revision: b.revision,
+      reviewed: b.completed?.outcome === "reviewed",
+      preview,
+      waiting: previewQueue(store, b),
+      assignments: group?.contributions?.map((a) => ({
         id: a.id,
         title: a.title,
-        status: a.status,
+        status: "integrated" as const,
         stream: a.stream,
         paths: a.files.map((f) => f.path),
-      })),
-  }));
+      })) ?? b.assignments
+        .filter((a) => a.status === "ready" || a.status === "integrated")
+        .map((a) => ({
+          id: a.id,
+          title: a.title,
+          status: a.status,
+          stream: a.stream,
+          paths: a.files.map((f) => f.path),
+        })),
+    };
+  });
 }
 export function updatePreview(
   store: Store,

@@ -48,7 +48,7 @@ type Group = {
   streams: string[];
   dependencies: Record<string, string[]>;
   reviewReason?: string;
-  reconciledFrom?: { group: string; token: string; commit: string };
+  reconciledFrom?: { workspace: string; group: string; token: string; commit: string };
   checks: Evidence[];
   preparations: PreparedPublication[];
   links: Link[];
@@ -278,11 +278,14 @@ export function recordGroupCheck(
   });
 }
 export function reconcileGroup(
-  store: Store, board: Board, id: string, root: string, target: { commit: string; token: string },
+  store: Store, board: Board, source: Board, id: string, root: string, target: { commit: string; token: string },
   runId: string, resolutions: unknown, path: unknown,
 ) {
   return store.transaction(() => {
-    const original = groupRecord(store, board, id, true);
+    const original = groupRecord(store, source, id, true);
+    if (!original.reconciledFrom && !original.assignments.every((id) =>
+      source.assignments.some((task) => task.id === id && task.status === "integrated")))
+      throw new Error("Integrate this exact group before reconciling it.");
     const base = importCommit(store, root, target.commit, [], true);
     const { files, conflicts } = reconcileFiles(
       store, snapshotRecord(store, original.base).files, snapshotRecord(store, original.snapshot).files,
@@ -307,8 +310,11 @@ export function reconcileGroup(
         runId, files,
       });
       saved = {
-        ...original, id: group, base: newBase, snapshot,
-        reconciledFrom: { group: id, ...target }, checks: [], preparations: [], links: [],
+        ...original, id: group, head: board.head, base: newBase, snapshot,
+        contributions: original.contributions ??
+          original.assignments.map((id) => contribution(source.assignments.find((task) => task.id === id)!)),
+        reconciledFrom: { workspace: source.checkout, group: id, ...target },
+        checks: [], preparations: [], links: [],
       };
       store.set(prefix(board) + group, saved);
     }
@@ -319,7 +325,8 @@ export function reconcileGroup(
 }
 export function checkedGroup(store: Store, board: Board, id: unknown) {
   const group = groupRecord(store, board, id, true);
-  if (!group.assignments.every((id) => board.assignments.some((a) => a.id === id && a.status === "integrated")))
+  if (!group.reconciledFrom &&
+      !group.assignments.every((id) => board.assignments.some((a) => a.id === id && a.status === "integrated")))
     throw new Error("Integrate this exact group before preparing publication.");
   if (!group.reconciledFrom && group.base !== publicationGroupBase(board, group.assignments))
     throw new Error("The publication group has a different export base. Plan and check it again.");
