@@ -41,6 +41,6 @@ export const toolBoundaryMessage =
 
 /** Project leads manage assignments and read their evidence. Checkout and device tools belong to workers. */
 export function projectBotExecutionTool(name: string) {
-  return name === "tot_terminal" || name === "t3_project_create" ||
+  return name === "t3_project_create" ||
     /^(?:preview_|html_|device_|tot_browser_|browser_|git_|workspace_|t3_workspace_|t3_project_file)/.test(name);
 }

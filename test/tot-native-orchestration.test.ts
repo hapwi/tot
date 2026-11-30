@@ -794,7 +794,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /one async delegate_task per ready assignment in this turn/);
   assert.match(instructions, /After dispatching all ready assignments/);
   assert.match(instructions, /A settled or merged worker is read-only history/);
-  assert.match(instructions, /owning worker run the command or manage the preview/);
+  assert.match(instructions, /list existing project terminals with tot_terminal/);
   assert.match(instructions, /call tot_worktree_cleanup for a Yes\/No card/);
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
@@ -834,9 +834,12 @@ test("a project bot delegates in its project and keeps authority when the native
   project.runs.push(queuedReport);
   let starts = 0;
   t.mock.method(f.chat.terminals, "call", async (
-    _projection: ChatProjection, _args: unknown, _coordinator: boolean, guard: () => void,
+    projection: ChatProjection, _args: unknown, coordinator: boolean, guard: () => void, projectId?: string,
   ) => {
     guard();
+    assert.equal(projection.thread.id, threadId);
+    assert.equal(projectId, "project");
+    assert.equal(coordinator, false);
     starts++;
     return { status: "started" };
   });
@@ -844,15 +847,14 @@ test("a project bot delegates in its project and keeps authority when the native
     action: "start", command: "npm run dev", name: "Preview",
   }, claims);
   const started = await startTerminal();
-  assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_terminal"));
-  assert.equal(started.result.isError, true);
-  assert.match(started.result.content[0].text, /owning worker/);
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_terminal"));
+  assert.deepEqual(JSON.parse(started.result.content[0].text), { status: "started" });
   f.store.set("stop:direct-main", true);
   assert.equal((await startTerminal()).result.isError, true);
   f.store.delete("stop:direct-main");
   botRun.status = "completed";
   assert.equal((await startTerminal()).result.isError, true);
-  assert.equal(starts, 0);
+  assert.equal(starts, 1);
   botRun.status = "running";
   project.runs.pop();
   botRun.userMessageId = "wake-message";

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can start, read and restart dev servers and watchers in the project’s terminal panel. The browser’s Live pages list now includes project previews served through a private Tailscale proxy with a self-signed local certificate.
+
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
 
 - Builds of Tot for a shared iPhone simulator now replace the previous Tot build in place without clearing its data.

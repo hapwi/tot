@@ -21,6 +21,23 @@ const exec = promisify(execFile);
 
 type PageOwner = { title: string; threadId: string | null; projectId: string };
 
+// Tailscale can terminate TLS for a loopback service whose certificate the normal scanner rejects.
+async function proxyListener(target: URL) {
+  if (process.platform !== "linux" && process.platform !== "darwin") return null;
+  try {
+    const command = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
+    const { stdout } = await exec(
+      command,
+      ["-nP", "-a", `-iTCP@${target.hostname}:${target.port || "443"}`, "-sTCP:LISTEN", "-Fp"],
+      { timeout: 1500, maxBuffer: 16 * 1024 },
+    );
+    const pids = stdout.match(/^p[1-9]\d*$/gm);
+    if (pids?.length === 1)
+      return { url: target.href, pid: Number(pids[0]!.slice(1)), terminal: null };
+  } catch {}
+  return null;
+}
+
 async function listeningDirectory(pid: number) {
   try {
     if (process.platform === "linux") return await readlink(`/proc/${pid}/cwd`);
@@ -226,10 +243,17 @@ export class AgentTerminals {
     const { servers } = await snapshot<DiscoveredServers>((onItem, signal) =>
       this.rpc.request("subscribeDiscoveredLocalServers", { configuredUrls }, { onItem, signal }),
     );
+    const discoveredOrigins = new Set(servers.map(({ url }) => URL.parse(url)?.origin));
+    const missing = new Map<string, URL>();
+    for (const { target, selfSignedUpstream } of network.routes) {
+      if (selfSignedUpstream && configuredUrls.includes(target.href) && !discoveredOrigins.has(target.origin))
+        missing.set(target.origin, target);
+    }
+    const proxyListeners = await Promise.all([...missing.values()].map(proxyListener));
     let workspace: Promise<ShellSnapshot | null> | undefined;
     const getWorkspace = () => (workspace ??= this.rpc.shellSnapshot().catch(() => null));
     const pages = await Promise.all(
-      servers.map(async (server) => {
+      [...servers, ...proxyListeners.filter((row) => row !== null)].map(async (server) => {
         const owner =
           server.terminal && managed.test(server.terminal.terminalId) ? server.terminal : null;
         const key = owner && JSON.stringify([owner.threadId, owner.terminalId]);
