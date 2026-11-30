@@ -69,6 +69,7 @@
 ## 0.73.2 candidate
 
 - Foundry publication checks can use the project's installed npm dependencies when they match the reviewed lockfile. You can verify changes that need those packages without redoing preview approval.
+- The Foundry Workspace tab opens on paired Macs and other devices with full control.
 
 ## 0.73.1 - 2026-11-30
 
