@@ -1,7 +1,9 @@
 import { describe, it, expect } from "@effect/vitest";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
-import { withTotConversationOutcomes } from "./totConversationContext.ts";
+import { totConversationInput, withTotConversationOutcomes } from "./totConversationContext.ts";
 import { totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_LAUNCH_ARGS } from "./totCodexTransport.ts";
 
 const fact = (id: string, text: string, offset = 0) => ({
@@ -11,6 +13,24 @@ const fact = (id: string, text: string, offset = 0) => ({
 }) as unknown as OrchestrationV2ConversationMessage;
 
 describe("Tot conversation context", () => {
+  it("adds project coordination only at provider delivery and only for a host dispatch", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const threadId = fact("id", "").threadId;
+      const projectId = "tot-project-bot:test" as typeof threadId;
+      const message = { ...fact("id", "Where is the folder?"), context: {
+        version: 1 as const, records: [], totProjectContext: "A worker owns the preview.",
+      } };
+      const store = { getThreadRecords() { throw new Error("Unexpected thread history read"); } };
+      const input = await Effect.runPromise(totConversationInput(store, projectId, message));
+      expect(input).toContain("Project coordination context supplied by Tot");
+      expect(input).toContain("A worker owns the preview.");
+      expect(message.text).toBe("Where is the folder?");
+      expect(await Effect.runPromise(totConversationInput(store, projectId, { ...message, creationSource: "web" }))).toBe(message.text);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("provides delivered worker and persona outcomes, not progress, as dated reports", () => {
     const input = withTotConversationOutcomes("Is the release live?", [
       fact("background-result:old", "The correction is underway."),

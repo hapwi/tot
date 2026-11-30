@@ -1,7 +1,6 @@
 import { projectTeams } from "./shared-project-work.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
-import { workerMemoryBrief } from "../personal-memory.ts";
 import { projectAuthorized } from "../connections.ts";
 import type { Persona } from "../act-as.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -676,8 +675,6 @@ export class PersonaThreads {
             .map(({ id: workerId, title, status, activityRunStatus }) => ({
               threadId: workerId, title, status: activityRunStatus ?? status,
             }));
-          workerContext = workerMemoryBrief(this.main.store, projectId);
-          if (workerContext) workerContext += "\n\n";
           const teams = projectTeams(this.main.store, session.environmentId, thread.projectId, thread.id)
             .filter((team) => !team.completed);
           if (teams.length)
@@ -733,6 +730,12 @@ export class PersonaThreads {
       // Direct messages steer when the provider can take input. Scheduled work and internal
       // follow-through each keep their own reply. A steered input still has its own receipt.
       const queue = Boolean(options.jobKey || options.continuation);
+      const workflowNote = workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "";
+      const checkoutNote = persona.selfSource
+        ? "Your registered checkout is the source for Tot itself (hapwi/tot). The running app is separately installed. Tot manages live routines and account usage in the main conversation."
+        : "";
+      const projectContext = [workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
+        .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??
         ({
@@ -740,15 +743,18 @@ export class PersonaThreads {
           commandId: `act-as:${messageId}`,
           messageId,
           threadId,
-          text:
-            brief +
-            (workflowChanged || options.jobKey ? `${privateWorkflowGuidance(workflow)}\n\n` : "") +
-            workerContext +
-            (persona.selfSource ? "Your registered checkout is the source for Tot itself (hapwi/tot). The running app is separately installed. Tot manages live routines and account usage in the main conversation.\n\n" : "") +
-            text +
-            workerControlEvidence +
-            peers,
-          ...(options.context ? { context: options.context } : {}),
+          ...(persona.projectBot
+            ? {
+                text,
+                context: {
+                  version: 1, records: options.context?.records ?? [],
+                  totProjectContext: projectContext.slice(0, 64_000),
+                },
+              }
+            : {
+                text: brief + workflowNote + text + workerControlEvidence + peers,
+                ...(options.context ? { context: options.context } : {}),
+              }),
           attachments,
           createdBy: "user",
           creationSource: "server",

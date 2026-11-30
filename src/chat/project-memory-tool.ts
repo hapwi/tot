@@ -1,3 +1,4 @@
+import { legacyProjectBotMessageText } from "../../backend/packages/shared/src/totProjectMessage.ts";
 import { journalEntry, memoryProfile, rememberFact, safeMemoryText } from "../personal-memory.ts";
 import type { Store } from "../store.ts";
 import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
@@ -16,7 +17,7 @@ const projectCategories = new Set(["decision", "commitment", "project"]);
 export const projectMemoryTool: McpTool = {
   name: "tot_project_memory",
   description:
-    "Shared memory for your project, used by Tot, you and your workers. action=recall (optional query) returns the user's preferences and this project's direction, decisions, open commitments and recent results. Recall before planning or when the user refers to something earlier. action=remember saves a durable fact the user stated in this conversation: category preference|profile for the user or decision|commitment|project for this project. For a recurring preference specific to this project, set preferenceScope=project. Keep one-off task or model choices on the current assignment. Put the user's exact words in evidence; set correction:true when they change an earlier fact. Reuse its key, or identify the old key with replacesKey. Without the user's words it is saved only as your observation. Never store secrets.",
+    "Shared memory for your project, used by Tot, you and your workers. action=recall (optional query) returns the user's preferences and this project's direction, decisions, open commitments and recent results. Recall with a focused query when a past decision or preference matters. Use the current conversation for ordinary questions. action=remember saves a durable fact the user stated in this conversation: category preference|profile for the user or decision|commitment|project for this project. For a recurring preference specific to this project, set preferenceScope=project. Keep one-off task or model choices on the current assignment. Put the user's exact words in evidence; set correction:true when they change an earlier fact. Reuse its key, or identify the old key with replacesKey. Without the user's words it is saved only as your observation. Never store secrets.",
   inputSchema: {
     type: "object",
     properties: {
@@ -51,7 +52,11 @@ function humanMessages(projection: ChatProjection) {
         typeof message.text === "string",
     )
     .slice(-8)
-    .map((message) => ({ id: message.id, text: message.text }));
+    .map((message) => ({
+      id: message.id,
+      text: message.creationSource === "server" && message.context?.totProjectContext === undefined
+        ? legacyProjectBotMessageText(message.text) : message.text,
+    }));
 }
 
 export function projectMemory(

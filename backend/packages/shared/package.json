@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
 
+    "./totProjectMessage": "./src/totProjectMessage.ts",
     "./totManagedWorkspace": {
       "types": "./src/totManagedWorkspace.ts",
       "import": "./src/totManagedWorkspace.ts"

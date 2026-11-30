@@ -1794,7 +1794,7 @@ type ChatRecord128 = {
   nodeId: string | null;
   role: "user" | "assistant" | "system";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord125 | ChatRecord126 | ChatRecord127>;
   streaming: boolean;
   createdAt: string;
@@ -1970,7 +1970,7 @@ type ChatRecord136 = {
   senderThreadId?: string | null;
   inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord125 | ChatRecord126 | ChatRecord127>;
 };
 type ChatRecord137 = {
@@ -3540,7 +3540,7 @@ type ChatRecord209 = {
   threadId: string;
   messageId: string;
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord207 | ChatRecord126 | ChatRecord127>;
   titleSeed?: string | null;
   modelSelection?: ChatRecord31 | null;
@@ -3586,7 +3586,7 @@ type ChatRecord212 = {
   threadId: string;
   messageId: string;
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   role?: "assistant" | "user" | null;
   attachments?: Array<ChatRecord207 | ChatRecord126 | ChatRecord127> | null;
   visual?: unknown;
@@ -3658,7 +3658,7 @@ type ChatRecord220 = {
 type ChatRecord221 = {
   [key: string]: unknown;
   type: "queued-run.edit";
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   commandId: string;
   threadId: string;
   runId: string;
@@ -3849,7 +3849,7 @@ type ChatRecord238 = {
   nodeId: string | null;
   role: "user" | "assistant" | "system";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord237 | ChatRecord126 | ChatRecord127>;
   streaming: boolean;
   createdAt: string;
@@ -3908,7 +3908,7 @@ type ChatRecord239 = {
   senderThreadId?: string | null;
   inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord237 | ChatRecord126 | ChatRecord127>;
 };
 type ChatRecord240 = {
@@ -5009,7 +5009,7 @@ type ChatRecord300 = {
   senderThreadId?: string | null;
   inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord299 | ChatRecord126 | ChatRecord127>;
 };
 type ChatRecord301 = {
@@ -5398,7 +5398,7 @@ type ChatRecord322 = {
   [key: string]: unknown;
   messageId?: string | null;
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord321 | ChatRecord126 | ChatRecord127>;
 };
 type ChatRecord323 = {
@@ -5476,7 +5476,7 @@ type ChatRecord328 = {
   nodeId: string | null;
   role: "user" | "assistant" | "system";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord327 | ChatRecord126 | ChatRecord127>;
   streaming: boolean;
   createdAt: string;
@@ -5535,7 +5535,7 @@ type ChatRecord329 = {
   senderThreadId?: string | null;
   inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
   text: string;
-  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  context?: { [key: string]: unknown; totProjectContext?: string; version: 1; records: Array<unknown> } | null;
   attachments: Array<ChatRecord327 | ChatRecord126 | ChatRecord127>;
 };
 type ChatRecord330 = {

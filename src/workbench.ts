@@ -274,8 +274,12 @@ async function fileBytes(
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
-    const actual = await realpath(`/proc/self/fd/${handle.fd}`);
-    if (!inside(location.root, actual) || relative(location.root, actual).split(sep).some(denied))
+    // macOS exposes the opened vnode path through lsof instead of procfs.
+    const actual = process.platform === "darwin"
+      ? (await exec("/usr/sbin/lsof", ["-a", "-p", String(process.pid), "-d", String(handle.fd), "-F0n"],
+          { timeout: 3000 })).stdout.split("\0").find(field => field.startsWith("n/"))?.slice(1)
+      : await realpath(`/proc/self/fd/${handle.fd}`);
+    if (!actual || !inside(location.root, actual) || relative(location.root, actual).split(sep).some(denied))
       fail("This file moved outside the project.", 403);
     const stat = await handle.stat();
     if (!stat.isFile()) fail("Choose a regular file.");

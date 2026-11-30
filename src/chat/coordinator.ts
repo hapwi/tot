@@ -14,6 +14,7 @@ import { controlScope, finishedWriterResult } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
+import { inspectProjectFiles, projectFilesTool } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
@@ -4106,7 +4107,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               : []),
             ...(consultation && (consultation.chain?.length ?? 2) < 3 ? [personaCollaborationTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
-            ...(registeredPersona() && projectBot ? [projectMemoryTool] : []),
+            ...(registeredPersona() && projectBot ? [projectMemoryTool, projectFilesTool] : []),
             ...(child
               ? []
               : [
@@ -4196,6 +4197,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             id: body.id,
             result: { content: [{ type: "text", text: JSON.stringify(value) }] },
           });
+        }
+        if (params.name === projectFilesTool.name) {
+          if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)
+            throw new Error("Only a registered project bot can inspect its checkout.");
+          assertInvocation();
+          if (this.store.get("connection")?.environmentId !== session.environmentId)
+            throw new Error("The registered checkout belongs to a different host.");
+          const value = await inspectProjectFiles(this.store, childProjection.thread.projectId,
+            (params.arguments ?? {}) as Record<string, unknown>);
+          assertInvocation();
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: {
+            structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
+          } });
         }
         if (child && params.name === projectMemoryTool.name) {
           if (!registeredPersona() || !projectBot || !childProjection)

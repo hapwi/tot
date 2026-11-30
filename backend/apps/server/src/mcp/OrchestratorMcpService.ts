@@ -1,3 +1,4 @@
+import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -872,10 +873,8 @@ function timelineItem(input: {
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
 }): OrchestratorMcpThreadTimelineItem {
-  const text = turnItemText(input.row.item);
   const offset = input.textOffset ?? 0;
   const end = offset + input.maxChars;
-  const textTruncated = text !== null && text.length > end;
   const messageId =
     input.row.item.type === "user_message" || input.row.item.type === "assistant_message"
       ? input.row.item.messageId
@@ -886,6 +885,11 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
+  const raw = turnItemText(input.row.item);
+  const text = raw !== null && input.row.item.type === "user_message" &&
+    input.row.sourceThreadId.startsWith("tot-project-bot:") && input.row.item.creationSource === "server" &&
+    input.row.item.context?.totProjectContext === undefined ? legacyProjectBotMessageText(raw) : raw;
+  const textTruncated = text !== null && text.length > end;
   return {
     position: input.row.position,
     visibility: input.row.visibility,

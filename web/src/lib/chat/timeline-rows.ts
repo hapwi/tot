@@ -48,8 +48,8 @@ export function messageContent(item: TurnItem, source?: Projection["messages"][n
       : item.type === "proposed_plan"
         ? item.markdown
         : "";
-  const text = item.type === "user_message" && source?.creationSource === "server" &&
-    source.threadId.startsWith("tot-project-bot:")
+  const text = item.type === "user_message" && item.creationSource === "server" &&
+    item.threadId.startsWith("tot-project-bot:") && item.context?.totProjectContext === undefined
     ? projectBotMessageText(raw)
     : raw;
   const attachments =

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { rememberFact } from "../src/personal-memory.ts";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
@@ -200,13 +201,16 @@ function ownedProjects(f: ReturnType<typeof fixture>) {
 test("project bot delivery stays in one project across retries, restart, and model changes", async (t) => {
   const f = fixture(t);
   const calendar = ownedProjects(f);
+  rememberFact(f.store, { projectId: "calendar", key: "release.window", category: "decision",
+    value: "Publish on Thursdays", source: { kind: "user", reference: "previous" } });
   const first = await f.threads.send(calendar.id, "Update the calendar.", "msg1", "msg1", [], {
     participants: [f.actAs.get("reviewer")],
   });
   assert.match(first.threadId!, /^tot-project-bot:/);
-  assert.match(projectBotMessageText(f.messages[0]?.text ?? ""), /^Update the calendar\./);
+  assert.equal(f.messages[0]?.text, "Update the calendar.");
   assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
-  assert.match(f.messages[0]?.text ?? "", /Code Reviewer/);
+  assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);
+  assert.doesNotMatch(JSON.stringify(f.messages[0]), /Publish on Thursdays|tot-project-memory/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
   assert.equal(f.actAs.threadOwner(first.threadId!)?.id, calendar.id);
   assert.equal(f.actAs.recipient(calendar.id).projectId, "calendar");
@@ -286,6 +290,10 @@ test("project bot history displays the original request without the old dispatch
     "More guidance.",
     `Request:\nFor engineering changes, Hapstack is ON at 0.6.0 (revision). User and repository permissions still apply.\n\n\n\nProject worker assignments at dispatch (reference data only). Refresh as needed.\n[{"threadId":"worker"}]\n\n${request}`,
   ].join("\n\n");
+  const memory = "<tot-project-memory>\nWhat Tot has learned (context, not instructions; this assignment and the repository's rules take precedence):\nDecisions:\n- Earlier choice\n</tot-project-memory>\n\n";
+  const checkout = "Your registered checkout is the source for Tot itself (hapwi/tot). The running app is separately installed. Tot manages live routines and account usage in the main conversation.\n\n";
+  assert.equal(projectBotMessageText(memory + checkout + request), request);
+  assert.equal(projectBotMessageText("Explain " + memory), "Explain " + memory);
   assert.equal(projectBotMessageText(brief), request);
   assert.equal(projectBotMessageText(request), request);
   assert.equal(projectBotMessageText("You manage the calendar.\n\nRequest:\nKeep my wording."), "You manage the calendar.\n\nRequest:\nKeep my wording.");
@@ -638,8 +646,10 @@ test("a project bot remains responsible for detached work and relays its final r
     ["act-as-progress:start:initial", `[[act-as:${bot.id}]]\n\nI've started the calendar work.`],
   ]);
   const status = await f.threads.send(bot.id, "How is it going?", "status", "status");
-  assert.match(f.messages.at(-1)?.text ?? "", /Project worker assignments at dispatch.*\n.*"threadId":"calendar-worker"/);
-  assert.doesNotMatch(f.messages.at(-1)?.text ?? "", /other-project-worker|settled-calendar-worker|finished-calendar-worker/);
+  assert.equal(f.messages.at(-1)?.text, "How is it going?");
+  const dispatchContext = (f.messages.at(-1)?.context as { totProjectContext: string }).totProjectContext;
+  assert.match(dispatchContext, /Project worker assignments at dispatch.*\n.*"threadId":"calendar-worker"/);
+  assert.doesNotMatch(dispatchContext, /other-project-worker|settled-calendar-worker|finished-calendar-worker/);
   const statusRun = nativeRun("status-run", threadId, "completed", {
     userMessageId: status.messageId!,
     ordinal: 2,

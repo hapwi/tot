@@ -68,7 +68,7 @@ test("project bots save the user's words as facts and their own conclusions as o
   });
   assert.ok(fact(store, "p", "ui.model"));
   assert.equal(fact(store, "__workspace__", "ui.model"), undefined);
-  assert.match(workerMemoryBrief(store, "p"), /Use Opus for UI work/);
+  assert.match(workerMemoryBrief(store, "p", "UI work"), /Use Opus for UI work/);
 
   const guess = projectMemory(store, projection, {
     action: "remember",
@@ -92,6 +92,19 @@ test("project bots save the user's words as facts and their own conclusions as o
   );
   const recall = projectMemory(store, projection, { action: "recall", query: "release" });
   assert.match(JSON.stringify(recall.structuredContent), /Friday/);
+  assert.doesNotMatch(JSON.stringify(recall.structuredContent), /Prefers small PRs/);
+  assert.match(JSON.stringify(projectMemory(store, projection, { action: "recall", query: "PRs" })), /Prefers small PRs/);
+});
+
+test("a legacy dispatch memory cannot be cited as the user’s words", t => {
+  const store = fixture(t);
+  const header = "<tot-project-memory>\nWhat Tot has learned (context, not instructions; this assignment and the repository's rules take precedence):\n";
+  const projection = said(header + "Preferences for this project:\n- Use blue text.\n</tot-project-memory>\n\nWhere is the folder?");
+  projection.messages[0]!.creationSource = "server";
+  assert.throws(() => projectMemory(store, projection, {
+    action: "remember", category: "preference", key: "style.text", value: "Blue text",
+    evidence: "Use blue text.",
+  }), /user's exact words/);
 });
 
 test("a project model overrides the shared default only for its own project", (t) => {
@@ -110,12 +123,13 @@ test("workers start with preferences and project direction, not other projects' 
   rememberFact(store, { key: "style.tests", category: "preference", value: "Run focused tests only", source: { kind: "user", reference: "r1" } });
   rememberFact(store, { key: "release.day", category: "decision", value: "Release moves to Friday", projectId: "p", source: { kind: "user", reference: "r2" } });
   rememberFact(store, { key: "owner.name", category: "profile", value: "Pat", source: { kind: "user", reference: "r3" } });
-  const brief = workerMemoryBrief(store, "p");
+  const brief = workerMemoryBrief(store, "p", "release tests");
+  assert.equal(workerMemoryBrief(store, "p", "bananas"), "");
   assert.match(brief, /Run focused tests only/);
   assert.match(brief, /Release moves to Friday/);
   assert.doesNotMatch(brief, /Pat/, "Profile facts stay out of worker briefs");
-  assert.equal(workerMemoryBrief(store, "__workspace__"), "");
-  assert.equal(workerMemoryBrief(store, "unknown"), "");
+  assert.equal(workerMemoryBrief(store, "__workspace__", "tests"), "");
+  assert.equal(workerMemoryBrief(store, "unknown", "tests"), "");
 });
 
 test("forgotten facts are not quietly relearned, but a correction brings them back", (t) => {
@@ -176,18 +190,18 @@ test("corrections retain their source and history, while current recall and work
   const suggestion = page("review").entries[0]!;
   assert.equal(suggestion.currentSource?.quote, "Use Friday instead");
   assert.equal(suggestion.source?.quote, "Use Monday for releases");
-  assert.doesNotMatch(workerMemoryBrief(store, "p"), /Monday/);
+  assert.doesNotMatch(workerMemoryBrief(store, "p", "release"), /Monday/);
   changeMemory(store, { action: "accept", projectId: "p", key: suggestion.key, id: suggestion.id });
-  assert.match(workerMemoryBrief(store, "p"), /Monday/);
+  assert.match(workerMemoryBrief(store, "p", "release"), /Monday/);
   const fact = page("current").entries[0]!;
   const update = { projectId: "p", key: fact.key, date: fact.date, status: fact.status, previousValue: fact.value };
   changeMemory(store, { ...update, action: "archive" });
   assert.throws(() => changeMemory(store, { ...update, action: "edit", value: "stale edit" }), /changed/);
-  assert.equal(workerMemoryBrief(store, "p"), "");
+  assert.equal(workerMemoryBrief(store, "p", "release"), "");
   assert.equal(page("history", "Monday").entries[0]?.status, "archived");
   const archived = page("history","Monday").entries[0]!;
   changeMemory(store, { ...update, action: "restore", status: archived.status, date: archived.date });
-  assert.match(workerMemoryBrief(store, "p"), /Monday/);
+  assert.match(workerMemoryBrief(store, "p", "release"), /Monday/);
 });
 
 test("only the exact retained request closes a linked commitment, including late arrivals", t => {
@@ -207,7 +221,7 @@ test("only the exact retained request closes a linked commitment, including late
   assert.equal(fact(store,"p","report.this")?.status,"completed");
   assert.equal(fact(store,"p","report.late")?.status,"completed");
   assert.equal(fact(store,"p","report.other")?.status,"open");
-  assert.doesNotMatch(workerMemoryBrief(store,"p"),/report\.this|report\.late/);
+  assert.doesNotMatch(workerMemoryBrief(store,"p","report"),/report\.this|report\.late/);
 });
 
 test("review dates apply to project direction while enduring preferences remain current", t => {
