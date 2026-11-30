@@ -40,19 +40,22 @@ import {
   personaThreads,
   personaWorkerActive,
 } from "@/lib/persona-presentation";
-import { ProjectWorkspaceActivity } from "./project-workspace-activity";
+import {
+  ProjectWorkspaceDetails,
+  hasWorkspaceActivity,
+  workspaceCardLabel,
+} from "./project-workspace-activity";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
 
+/** A grouped activity row is working unless every member waits on the user or is paused. */
+const groupWorking = (members: BackgroundActivityItem[]) =>
+  members.some((member) => !member.attention && !(member.agent && isPausedWorker(member.agent)));
+
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
-  return (
-    <>
-      <ProjectWorkspaceActivity />
-      <BackgroundWorkers />
-    </>
-  );
+  return <BackgroundWorkers />;
 }
 
 function BackgroundWorkers() {
@@ -79,10 +82,14 @@ function BackgroundWorkers() {
           ? projectBotActivityAgents(persona, agents, environmentId)
           : undefined;
       const section = personaDetails(persona, agents, projectAgents, environmentId);
-      if (!section.active) return [];
-      for (const root of section.roots) groupedThreads.add(root.threadId);
-      for (const id of section.workers.keys()) groupedThreads.add(id);
-      return [{ persona, projectAgents, ...section }];
+      // A project keeps one normal card while its bot works or while its workspace has state.
+      const workspace = Boolean(persona.projectBot && hasWorkspaceActivity(persona));
+      if (!section.active && !workspace) return [];
+      if (section.active) {
+        for (const root of section.roots) groupedThreads.add(root.threadId);
+        for (const id of section.workers.keys()) groupedThreads.add(id);
+      }
+      return [{ persona, projectAgents, workspace, ...section }];
     });
     return { sections, groupedThreads };
   }, [agents, environmentId, personas]);
@@ -173,7 +180,7 @@ function BackgroundWorkers() {
         )}
       </WorkingCard>
       {sections.map((section) => {
-        const { persona } = section;
+        const { persona, workspace, ...work } = section;
         const isProject = persona.projectBot && persona.projectId;
         const key = isProject
           ? `project:${JSON.stringify([environmentId ?? null, persona.projectId])}`
@@ -184,27 +191,46 @@ function BackgroundWorkers() {
           persona.projectBot && persona.name.toLowerCase() === name.toLowerCase()
             ? `${persona.name} project`
             : persona.name;
+        // An idle project still owns its card: other project rows join it, and the label and
+        // mood describe the workspace instead of claiming work.
+        const extraWorking = Boolean(extra && groupWorking(extra.members));
+        const busy = work.active || extraWorking;
+        const label = busy
+          ? `${persona.name} is working`
+          : extra
+            ? extra.row.label
+            : workspaceCardLabel(persona);
         return (
           <WorkingCard
             key={persona.id}
             visible
             name={owner}
-            label={`${persona.name} is working`}
+            label={label}
             avatar={<PersonaIcon persona={persona} className="size-4 shrink-0 rounded-sm" />}
-            attention={false}
+            attention={!work.active && Boolean(extra?.row.attention)}
             animate={animate}
-            mood={mood}
+            mood={busy ? mood : "idle"}
           >
             {(close) => (
               <>
                 {stale}
-                <PersonaActivityDetails
-                  {...section}
-                  environmentId={environmentId}
-                  close={close}
-                  onAgentAction={onAgentAction}
-                />
+                {work.active && (
+                  <PersonaActivityDetails
+                    {...work}
+                    persona={persona}
+                    environmentId={environmentId}
+                    close={close}
+                    onAgentAction={onAgentAction}
+                  />
+                )}
                 {extra && details(extra.members, close)}
+                {workspace && (
+                  <div
+                    className={cn((work.active || extra) && "border-t border-border pt-1")}
+                  >
+                    <ProjectWorkspaceDetails persona={persona} close={close} />
+                  </div>
+                )}
               </>
             )}
           </WorkingCard>
@@ -215,13 +241,7 @@ function BackgroundWorkers() {
         const title = project?.title ?? row.title;
         const owner =
           project && title.toLowerCase() === name.toLowerCase() ? `${title} project` : title;
-        const label =
-          project &&
-          members.some(
-            (member) => !member.attention && !(member.agent && isPausedWorker(member.agent)),
-          )
-            ? `${title} is working`
-            : row.label;
+        const label = project && groupWorking(members) ? `${title} is working` : row.label;
         return (
           <WorkingCard
             key={id}

@@ -1,3 +1,4 @@
+import { previewServices } from "./processes.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -114,6 +115,17 @@ export function previewBoards(store: Store, environment: string, project: string
     .all(environment, project)
     .map((row) => JSON.parse(String(row.value)) as Board)
     .filter((b) => bots.includes(b.projectBot));
+}
+
+export function preferredPreviewBoard(store: Store, boards: Board[]) {
+  if (boards.length < 2) return boards[0];
+  const choices = boards.map((board) => ({ board, preview: previewStatus(store, board) }));
+  const selected =
+    choices.find(({ preview }) => preview && previewServices(preview.path).some((s) => s.state === "running")) ??
+    choices.find(({ board, preview }) => preview?.current && !board.completed) ??
+    choices.find(({ preview }) => preview?.current) ??
+    choices[0];
+  return selected?.board;
 }
 export function previewCatalog(store: Store, boards: Board[]) {
   return boards.map((b) => ({

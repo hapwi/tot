@@ -101,7 +101,7 @@ import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { previewBoards, previewCatalog, updatePreview, approvePreview, advancePreview } from "../foundry/preview.ts";
 import { previewCommands, previewCommandAction } from "../foundry/commands.ts";
-import { previewServerStatus, previewServices } from "../foundry/processes.ts";
+import { previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
 import { projectTeamActivity, storedBoard } from "../foundry/workspace.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
@@ -1297,6 +1297,8 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/terminals/stop") {
         if (!deviceControls)
           return json(res, 403, { error: "Stopping a terminal requires full control access." });
+        if (typeof input.terminalId === "string" && input.terminalId.startsWith("foundry:"))
+          return json(res, 200, stopPreviewTerminal(input.threadId, input.terminalId));
         return json(res, 200, await chatProvider.terminals.stop(input.threadId, input.terminalId));
       }
       if (url.pathname === "/api/usage/refresh" || url.pathname === "/api/usage/redeem") {
@@ -2594,9 +2596,9 @@ const server = createServer(async (req, res) => {
       );
     if (url.pathname === "/api/terminals" && req.method === "GET") {
       if (url.searchParams.get("count") === "1")
-        return json(res, 200, { runningCount: await chatProvider.terminals.runningCount() });
+        return json(res, 200, { runningCount: (await chatProvider.terminals.runningCount()) + previewTerminals().length });
       return json(res, 200, {
-        terminals: await chatProvider.terminals.list(),
+        terminals: [...await chatProvider.terminals.list(), ...previewTerminals()],
         canStop: deviceControls,
       });
     }
@@ -3313,12 +3315,14 @@ function projectError(error: unknown) {
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const agentTerminalsFrame = (canStop: boolean) =>
-  `event: agent-terminals\ndata: ${JSON.stringify({ terminals: chatProvider.terminals.current(), canStop })}\n\n`;
-const stopTerminals = chatProvider.terminals.watch(() => {
+  `event: agent-terminals\ndata: ${JSON.stringify({ terminals: [...chatProvider.terminals.current(), ...previewTerminals()], canStop })}\n\n`;
+const publishTerminals = () => {
   for (const [response, canStop] of terminalClients)
     if (response.writableLength > 1_000_000) response.end();
     else writeEvent(response, agentTerminalsFrame(canStop));
-});
+};
+const stopTerminals = chatProvider.terminals.watch(publishTerminals);
+const stopFoundryTerminals = watchPreviewTerminals(publishTerminals);
 const stopUserMessages = streamUserMessages(projector, userMessageClients);
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
@@ -3450,6 +3454,7 @@ function close() {
   stopThread();
   stopUserMessages();
   stopTerminals();
+  stopFoundryTerminals();
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();

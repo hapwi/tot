@@ -1,6 +1,7 @@
 import { projectPreviewTool } from "./shared-project-work.ts";
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
-import { previewBoards, previewStatus } from "../../foundry/preview.ts";
+import { previewServices } from "../../foundry/processes.ts";
+import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
 import { canIsolateProject } from "./project-history.ts";
 import { projectTeams, teamSummary } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
@@ -735,26 +736,35 @@ export class NativeMcp {
       const env = this.chat.rpc.runtime().environmentId;
       if (!project || !env) throw new Error("Project unavailable.");
       const scripts = await this.chat.rpc.previewScripts(project);
-      const boards = previewBoards(this.chat.store, env, project.id, [projection.thread.id]).filter(
-        (b) => previewStatus(this.chat.store, b)?.current,
-      );
+      const bot = this.chat.actAs?.threadOwner(projection.thread.id);
+      const owners = bot ? this.chat.actAs!.threadIdsOf(bot.id) : [projection.thread.id];
+      const boards = previewBoards(this.chat.store, env, project.id, owners);
+      const preferred = preferredPreviewBoard(this.chat.store, boards);
       const selected =
         typeof args.owner === "string"
           ? boards.find((b) => b.owner === args.owner)
-          : boards.length === 1
-            ? boards[0]
-            : null;
+          : preferred;
       assertCurrent();
+      if (args.owner !== undefined && (typeof args.owner !== "string" || !selected))
+        throw new Error("Unknown workspace owner.");
       if (args.action !== "commands" && !selected)
         throw new Error(
           "Choose the Foundry preview owner from commands. Use tot_terminal when the requested server belongs to an ordinary project checkout.",
         );
-      const value = selected
-        ? await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args)
+      const defaultOwner = preferred?.owner ?? null;
+      const listAll = args.action === "commands" && args.owner === undefined && boards.length !== 1;
+      const value = selected && !listAll
+        ? {
+            defaultOwner,
+            owner: selected.owner,
+            ...await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args),
+          }
         : {
+            defaultOwner,
             workspaces: boards.map((b) => ({
               owner: b.owner,
               title: b.branch,
+              services: previewServices(previewStatus(this.chat.store, b)?.path ?? ""),
               commands: previewCommands(this.chat.store, b, scripts),
             })),
           };

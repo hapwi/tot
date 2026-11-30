@@ -1,92 +1,306 @@
-import { useState, useEffect, useContext } from "react";
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  type ContextType,
+} from "react";
 import { post } from "@/lib/api";
 import { LocalNavigationContext } from "@/lib/local-navigation";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { FieldSet, FieldLegend, FieldGroup, Field, FieldLabel } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Field, FieldLabel } from "@/components/ui/field";
 import type { previewCatalog } from "../../../../foundry/preview";
 import type { previewServerStatus } from "../../../../foundry/processes";
 import type { RunCommand } from "../../../../foundry/commands";
-type Workspace = ReturnType<typeof previewCatalog>[number] & {
+
+// The project bot runs every preview operation. This surface reads live state, opens the running
+// app and records the user's explicit approval. It never starts, stops or reselects work.
+
+export type Workspace = ReturnType<typeof previewCatalog>[number] & {
   commands: RunCommand[];
   services: NonNullable<ReturnType<typeof previewServerStatus>>[];
   server: ReturnType<typeof previewServerStatus>;
 };
 type Inventory = { workspaces: Workspace[] };
+type Service = Workspace["services"][number];
+type Tone = "success" | "warning" | "destructive" | "secondary";
+export type WorkspaceState = {
+  workspace: Workspace;
+  /** Unique label. The newest workspace keeps its title; older ones with the same title are marked. */
+  label: string;
+  duplicate: boolean;
+  status: string;
+  tone: Tone;
+  /** Why the preview is waiting or failed, from live state. */
+  explanation?: string;
+  running: boolean;
+  url?: string;
+  isDefault: boolean;
+};
 
-export function WorkspacePreview({ projectId }: { projectId: string }) {
-  const [items, setItems] = useState<Workspace[]>(),
-    [owner, setOwner] = useState(""),
-    [error, setError] = useState("");
-  const [refresh, setRefresh] = useState(0);
+const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const lastLine = (text: string) =>
+  text
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .at(-1);
+
+type Snapshot = { projectId?: string; items?: Workspace[]; error: string };
+
+/**
+ * Live inventory: polls while the page is visible, so state never needs a manual refresh.
+ * Every result is tagged with the project it was requested for; a late response from a previous
+ * project is discarded, and nothing from another project is ever returned.
+ */
+export function useWorkspaceInventory(projectId: string | undefined, interval = 5000) {
+  const [snapshot, setSnapshot] = useState<Snapshot>({ error: "" });
+  const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!projectId) return;
     const controller = new AbortController();
     post<Inventory>("/api/project-work/preview", { projectId, action: "list" }, controller.signal)
       .then((r) => {
-        if (!controller.signal.aborted) {
-          setItems(r.workspaces);
-          setError("");
-        }
+        if (!controller.signal.aborted)
+          setSnapshot({ projectId, items: r.workspaces, error: "" });
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setError(String(e.message));
+        if (controller.signal.aborted) return;
+        const error = e instanceof Error ? e.message : "Workspace state is unavailable.";
+        setSnapshot((s) => (s.projectId === projectId ? { ...s, error } : { projectId, error }));
       });
     return () => controller.abort();
-  }, [projectId, refresh]);
+  }, [projectId, tick]);
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") setRefresh((n) => n + 1);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const board = items?.find((b) => b.owner === owner) ?? items?.[0];
+    const poll = () => {
+      if (document.visibilityState === "visible") setTick((n) => n + 1);
+    };
+    const timer = window.setInterval(poll, interval);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [interval]);
+  /** Apply a write's response for this project, then restart polling so no older list overwrites it. */
+  const setItems = useCallback(
+    (items: Workspace[]) => {
+      setSnapshot((s) =>
+        s.projectId === projectId || !s.projectId ? { projectId, items, error: "" } : s,
+      );
+      setTick((n) => n + 1);
+    },
+    [projectId],
+  );
+  const current = projectId && snapshot.projectId === projectId;
+  return {
+    items: current ? snapshot.items : undefined,
+    error: current ? snapshot.error : "",
+    setItems,
+  };
+}
+
+const appService = (w: Workspace) =>
+  (w.server?.state === "running" && w.server.url ? w.server : undefined) ??
+  w.services.find((s) => s.state === "running" && s.url);
+
+/**
+ * Status, duplicate labels and the default choice. The host lists the newest workspace first.
+ * Default: the workspace whose app is running, else the newest open preview, else the newest preview,
+ * else the newest workspace.
+ */
+export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[] {
+  const seen = new Map<string, number>();
+  const states: WorkspaceState[] = items.map((workspace): WorkspaceState => {
+    const p = workspace.preview;
+    const current = p?.current;
+    const older = seen.get(workspace.title) ?? 0;
+    seen.set(workspace.title, older + 1);
+    const missing = current?.whole
+      ? []
+      : current
+        ? workspace.assignments.filter((a) => !current.ids.includes(a.id))
+        : workspace.assignments;
+    const waiting = Object.entries(workspace.waiting ?? {});
+    const failed = waiting.find(([, job]) => job.reason);
+    const app = appService(workspace);
+    const starting = workspace.services.find((s) => s.state === "starting");
+    const exited = workspace.services.find(
+      (s) => s.state === "stopped" && s.exit !== null && s.exit !== 0,
+    );
+    const title = (id: string) => workspace.assignments.find((a) => a.id === id)?.title ?? id;
+    let status: string;
+    let tone: Tone;
+    let explanation: string | undefined;
+    if (p?.pending) {
+      [status, tone] = ["Update interrupted", "destructive"];
+      explanation =
+        "The project bot needs to finish the last preview update before the app can run.";
+    } else if (failed) {
+      [status, tone] = ["Needs attention", "destructive"];
+      explanation = `${title(failed[0])}: ${failed[1].reason}`;
+    } else if (waiting.length) {
+      [status, tone] = ["Adding handoffs", "warning"];
+      explanation = `Adding ${waiting.map(([id]) => title(id)).join(", ")} to the preview.`;
+    } else if (!current) {
+      [status, tone] = ["No preview yet", "secondary"];
+      explanation = "The project bot has not started a preview for this workspace.";
+    } else if (app) {
+      [status, tone] = missing.length
+        ? [`Running · ${plural(missing.length, "handoff")} not included`, "warning"]
+        : ["Running", "success"];
+      if (missing.length)
+        explanation = `Not in this preview yet: ${missing.map((a) => a.title).join(", ")}.`;
+    } else if (starting) {
+      [status, tone] = ["Starting app", "warning"];
+      explanation = lastLine(starting.output) ?? "Waiting for the development server to respond.";
+    } else if (exited) {
+      [status, tone] = ["App stopped", "destructive"];
+      explanation =
+        lastLine(exited.output) ?? `The development server exited with ${exited.exit}.`;
+    } else if (missing.length) {
+      [status, tone] = [
+        `Out of date · ${plural(missing.length, "handoff")} not included`,
+        "warning",
+      ];
+      explanation = `Not in this preview yet: ${missing.map((a) => a.title).join(", ")}.`;
+    } else {
+      [status, tone] = [
+        p?.approved ? "Approved · app not running" : "App not running",
+        "secondary",
+      ];
+      explanation = workspace.services.length
+        ? "The development server is stopped."
+        : "The development server has not been started.";
+    }
+    return {
+      workspace,
+      label:
+        workspace.title +
+        (older ? ` · older copy${older > 1 ? " " + older : ""}` : "") +
+        (workspace.reviewed ? " · finished" : ""),
+      duplicate: items.some((o) => o !== workspace && o.title === workspace.title),
+      status,
+      tone,
+      explanation,
+      running: Boolean(app),
+      url: app?.url,
+      isDefault: false,
+    };
+  });
+  const fallback =
+    states.find((s) => s.running) ??
+    states.find((s) => s.workspace.preview?.current && !s.workspace.reviewed) ??
+    states.find((s) => s.workspace.preview?.current) ??
+    states[0];
+  if (fallback) fallback.isDefault = true;
+  return states;
+}
+
+function openUrl(nav: ContextType<typeof LocalNavigationContext>, url: string) {
+  if (nav?.browser) void nav.browser(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+export function WorkspacePreview({ projectId }: { projectId: string }) {
+  const { items, error, setItems } = useWorkspaceInventory(projectId);
+  // The selection belongs to one project; switching projects falls back to that project's default.
+  const [selection, setSelection] = useState({ projectId, owner: "" });
+  const owner = selection.projectId === projectId ? selection.owner : "";
+  const nav = useContext(LocalNavigationContext);
+  const states = items ? describeWorkspaces(items) : [];
+  const chosen = states.find((s) => s.workspace.owner === owner) ?? states.find((s) => s.isDefault);
+  const picker = states.length > 1;
   return (
     <section className="h-full overflow-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">Foundry preview</h2>
-          <Button variant="ghost" size="sm" onClick={() => setRefresh((n) => n + 1)}>
-            Refresh
-          </Button>
-        </div>
+        <h2 className="text-lg font-semibold">Foundry preview</h2>
         {error && (
-          <p role="alert" className="text-ui text-destructive">
-            {error}
+          <p role="status" className="text-ui text-muted-foreground">
+            {error} Reconnecting automatically.
           </p>
         )}
-        {items && items.length > 1 && (
-          <label className="flex flex-col gap-1 text-ui">
-            Workspace
-            <select
-              className="rounded-md border bg-background p-2"
-              value={board?.owner}
-              onChange={(e) => setOwner(e.target.value)}
+        {picker && (
+          <Field>
+            <FieldLabel htmlFor="preview-workspace">Workspace</FieldLabel>
+            <Select
+              value={chosen?.workspace.owner}
+              onValueChange={(value) => setSelection({ projectId, owner: value })}
             >
-              {items.map((b) => (
-                <option key={b.owner} value={b.owner}>
-                  {b.title}
-                </option>
-              ))}
-            </select>
-          </label>
+              <SelectTrigger id="preview-workspace" className="w-full">
+                {/* The trigger names the workspace; its status is shown once, below. */}
+                <SelectValue>
+                  <span className="min-w-0 truncate">{chosen?.label}</span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent position="popper">
+                {states.map((s) => (
+                  <SelectItem key={s.workspace.owner} value={s.workspace.owner}>
+                    <span className="min-w-0 truncate">{s.label}</span>
+                    <span className="shrink-0 text-ui-xs text-muted-foreground">
+                      {s.isDefault ? "Default · " : ""}
+                      {s.status}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
         )}
-        {board ? (
-          <PreviewSelection
-            key={board.owner + ":" + (board.preview?.version ?? 0)}
-            board={board}
-            projectId={projectId}
-            onChange={setItems}
-          />
+        {chosen ? (
+          <>
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui">
+                {!picker && <strong className="min-w-0 break-words">{chosen.label}</strong>}
+                <Badge variant={chosen.tone}>{chosen.status}</Badge>
+                {picker && chosen.isDefault && <Badge variant="outline">Default</Badge>}
+              </div>
+              {chosen.explanation && (
+                <p className="break-words text-ui text-muted-foreground">{chosen.explanation}</p>
+              )}
+              {chosen.url && (
+                <Button className="mt-1 self-start" onClick={() => openUrl(nav, chosen.url!)}>
+                  Open running app
+                </Button>
+              )}
+            </div>
+            <PreviewDetails
+              key={`${projectId}:${chosen.workspace.owner}`}
+              board={chosen.workspace}
+              projectId={projectId}
+              onChange={setItems}
+            />
+          </>
         ) : (
-          <p className="text-ui text-muted-foreground">
-            {items ? "No managed workspace yet." : "Loading workspace…"}
+          <p className="flex items-center gap-2 text-ui text-muted-foreground">
+            {items ? (
+              "No managed workspace yet. The preview appears here when the project bot starts one."
+            ) : (
+              <>
+                <Spinner className="size-3.5" />
+                Loading workspace…
+              </>
+            )}
           </p>
         )}
       </div>
     </section>
   );
 }
-function PreviewSelection({
+
+function PreviewDetails({
   board,
   projectId,
   onChange,
@@ -95,252 +309,94 @@ function PreviewSelection({
   projectId: string;
   onChange: (b: Workspace[]) => void;
 }) {
-  const [ids, setIds] = useState<string[]>(board.preview?.current?.ids ?? []),
-    [whole, setWhole] = useState(board.preview?.current?.whole ?? false);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [command, setCommand] = useState(
-      board.commands.find((c) => c.name === "dev")?.id ?? board.commands[0]?.id ?? "",
-    ),
-    [port, setPort] = useState(String(board.commands.find((c) => c.id === command)?.port ?? ""));
-  const [auto, setAuto] = useState(board.preview?.autoInclude !== false);
-  const nav = useContext(LocalNavigationContext);
   const p = board.preview,
-    current = p?.current,
-    changed =
-      auto !== (p?.autoInclude !== false) ||
-      !current ||
-      whole !== current.whole ||
-      (!whole &&
-        (ids.length !== current.ids.length || ids.some((id) => !current.ids.includes(id))));
-  async function act(action: string, extra: Record<string, unknown> = {}) {
+    current = p?.current;
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const approvable = Boolean(current && !p?.pending && (current.whole || current.ids.length));
+  /** The user's explicit review decision is the one write this surface makes. */
+  async function approve(snapshot: string) {
     setBusy(true);
     setError("");
     try {
       const r = await post<Inventory>("/api/project-work/preview", {
         projectId,
         owner: board.owner,
-        action,
+        action: "approve-preview",
         revision: board.revision,
         previewVersion: p?.version ?? 0,
-        ...extra,
+        snapshot,
       });
       onChange(r.workspaces);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Preview unavailable.");
+      setError(e instanceof Error ? e.message : "Approval was not recorded.");
     } finally {
       setBusy(false);
     }
   }
   return (
     <>
-      <FieldSet disabled={busy}>
-        <FieldLegend>Changes to preview</FieldLegend>
-        <FieldGroup className="gap-2">
-          {board.reviewed && (
-            <Field orientation="horizontal">
-              <FieldLabel>
-                <input
-                  type="checkbox"
-                  checked={whole}
-                  onChange={(e) => setWhole(e.target.checked)}
-                />
-                Entire reviewed workspace
-              </FieldLabel>
-            </Field>
-          )}
-          {!whole &&
-            board.assignments.map((a) => (
-              <Field key={a.id} orientation="horizontal">
-                <FieldLabel className="min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={ids.includes(a.id)}
-                    onChange={(e) =>
-                      setIds((v) =>
-                        e.target.checked ? [...v, a.id] : v.filter((id) => id !== a.id),
-                      )
-                    }
-                  />
-                  <span className="min-w-0 break-words">{a.title}</span>
-                </FieldLabel>
-                <span className="shrink-0 text-ui-xs text-muted-foreground">
-                  {a.status === "ready" ? "Handed off" : "Integrated"}
-                </span>
-              </Field>
-            ))}
-          {!whole && !board.assignments.length && (
-            <p className="text-ui text-muted-foreground">Completed handoffs will appear here.</p>
-          )}
-        </FieldGroup>
-      </FieldSet>
-      <label className="flex items-center gap-2 text-ui">
-        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-        Add new completed handoffs automatically
-      </label>
-      {Object.keys(board.waiting ?? {}).length > 0 && (
-        <div className="flex flex-col gap-2 text-ui">
-          {Object.entries(board.waiting).map(([id, job]) => (
-            <p key={id}>
-              {board.assignments.find((a) => a.id === id)?.title ?? id} ·{" "}
-              {job.reason ?? "Waiting for preview"}
-            </p>
-          ))}
-          <Button variant="outline" size="sm" onClick={() => void act("retry-handoffs")}>
-            Retry handoffs
-          </Button>
-        </div>
-      )}
-      {p?.pending ? (
-        <Button className="self-start" disabled={busy} onClick={() => void act("recover-preview")}>
-          Resume preview update
-        </Button>
-      ) : (
-        <Button
-          className="self-start"
-          disabled={busy || !changed}
-          onClick={() =>
-            void act(
-              "update-preview",
-              whole ? { whole: true, autoInclude: auto } : { ids, autoInclude: auto },
-            )
-          }
-        >
-          {current ? "Update preview" : "Create preview"}
-        </Button>
-      )}
-      {current && (
-        <div className="flex flex-col gap-3 border-t pt-4">
-          <div className="flex flex-wrap items-center gap-2 text-ui">
-            <strong>
-              {p?.pending
-                ? "Update interrupted"
-                : p?.approved
-                  ? "Approved preview"
-                  : "Ready for review"}
-            </strong>
-            <span className="text-muted-foreground">
-              {current.ids.length} {current.ids.length === 1 ? "assignment" : "assignments"}
-            </span>
-          </div>
-          {board.server?.state === "running" && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="self-start"
-              onClick={() => {
-                if (nav?.browser) void nav.browser(board.server!.url);
-                else window.open(board.server!.url, "_blank", "noopener");
-              }}
-            >
-              Open running app
-            </Button>
-          )}
-          <details className="text-ui" open={board.server?.state === "running" ? undefined : true}>
-            <summary className="cursor-pointer font-medium">Development server</summary>
-            <div className="mt-3 flex flex-col gap-3">
-              <div>
-                <span className="text-ui-xs text-muted-foreground">Preview folder</span>
-                <code className="block break-all text-ui-xs">{p!.path}</code>
-              </div>
-              {board.services.map((service) => (
-                <div key={service.name} className="flex flex-wrap items-center gap-2 text-ui">
-                  <span>
-                    {board.commands.find((c) => c.id === service.name)?.name ?? service.name} ·{" "}
-                    {service.state}
-                  </span>
-                  {service.state === "running" && service.url && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        if (nav?.browser) void nav.browser(service.url);
-                        else window.open(service.url, "_blank", "noopener");
-                      }}
-                    >
-                      Open
-                    </Button>
-                  )}
-                  {service.state !== "stopped" && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void act("stop-command", { command: service.name })}
-                    >
-                      Stop
-                    </Button>
-                  )}
-                </div>
-              ))}
-              {board.commands.length ? (
-                <>
-                  <FieldGroup className="flex flex-row flex-wrap gap-2">
-                    <Field className="min-w-32 flex-1">
-                      <FieldLabel htmlFor="preview-command">Project command</FieldLabel>
-                      <select
-                        id="preview-command"
-                        className="w-full rounded-md border bg-background p-2 text-ui"
-                        value={command}
-                        onChange={(e) => {
-                          setCommand(e.target.value);
-                          setPort(
-                            String(board.commands.find((c) => c.id === e.target.value)?.port ?? ""),
-                          );
-                        }}
-                      >
-                        {board.commands.map((c) => (
-                          <option value={c.id} key={c.id}>
-                            {c.name} · {c.origin}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field className="w-28">
-                      <FieldLabel htmlFor="preview-port">HTTP port</FieldLabel>
-                      <Input
-                        id="preview-port"
-                        type="number"
-                        placeholder="Optional"
-                        value={port}
-                        onChange={(e) => setPort(e.target.value)}
-                      />
-                    </Field>
-                  </FieldGroup>
-                  <Button
-                    className="self-start"
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      busy ||
-                      !!p?.pending ||
-                      board.services.some((s) => s.name === command && s.state !== "stopped")
-                    }
-                    onClick={() =>
-                      void act("run-command", { command, port: port ? Number(port) : null })
+      <section aria-label="In this preview" className="flex flex-col gap-2">
+        <h3 className="text-ui font-medium">In this preview</h3>
+        {current?.whole && (
+          <p className="text-ui text-muted-foreground">The entire reviewed workspace.</p>
+        )}
+        {board.assignments.length ? (
+          <ul className="flex flex-col gap-1.5">
+            {board.assignments.map((a) => {
+              const included = current?.whole || current?.ids.includes(a.id);
+              const waiting = board.waiting?.[a.id];
+              return (
+                <li key={a.id} className="flex items-baseline gap-3 text-ui">
+                  <span className="min-w-0 flex-1 break-words">{a.title}</span>
+                  <Badge
+                    variant={
+                      waiting?.reason
+                        ? "destructive"
+                        : waiting || !included
+                          ? "warning"
+                          : "success"
                     }
                   >
-                    Run command
-                  </Button>
-                </>
-              ) : (
-                <p className="text-ui text-muted-foreground">
-                  Import the project’s package scripts or alias file, or define a command in Project
-                  settings.
-                </p>
-              )}
-            </div>
-          </details>
-          {!p?.approved && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
-              disabled={busy || changed || !!p?.pending || (!current.ids.length && !current.whole)}
-              onClick={() => void act("approve-preview", { snapshot: current.snapshot })}
-            >
-              Approve this preview
-            </Button>
+                    {waiting?.reason
+                      ? "Not added"
+                      : waiting
+                        ? "Adding"
+                        : included
+                          ? "Included"
+                          : "Not included"}
+                  </Badge>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          !current?.whole && (
+            <p className="text-ui text-muted-foreground">
+              {current ? "The workspace source, before any handoff." : "No handoffs yet."}
+            </p>
+          )
+        )}
+      </section>
+      {current && (p?.approved || approvable) && (
+        <div className="flex flex-wrap items-center gap-2 border-t pt-4 text-ui">
+          {p?.approved ? (
+            <Badge variant="success">You approved this preview</Badge>
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 text-muted-foreground">
+                Approve after checking the running app.
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => void approve(current.snapshot)}
+              >
+                {busy && <Spinner data-icon="inline-start" className="size-3.5" />}
+                Approve this preview
+              </Button>
+            </>
           )}
         </div>
       )}
@@ -349,6 +405,149 @@ function PreviewSelection({
           {error}
         </p>
       )}
+      <Terminals board={board} />
     </>
+  );
+}
+
+const serviceLabel = (service: Service) =>
+  service.state === "stopped" && service.exit !== null
+    ? `Exited ${service.exit}`
+    : service.state.replace(/^./, (c) => c.toUpperCase());
+const serviceTone = (service: Service): Tone =>
+  service.state === "running" || service.state === "started"
+    ? "success"
+    : service.state === "starting"
+      ? "warning"
+      : service.exit !== null && service.exit !== 0
+        ? "destructive"
+        : "secondary";
+
+/** Every process the project bot runs for this preview, with its recent output. Read-only. */
+function Terminals({ board }: { board: Workspace }) {
+  const nav = useContext(LocalNavigationContext);
+  if (!board.services.length) return null;
+  return (
+    <section aria-label="Terminals" className="flex flex-col gap-3 border-t pt-4">
+      <h3 className="text-ui font-medium">Terminals</h3>
+      {board.services.map((service) => {
+        const name = board.commands.find((c) => c.id === service.name)?.name ?? service.name;
+        return (
+          <div key={service.name} className="overflow-hidden rounded-lg border">
+            <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-ui">
+              <span className="min-w-0 flex-1 truncate font-medium" title={service.command}>
+                {name}
+              </span>
+              <Badge variant={serviceTone(service)}>{serviceLabel(service)}</Badge>
+              {service.state === "running" && service.url && (
+                <Button variant="ghost" size="sm" onClick={() => openUrl(nav, service.url)}>
+                  Open
+                </Button>
+              )}
+            </div>
+            <TerminalOutput text={service.output} command={service.command} />
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function TerminalOutput({ text, command }: { text: string; command: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const pinned = useRef(true);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={ref}
+      tabIndex={0}
+      aria-label={`Output of ${command}`}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+      }}
+      className="max-h-64 overflow-auto bg-background px-3 py-2 font-mono text-ui-xs leading-relaxed break-all whitespace-pre-wrap text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      <span className="text-muted-foreground">$ {command}</span>
+      {"\n"}
+      {text.trim() ? text : <span className="text-muted-foreground">No output yet.</span>}
+    </pre>
+  );
+}
+
+/** Compact live preview state for the project's normal activity card. */
+export function WorkspacePreviewSummary({
+  projectId,
+  onOpenPreview,
+}: {
+  projectId: string;
+  onOpenPreview?: () => void;
+}) {
+  const { items, error } = useWorkspaceInventory(projectId);
+  const nav = useContext(LocalNavigationContext);
+  if (!items)
+    return (
+      <p className="flex items-center gap-2 px-2 py-1.5 text-ui-xs text-muted-foreground">
+        {error || (
+          <>
+            <Spinner className="size-3" />
+            Loading preview…
+          </>
+        )}
+      </p>
+    );
+  const states = describeWorkspaces(items);
+  const chosen = states.find((s) => s.isDefault);
+  if (!chosen) return null;
+  const others = states.filter((s) => !s.isDefault);
+  const active = chosen.workspace.services.filter((s) => s.state !== "stopped");
+  return (
+    <section aria-label="Foundry preview" className="flex flex-col gap-1.5 px-2 py-1.5">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-ui font-medium" title={chosen.label}>
+          {chosen.label}
+        </span>
+        <Badge variant={chosen.tone} className="max-w-[55%] truncate">
+          {chosen.status}
+        </Badge>
+      </div>
+      {chosen.explanation && (
+        <p className="line-clamp-2 break-words text-ui-xs text-muted-foreground">
+          {chosen.explanation}
+        </p>
+      )}
+      {active.length > 0 && (
+        <p className="text-ui-xs text-muted-foreground">
+          {active
+            .map((s) => chosen.workspace.commands.find((c) => c.id === s.name)?.name ?? s.name)
+            .join(", ")}{" "}
+          · {plural(active.length, "terminal")} active
+        </p>
+      )}
+      {others.length > 0 && (
+        <p className="text-ui-xs text-muted-foreground">
+          Also {plural(others.length, "other workspace")}
+          {others.some((s) => s.duplicate) ? ", including older copies" : ""}.
+        </p>
+      )}
+      {error && (
+        <p className="text-ui-xs text-muted-foreground">Reconnecting. Showing the last state.</p>
+      )}
+      <div className="flex flex-wrap gap-1.5">
+        {chosen.url && (
+          <Button size="sm" onClick={() => openUrl(nav, chosen.url!)}>
+            Open running app
+          </Button>
+        )}
+        {onOpenPreview && (
+          <Button size="sm" variant="outline" onClick={onOpenPreview}>
+            Open Foundry preview
+          </Button>
+        )}
+      </div>
+    </section>
   );
 }

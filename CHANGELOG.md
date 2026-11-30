@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can start a Foundry development server before the first handoff. Its process appears in Agent terminals, and the project activity card shows live workspace status and the running app.
+
 - Foundry can import an exact Git commit without changing the registered checkout. A withdrawn source-only workspace can retry with corrected inputs and keep its earlier snapshot.
 
 - Project bots can list their project’s pull requests and start local dev servers directly. When they delegate work, they report the outcome in their own replies. Worker reports stay in the project’s work history.
