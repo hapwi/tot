@@ -1,7 +1,7 @@
 import type { Board } from "./workspace.ts";
 import type { Store } from "../src/store.ts";
 import { readVersion, snapshotRecord } from "./snapshots.ts";
-import { previewStatus, verifyPreviewFiles } from "./preview.ts";
+import { assertPreviewInputs, previewStatus, verifyPreviewFiles } from "./preview.ts";
 import { previewServices, startPreviewServer, stopPreviewServer } from "./processes.ts";
 export type RunCommand = {
   id: string;
@@ -64,8 +64,7 @@ export async function previewCommandAction(
   args: Record<string, unknown>,
 ) {
   const preview = previewStatus(store, board);
-  if (!preview?.current || preview.pending)
-    throw new Error("Create or recover the combined workspace preview first.");
+  if (!preview?.current) throw new Error("Create or recover the combined workspace preview first.");
   const commands = previewCommands(store, board, scripts);
   if (args.action === "commands")
     return { folder: preview.path, commands, services: previewServices(preview.path) };
@@ -76,6 +75,8 @@ export async function previewCommandAction(
     return { stopping: args.command };
   }
   if (args.action !== "run-command") throw new Error("Unknown preview command action.");
+  if (preview.pending)
+    throw new Error("Recover the interrupted preview before starting a command.");
   const q = typeof args.command === "string" ? args.command.trim() : "";
   const matches = commands.filter((c) => c.id === q || c.name.toLowerCase() === q.toLowerCase());
   if (matches.length !== 1)
@@ -87,20 +88,7 @@ export async function previewCommandAction(
   const cmd = matches[0]!;
   verifyPreviewFiles(store, preview);
   const files = snapshotRecord(store, preview.current.snapshot).files;
-  if (
-    files.some((f) =>
-      f.path
-        .split("/")
-        .some(
-          (n) =>
-            (/^\.env(?:\..+)?$/.test(n) && !/(?:\.example|\.sample|\.template)$/.test(n)) ||
-            [".npmrc", ".netrc"].includes(n),
-        ),
-    )
-  )
-    throw new Error(
-      "The preview includes local credential or environment configuration. Use a development snapshot with safe inputs before running commands.",
-    );
+  assertPreviewInputs(files);
   // The sandbox uses only the reviewed manifest, installed local dependencies, an empty HOME
   // and private loopback. Cloud logins, host environment and production networks stay unavailable.
   const port = args.port === undefined ? cmd.port : args.port;

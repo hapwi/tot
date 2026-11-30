@@ -49,6 +49,23 @@ const same = (a?: Entry, b?: Entry) => a?.blob === b?.blob && a?.mode === b?.mod
 const entries = (store: Store, id?: string) =>
   new Map((id ? snapshotRecord(store, id).files : []).map((f) => [f.path, f]));
 const runtimeDirs = new Set(["node_modules", ".vite", ".next"]);
+/** Apply before materialization as a running watcher can read new files immediately. */
+export function assertPreviewInputs(files: readonly { path: string }[]) {
+  for (const { path } of files) {
+    if (
+      path
+        .split("/")
+        .some(
+          (name) =>
+            (/^\.env(?:\..+)?$/.test(name) && !/(?:\.example|\.sample|\.template)$/.test(name)) ||
+            [".npmrc", ".netrc", ".envrc"].includes(name),
+        )
+    )
+      throw new Error(
+        "Keep local credential or environment configuration outside the preview: " + path,
+      );
+  }
+}
 // Reuse validated bytes when this process observes the same inode and change time.
 // Restarting the host rebuilds the cache from disk. SQLite remains authoritative.
 const diskCache = new WeakMap<Store, Map<string, Map<string, { stamp: string; file: Entry }>>>();
@@ -180,7 +197,9 @@ export function updatePreview(
         files: [...tree.values()],
       });
     }
-    for (const f of snapshotRecord(store, snapshot).files)
+    const files = snapshotRecord(store, snapshot).files;
+    assertPreviewInputs(files);
+    for (const f of files)
       if (runtimeDirs.has(f.path.split("/")[0]!))
         throw new Error("Keep runtime dependency and cache folders outside the source selection.");
     if (typeof args.autoInclude === "boolean") preview.autoInclude = args.autoInclude;
@@ -214,6 +233,7 @@ export function updatePreview(
     const before = entries(store, p.current?.snapshot),
       after = entries(store, p.pending.snapshot),
       actual = disk(store, path);
+    assertPreviewInputs([...after.values()]);
     const paths = new Set([...before.keys(), ...after.keys(), ...actual.keys()]);
     for (const name of paths)
       if (!same(actual.get(name), before.get(name)) && !same(actual.get(name), after.get(name)))

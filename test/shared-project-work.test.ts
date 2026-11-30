@@ -1412,6 +1412,9 @@ test("concurrent completed handoffs feed a stopped or running preview, preserve 
     () => approvePreview(f.store, board(), read().version, read().current?.snapshot),
     /Finish updating/,
   );
+  await assert.rejects(command("run-command", "npm:dev"), /interrupted/);
+  await command("stop-command", "npm:dev");
+  assert.equal(await (await fetch(b.service.url)).text(), "local");
   rmSync(join(path, "collision.txt"));
   await runProjectWork(f.store, actor, { action: "status" });
   assert.equal(readFileSync(join(path, "collision.txt"), "utf8"), "proposal");
@@ -1426,13 +1429,14 @@ test("concurrent completed handoffs feed a stopped or running preview, preserve 
   assert.equal(read().pending, undefined);
   assert.equal(previewQueue(f.store, board()).interrupted, undefined);
   assert.equal(readFileSync(join(path, "interrupted.txt"), "utf8"), "accepted before crash");
-  await command("stop-command", "npm:dev");
-  assert.equal(await (await fetch(b.service.url)).text(), "local");
   const credential = assign("dotenv", ".env.local", "FIXTURE_ONLY=sample");
   await runProjectWork(f.store, credential.actor, credential.args);
-  await assert.rejects(
-    command("run-command", "npm:dev"),
+  assert.match(
+    previewQueue(f.store, board()).dotenv!.reason!,
     /credential or environment configuration/,
   );
+  assert.equal(existsSync(join(path, ".env.local")), false);
+  assert.equal(read().current!.ids.includes("dotenv"), false);
+  assert.equal(await (await fetch(b.service.url)).text(), "local");
   assert.equal(readFileSync(join(f.root, "first.js"), "utf8"), "unfinished user work");
 });

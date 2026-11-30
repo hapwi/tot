@@ -212,7 +212,13 @@ function PreviewSelection({
       {current && (
         <div className="flex flex-col gap-3 border-t pt-4">
           <div className="flex flex-wrap items-center gap-2 text-ui">
-            <strong>{p?.approved ? "Approved preview" : "Ready for review"}</strong>
+            <strong>
+              {p?.pending
+                ? "Update interrupted"
+                : p?.approved
+                  ? "Approved preview"
+                  : "Ready for review"}
+            </strong>
             <span className="text-muted-foreground">
               {current.ids.length} {current.ids.length === 1 ? "assignment" : "assignments"}
             </span>
