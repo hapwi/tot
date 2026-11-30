@@ -40,6 +40,8 @@ export async function runProjectWork(
       typeof args.workspace === "string" ? args.workspace : actor.checkout,
     );
     const result = await checkProjectSnapshot(store, actor, args);
+    await refreshPublicationSession?.();
+    guard();
     if (group !== null && board) {
       recordGroupCheck(store, board, group, {
         snapshot: result.snapshot,
@@ -51,7 +53,6 @@ export async function runProjectWork(
         output: (result.stdout + "\n" + result.stderr).trim().slice(-4096),
       });
     }
-    guard();
     return result;
   }
   let remoteCommit: string | null = null;
@@ -99,7 +100,7 @@ export async function runProjectWork(
         now.publication.group !== plan.group || now.publication.snapshot !== plan.snapshot)
       throw new Error("The review changed during reconciliation.");
     return reconcileGroup(store, now.publication.board, now.publication.source, plan.group, plan.root,
-      { commit: target.commit, token: target.token }, actor.runId, args.resolutions, args.path);
+      { commit: target.commit, token: target.token }, actor.runId, args.resolutions, args.path, actor.threadId);
   }
   if (plan.authorization.kind === "preview-approval") trusted = null;
   guard();

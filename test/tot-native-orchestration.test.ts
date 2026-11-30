@@ -899,6 +899,13 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_workers"));
   assert.match(instructions, /tot_project_preview commands, then run-command/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_preview"));
+  assert.match(instructions, /use tot_foundry_review yourself/);
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_foundry_review"));
+  const reviews = await f.invoke("tot_foundry_review", { action: "list" }, claims);
+  assert.deepEqual(reviews.result.structuredContent, { reviews: [], more: false }, JSON.stringify(reviews.result));
+  f.store.set("stop:calendar-request", { reason: "User stopped" });
+  assert.equal((await f.invoke("tot_foundry_review", { action: "reconcile" }, claims)).result.isError, true);
+  f.store.delete("stop:calendar-request");
   const previewScripts=t.mock.method(f.chat.rpc,"previewScripts",async()=>[]);
   try {
     const empty=await f.invoke("tot_project_preview",{action:"commands"},claims);

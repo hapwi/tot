@@ -1,4 +1,6 @@
-import { projectPreviewTool } from "./shared-project-work.ts";
+import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
+import { projectReview } from "../../foundry/project-review.ts";
+import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
 import { previewServices } from "../../foundry/processes.ts";
 import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
@@ -222,6 +224,7 @@ export class NativeMcp {
     return [
       projectWorkersTool,
       projectPreviewTool,
+      projectReviewTool,
       projectWorkerControlTool,
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
@@ -694,9 +697,10 @@ export class NativeMcp {
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
     const previewCommand = projectBot && name === projectPreviewTool.name;
+    const foundryReview = projectBot && name === projectReviewTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand && !foundryReview)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -730,6 +734,44 @@ export class NativeMcp {
       throw new Error(
         "The worker's result wakes this thread automatically. Use the dispatch roster for status, or refresh it with tot_project_workers when needed.",
       );
+    if (foundryReview && activeRun) {
+      const runtime = this.chat.rpc.runtime();
+      const env = this.chat.requireSession().environmentId;
+      const threadId = projection.thread.id;
+      const request = projectBotBinding(this.chat.store, env, projection, activeRun.id);
+      const bot = this.chat.actAs?.threadOwner(threadId);
+      const project = (await this.chat.rpc.projectSnapshot()).find((p) => p.id === projection.thread.projectId);
+      const guardReview = (originId?: string) => {
+        assertCurrent();
+        const live = projectBotBinding(this.chat.store, env, projection, activeRun.id);
+        if (!bot || this.chat.actAs?.threadOwner(threadId)?.id !== bot.id ||
+            !project || bot.projectId !== project.id || !request || !live || live.stopped ||
+            live.originId !== request.originId || this.chat.rpc.runtime().environmentId !== env ||
+            this.chat.store.get(`stop:${live.originId}`) ||
+            continuationGate(this.chat.store, live.originId) ||
+            this.chat.store.get(`report-only:${live.originId}`) ||
+            (args.action !== "list" && projection.thread.interactionMode === "plan") ||
+            (originId && (this.chat.store.get(`stop:${originId}`) ||
+              continuationGate(this.chat.store, originId))))
+          throw new Error("This project review is unavailable, stopped or held.");
+      };
+      guardReview();
+      const value = await projectReview(this.chat.store, {
+        environmentId: env, projectId: project!.id, root: project!.workspaceRoot,
+        threadId, runId: activeRun.id, botThreads: this.chat.actAs!.threadIdsOf(bot!.id),
+        managedRoot: managedWorkspaceRoot(runtime.secretFile, project!.id),
+      }, args, guardReview, async () => {
+        const current = await this.childScope(claims, true);
+        const run = current.runs.find((run) => run.id === activeRun.id);
+        const live = projectBotBinding(this.chat.store, env, current, activeRun.id);
+        if (!run || run.providerThreadId !== activeRun.providerThreadId ||
+            !["preparing", "starting", "running", "waiting"].includes(run.status) ||
+            current.thread.interactionMode === "plan" || !live || live.stopped ||
+            live.originId !== request?.originId || live.dispatch !== request?.dispatch)
+          throw new Error("The project review request changed.");
+      });
+      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+    }
     if (previewCommand) {
       const project = (await this.chat.rpc.projectSnapshot()).find(
         (p) => p.id === projection.thread.projectId,
