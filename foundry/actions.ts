@@ -4,9 +4,14 @@ import { previewCommandAction, type ProjectCommandScript } from "./commands.ts";
 import { advancePreview } from "./preview.ts";
 import type { Store } from "../src/store.ts";
 import { checkProjectSnapshot } from "./checks.ts";
-import { preparePublication, publicationStatus } from "./publication.ts";
+import { preparePublication, publicationStatus, type TrustedHostPublicationRequest } from "./publication.ts";
 import { recordGroupCheck, recordGroupPreparation, traceGroup } from "./groups.ts";
-import { isManagedTeamRoot, sharedProjectWork, storedBoard, teamSummary } from "./workspace.ts";
+import { isManagedTeamRoot, PublicationPreviewRequired, sharedProjectWork, storedBoard, teamSummary } from "./workspace.ts";
+
+type HostPublicationAuthority = {
+  request: TrustedHostPublicationRequest;
+  assertCurrent: () => void;
+};
 
 /** Authenticate and pin the local decision before asynchronous process or transport work. */
 export async function runProjectWork(
@@ -15,6 +20,8 @@ export async function runProjectWork(
   args: Record<string, unknown>,
   guard = () => {},
   scripts: readonly ProjectCommandScript[] = [],
+  refreshPublicationSession?: (trustedRequest?: TrustedHostPublicationRequest) => Promise<void>,
+  resolvePublicationAuthority?: () => Promise<HostPublicationAuthority | null>,
 ) {
   if (["commands", "run-command", "stop-command"].includes(String(args.action))) {
     sharedProjectWork(store, actor, { action: "preview-status" });
@@ -25,15 +32,18 @@ export async function runProjectWork(
     return previewCommandAction(store, board, actor.root, scripts, args);
   }
   if (args.action === "check") {
+    guard();
+    const group = typeof args.group === "string" ? args.group : null;
+    const board = group !== null && teamSummary(
+      store,
+      actor.environmentId,
+      typeof args.workspace === "string" ? args.workspace : actor.checkout,
+    );
     const result = await checkProjectSnapshot(store, actor, args);
-    if (typeof args.group === "string") {
-      const board = teamSummary(
-        store,
-        actor.environmentId,
-        typeof args.workspace === "string" ? args.workspace : actor.checkout,
-      )!;
-      recordGroupCheck(store, board, args.group, {
-        command: String(args.command),
+    if (group !== null && board) {
+      recordGroupCheck(store, board, group, {
+        snapshot: result.snapshot,
+        command: result.command,
         runId: actor.runId,
         at: new Date().toISOString(),
         passed: result.passed,
@@ -41,6 +51,7 @@ export async function runProjectWork(
         output: (result.stdout + "\n" + result.stderr).trim().slice(-4096),
       });
     }
+    guard();
     return result;
   }
   let remoteCommit: string | null = null;
@@ -51,7 +62,18 @@ export async function runProjectWork(
     remoteCommit = await freshProjectCommit(actor.root);
     guard();
   }
-  const operation = sharedProjectWork(store, actor, args, remoteCommit);
+  let trusted: HostPublicationAuthority | null = null;
+  let operation: ReturnType<typeof sharedProjectWork>;
+  try {
+    operation = sharedProjectWork(store, actor, args, remoteCommit);
+  } catch (error) {
+    if (!(error instanceof PublicationPreviewRequired) || !resolvePublicationAuthority) throw error;
+    trusted = await resolvePublicationAuthority();
+    guard();
+    if (!trusted) throw error;
+    trusted.assertCurrent();
+    operation = sharedProjectWork(store, actor, args, remoteCommit, trusted.request);
+  }
   if (["handoff", "import-handoff", "integrate", "status"].includes(String(args.action))) {
     guard();
     advancePreview(
@@ -65,6 +87,8 @@ export async function runProjectWork(
   if (!("publication" in operation) || !operation.publication) return operation;
   const plan = operation.publication;
   if (plan.kind === "status") return publicationStatus(plan.root);
+  if (plan.authorization.kind === "preview-approval") trusted = null;
+  guard();
   const receipt = await preparePublication(
     store,
     plan.root,
@@ -75,24 +99,36 @@ export async function runProjectWork(
     plan.paths ?? undefined,
     () => {
       guard();
-      const now = sharedProjectWork(store, actor, args);
+      trusted?.assertCurrent();
+      const now = sharedProjectWork(store, actor, args, null, trusted?.request);
       if (
         !("publication" in now) ||
         now.publication?.kind !== "prepare" ||
-        now.publication.preview.version !== plan.preview.version ||
-        now.publication.preview.snapshot !== plan.preview.snapshot
+        JSON.stringify(now.publication) !== JSON.stringify(plan)
       )
-        throw new Error("Preview approval changed during preparation.");
+        throw new Error("Publication review or check evidence changed during preparation.");
     },
-    plan.preview.snapshot,
+    plan.preview?.snapshot,
+    plan.inherited,
+    async () => {
+      if (plan.authorization.kind === "trusted-host-request") {
+        const current = await resolvePublicationAuthority?.();
+        if (!current || JSON.stringify(current.request) !== JSON.stringify(trusted?.request))
+          throw new Error("The host publication authorization changed during preparation.");
+      }
+      await refreshPublicationSession?.(
+        plan.authorization.kind === "trusted-host-request" ? plan.authorization : undefined,
+      );
+    },
   );
-  if (plan.group) {
-    const board = teamSummary(
-      store,
-      actor.environmentId,
-      typeof args.workspace === "string" ? args.workspace : actor.checkout,
-    )!;
-    recordGroupPreparation(store, board, plan.group, { ...receipt, preview: plan.preview });
+  const preparation = {
+    ...receipt,
+    authorization: plan.authorization,
+    ...(plan.preview && { preview: plan.preview }),
+  };
+  if (plan.group && plan.groupCheckout) {
+    const board = teamSummary(store, actor.environmentId, plan.groupCheckout)!;
+    recordGroupPreparation(store, board, plan.group, preparation);
   }
-  return { ...receipt, preview: plan.preview };
+  return preparation;
 }

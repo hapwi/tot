@@ -12,7 +12,7 @@ import {
 import { dirname, join } from "node:path";
 import { assertSeparateManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import type { Store } from "../src/store.ts";
-import { storedBoard, type Board } from "./workspace.ts";
+import { projectTeamTitle, storedBoard, type Board } from "./workspace.ts";
 import { groupRecord, planGroups } from "./groups.ts";
 import {
   snapshotRecord,
@@ -45,7 +45,18 @@ const identity = (b: Board) =>
     .update(JSON.stringify([b.environmentId, b.projectId, b.checkout, b.originId]))
     .digest("hex");
 const key = (b: Board) => "project-dev-preview:" + identity(b);
+const previewDirectory = (store: Store, board: Board) =>
+  join(realpathSync(store.directory), "project-previews", identity(board));
 export const previewStatus = (store: Store, board: Board) => store.get<Preview>(key(board)) ?? null;
+/** Even an idle preview or an interrupted write protects this board from retirement. */
+export function hasRetainedPreview(store: Store, board: Board) {
+  const prefix = key(board);
+  if (store.statement("SELECT 1 FROM settings WHERE key = ? OR key GLOB ? LIMIT 1")
+    .get(prefix, prefix + ":*")) return true;
+  const directory = previewDirectory(store, board);
+  return Boolean(lstatSync(directory, { throwIfNoEntry: false })) ||
+    previewServices(join(directory, "app")).length > 0;
+}
 const same = (a?: Entry, b?: Entry) => a?.blob === b?.blob && a?.mode === b?.mode;
 const entries = (store: Store, id?: string) =>
   new Map((id ? snapshotRecord(store, id).files : []).map((f) => [f.path, f]));
@@ -108,13 +119,45 @@ export function verifyPreviewFiles(store: Store, preview: Preview) {
       );
 }
 export function previewBoards(store: Store, environment: string, project: string, bots: string[]) {
+  if (!bots.length) return [];
   return store
-    .statement(
-      "SELECT value FROM settings WHERE key GLOB 'shared-project-work:*' AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.projectId')=? AND json_extract(value,'$.initialSnapshot') IS NOT NULL ORDER BY rowid DESC",
+    .statement(`SELECT value FROM settings WHERE key GLOB 'shared-project-work:*'
+      AND json_extract(value,'$.environmentId') = ? AND json_extract(value,'$.projectId') = ?
+      AND json_extract(value,'$.projectBot') IN (SELECT value FROM json_each(?))
+      AND json_extract(value,'$.initialSnapshot') IS NOT NULL ORDER BY rowid DESC`)
+    .all(environment, project, JSON.stringify(bots))
+    .map((row) => JSON.parse(String(row.value)) as Board);
+}
+
+function previewActivityState(store: Store, board: Board) {
+  const preview = previewStatus(store, board);
+  if (preview?.pending) return "needs-recovery";
+  const jobs = previewQueue(store, board);
+  if (
+    preview?.autoInclude !== false &&
+    board.assignments.some((task) =>
+      (task.status === "ready" || task.status === "integrated") && jobs[task.id]?.reason,
     )
-    .all(environment, project)
-    .map((row) => JSON.parse(String(row.value)) as Board)
-    .filter((b) => bots.includes(b.projectBot));
+  ) return "blocked";
+  if (preview && previewServices(preview.path).some((service) => service.state === "running"))
+    return "running";
+  return null;
+}
+
+export function projectPreviewActivity(
+  store: Store,
+  environment: string | undefined,
+  project: string,
+  bots: string[],
+) {
+  const boards = environment ? previewBoards(store, environment, project, bots) : [];
+  return {
+    hasWorkspacePreview: boards.length > 0,
+    workspacePreviewActivity: boards.flatMap((board) => {
+      const state = previewActivityState(store, board);
+      return state ? [{ owner: board.owner, title: projectTeamTitle(board), state }] : [];
+    }),
+  };
 }
 
 export function preferredPreviewBoard(store: Store, boards: Board[]) {
@@ -130,7 +173,8 @@ export function preferredPreviewBoard(store: Store, boards: Board[]) {
 export function previewCatalog(store: Store, boards: Board[]) {
   return boards.map((b) => ({
     owner: b.owner,
-    title: b.branch,
+    title: projectTeamTitle(b),
+    workspaceRef: identity(b).slice(0, 8),
     revision: b.revision,
     reviewed: b.completed?.outcome === "reviewed",
     preview: previewStatus(store, b),
@@ -154,7 +198,7 @@ export function updatePreview(
   runId: string,
 ) {
   if (!board.initialSnapshot) throw new Error("Choose a managed workspace.");
-  const path = join(realpathSync(store.directory), "project-previews", identity(board), "app");
+  const path = join(previewDirectory(store, board), "app");
   assertSeparateManagedWorkspace(source, path);
   const version = args.previewVersion;
   store.transaction(() => {

@@ -1,7 +1,8 @@
 import { workerDetailKind } from "../shared/project-worker-details.ts";
 import { isRecord } from "../shared/json.ts";
 import { createHash } from "node:crypto";
-import type { Persona } from "../act-as.ts";
+import { projectTeams, projectTeamTitle } from "../../foundry/workspace.ts";
+import type { ActAs, Persona } from "../act-as.ts";
 import type { Store } from "../store.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { ChatProjection } from "./contracts.ts";
@@ -12,8 +13,8 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "Get your unsettled worker threads and their live assignments. Use when dispatch context is missing, stale, or lacks the exact run or task you need. Supply a workspace owner from the team list to read its internal discussion, and its before cursor for older messages. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
-  inputSchema: { type: "object", properties: { owner: { type: "string" }, before: { type: "integer", minimum: 1 } }, additionalProperties: false },
+    "For questions about workspace activity, use view: activity. It reads native worker status and recorded assignments across this registered project bot's conversations. A recorded assignment or pending review alone does not establish a running worker. With no arguments also get detailed records for your own conversation. Supply an owner from its teams list to read the workspace discussion, and its before cursor for older messages. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
+  inputSchema: { type: "object", properties: { view: { enum: ["activity"] }, owner: { type: "string" }, before: { type: "integer", minimum: 1 } }, additionalProperties: false },
 };
 
 type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];
@@ -63,6 +64,114 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
       })),
     };
   });
+}
+
+export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThread) {
+  const parent = thread.lineage.parentThreadId;
+  if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
+  const closed = thread.deletedAt || thread.archivedAt || thread.settledAt || thread.settledOverride === "settled";
+  const status = closed ? "closed" : thread.activityRunStatus ?? thread.status;
+  const request = !closed && thread.pendingRuntimeRequest?.kind;
+  const attention = request === "user_input" ? "question" :
+    request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" : undefined;
+  const stop = thread.latestRunId && (status === "cancelled" || status === "interrupted")
+    ? store.get(`stopped-run:${thread.latestRunId}`) : null;
+  return {
+    projectId: thread.projectId, parent,
+    run: {
+      status, title: thread.title?.slice(0, 200), activeRunId: closed ? null : thread.activeRunId,
+      startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
+      ...(attention ? { attention } : {}),
+      ...(typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause"
+        ? { paused: true } : {}),
+    },
+  };
+}
+
+export type WorkspaceWorker = NonNullable<ReturnType<typeof workspaceWorkerState>>;
+
+export function workspaceRuns(
+  workers: ReadonlyMap<string, WorkspaceWorker>, projectId: string, roots: ReadonlySet<string>,
+  ownerId: string, projectBot?: string,
+) {
+  const owner = workers.get(ownerId);
+  const matches = owner?.projectId === projectId && roots.has(owner.parent) &&
+    (!projectBot || projectBot === owner.parent);
+  return {
+    ownerRun: matches ? owner.run : null,
+    contributor(threadId: string | undefined) {
+      const worker = threadId ? workers.get(threadId) : undefined;
+      return roots.size > 0 && (!owner || matches) && worker?.projectId === projectId && worker.parent === ownerId
+        ? worker.run : null;
+    },
+  };
+}
+
+export function registeredProjectBotThreads(
+  store: Pick<Store, "get">, actAs: Pick<ActAs, "threadIdsOf">, botId: string, projectId: string,
+) {
+  return actAs.threadIdsOf(botId).filter(id =>
+    store.get(`project-bot-thread:${id}`) === botId &&
+    store.get(`act-as-thread-project:${id}`) === projectId,
+  );
+}
+
+/** Compact read-only evidence shared by project dispatch and the worker inventory. */
+export function projectActivity(
+  store: Store,
+  actAs: Pick<ActAs, "threadOwner" | "threadIdsOf">,
+  environmentId: string,
+  thread: Pick<ChatProjection["thread"], "id" | "projectId">,
+  threads: readonly ShellThread[],
+) {
+  const bot = actAs.threadOwner(thread.id);
+  if (!bot?.projectBot || bot.id !== projectBotId(environmentId, thread.projectId) ||
+      bot.projectId !== thread.projectId)
+    throw new Error("The registered project bot changed before status inspection.");
+  const roots = new Set(registeredProjectBotThreads(store, actAs, bot.id, thread.projectId));
+  if (!roots.has(thread.id)) throw new Error("The project conversation registration changed.");
+
+  const byId = new Map<string, WorkspaceWorker>();
+  for (const row of threads) {
+    const worker = workspaceWorkerState(store, row);
+    if (worker) byId.set(row.id, worker);
+  }
+  const workspaces = [...roots].flatMap(root =>
+    projectTeams(store, environmentId, thread.projectId, root).filter(board => !board.completed),
+  );
+  const active = (run: WorkspaceWorker["run"] | null) =>
+    Boolean(run && (run.activeRunId || run.attention || run.paused ||
+      ["preparing", "queued", "starting", "running", "waiting"].includes(run.status)));
+  const owners = new Set(workspaces.map(board => board.owner));
+  const workers = [...byId.entries()].filter(([id, row]) =>
+    row.projectId === thread.projectId && roots.has(row.parent) && !owners.has(id) && active(row.run),
+  );
+  const limit = 12;
+  const teams = workspaces.map(board => {
+    const { ownerRun, contributor } = workspaceRuns(byId, thread.projectId, roots, board.owner, board.projectBot);
+    const assignments = board.assignments
+      .filter(task => task.status !== "withdrawn" && task.status !== "integrated")
+      .map(task => ({
+        id: task.id, title: task.title.slice(0, 200), recordedStatus: task.status,
+        threadId: task.threadId, run: contributor(task.threadId),
+      }));
+    const rank = (task: typeof assignments[number]) => active(task.run) ? 2 :
+      Number(task.recordedStatus === "ready" || task.recordedStatus === "applying");
+    assignments.sort((a, b) => rank(b) - rank(a));
+    return {
+      rank: active(ownerRun) ? 2 : assignments[0] ? rank(assignments[0]) : 0,
+      team: {
+        title: projectTeamTitle(board).slice(0, 200), owner: board.owner, ownerRun,
+        assignments: assignments.slice(0, limit), omittedAssignments: Math.max(0, assignments.length - limit),
+      },
+    };
+  }).sort((a, b) => b.rank - a.rank);
+  return {
+    workers: workers.slice(0, limit).map(([threadId, row]) => ({ threadId, ...row.run })),
+    omittedWorkers: Math.max(0, workers.length - limit),
+    workspaces: teams.slice(0, limit).map(({ team }) => team),
+    omittedWorkspaces: Math.max(0, teams.length - limit),
+  };
 }
 
 /** Inspect a result already delivered to this project bot without acknowledging it or waking work. */

@@ -5,7 +5,8 @@ export * from "../../foundry/workspace.ts";
 export const sharedWorkTool: McpTool = {
   name: "tot_shared_work",
   description:
-    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Use discuss with text and optional assignment id to talk to the team. Recent workspaceMessages accompany workspace tool replies as peer input. Use discussion for history and pass its before cursor to read older messages. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. inspect reads a working file. read with id returns the assignment brief. Add path for the file's base and proposed text. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. New Git teams start from the remote default branch pinned at open. With no configured remote, or with source set to working-tree, open imports tracked working files including edits. Reopening an existing workspace keeps its original source. Otherwise open takes live paths, a full sourceCommit with optional exact paths, or a sibling workspace to fork. To retry an empty or withdrawn source-only board, send the corrected inputs with its observed revision. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. For project run requests inspect commands and use run-command or stop-command with its exact ID in the combined preview. Use preview-status and update-preview with explicit completed ids, revision and previewVersion to assemble a stable dev-server folder. Ask the user to approve the displayed preview before preparation. Use stream and dependsOn on assignments. When asked to publish, plan-publication with the selected ids and revision groups connected work. Review membership and included dependencies. Run check with each group and command, then prepare-publication with that group and the live token. trace-group retrieves assignments, checks, preparations and observed PR or release receipts. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
+    'For new agent calls, pass format: "compact". Use format: "legacy" if you need the original response. ' +
+    "Collaborate in this isolated checkout. The integration owner opens a team, assigns exact files with a short title and a complete contributor brief, reviews handoffs and explicitly integrates them locally. Use discuss with text and optional assignment id to talk to the team. In compact mode, start discussion with after: 0 and pass the returned nextAfter for the next page. Omit after on other actions unless you want one page of new peer messages. Legacy replies include recent peer messages. Use before on discussion to page backward. Contributors report progress, read any assignment and propose versions of their own files. status lists owners, paths, versions and evidence. On a managed board, use compact status with sinceRevision to skip an unchanged board. inspect reads a working file. read with id returns the assignment brief. Add path for file metadata and versions. On managed boards, compact inspect and file read return metadata unless you ask for a byte range with offset or length. write needs the last observed version (null for a new file). handoff needs evidence. integrate, withdraw and finish need the observed board revision. close preserves withdrawn work for retry. When no retry or follow-up is needed, execute the closeout returned by close to retire a disposable workspace. To retire this exact disposable managed workspace, call close with retire=true, its observed revision and snapshot, and closure evidence. A retained result explains what still requires the board. New Git teams start from the remote default branch pinned at open. With no configured remote, or with source set to working-tree, open imports tracked working files including edits. Reopening an existing workspace keeps its original source. Otherwise open takes live paths, a full sourceCommit with optional exact paths, or a sibling workspace to fork. To retry an empty or withdrawn source-only board, send the corrected inputs with its observed revision. To continue an earlier reviewed request, also supply its exact snapshot. Integrate creates one atomic snapshot. history lists snapshots. tree lists paths at a snapshot. restore with snapshot, evidence and revision appends a recovery snapshot after resolving outstanding work. check with revision and command runs in a disposable snapshot. materialize returns a fresh directory for manual review. export with revision provides a binary Git patch after finish. workspaces lists this request’s boards. import-handoff needs new id, workspace, sourceId, sourceRevision and destination revision. chunk writes up to 192 KiB as base64 in text with byte offset, version and final. remove proposes a deletion. For project run requests inspect commands and use run-command or stop-command with its exact ID in the combined preview. Use preview-status and update-preview with explicit completed ids, revision and previewVersion to assemble a stable dev-server folder. Prepare with the user's approval of the displayed preview. Only the host can independently verify an originating user request to ship without an additional preview review. This applies to finished, passing publication groups only. Preserve explicit review and hold gates. No tool argument can supply that authority. Use stream and dependsOn on assignments. When asked to publish, plan-publication with the selected ids and revision groups connected work. Review membership and included dependencies. Run check with each group and command, then prepare-publication with that group and the live token. trace-group retrieves assignments, checks, preparations and observed PR or release receipts. publication-status reads the live remote default and local refs. After finish, prepare-publication with its token and board revision stages the patch on a fresh private feature branch at that exact remote tip. No action commits or pushes.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -53,7 +54,24 @@ export const sharedWorkTool: McpTool = {
       },
       id: { type: "string", description: "Stable assignment name, unique in this checkout." },
       title: { type: "string", description: "Short assignment label." },
+      format: {
+        type: "string",
+        enum: ["compact", "legacy"],
+        description:
+          "Pass compact on new agent calls for one JSON text result. Legacy or omitted preserves the original response.",
+      },
       before: { type: "integer", minimum: 1, description: "Earlier discussion page cursor." },
+      after: {
+        type: "integer",
+        minimum: 0,
+        description:
+          "On discussion in either format, pass 0 to start or nextAfter to continue. On other actions, requests one page of new discussion only in compact mode.",
+      },
+      sinceRevision: {
+        type: "integer",
+        minimum: 0,
+        description: "Last observed revision of this managed board. Compact status skips the full board if unchanged.",
+      },
       brief: {
         type: "string",
         maxLength: 64000,
@@ -79,6 +97,7 @@ export const sharedWorkTool: McpTool = {
       sourceId: { type: "string" },
       sourceRevision: { type: "integer" },
       snapshot: { type: "string" },
+      retire: { type: "boolean", description: "With close, remove this exact managed board and its directory if disposable." },
       whole: { type: "boolean", description: "Preview the whole finished and reviewed workspace." },
       previewVersion: {
         type: "integer",
@@ -118,7 +137,16 @@ export const sharedWorkTool: McpTool = {
         type: "string",
         description: "Observed publication-status token for the precise remote and default tip.",
       },
-      offset: { type: "integer" },
+      offset: {
+        type: "integer",
+        description: "Zero-based byte offset for a file read or a chunk upload. Count bytes before base64 encoding.",
+      },
+      length: {
+        type: "integer",
+        minimum: 1,
+        maximum: 192 * 1024,
+        description: "Byte count for a compact managed file range. Defaults to 16 KiB when only offset is set.",
+      },
       final: { type: "boolean" },
       path: { type: "string" },
       text: { type: "string" },

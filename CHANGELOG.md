@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The Foundry preview picker gives same-named workspaces distinct, stable labels so you can tell their previews apart.
+
+- Foundry can prepare a finished, checked publication group without a second preview click when your original request explicitly asks Tot to ship without another preview review. Explicit review requests and holds still apply. A full fork publication includes the inherited reviewed changes.
+
+- Project workers can request smaller Shared Work replies with only the file bytes or new discussion messages they need. Existing clients keep their current reply format.
+
+- On desktop and web, reopening a project immediately shows its preview status. Project bots can report which workers are running, including nested workers, and which are paused or waiting for input.
+
+- The host retires empty, disposable workspaces when their owner closes them. It keeps workspaces that still hold work or a saved preview.
+
+- Project activity groups workers under their named workspace and shows when a preview needs recovery. Idle previews stay available from the project.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

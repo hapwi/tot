@@ -1,0 +1,161 @@
+import { createHash } from "node:crypto";
+import type { TrustedHostPublicationRequest } from "../../foundry/publication.ts";
+import { actingFor, type ActingFor } from "../acting-for.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
+import { ownerRequestId } from "../request-owner.ts";
+import { selectedChatProject } from "../shared/chat-recipients.ts";
+import { isRecord } from "../shared/json.ts";
+import type { ChatMessage, ChatProjection, ChatRun } from "./contracts.ts";
+import type { T3ChatCoordinator } from "./coordinator.ts";
+import { projectBotOriginRun } from "./project-bots.ts";
+
+const previewReview =
+  /(?:(?:an?|any|another|additional|extra|further|separate|redundant|manual) )*(?:(?:foundry )?preview (?:review|approval|click)(?: click)?|(?:click|approval|review) (?:in|on|for) (?:the )?(?:foundry )?preview)/.source;
+const waiver = new RegExp(
+  "\\b(?:without (?:asking (?:me )?for |waiting for )?" + previewReview +
+    "|no " + previewReview + "(?: (?:is )?(?:needed|required|necessary))?" +
+    "|(?:do not|don't) (?:ask (?:me )?for|wait for|require) " + previewReview +
+    "|skip " + previewReview + ")$",
+  "i",
+);
+const ship = /^(?:please )?(?:(?:go ahead and |proceed to )?(?:ship|publish|release)\b|i (?:explicitly )?authorize (?:shipping|publishing|releasing)\b|(?:finish|complete) (?:(?:shipping|publishing|releasing)\b|(?:the )?(?:already[- ]authorized )?(?:foundry )?(?:workspace\/activity\/overhead )?release(?: work)?$))/i;
+
+function explicitlyAuthorizesPublication(text: string) {
+  if (/[?"“”\x60]|(?:^|\s)[>'‘]|<\/?/m.test(text)) return false;
+  const clauses = text.split(/[.!;\n]+/).map((line) => line.trim().replace(/\s+/g, " "));
+  let shipping = false, noAdditionalReview = false;
+  for (const clause of clauses) {
+    const withoutReview = waiver.exec(clause);
+    const instruction = withoutReview ? clause.slice(0, withoutReview.index).trim().replace(/[,\s]+$/, "") : clause;
+    const ships = ship.test(instruction);
+    const waives = Boolean(withoutReview && (!instruction || ships));
+    if (instruction && !shipping && !ships) return false;
+    if (/\b(?:if|unless|until|after|before|when|once|pending|provided|as soon as|hold|pause|wait|stop|never|review|approve|approval|confirm|not|don't|cannot|can't|only|nothing|instead|quote|say|simulate|example)\b/i.test(instruction))
+      return false;
+    shipping ||= ships;
+    noAdditionalReview ||= waives;
+  }
+  return shipping && noAdditionalReview;
+}
+
+const composerNote = /\n\n<tot-act-as>([^\n]{1,16000})<\/tot-act-as>\s*$/;
+
+function userRequestText(
+  message: ChatMessage,
+  session: NonNullable<ReturnType<T3ChatCoordinator["session"]>>,
+  persona: ActingFor,
+  composerReceipt: string | null,
+) {
+  if (
+    message.threadId !== session.threadId || message.role !== "user" ||
+    message.createdBy !== "user" || typeof message.text !== "string" || message.senderThreadId
+  ) return null;
+  const note = composerNote.exec(message.text);
+  const text = note ? message.text.slice(0, note.index) : message.text;
+  if (message.creationSource === "web" || message.creationSource === "mobile") {
+    const selectedProject = selectedChatProject(message.text);
+    return !selectedProject || selectedProject === persona.projectId ? text : null;
+  }
+  if (message.creationSource !== "server" || !note || !composerReceipt) return null;
+  const recorded: unknown = JSON.parse(composerReceipt);
+  const recipient: unknown = JSON.parse(note[1]!);
+  if (!Array.isArray(recorded) || !isRecord(recipient)) return null;
+  const [sessionId, epoch, environmentId, , personaId, submittedText] = recorded;
+  // The authenticated project composer records the original recipient and text before the
+  // signed user fact is delivered. Other server-authored user-shaped messages are not input.
+  return sessionId === session.id && epoch === session.epoch &&
+    environmentId === session.environmentId && typeof personaId === "string" && personaId &&
+    recipient.invoke === personaId && persona.dispatch === "act-as-pending:" + personaId &&
+    submittedText === text ? text : null;
+}
+
+export const hasPendingPublicationReview = (
+  projection: ChatProjection,
+  ...runIds: (string | null | undefined)[]
+) => !Array.isArray(projection.runtimeRequests) || projection.runtimeRequests.some(
+  (request) => request.status === "pending" && (!request.runId || runIds.includes(request.runId)),
+);
+
+export async function resolveFoundryPublicationAuthority(
+  chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
+  binding: ActingFor & { stopped: boolean },
+  parentId: string,
+  run: ChatRun,
+) {
+  const { originId, projectId, environmentId, threadId: owner, taskId, dispatch } = binding;
+  if (
+    binding.route !== "child" || binding.stopped || !projectId || !taskId ||
+    run.delegatedTaskId !== taskId || dispatch !== "project-bot-delegate:" + taskId
+  ) return null;
+  try {
+    const { rpc, store } = chat;
+    const session = chat.session();
+    if (!session || session.environmentId !== environmentId || session.threadId === parentId)
+      return null;
+    const [parent, main] = await Promise.all([
+      rpc.request("orchestration.getThreadProjection", { threadId: parentId }),
+      rpc.request("orchestration.getThreadProjection", { threadId: session.threadId }),
+    ]);
+    if (parent.thread.id !== parentId || parent.thread.projectId !== projectId ||
+        main.thread.id !== session.threadId || main.thread.deletedAt || main.thread.archivedAt ||
+        parent.thread.deletedAt || parent.thread.archivedAt) return null;
+    const task = parent.subagents.find((item) =>
+      item.id === taskId && item.threadId === parentId && item.childThreadId === owner &&
+      item.origin === "app_owned" && ["pending", "running", "waiting"].includes(item.status),
+    );
+    if (!task?.runId) return null;
+    const taskRunId = task.runId;
+    const originRun = projectBotOriginRun(parent, taskRunId);
+    if (!originRun?.userMessageId ||
+        hasPendingPublicationReview(parent, taskRunId, originRun.id)) return null;
+    // The accepted task names the original bot input. Do not use later messages in its turn.
+    const personaTarget = { environmentId, threadId: parentId, messageId: originRun.userMessageId };
+    const persona = actingFor(store, personaTarget);
+    if (
+      !persona || persona.stopped || persona.route !== "persona" || persona.originId !== originId ||
+      persona.projectId !== projectId || !persona.dispatch.startsWith("act-as-pending:")
+    ) return null;
+    const message = main.messages.find((item) => item.id === originId);
+    if (!message) return null;
+    const composerKey = "project-bot-input:" + originId;
+    const composerReceipt = store.get<string>(composerKey);
+    const text = userRequestText(message, session, persona, composerReceipt);
+    if (!text || !explicitlyAuthorizesPublication(text) ||
+        hasPendingPublicationReview(main, message.runId)) return null;
+    const canonicalOwner = ownerRequestId(store, originId);
+    const assertCurrent = () => {
+      const current = chat.session();
+      const ownerTarget = { environmentId, threadId: owner };
+      const currentOwner = actingFor(store, ownerTarget);
+      const currentPersona = actingFor(store, personaTarget);
+      if (
+        !current || current.id !== session.id || current.epoch !== session.epoch ||
+        current.threadId !== session.threadId || current.environmentId !== environmentId ||
+        rpc.runtime().environmentId !== environmentId ||
+        JSON.stringify(currentOwner) !== JSON.stringify(binding) ||
+        JSON.stringify(currentPersona) !== JSON.stringify(persona) ||
+        actingFor(store, { ...ownerTarget, runId: run.id }) ||
+        store.get("stopped-run:" + taskRunId) || store.get("stopped-run:" + originRun.id) ||
+        ownerRequestId(store, originId) !== canonicalOwner ||
+        store.get("task-closed:" + originId) || continuationGate(store, originId) ||
+        store.get<string>(composerKey) !== composerReceipt ||
+        store.get("ordered-work")?.items.some((item) =>
+          item.workId && ownerRequestId(store, item.workId) === canonicalOwner &&
+          ["check", "deferred", "stopped", "cancelled"].includes(item.gate),
+        )
+      ) throw new Error("The host publication authorization changed or is held.");
+    };
+    assertCurrent();
+    const request: TrustedHostPublicationRequest = {
+      originId, projectId, environmentId, owner, runId: run.id, dispatch,
+      requestDigest: createHash("sha256").update(JSON.stringify([
+        session.id, session.epoch, session.threadId, canonicalOwner, taskRunId, originRun.id,
+        personaTarget, persona.dispatch, persona.boundAt, binding.boundAt,
+        message.id, message.runId, message.createdAt, message.creationSource, text,
+      ])).digest("hex"),
+    };
+    return { request, assertCurrent };
+  } catch {
+    return null;
+  }
+}

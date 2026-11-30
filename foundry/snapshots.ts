@@ -99,31 +99,38 @@ export function saveBytes(store: Store, bytes: Buffer) {
     parts.push(putChunk(store, bytes.subarray(i, i + chunkSize)));
   return fileObject(store, parts);
 }
+function readBytes(store: Store, file: ReturnType<typeof object>, offset: number, length: number) {
+  const size = Math.min(length, file.size - offset);
+  if (!size) return Buffer.alloc(0);
+  const end = offset + size;
+  let pos = 0;
+  const parts: Buffer[] = [];
+  for (const [i, hash] of file.parts.entries()) {
+    if (pos < offset) {
+      const partSize = file.lengths?.[i] ?? store
+        .statement("SELECT length(bytes) AS size FROM project_file_chunks WHERE hash=?")
+        .get(hash)?.size;
+      if (typeof partSize !== "number") throw new Error("Missing project file chunk.");
+      if (pos + partSize <= offset) {
+        pos += partSize;
+        continue;
+      }
+    }
+    const bytes = chunk(store, hash);
+    const start = Math.max(0, offset - pos);
+    if (bytes.length > start) parts.push(bytes.subarray(start, end - pos));
+    pos += bytes.length;
+    if (pos >= end) break;
+  }
+  if (pos < end) throw new Error("Incomplete project file version.");
+  return Buffer.concat(parts, size);
+}
 export function readVersion(store: Store, id: string | null, offset = 0) {
   if (id === null) return { text: null, size: 0 };
   const file = object(store, id);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size)
     throw new Error("Invalid byte offset.");
-  let pos = 0,
-    remaining = chunkSize;
-  const parts: Buffer[] = [];
-  for (const [i, hash] of file.parts.entries()) {
-    const length = file.lengths?.[i];
-    if (length !== undefined && pos + length <= offset) {
-      pos += length;
-      continue;
-    }
-    const bytes = chunk(store, hash);
-    if (pos + bytes.length > offset) {
-      const start = Math.max(0, offset - pos);
-      const part = bytes.subarray(start, start + remaining);
-      parts.push(part);
-      remaining -= part.length;
-    }
-    pos += bytes.length;
-    if (!remaining) break;
-  }
-  const bytes = Buffer.concat(parts),
+  const bytes = readBytes(store, file, offset, chunkSize),
     text = bytes.toString("utf8");
   return file.size <= chunkSize &&
     offset === 0 &&
@@ -137,6 +144,33 @@ export function readVersion(store: Store, id: string | null, offset = 0) {
         offset,
         nextOffset: offset + bytes.length,
       };
+}
+export function readCompactVersion(
+  store: Store,
+  id: string | null,
+  offset?: unknown,
+  length?: unknown,
+) {
+  const file = id === null ? null : object(store, id);
+  const size = file?.size ?? 0;
+  if (offset === undefined && length === undefined) return { size };
+
+  const start = offset === undefined ? 0 : offset;
+  if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 || start > size)
+    throw new Error("Invalid byte offset.");
+  const limit = length === undefined ? 16 * 1024 : length;
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > chunkSize)
+    throw new Error("Use a byte length from 1 to " + chunkSize + ".");
+  const bytes = file ? readBytes(store, file, start, limit) : Buffer.alloc(0);
+  const nextOffset = start + bytes.length;
+  return {
+    size,
+    encoding: "base64" as const,
+    data: bytes.toString("base64"),
+    offset: start,
+    nextOffset,
+    eof: nextOffset === size,
+  };
 }
 export function snapshotRecord(store: Store, id: string) {
   const snapshot = store.get<ProjectSnapshot>("project-version:snapshot:" + id);

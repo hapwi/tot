@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { ActAs } from "../src/act-as.ts";
+import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
 import { sharedProjectWork } from "../foundry/workspace.ts";
@@ -694,6 +695,89 @@ test("project leads delegate screenshot capture and their workers can attach the
   await assert.rejects(call("tot_browser_screenshot", screenshot), /stopped/);
   assert.equal(upload.mock.callCount(), 1);
   assert.equal(facts.length, 1);
+});
+
+test("a user's workspace activity question reaches the registered bot's read-only inventory", async (t) => {
+  const f = fixture(t);
+  const question = "Why do these workspaces show activity? What is active?";
+  f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: question });
+  f.store.set("connection", { environmentId: "native", owner: "tot" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" });
+  f.store.set("discovery", { environmentId: "native",
+    projects: [{ id: "project", title: "Calendar", workspaceRoot: f.directory }] });
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  const bot = actAs.recipient("project:project");
+  const current = "tot-project-bot:current", retained = "tot-project-bot:retained";
+  for (const id of [current, retained]) {
+    actAs.bindThread(bot.id, id);
+    f.store.set(`act-as-thread-project:${id}`, "project");
+  }
+  f.store.set(`act-as-project-thread:${bot.id}:project`, current);
+  f.store.set("shared-project-work:fixture", {
+    projectBot: retained, projectId: "project", environmentId: "native", owner: "owner",
+    branch: "Calendar layout", checkout: f.directory, assignments: [
+      { id: "live", title: "Layout", threadId: "child", status: "editing", files: [] },
+      { id: "review", title: "Review", threadId: "missing", status: "ready", files: [] },
+    ],
+  });
+  const thread = nativeThread(current, { creationSource: "server" });
+  const row = (id: string, parent: string, status: string) => ({
+    ...nativeThread(id), lineage: { parentThreadId: parent, relationshipToParent: "subagent" },
+    status, activeRunId: status === "running" ? `run:${id}` : null,
+  });
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    threads: [thread, f.parent.thread, row("owner", retained, "completed"), row("child", "owner", "running")],
+  }));
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  const delivery = new PersonaThreads(f.chat, actAs);
+  t.after(() => delivery.close());
+  actAs.delivery = delivery;
+  let context = "";
+  const project = nativeProjection({ thread, providerThreads: [{
+    id: "bot-provider", providerSessionId: "bot-session", providerInstanceId: "fixture-provider",
+  }] as ChatProjection["providerThreads"] });
+  f.projections.set(current, project);
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    assert.equal(command.type, "message.dispatch");
+    if (command.type !== "message.dispatch") throw Error("Unexpected dispatch");
+    assert.equal(command.text, question);
+    context = String(command.context?.totProjectContext);
+    project.messages.push(nativeMessage(command.messageId, { runId: "inspect", threadId: current,
+      creationSource: "server", text: command.text }));
+    project.runs.push(nativeRun("inspect", current, "running", {
+      userMessageId: command.messageId, providerThreadId: "bot-provider",
+    }));
+    return { sequence: 1 };
+  });
+  const dispatched = await f.invoke("tot_act_as", {
+    action: "send", id: bot.id, message: question, evidence: question,
+  });
+  assert.notEqual(dispatched.result.isError, true, dispatched.result.content[0].text);
+  assert.match(context, /"activeRunId":"run:child"/);
+  const claims = { threadId: current, runtimeProviderSessionId: "bot-session" };
+  const inspect = () => f.invoke("tot_project_workers", { view: "activity" }, claims);
+  const inventory = await inspect();
+  const [workspace] = inventory.result.structuredContent.workspaces;
+  assert.equal(workspace.title, "Calendar layout");
+  assert.equal(workspace.ownerRun.status, "completed");
+  assert.equal(workspace.assignments[0].run.activeRunId, "run:child");
+  assert.equal(workspace.assignments[1].recordedStatus, "ready");
+  assert.equal(workspace.assignments[1].run, null);
+  assert.equal((await f.invoke("tot_project_workers", { owner: "owner" }, claims)).result.isError, true);
+  assert.equal((await f.invoke("tot_project_workers", { view: "activity" }, {
+    ...claims, runtimeProviderSessionId: "obsolete",
+  })).result.isError, true);
+  const messageId = project.runs[0]!.userMessageId!;
+  const bindingKey = `acting-for:native:${current}:message:${messageId}`;
+  const binding = f.store.get(bindingKey);
+  f.store.delete(bindingKey);
+  assert.equal((await inspect()).result.isError, true);
+  assert.equal((await f.invoke("delegate_task", { task: "Start another worker" }, claims)).result.isError, true);
+  f.store.set(bindingKey, binding);
+  f.store.set("ordered-work", { items: [{ workId: "input", gate: "check", title: "Hold" }] });
+  assert.equal((await inspect()).result.isError, true);
+  assert.equal((await f.invoke("delegate_task", { task: "Start another worker" }, claims)).result.isError, true);
+  assert.deepEqual(f.nativeCalls, []);
 });
 
 test("a project bot delegates in its project and keeps authority when the native result wakes it", async (t) => {

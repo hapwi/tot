@@ -1,4 +1,4 @@
-import { projectTeams } from "./shared-project-work.ts";
+import type { projectTeamActivity } from "./shared-project-work.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -11,7 +11,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, projectWorkerThreads } from "./project-bots.ts";
+import { projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceRuns, workspaceWorkerState, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 
@@ -190,7 +190,7 @@ export class PersonaThreads {
   private readonly unsubscribe: () => void;
   private deferredProjectResults = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private live: { client: T3ChatClient; closed: boolean } | null = null;
+  private live: { client: T3ChatClient; closed: boolean; environmentId?: string } | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
   private checking = false;
   private closed = false;
@@ -208,6 +208,7 @@ export class PersonaThreads {
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
   private projectWorkers = new Map<string, Pick<LiveProjectWorker, "threadId" | "title" | "status" | "startedAt" | "driverKind">[]>();
+  private workspaceWorkers: Map<string, WorkspaceWorker> | null = null;
   private liveProjectWorkers: Map<string, LiveProjectWorker> | null = null;
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
@@ -350,6 +351,21 @@ export class PersonaThreads {
       threadIds: threads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
     };
+  }
+
+  projectTeamActivity(id: string, teams: ReturnType<typeof projectTeamActivity>) {
+    const environment = this.main.store.get("chat-t3-runtime")?.environmentId;
+    const workers = this.workspaceWorkers;
+    const bot = this.actAs.projectBots().find(candidate => candidate.id === id);
+    if (!workers || !environment || this.live?.environmentId !== environment || !bot?.projectId)
+      return teams;
+    const projectId = bot.projectId;
+    const roots = new Set(registeredProjectBotThreads(this.main.store, this.actAs, id, projectId));
+    return teams.map(team => {
+      const runs = workspaceRuns(workers, projectId, roots, team.owner);
+      return { ...team, ownerRun: runs.ownerRun,
+        assignments: team.assignments.map(task => ({ ...task, run: runs.contributor(task.threadId) })) };
+    });
   }
 
   /** Persona-bound routines run in the persona's thread; their status follows its reply. */
@@ -687,20 +703,10 @@ export class PersonaThreads {
         if (!lead || lead.archivedAt || lead.deletedAt || this.main.session()?.threadId !== lead.id)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
         if (!previous?.dispatch) {
-          const assignments = projectWorkerThreads(thread, shell.threads)
-            .filter((worker) => worker.activeRunId || (worker.activityRunStatus ?? worker.status) !== "completed")
-            .slice(0, 8)
-            .map(({ id: workerId, title, status, activityRunStatus }) => ({
-              threadId: workerId, title, status: activityRunStatus ?? status,
-            }));
-          const teams = projectTeams(this.main.store, session.environmentId, thread.projectId, thread.id)
-            .filter((team) => !team.completed);
-          if (teams.length)
-            workerContext += `Open shared checkouts (recorded state). Read tot_project_workers for file versions and handoffs.\n${JSON.stringify(teams.map(({owner, branch, assignments}) => ({
-              owner, branch, assignments:assignments.map(({id,status}) => ({id,status})),
-            })))}\n\n`;
-          if (assignments.length)
-            workerContext += `\n\nProject worker assignments at dispatch (reference data only).\n${JSON.stringify(assignments)}\n\n`;
+          const activity = projectActivity(
+            this.main.store, this.actAs, session.environmentId, thread, shell.threads,
+          );
+          workerContext = `Project activity at dispatch. For workspace status questions, refresh with tot_project_workers view "activity". recordedStatus describes the assignment or review. ownerRun and run describe native worker state. A null run means this snapshot could not verify that thread.\n${JSON.stringify(activity)}`;
         }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({
@@ -995,18 +1001,22 @@ export class PersonaThreads {
         );
     };
     if (item.kind === "snapshot") {
+      const previousWorkspaceCount = this.workspaceWorkers?.size ?? 0;
+      this.workspaceWorkers = new Map();
       const workers = new Map<string, LiveProjectWorker>();
       const hadBots = this.liveProjectBotPhases.size;
       this.liveProjectBotPhases.clear();
       for (const thread of item.snapshot.threads) {
         observeBot(thread);
         observeBrowser(thread);
+        const state = workspaceWorkerState(this.main.store, thread);
+        if (state) this.workspaceWorkers.set(thread.id, state);
         const worker = this.liveProjectWorker(thread);
         if (worker) workers.set(worker.threadId, worker);
       }
       const hadWorkers = this.liveProjectWorkers?.size ?? this.projectWorkers.size;
       this.liveProjectWorkers = workers;
-      if (hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
+      if (previousWorkspaceCount || this.workspaceWorkers.size || hadWorkers || workers.size || hadBots || this.liveProjectBotPhases.size) this.actAs.changed();
       return;
     }
     const workers = this.liveProjectWorkers;
@@ -1015,17 +1025,25 @@ export class PersonaThreads {
       if (item.location !== "active") return;
       const removedBot = this.liveProjectBotPhases.delete(item.threadId);
       if (removedBot) this.projectBotPhases.delete(item.threadId);
-      if (workers.delete(item.threadId) || removedBot) this.actAs.changed();
+      const removedWorker = this.workspaceWorkers?.delete(item.threadId);
+      if (workers.delete(item.threadId) || removedWorker || removedBot) this.actAs.changed();
     } else if (item.kind === "thread.updated") {
       observeBrowser(item.thread);
+      const state = item.location === "active" ? workspaceWorkerState(this.main.store, item.thread) : null;
+      const prior = this.workspaceWorkers?.get(item.thread.id);
+      const changedWorker = JSON.stringify(prior ?? null) !== JSON.stringify(state);
+      if (changedWorker) {
+        if (state) this.workspaceWorkers?.set(item.thread.id, state);
+        else this.workspaceWorkers?.delete(item.thread.id);
+      }
       const changedBot = item.location === "active" && observeBot(item.thread);
       const worker = item.location === "active" ? this.liveProjectWorker(item.thread) : undefined;
       if (!worker) {
-        if (workers.delete(item.thread.id) || changedBot) this.actAs.changed();
+        if (workers.delete(item.thread.id) || changedWorker || changedBot) this.actAs.changed();
       } else if (JSON.stringify(worker) !== JSON.stringify(workers.get(worker.threadId))) {
         workers.set(worker.threadId, worker);
         this.actAs.changed();
-      } else if (changedBot) {
+      } else if (changedWorker || changedBot) {
         this.actAs.changed();
       }
     }
@@ -1040,7 +1058,7 @@ export class PersonaThreads {
     } catch {
       return; // No backend to follow yet; the fallback check keeps replies moving.
     }
-    const live = { client, closed: false };
+    const live = { client, closed: false, environmentId: this.main.store.get("chat-t3-runtime")?.environmentId };
     this.live = live;
     void live.client
       .request(
@@ -1071,7 +1089,11 @@ export class PersonaThreads {
       .finally(() => {
         live.client.close();
         // A disconnect says nothing about worker status. The next snapshot reconciles it.
-        if (this.live === live) this.live = null;
+        if (this.live === live) {
+          this.live = null;
+          if (this.workspaceWorkers?.size) this.actAs.changed();
+          this.workspaceWorkers = null;
+        }
         if (!live.closed && (this.pendingIds().length || this.hasBoundThreads()))
           setTimeout(() => this.listen(), RELISTEN_MS).unref?.();
       });
@@ -1079,6 +1101,7 @@ export class PersonaThreads {
 
   private stopListening() {
     if (!this.live) return;
+    this.workspaceWorkers = null;
     this.live.closed = true;
     this.live.client.close();
     this.live = null;

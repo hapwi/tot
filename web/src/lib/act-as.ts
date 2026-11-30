@@ -7,6 +7,7 @@ import { createPersonaCatalog } from "./persona-catalog";
 import { addressesTot, customizeRequest, personaInvocation } from "./persona-routing";
 export { actAsReply } from "./persona-routing";
 import type { ActiveImageGeneration } from "./chat/image-generation";
+import type { WorkspacePreviewActivity, WorkspaceTeam, WorkspaceAssignment } from "./chat/workspace-activity";
 
 export type PersonaThreadSummary = {
   threadId: string;
@@ -25,21 +26,13 @@ export type PersonaWorkerSummary = {
   driverKind?: string | null;
 };
 export type PersonaSummary = Persona & {
+  /** A preview is available to open; an entry point, never activity on its own. */
   hasWorkspacePreview?: boolean;
-  teams?: {
-    owner: string;
-    title: string;
-    revision: number;
-    assignments: {
-      id: string;
-      title: string;
-      status: string;
-      provider?: string;
-      threadId?: string;
-      files: { path: string; edits: number }[];
-      detail?: string;
-    }[];
-  }[];
+  /** Boards whose preview has real evidence; only non-running states need the user. */
+  workspacePreviewActivity?: WorkspacePreviewActivity[];
+  teams?: (WorkspaceTeam & {
+    assignments: (WorkspaceAssignment & { files: { path: string; edits: number }[] })[];
+  })[];
   threadIds?: string[];
   threads?: PersonaThreadSummary[];
   workers?: PersonaWorkerSummary[];
@@ -72,14 +65,17 @@ export function refreshPersonas() {
   return catalog.refresh().finally(syncPoll);
 }
 const settledAssignment = new Set(["integrated", "withdrawn"]);
-/** A team still changes while it waits for assignments or any assignment is unsettled. */
+/**
+ * A project still changes while a team has an unsettled assignment or an empty board (its owner
+ * may still assign), or while a preview needs the user.
+ */
 const teamOpen = (item: PersonaSummary) =>
   Boolean(
     item.teams?.some(
       (team) =>
         !team.assignments.length ||
         team.assignments.some((task) => !settledAssignment.has(task.status)),
-    ),
+    ) || item.workspacePreviewActivity?.some((preview) => preview.state !== "running"),
   );
 // While a persona works, or an idle project's team still changes, the list refreshes so its card,
 // assignments and reply state stay current.

@@ -1,13 +1,15 @@
 import {
   useState,
-  useEffect,
-  useCallback,
+  useMemo,
+  useSyncExternalStore,
   useContext,
   useLayoutEffect,
   useRef,
   type ContextType,
 } from "react";
 import { post } from "@/lib/api";
+import { machineEpoch, subscribeMachines } from "@/lib/machines";
+import { createWorkspaceInventory } from "@/lib/workspace-inventory";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -37,9 +40,7 @@ type Service = Workspace["services"][number];
 type Tone = "success" | "warning" | "destructive" | "secondary";
 export type WorkspaceState = {
   workspace: Workspace;
-  /** Unique label. The newest workspace keeps its title; older ones with the same title are marked. */
   label: string;
-  duplicate: boolean;
   status: string;
   tone: Tone;
   /** Why the preview is waiting or failed, from live state. */
@@ -58,58 +59,39 @@ const lastLine = (text: string) =>
     .filter(Boolean)
     .at(-1);
 
-type Snapshot = { projectId?: string; items?: Workspace[]; error: string };
+function previewItems(result: Inventory) {
+  if (!Array.isArray(result?.workspaces))
+    throw new Error("The host returned an unreadable workspace list.");
+  return result.workspaces;
+}
 
-/**
- * Live inventory: polls while the page is visible, so state never needs a manual refresh.
- * Every result is tagged with the project it was requested for; a late response from a previous
- * project is discarded, and nothing from another project is ever returned.
- */
-export function useWorkspaceInventory(projectId: string | undefined, interval = 5000) {
-  const [snapshot, setSnapshot] = useState<Snapshot>({ error: "" });
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    if (!projectId) return;
-    const controller = new AbortController();
-    post<Inventory>("/api/project-work/preview", { projectId, action: "list" }, controller.signal)
-      .then((r) => {
-        if (!controller.signal.aborted)
-          setSnapshot({ projectId, items: r.workspaces, error: "" });
-      })
-      .catch((e) => {
-        if (controller.signal.aborted) return;
-        const error = e instanceof Error ? e.message : "Workspace state is unavailable.";
-        setSnapshot((s) => (s.projectId === projectId ? { ...s, error } : { projectId, error }));
-      });
-    return () => controller.abort();
-  }, [projectId, tick]);
-  useEffect(() => {
-    const poll = () => {
-      if (document.visibilityState === "visible") setTick((n) => n + 1);
-    };
-    const timer = window.setInterval(poll, interval);
-    document.addEventListener("visibilitychange", poll);
+const inventory = createWorkspaceInventory({
+  epoch: machineEpoch,
+  list: async (projectId, signal) => {
+    const result = await post<Inventory>("/api/project-work/preview", { projectId, action: "list" }, signal);
+    return previewItems(result);
+  },
+  visible: () => document.visibilityState === "visible",
+  watch: (wake) => {
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("online", wake);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", poll);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
     };
-  }, [interval]);
-  /** Apply a write's response for this project, then restart polling so no older list overwrites it. */
-  const setItems = useCallback(
-    (items: Workspace[]) => {
-      setSnapshot((s) =>
-        s.projectId === projectId || !s.projectId ? { projectId, items, error: "" } : s,
-      );
-      setTick((n) => n + 1);
-    },
-    [projectId],
+  },
+});
+
+subscribeMachines(inventory.reset);
+
+export function useWorkspaceInventory(projectId: string | undefined, interval = 5000) {
+  const epoch = useSyncExternalStore(subscribeMachines, machineEpoch, machineEpoch);
+  const scope = useMemo(
+    () => inventory.scope(epoch, projectId, interval),
+    [epoch, projectId, interval],
   );
-  const current = projectId && snapshot.projectId === projectId;
-  return {
-    items: current ? snapshot.items : undefined,
-    error: current ? snapshot.error : "",
-    setItems,
-  };
+  const snapshot = useSyncExternalStore(scope.subscribe, scope.getSnapshot, scope.getSnapshot);
+  return { ...snapshot, epoch, mutate: scope.mutate };
 }
 
 const appService = (w: Workspace) =>
@@ -117,17 +99,14 @@ const appService = (w: Workspace) =>
   w.services.find((s) => s.state === "running" && s.url);
 
 /**
- * Status, duplicate labels and the default choice. The host lists the newest workspace first.
+ * Status, workspace labels and the default choice. The host lists the newest workspace first.
  * Default: the workspace whose app is running, else the newest open preview, else the newest preview,
  * else the newest workspace.
  */
 export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[] {
-  const seen = new Map<string, number>();
   const states: WorkspaceState[] = items.map((workspace): WorkspaceState => {
     const p = workspace.preview;
     const current = p?.current;
-    const older = seen.get(workspace.title) ?? 0;
-    seen.set(workspace.title, older + 1);
     const missing = current?.whole
       ? []
       : current
@@ -187,11 +166,12 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
     }
     return {
       workspace,
-      label:
-        workspace.title +
-        (older ? ` · older copy${older > 1 ? " " + older : ""}` : "") +
-        (workspace.reviewed ? " · finished" : ""),
-      duplicate: items.some((o) => o !== workspace && o.title === workspace.title),
+      label: [
+        workspace.title,
+        workspace.workspaceRef,
+        p?.current && !p.pending && `Preview ${p.version}`,
+        workspace.reviewed && "finished",
+      ].filter(Boolean).join(" · "),
       status,
       tone,
       explanation,
@@ -215,10 +195,11 @@ function openUrl(nav: ContextType<typeof LocalNavigationContext>, url: string) {
 }
 
 export function WorkspacePreview({ projectId }: { projectId: string }) {
-  const { items, error, setItems } = useWorkspaceInventory(projectId);
+  const { items, error, stale, epoch, mutate } = useWorkspaceInventory(projectId);
   // The selection belongs to one project; switching projects falls back to that project's default.
-  const [selection, setSelection] = useState({ projectId, owner: "" });
-  const owner = selection.projectId === projectId ? selection.owner : "";
+  const [selection, setSelection] = useState({ epoch, projectId, owner: "" });
+  const owner =
+    selection.epoch === epoch && selection.projectId === projectId ? selection.owner : "";
   const nav = useContext(LocalNavigationContext);
   const states = items ? describeWorkspaces(items) : [];
   const chosen = states.find((s) => s.workspace.owner === owner) ?? states.find((s) => s.isDefault);
@@ -229,32 +210,39 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
         <h2 className="text-lg font-semibold">Foundry preview</h2>
         {error && (
           <p role="status" className="text-ui text-muted-foreground">
-            {error} Reconnecting automatically.
+            {error} {items ? "Showing the last workspace state." : "Waiting to reconnect."}
           </p>
         )}
+        {stale && items?.length ? (
+          <p role="status" className="text-ui text-muted-foreground">Showing the last workspace state.</p>
+        ) : null}
         {picker && (
           <Field>
             <FieldLabel htmlFor="preview-workspace">Workspace</FieldLabel>
             <Select
               value={chosen?.workspace.owner}
-              onValueChange={(value) => setSelection({ projectId, owner: value })}
+              onValueChange={(value) => setSelection({ epoch, projectId, owner: value })}
             >
-              <SelectTrigger id="preview-workspace" className="w-full">
-                {/* The trigger names the workspace; its status is shown once, below. */}
-                <SelectValue>
-                  <span className="min-w-0 truncate">{chosen?.label}</span>
+              <SelectTrigger
+                id="preview-workspace"
+                className="min-h-8 w-full text-left whitespace-normal data-[size=default]:h-auto"
+              >
+                <SelectValue className="min-w-0">
+                  <span className="min-w-0 break-words">{chosen?.label}</span>
                 </SelectValue>
               </SelectTrigger>
-              <SelectContent position="popper">
-                {states.map((s) => (
-                  <SelectItem key={s.workspace.owner} value={s.workspace.owner}>
-                    <span className="min-w-0 truncate">{s.label}</span>
-                    <span className="shrink-0 text-ui-xs text-muted-foreground">
-                      {s.isDefault ? "Default · " : ""}
-                      {s.status}
-                    </span>
-                  </SelectItem>
-                ))}
+              <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
+                <SelectGroup>
+                  {states.map((s) => (
+                    <SelectItem
+                      key={s.workspace.owner}
+                      value={s.workspace.owner}
+                      className="[&>span:last-child]:min-w-0"
+                    >
+                      <span className="min-w-0 break-words">{s.label}</span>
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
               </SelectContent>
             </Select>
           </Field>
@@ -277,16 +265,18 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
               )}
             </div>
             <PreviewDetails
-              key={`${projectId}:${chosen.workspace.owner}`}
+              key={JSON.stringify([epoch, projectId, chosen.workspace.owner])}
               board={chosen.workspace}
               projectId={projectId}
-              onChange={setItems}
+              mutate={mutate}
             />
           </>
-        ) : (
+        ) : (items || !error) && (
           <p className="flex items-center gap-2 text-ui text-muted-foreground">
             {items ? (
-              "No managed workspace yet. The preview appears here when the project bot starts one."
+              error || stale
+                ? "The last workspace list was empty."
+                : "No managed workspace yet. The preview appears here when the project bot starts one."
             ) : (
               <>
                 <Spinner className="size-3.5" />
@@ -303,11 +293,11 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
 function PreviewDetails({
   board,
   projectId,
-  onChange,
+  mutate,
 }: {
   board: Workspace;
   projectId: string;
-  onChange: (b: Workspace[]) => void;
+  mutate: (write: () => Promise<Workspace[]>) => Promise<void>;
 }) {
   const p = board.preview,
     current = p?.current;
@@ -319,15 +309,16 @@ function PreviewDetails({
     setBusy(true);
     setError("");
     try {
-      const r = await post<Inventory>("/api/project-work/preview", {
-        projectId,
-        owner: board.owner,
-        action: "approve-preview",
-        revision: board.revision,
-        previewVersion: p?.version ?? 0,
-        snapshot,
-      });
-      onChange(r.workspaces);
+      await mutate(async () => previewItems(
+        await post<Inventory>("/api/project-work/preview", {
+          projectId,
+          owner: board.owner,
+          action: "approve-preview",
+          revision: board.revision,
+          previewVersion: p?.version ?? 0,
+          snapshot,
+        }),
+      ));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Approval was not recorded.");
     } finally {
@@ -486,7 +477,7 @@ export function WorkspacePreviewSummary({
   projectId: string;
   onOpenPreview?: () => void;
 }) {
-  const { items, error } = useWorkspaceInventory(projectId);
+  const { items, error, stale } = useWorkspaceInventory(projectId);
   const nav = useContext(LocalNavigationContext);
   if (!items)
     return (
@@ -501,7 +492,12 @@ export function WorkspacePreviewSummary({
     );
   const states = describeWorkspaces(items);
   const chosen = states.find((s) => s.isDefault);
-  if (!chosen) return null;
+  if (!chosen)
+    return (
+      <p role="status" className="px-2 py-1.5 text-ui-xs text-muted-foreground">
+        {error} {error || stale ? "The last workspace list was empty." : "No managed workspace yet."}
+      </p>
+    );
   const others = states.filter((s) => !s.isDefault);
   const active = chosen.workspace.services.filter((s) => s.state !== "stopped");
   return (
@@ -529,12 +525,11 @@ export function WorkspacePreviewSummary({
       )}
       {others.length > 0 && (
         <p className="text-ui-xs text-muted-foreground">
-          Also {plural(others.length, "other workspace")}
-          {others.some((s) => s.duplicate) ? ", including older copies" : ""}.
+          Also {plural(others.length, "other workspace")}.
         </p>
       )}
-      {error && (
-        <p className="text-ui-xs text-muted-foreground">Reconnecting. Showing the last state.</p>
+      {(error || stale) && (
+        <p role="status" className="text-ui-xs text-muted-foreground">{error} Showing the last workspace state.</p>
       )}
       <div className="flex flex-wrap gap-1.5">
         {chosen.url && (
