@@ -2,18 +2,6 @@
 
 ## Unreleased
 
-- Project bots can start a Foundry development server before the first handoff. Its process appears in Agent terminals, and the project activity card shows live workspace status and the running app.
-- Project bots summarize completed worker assignments in chat. Expand **Worker details** under the reply to read the original reports and open the workers’ threads.
-
-- Foundry teams start with the project’s tracked working files. Contributors can send messages to a teammate or the whole workspace, read earlier exchanges and see each other’s proposed edits. The project bot can read the team’s discussion.
-
-- Project activity keeps Foundry assignments under the project bot. Workspace controls and browser previews have distinct actions. Project bots can open their running app directly in the requesting browser.
-- Memory, provider, routine and workspace settings use Tot’s shared controls for dropdowns and choices. Worker reports that explicitly say work is blocked show that status.
-
-- Foundry can import an exact Git commit without changing the registered checkout. A withdrawn source-only workspace can retry with corrected inputs and keep its earlier snapshot.
-
-- Project bots can list their project’s pull requests and start local dev servers directly. When they delegate work, they report the outcome in their own replies. Worker reports stay in the project’s work history.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -77,6 +65,17 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.73.0 candidate
+
+Foundry teams can coordinate in the workspace and see their development app running before the first handoff.
+
+- Project bots can start a Foundry development server before the first handoff. Its output appears in Agent terminals, and the project activity card shows the running app and workspace status.
+- Foundry teams start with the project’s tracked files. Contributors can message a teammate or the whole workspace, read earlier exchanges, and see each other’s proposed edits. The project bot can read that discussion.
+- Project activity groups Foundry assignments under their project bot. The bot can open its running app directly in your browser.
+- Foundry can start from an exact Git commit without changing the registered checkout. A withdrawn workspace with no recorded work can retry with corrected source and keep its earlier snapshot.
+- Project bots can list their project’s pull requests and start local dev servers directly. They summarize completed assignments in their own replies. Expand **Worker details** to read the original reports and open the workers’ threads.
+- Memory, provider, routine, and workspace settings use the same choice controls. Worker reports that explicitly say work is blocked show that status.
 
 ## 0.72.0 - 2026-11-30
 
