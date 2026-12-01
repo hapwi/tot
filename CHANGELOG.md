@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.76.0 candidate
+## 0.76.0 - 2026-12-01
+
+Published as [`v0.76.0`](https://github.com/hapwi/tot/releases/tag/v0.76.0) from `4dec944a9ab05406906adf128a4775b24d976d36`. GitHub release `464673716` was marked Latest stable with twelve verified assets.
 
 - Project bots can make focused edits in their own checkout and save generated images there by default, while respecting an explicit approval setting.
 
