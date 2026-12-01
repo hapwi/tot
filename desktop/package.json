@@ -1,6 +1,6 @@
 {
   "name": "tot-desktop",
-  "version": "0.73.6",
+  "version": "0.73.7",
   "private": true,
   "type": "module",
   "main": "main.js",
