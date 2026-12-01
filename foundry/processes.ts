@@ -79,9 +79,6 @@ function createRuntime(path: string, source: string) {
     throw new Error(
       "Managed project commands require Linux with bubblewrap. Use the preview folder for independent local review.",
     );
-  const root = mkdtempSync(join(tmpdir(), "tot-relay-"));
-  const dir = join(root, "sockets");
-  mkdirSync(dir);
   // Mount distribution tools and the installed project dependencies read-only. Writable caches,
   // the process table, loopback and HOME belong exclusively to this preview.
   mkdirSync(join(path, "node_modules"), { recursive: true });
@@ -90,8 +87,19 @@ function createRuntime(path: string, source: string) {
   const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
     .filter(existsSync)
     .flatMap((p) => ["--ro-bind", realpathSync(p), p]);
+  const runtimeModules = existsSync(modules) ? realpathSync(modules) : null;
+  const runner = fileURLToPath(new URL("./preview-runner.cjs", import.meta.url));
+  // Only the close handler removes the relay folder, so nothing may throw between here and spawn.
+  const root = mkdtempSync(join(tmpdir(), "tot-relay-"));
+  const dir = join(root, "sockets");
   const hosts = join(root, "hosts");
-  writeFileSync(hosts, "127.0.0.1 localhost\n", { mode: 0o600 });
+  try {
+    mkdirSync(dir);
+    writeFileSync(hosts, "127.0.0.1 localhost\n", { mode: 0o600 });
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
   const child = spawn(
     "/usr/bin/bwrap",
     [
@@ -130,9 +138,9 @@ function createRuntime(path: string, source: string) {
       "/project",
       "--tmpfs",
       "/project/node_modules",
-      ...(existsSync(modules) ? ["--ro-bind", realpathSync(modules), "/runtime/node_modules"] : []),
+      ...(runtimeModules ? ["--ro-bind", runtimeModules, "/runtime/node_modules"] : []),
       "--ro-bind",
-      fileURLToPath(new URL("./preview-runner.cjs", import.meta.url)),
+      runner,
       "/tools/runner.cjs",
       "--chdir",
       "/project",

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Explicitly discarding a private workspace removes unsaved edits and temporary review copies. Automatic cleanup of finished work keeps edited copies.
+
+- Workspace puts current changes and the running app first. Finished workspaces sit in a collapsed, paged history.
+
+- A replacement worker can continue a withdrawn assignment’s saved edits. Project chat also reuses unchanged Foundry activity between refreshes.
+
+- Foundry drops withdrawn changes when adding new work to a preview. A conflicting edit now pauses preview updates once per refresh and leaves unrelated handoffs queued for recovery.
+
 - You can confirm a project-wide workspace cleanup by replying “delete it all” to the cleanup prompt.
 
 - Project messages show “Tot is working” throughout sending, receipt and queuing.

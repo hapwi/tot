@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import { assertSeparateManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import type { Store } from "../src/store.ts";
+import { copyName, reclaimDerivedCopies } from "./derived-copies.ts";
 import { listGroups } from "./groups.ts";
 import { hasRetainedPreview } from "./preview.ts";
 import { snapshotRecord } from "./snapshots.ts";
@@ -54,7 +55,8 @@ function retainedWork(store: Store, key: string, board: Board) {
 }
 
 export function managedCloseout(store: Store, key: string, board: Board) {
-  const reason = readdirSync(board.checkout).length
+  // Exact review copies are reclaimed by the retirement itself.
+  const reason = readdirSync(board.checkout).some((name) => !copyName.test(name))
     ? "The managed directory contains files or other entries."
     : retainedWork(store, key, board);
   if (reason) return { retirement: "retained" as const, reason };
@@ -114,6 +116,16 @@ export function retireWorkspace(store: Store, actor: WorkspaceActor, args: Recor
     store.set(receiptKey, { directoryIdentity: board.directoryIdentity, removed: true, evidence });
     store.set("act-as-revision", randomUUID());
     return { retirement: "removed" };
+  }
+  const current = store.get<Board>(boardKey);
+  if (current && current.checkout === checkout && current.owner === actor.threadId &&
+      current.projectBot === actor.parentId && current.environmentId === actor.environmentId &&
+      current.projectId === actor.projectId && current.originId === actor.originId &&
+      current.revision === args.revision && current.head === args.snapshot &&
+      !retainedWork(store, boardKey, current)) {
+    assertSeparateManagedWorkspace(actor.root, checkout);
+    const { kept } = reclaimDerivedCopies(store, current);
+    if (kept.length) return retained(kept[0]!.reason);
   }
   return store.transaction(() => attempt(false)) ?? store.transaction(() => attempt(true))!;
 }

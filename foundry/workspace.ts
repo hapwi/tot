@@ -90,6 +90,8 @@ export type Assignment = {
   dispatchSession?: string;
   self?: true;
   imported?: { workspace: string; assignment: string; revision: number };
+  /** A withdrawn assignment in this workspace whose saved proposals this one continues. */
+  sourceId?: string;
   target?: string;
   taskId?: string;
   progress?: { text: string; runId: string; at: string };
@@ -1043,6 +1045,10 @@ export function sharedProjectWork(
         throw new Error("Choose existing prerequisite assignment IDs.");
       const dependsOn = [...new Set<string>(deps)].sort();
       const brief = prior && args.brief === undefined ? (prior.brief ?? prior.title) : args.brief;
+      const sourceId = args.sourceId === undefined ? prior?.sourceId : args.sourceId;
+      const source = sourceId === undefined ? undefined : board.assignments.find((t) => t.id === sourceId);
+      if (sourceId !== undefined && (!source || source === prior || source.status !== "withdrawn" || source.imported))
+        throw new Error("Continue a withdrawn assignment recorded in this workspace.");
       if (typeof brief !== "string" || !brief.trim() || brief.length > 64000)
         throw new Error("Provide the contributor's complete brief (up to 64,000 characters).");
       const changed = !prior ||
@@ -1051,6 +1057,7 @@ export function sharedProjectWork(
         prior.title !== title ||
         (prior.brief ?? prior.title) !== brief ||
         Boolean(prior.self) !== self ||
+        prior.sourceId !== sourceId ||
         JSON.stringify(prior.files.map((f) => f.path)) !== JSON.stringify(paths);
       if (prior?.imported || (changed && prior &&
         (prior.status !== "assigned" || prior.dispatchSession || prior.threadId || prior.taskId)))
@@ -1096,8 +1103,20 @@ export function sharedProjectWork(
           if (blob && !board.initialSnapshot) store.set(`shared-work-blob:${blob}`, text);
           files.push({ path, base: blob, mode, versions: [] });
         }
+        // A stopped contributor's saved versions carry forward only onto the exact base they edited.
+        for (const saved of source?.files ?? []) {
+          if (lastBlob(saved) === saved.base) continue;
+          const file = files.find((f) => f.path === saved.path);
+          if (!file) throw new Error(`Include ${saved.path} to continue its saved proposal.`);
+          if (file.base !== saved.base || file.mode !== saved.mode)
+            throw new Error(
+              `${saved.path} changed after ${sourceId} was withdrawn. Assign it without sourceId and read the withdrawn versions.`,
+            );
+          file.versions = saved.versions.map((version) => ({ ...version }));
+        }
         const assignment: Assignment = {
           id, title, brief, stream, dependsOn, files, status: "assigned", ...(self ? { self: true } : {}),
+          ...(sourceId === undefined ? {} : { sourceId: sourceId as string }),
         };
         if (prior) board.assignments[board.assignments.indexOf(prior)] = assignment;
         else board.assignments.push(assignment);

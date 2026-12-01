@@ -687,6 +687,56 @@ test("a team cannot adopt another checkout, worker, request key or pending dispa
   assert.throws(() => f.lead("finish"), /complete/);
 });
 
+test("a replacement contributor continues a stopped contributor's withdrawn proposals", (t) => {
+  const f = setup(t);
+  const paths = ["first.js", "second.js"];
+  f.assign("ui", paths);
+  const stopped = f.worker("ui");
+  const file = (id: string, path: string) =>
+    f.status().assignments.find((a) => a.id === id)!.files.find((entry) => entry.path === path)!;
+  f.call(stopped, {
+    action: "write",
+    id: "ui",
+    path: "first.js",
+    text: "export const first = 10;\n",
+    version: file("ui", "first.js").version,
+  });
+  const saved = file("ui", "first.js").version;
+  f.lead("withdraw", { id: "ui", revision: f.revision(), evidence: "Native task stopped before handoff." });
+  const resume = (id: string, extra: Args = {}) =>
+    f.lead("assign", { id, title: "Resume ui", brief: "Finish the saved proposal.", paths, sourceId: "ui", ...extra });
+
+  assert.throws(() => resume("partial", { paths: ["second.js"] }), /Include first\.js/);
+  assert.throws(() => resume("self-loop", { sourceId: "self-loop" }), /withdrawn assignment/);
+  writeFileSync(join(f.checkout, "first.js"), "out-of-band edit\n");
+  assert.throws(() => resume("drift"), /first\.js changed after ui was withdrawn/);
+  git(f.checkout, "checkout", "--", "first.js");
+  assert.equal(f.status().assignments.length, 1);
+
+  resume("ui-next");
+  const next = f.status().assignments.find((a) => a.id === "ui-next")!;
+  assert.equal(next.sourceId, "ui");
+  assert.equal(next.dispatch, "not-started");
+  assert.equal(file("ui-next", "first.js").version, saved);
+  assert.equal(file("ui-next", "first.js").edits, 1);
+  assert.equal(file("ui-next", "second.js").edits, 0);
+  assert.equal(file("ui", "first.js").version, saved, "the withdrawn record keeps its versions");
+  const revision = f.revision();
+  resume("ui-next");
+  assert.equal(f.revision(), revision, "an identical replay is idempotent");
+  assert.throws(() => resume("again"), /overlaps assignment ui-next/);
+  assert.throws(() => resume("chain", { sourceId: "ui-next", paths: ["third.js"] }), /withdrawn assignment/);
+
+  assert.throws(
+    () => f.call(stopped, { action: "handoff", id: "ui-next", evidence: "Late." }),
+    /Only the assigned contributor/,
+  );
+  f.call(f.worker("ui-next"), { action: "handoff", id: "ui-next", evidence: "Verified the saved proposal." });
+  f.lead("integrate", { id: "ui-next", revision: f.revision() });
+  assert.equal(readFileSync(join(f.checkout, "first.js"), "utf8"), "export const first = 10;\n");
+  assert.equal(file("ui-next", "first.js").version, saved);
+});
+
 test("signed project gateway assigns parallel siblings to the same checkout and enforces the contributor tool boundary", async (t) => {
   const { createServer } = await import("node:http");
   const { createHmac, randomBytes } = await import("node:crypto");

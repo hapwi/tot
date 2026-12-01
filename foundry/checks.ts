@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } 
 import { join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import type { Store } from "../src/store.ts";
+import { holdDerivedCopy } from "./derived-copies.ts";
 import { sharedProjectWork } from "./workspace.ts";
 
 const execute = promisify(execFile);
@@ -64,6 +65,7 @@ export async function checkProjectSnapshot(
   const copy = sharedProjectWork(store, actor, { ...args, action: "materialize" });
   if (!("path" in copy) || !copy.path || !("snapshot" in copy) || typeof copy.snapshot !== "string")
     throw new Error("Select a managed snapshot.");
+  const release = holdDerivedCopy(copy.path);
   try {
     const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
       .filter(existsSync)
@@ -129,5 +131,6 @@ export async function checkProjectSnapshot(
     };
   } finally {
     rmSync(copy.path, { recursive: true, force: true });
+    release();
   }
 }
