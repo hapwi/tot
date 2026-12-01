@@ -120,3 +120,14 @@ test("a persona's replies get their own header, shared across its consecutive me
     ],
   );
 });
+
+test("image activity has the generating bot's turn header", () => {
+  const rows = [
+    { key: "icon", kind: "image-generation", state: { status: "running" }, personaId: "hapstack" },
+    { key: "another", kind: "image-generation", state: { status: "running" } },
+  ] as const;
+  const { marks } = timelineTurns(rows);
+  assert.equal(marks.get("icon")?.persona, "hapstack");
+  assert.equal(marks.get("another")?.persona, null);
+  assert.equal(marks.get("another")?.head, true);
+});
