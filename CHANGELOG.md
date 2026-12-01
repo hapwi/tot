@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- When a project bot picks work back up on its own, its routine progress stays in the project thread. The result still appears in the main chat.
-
-- Foundry audits pick up in the same project chat without waiting for Tot to finish another conversation. Tot carries on from the last page it checked instead of starting over.
-
-- When you ask to delete all saved Foundry drafts in a project, Tot checks them all in one pass and tells you what it kept and why. A retry keeps the original results and leaves newer workspaces alone.
-
-- Tot recognizes requests like “get rid of all Foundry work” without asking you to rephrase. It still keeps protected work untouched.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -73,6 +65,16 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.74.1 candidate
+
+Foundry keeps audits and cleanup moving without extra handoffs.
+
+- Foundry audits continue in the same project chat while Tot is busy elsewhere. Tot picks up from the last page it checked.
+
+- Ask Tot to get rid of all saved Foundry drafts in a project. Tot checks the entire history, tells you what it kept and why, and leaves active and paused work alone. If a retry is needed, Tot keeps its original results and leaves newer workspaces alone.
+
+- When a project bot picks work back up on its own, routine progress stays in its project thread. The result still appears in the main chat.
 
 ## 0.74.0 - 2026-12-01
 
