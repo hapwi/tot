@@ -116,7 +116,7 @@ export type Board = {
   withdrawalHistory?: Completion[];
   reviewHistory?: (Completion & { snapshot: string })[];
 };
-const boardKey = (environmentId: string, checkout: string) =>
+export const boardKey = (environmentId: string, checkout: string) =>
   `shared-project-work:${hash(JSON.stringify([environmentId, checkout]))}`;
 export const contributorKey = (owner: string, checkout: string, id: string) =>
   "tot-team-" + hash(JSON.stringify([owner, checkout, id])).slice(0, 32);
@@ -253,7 +253,7 @@ export function canContinueReview(store: Store, board: Pick<Board, "environmentI
 }
 
 type WorkspaceMessage = { from: string; assignment?: string; to?: string; text: string; at: string };
-const discussionPrefix = (environment: string, checkout: string) =>
+export const discussionPrefix = (environment: string, checkout: string) =>
   `shared-project-message:${hash(JSON.stringify([environment, checkout]))}:`;
 
 type DiscussionMessage = WorkspaceMessage & { cursor: number };

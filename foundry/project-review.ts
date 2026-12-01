@@ -1,5 +1,7 @@
 import type { Store } from "../src/store.ts";
+import { projectGit } from "../backend/packages/shared/src/projectGitSource.ts";
 import { auditWorkspaces } from "./audit.ts";
+import { discardWorkspace, type DiscardAuthority } from "./discard.ts";
 import { archiveHistory, historyArchive, unarchiveHistory } from "./archive-record.ts";
 import { previewServices } from "./processes.ts";
 import { runProjectWork } from "./actions.ts";
@@ -23,6 +25,29 @@ const actions = new Map([
   ["preview", "update-preview"], ["prepare", "prepare-publication"], ["open-pr", "prepare-publication"],
 ]);
 
+const commitId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const hasSavedDraft = (assignment: Board["assignments"][number]) =>
+  assignment.files.some((file) => file.upload || file.versions.length || file.previous?.length);
+const emptyWorkspace = (board: Board) =>
+  !board.forkedFrom && !board.exportBase && board.head === board.initialSnapshot &&
+  board.assignments.every((assignment) => assignment.status === "withdrawn" && !hasSavedDraft(assignment));
+
+async function verifiedSourceBases(root: string, boards: readonly Board[], main: string | undefined) {
+  if (!main || !commitId.test(main)) return new Set<string>();
+  const commits = [...new Set(boards.map((board) => board.source?.commit).filter(
+    (commit): commit is string => !!commit && commitId.test(commit),
+  ))];
+  const results = await Promise.all(commits.map(async (commit) => {
+    try {
+      await projectGit(root, ["--no-replace-objects", "merge-base", "--is-ancestor", commit, main], "");
+      return commit;
+    } catch {
+      return null;
+    }
+  }));
+  return new Set(results.filter((commit): commit is string => commit !== null));
+}
+
 /** The bot acts on an exact saved group, not as its worker or as a new workspace owner. */
 export async function projectReview(
   store: Store,
@@ -31,7 +56,8 @@ export async function projectReview(
   assertCurrent: (originId?: string) => void,
   refresh?: () => Promise<void>,
   resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
-  workspacesInUse?: () => Promise<(board: Board) => boolean>,
+  workspaceRetention?: () => Promise<(board: Board) => string | null>,
+  resolveDiscard?: () => Promise<DiscardAuthority | null>,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
@@ -39,17 +65,47 @@ export async function projectReview(
       (owner !== undefined && typeof owner !== "string") ||
       (group !== undefined && typeof group !== "string"))
     throw new Error("Choose an exact review from this project's Foundry workspace.");
-  const historyAction = action === "archive" || action === "unarchive";
-  const boards = previewBoards(store, actor.environmentId, actor.projectId, [...actor.botThreads],
+  const historyAction = action === "archive" || action === "unarchive" || action === "discard";
+  const projectBoards = previewBoards(store, actor.environmentId, actor.projectId, [...actor.botThreads],
     action === "audit" || historyAction)
-    .filter((board) => isManagedTeamRoot(actor.managedRoot, board.checkout) &&
-      (owner === undefined || owner === board.owner));
+    .filter((board) => isManagedTeamRoot(actor.managedRoot, board.checkout));
+  const boards = projectBoards.filter((board) => owner === undefined || owner === board.owner);
   if (action === "audit") return auditWorkspaces(store, actor.root, boards, args, assertCurrent);
   if (historyAction) {
     const ids = args.snapshots ?? (typeof snapshot === "string" ? [snapshot] : []);
     if (!Array.isArray(ids) || !ids.length || ids.length > 12 ||
         ids.some((id) => typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)))
       throw new Error("Choose up to 12 exact workspace head snapshots from audit.");
+    if (action === "discard") {
+      const authority = await resolveDiscard?.();
+      if (!authority || !workspaceRetention)
+        throw new Error("Deleting saved work needs an explicit chat instruction naming the Foundry workspace or all Foundry work in this project.");
+      const selection = "selection" in authority.intent ? authority.intent.selection.toLowerCase() : null;
+      const matches = selection === null ? projectBoards : projectBoards.filter((board) =>
+        board.head === selection || projectTeamTitle(board).toLowerCase() === selection);
+      if (selection !== null && (matches.length !== 1 || ids.length !== 1 || ids[0] !== matches[0]!.head))
+        throw new Error("The requested deletion must match one workspace named in the original chat instruction.");
+      const nativeRetention = await workspaceRetention();
+      await refresh?.();
+      return { results: [...new Set<string>(ids)].map((id) => {
+        const candidates = boards.filter((board) => board.head === id && matches.includes(board));
+        const board = candidates.length === 1 ? candidates[0] : undefined;
+        const retained = (reason: string) => ({ snapshot: id, status: "retained", reason });
+        if (!board) return retained("Choose one exact workspace owner and its current saved snapshot.");
+        assertCurrent();
+        authority.assertCurrent();
+        try { assertCurrent(board.originId); } catch {
+          return retained("This workspace is stopped, held or no longer available.");
+        }
+        const reason = nativeRetention(board);
+        if (reason) return retained(reason);
+        const result = discardWorkspace(store, board, actor.root, actor.managedRoot, () => {
+          assertCurrent(board.originId);
+          authority.assertCurrent();
+        });
+        return { snapshot: id, owner: board.owner, ...result };
+      }) };
+    }
     // Unarchive is always reversible, even if the remote or original owner is no longer available.
     if (action === "unarchive") {
       const restored = boards.filter((board) => ids.includes(board.head) && historyArchive(store, board));
@@ -59,9 +115,11 @@ export async function projectReview(
       });
       return { restored: restored.map((board) => ({ owner: board.owner, snapshot: board.head, title: projectTeamTitle(board) })) };
     }
-    if (!workspacesInUse) throw new Error("The host could not verify which workspaces are still in use.");
+    if (!workspaceRetention) throw new Error("The host could not verify which workspaces are still in use.");
     const checked = await auditWorkspaces(store, actor.root, boards, { snapshots: ids }, assertCurrent);
-    const inUse = await workspacesInUse();
+    const sourceBases = await verifiedSourceBases(actor.root, boards.filter((board) => ids.includes(board.head)),
+      checked.defaultBranch?.compared ? checked.defaultBranch.commit : undefined);
+    const nativeRetention = await workspaceRetention();
     assertCurrent();
     return store.transaction(() => ({
       results: [...new Set<string>(ids)].map((id) => {
@@ -78,7 +136,8 @@ export async function projectReview(
           return retained("This workspace is stopped, held or no longer available.");
         }
         const p = previewStatus(store, board);
-        if (inUse(board)) return retained("A worker still has active or queued work in this workspace.");
+        const nativeReason = nativeRetention(board);
+        if (nativeReason) return retained(nativeReason);
         if (p?.pending) return retained("The preview has an interrupted update.");
         if (p && previewServices(p.path).some((service) => service.state !== "stopped"))
           return retained("A preview service is still running.");
@@ -86,10 +145,14 @@ export async function projectReview(
           return retained("The preview is still waiting for a handoff.");
         if (board.assignments.some((assignment) => assignment.status !== "integrated" && assignment.status !== "withdrawn"))
           return retained("An assignment still has unintegrated work.");
-        if (board.assignments.some((assignment) => assignment.status === "withdrawn" &&
-            assignment.files.some((file) => file.upload || file.versions.length || file.previous?.length)))
+        if (board.assignments.some((assignment) => assignment.status === "withdrawn" && hasSavedDraft(assignment)))
           return retained("A withdrawn assignment still has a saved draft.");
-        if (!board.completed) return retained("The workspace is still open.");
+        if (!board.completed && (!emptyWorkspace(board) || p))
+          return retained("The workspace is still open and has recorded work or a preview.");
+        // The snapshot comparison is relative to the imported base. Zero deltas do not prove
+        // that an import of local or unpublished source is already on the default branch.
+        if (!board.source?.commit || !sourceBases.has(board.source.commit))
+          return retained("The workspace started from source that is not verified on the default branch.");
         const proof = checked.workspaces.find((item) => item.owner === board.owner && item.kind === "workspace");
         const counts = proof?.defaultBranch;
         if (!counts || !checked.defaultBranch?.compared || counts.notCompared || counts.diverged || counts.notIncluded)

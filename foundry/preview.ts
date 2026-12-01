@@ -46,13 +46,13 @@ const identity = (b: Pick<Board, "environmentId" | "projectId" | "checkout" | "o
   createHash("sha256")
     .update(JSON.stringify([b.environmentId, b.projectId, b.checkout, b.originId]))
     .digest("hex");
-const key = (b: Parameters<typeof identity>[0]) => "project-dev-preview:" + identity(b);
-const previewDirectory = (store: Store, board: Board) =>
+export const previewKey = (b: Parameters<typeof identity>[0]) => "project-dev-preview:" + identity(b);
+export const previewDirectory = (store: Store, board: Board) =>
   join(realpathSync(store.directory), "project-previews", identity(board));
-export const previewStatus = (store: Store, board: Parameters<typeof identity>[0]) => store.get<Preview>(key(board)) ?? null;
+export const previewStatus = (store: Store, board: Parameters<typeof identity>[0]) => store.get<Preview>(previewKey(board)) ?? null;
 /** Even an idle preview or an interrupted write protects this board from retirement. */
 export function hasRetainedPreview(store: Store, board: Board) {
-  const prefix = key(board);
+  const prefix = previewKey(board);
   if (store.statement("SELECT 1 FROM settings WHERE key = ? OR key GLOB ? LIMIT 1")
     .get(prefix, prefix + ":*")) return true;
   const directory = previewDirectory(store, board);
@@ -298,7 +298,7 @@ export function updatePreview(
     };
     preview.version++;
     delete preview.approved;
-    store.set(key(board), preview);
+    store.set(previewKey(board), preview);
   });
   // The intent survives process death. Serialize filesystem replacement with other Tot writers.
   return store.transaction(() => {
@@ -348,8 +348,8 @@ export function updatePreview(
     delete p.pending;
     p.version++;
     verifyPreviewFiles(store, p);
-    store.set(key(board), p);
-    store.set(key(board) + ":version:" + p.version, p.current);
+    store.set(previewKey(board), p);
+    store.set(previewKey(board) + ":version:" + p.version, p.current);
     return p;
   });
 }
@@ -366,8 +366,8 @@ export function approvePreview(store: Store, board: Board, version: unknown, sna
     verifyPreviewFiles(store, p);
     p.approved = { snapshot: p.current!.snapshot, by: "user", at: new Date().toISOString() };
     p.version++;
-    store.set(key(board), p);
-    store.set(key(board) + ":approval:" + p.version, { ...p.approved, selection: p.current });
+    store.set(previewKey(board), p);
+    store.set(previewKey(board) + ":approval:" + p.version, { ...p.approved, selection: p.current });
     return p;
   });
 }
@@ -413,7 +413,7 @@ export function approvedPreview(store: Store, board: Board, group?: string) {
 
 type WaitingOn = { id: string; title: string };
 type Queue = Record<string, { runId: string; reason?: string; waitingOn?: WaitingOn }>;
-const queueKey = (board: Board) => key(board) + ":handoffs";
+const queueKey = (board: Board) => previewKey(board) + ":handoffs";
 const storedQueue = (store: Store, board: Board) => store.get<Queue>(queueKey(board), {});
 function unfinishedPrerequisite(board: Board, id: string): WaitingOn | undefined {
   const assignments = new Map(board.assignments.map((task) => [task.id, task]));

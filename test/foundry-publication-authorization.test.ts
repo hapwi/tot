@@ -14,7 +14,7 @@ import { advancePreview, approvePreview, previewBoards, previewCatalog, previewS
 import { projectReview } from "../foundry/project-review.ts";
 import { pushPreparedReview } from "../foundry/pull-request.ts";
 import type { PreparedPublication } from "../foundry/publication.ts";
-import { resolveProjectBotPublicationAuthority } from "../src/chat/foundry-publication-authority.ts";
+import { foundryDiscardIntent, resolveProjectBotDiscardAuthority, resolveProjectBotPublicationAuthority } from "../src/chat/foundry-publication-authority.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import { contributorKey, sharedProjectWork, storedBoard, type WorkspaceActor } from "../foundry/workspace.ts";
 import { bindActingFor } from "../src/acting-for.ts";
@@ -157,6 +157,10 @@ test("Foundry audit continues through every workspace in stable pages", async (t
   assert.ok("workspaces" in last && last.workspaces);
   assert.equal(last.nextCursor, null);
   assert.equal(last.release?.commit, releaseCommit);
+  const summary = await audit({ action: "audit", summary: true });
+  assert.ok("workspaces" in summary && summary.workspaces);
+  assert.equal(summary.workspaces.length, 15);
+  assert.equal(summary.nextCursor, null);
   assert.deepEqual([...page.workspaces, ...last.workspaces].map((work) => work.owner),
     workspaces.toReversed().map((work) => work.actor.threadId));
   await assert.rejects(audit({ ...page.nextAudit, owner: first.actor.threadId }), /inventory changed/);
@@ -185,7 +189,8 @@ test("the project bot audits existing workspace heads and archives only verified
   const before = f.registeredState();
   const bots = [included.actor.parentId!];
   const actor = { ...included.actor, threadId: bots[0]!, botThreads: bots, managedRoot: included.actor.managedRoot! };
-  const use = async () => (board: ReturnType<typeof included.board>) => board.owner === live.actor.threadId;
+  const use = async () => (board: ReturnType<typeof included.board>) =>
+    board.owner === live.actor.threadId ? "A worker still has active or queued work in this workspace." : null;
   const call = async (args: Args) => projectReview(f.store, actor, args, () => {}, undefined, undefined, use);
   const unknown = "f".repeat(64);
   const snapshots = [included.board().head, pending.board().head, live.board().head, unknown];
@@ -235,6 +240,31 @@ test("the project bot audits existing workspace heads and archives only verified
   assert.ok("restored" in restored && restored.restored?.length === 1);
   assert.equal(previewBoards(f.store, actor.environmentId, actor.projectId, bots).length, 3);
   assert.deepEqual(f.registeredState(), before, "audit and history change never edit refs, index or working files");
+});
+
+test("cleanup can hide an idle empty workspace but preserves open, local and stopped work", async (t) => {
+  const f = fixture(t);
+  const [unused, local, paused, opened, withdrawn] = ["a", "b", "c", "d", "e"].map(f.workspace);
+  const source = git(f.root, "rev-parse", "HEAD");
+  for (const work of [unused!, paused!, opened!, withdrawn!])
+    sharedProjectWork(f.store, work.actor, { action: "open", sourceCommit: source });
+  sharedProjectWork(f.store, local!.actor, { action: "open", source: "working-tree" });
+  opened!.decide("assign", { id: "draft", title: "Draft", brief: "Do not lose this", paths: ["base.txt"] });
+  withdrawn!.decide("assign", { id: "unused", title: "Unused", brief: "Check a file", paths: ["base.txt"] });
+  withdrawn!.decide("withdraw", { id: "unused", evidence: "No longer needed" });
+  f.advanceRemote({ "other.txt": "Advance main independently" });
+  const base = unused!.actor, bot = base.parentId!;
+  const actor = { ...base, threadId: bot, botThreads: [bot], managedRoot: base.managedRoot! };
+  const result = await projectReview(f.store, actor, {
+    action: "archive", snapshots: [unused!, local!, paused!, opened!, withdrawn!].map((work) => work.board().head),
+  }, () => {}, undefined, undefined, async () => (board) =>
+    board.owner === paused!.actor.threadId ? "A worker was explicitly paused." : null);
+  assert.ok("results" in result && result.results);
+  assert.deepEqual(result.results.map(({status}) => status), ["archived", "retained", "retained", "retained", "archived"]);
+  assert.match(result.results[1]?.reason ?? "", /not verified on the default branch/);
+  assert.match(result.results[2]?.reason ?? "", /paused/);
+  assert.match(result.results[3]?.reason ?? "", /unintegrated work/);
+  assert.ok(existsSync(unused!.checkout));
 });
 
 test("the same Foundry owner can reconcile a publication conflict without changing the checkout or borrowing approval", async (t) => {
@@ -780,6 +810,54 @@ test("a signed composer ship survives old unrelated decisions but not its own pe
   gw.projectBot.runtimeRequests.pop();
   gw.projectBot.runtimeRequests.push(request("unmapped-question"));
   await assert.rejects(authority(), /decision for this release is still pending/);
+});
+
+test("signed Foundry deletion removes an inactive draft without touching other work or project files", async (t) => {
+  const f = fixture(t), w = f.workspace("a"), other = f.workspace("b");
+  for (const work of [w, other]) await runProjectWork(f.store, work.actor, { action: "open" });
+  w.propose("discarded", { "base.txt": "unshipped draft\n" }, "Draft");
+  advancePreview(f.store, w.board, f.root);
+  w.finish();
+  const preview = previewStatus(f.store, w.board())!;
+  assert.ok(existsSync(preview.path));
+  const gw = await signedGateway(f, w);
+  const threadId = w.actor.parentId!;
+  const actor = { ...w.actor, threadId, runId: gw.botRun.id, botThreads: [threadId],
+    managedRoot: w.actor.managedRoot! };
+  const authority = () => resolveProjectBotDiscardAuthority(
+    gw.chat, projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId),
+    gw.projectBot, gw.botRun,
+  );
+  const call = (snapshots: string[], reason: string | null = null) => projectReview(f.store, actor,
+    { action: "discard", snapshots }, () => {}, undefined, undefined, async () => () => reason, authority);
+  const snapshot = w.board().head, otherSnapshot = other.board().head, before = f.registeredState();
+  gw.recordUserRequest("Audit Foundry and tell me what could be deleted.", true);
+  await assert.rejects(call([snapshot]), /explicit chat instruction/);
+  gw.recordUserRequest("Delete Foundry workspace " + snapshot, true);
+  await assert.rejects(call([otherSnapshot]), /one workspace named/);
+  const paused = await call([snapshot], "A worker was paused.");
+  assert.ok("results" in paused && paused.results);
+  assert.match(paused.results[0]?.reason ?? "", /paused/);
+  assert.ok(existsSync(w.checkout));
+  const deleted = await call([snapshot]);
+  assert.ok("results" in deleted && deleted.results);
+  assert.equal(deleted.results[0]?.status, "deleted");
+  assert.equal(existsSync(w.checkout), false);
+  assert.equal(existsSync(preview.path), false);
+  assert.throws(w.board, /Workspace is unavailable/);
+  assert.equal(other.board().head, otherSnapshot);
+  assert.deepEqual(f.registeredState(), before);
+});
+
+test("Foundry discard requires a direct and scoped deletion instruction", () => {
+  assert.deepEqual(foundryDiscardIntent("okay any work in foundry needs to be removed and deleted. we dont need them."), { all: true });
+  assert.deepEqual(foundryDiscardIntent("Please delete all Foundry workspaces in this project."), { all: true });
+  assert.deepEqual(foundryDiscardIntent('Discard Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
+  for (const instruction of [
+    "Do not delete all Foundry workspaces.", "Could you delete all Foundry workspaces?",
+    "Delete all Foundry workspaces except Layout.", "Delete all old Foundry workspaces.",
+    "If we want it deleted it should be removed.", "Please give me a command to delete all Foundry workspaces.",
+  ]) assert.equal(foundryDiscardIntent(instruction), null, instruction);
 });
 
 test("signed chat shipment lets the project bot reuse and push the exact tree without a Workspace approval", async (t) => {

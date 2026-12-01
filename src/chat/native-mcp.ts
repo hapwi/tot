@@ -1,6 +1,7 @@
 import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
 import { projectReview } from "../../foundry/project-review.ts";
-import { hasPendingPublicationReview, resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
+import { recordFoundryAuditPage } from "./foundry-audit-progress.ts";
+import { hasPendingPublicationReview, resolveProjectBotDiscardAuthority, resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
 import { previewServices } from "../../foundry/processes.ts";
@@ -790,11 +791,24 @@ export class NativeMcp {
       ), async () => {
         const shell = await this.chat.rpc.shellSnapshot();
         guardReview();
-        return (board) => shell.threads.some((worker) =>
-          (worker.id === board.owner || worker.worktreePath === board.checkout) &&
-          Boolean(worker.activeRunId || worker.pendingRuntimeRequest ||
-            ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status)));
-      });
+        return (board) => {
+          for (const worker of shell.threads) {
+            if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
+            if (worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`))
+              return "A worker was explicitly paused or stopped in this workspace.";
+            if (worker.activeRunId || worker.pendingRuntimeRequest ||
+                ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))
+              return "A worker still has active or queued work in this workspace.";
+          }
+          return null;
+        };
+      }, async () => resolveProjectBotDiscardAuthority(
+        this.chat, request, await this.childScope(claims, true), activeRun,
+      ));
+      if (request?.originId && args.action === "audit" && !args.snapshot && !args.snapshots &&
+          !args.owner && !args.path && "nextAudit" in value && value.nextAudit !== undefined)
+        recordFoundryAuditPage(this.chat.store, this.chat.requireSession(), threadId,
+          request.originId, value.nextAudit);
       if ("pullRequest" in value && value.pullRequest) {
         const url = value.pullRequest.url;
         try {

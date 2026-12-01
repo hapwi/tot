@@ -1,4 +1,5 @@
 import {
+  useId,
   useState,
   useMemo,
   useSyncExternalStore,
@@ -6,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   type ContextType,
+  type ReactNode,
 } from "react";
 import { post } from "@/lib/api";
 import { machineEpoch, machineStorageKey, subscribeMachines } from "@/lib/machines";
@@ -22,7 +24,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Field, FieldLabel } from "@/components/ui/field";
+import {
+  ChevronRightIcon,
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleXIcon,
+  ExternalLinkIcon,
+  TerminalIcon,
+} from "@/components/icons";
+import { cn } from "@/lib/utils";
+import { SurfaceState } from "./surface-state";
 import type { previewCatalog } from "../../../../foundry/preview";
 import type { previewServerStatus } from "../../../../foundry/processes";
 import type { RunCommand } from "../../../../foundry/commands";
@@ -39,11 +50,16 @@ type Service = Workspace["services"][number];
 type Tone = "success" | "warning" | "destructive" | "secondary";
 export type WorkspaceState = {
   workspace: Workspace;
+  /** The workspace's human name. */
   label: string;
+  /** Secondary facts that tell same-named workspaces apart, such as "Preview 17". */
+  meta: string[];
   status: string;
   tone: Tone;
   /** Why the preview is waiting or failed, from live state. */
   explanation?: string;
+  /** The explanation only restates per-change state, which the full view lists row by row. */
+  aboutChanges?: boolean;
   running: boolean;
   url?: string;
   isDefault: boolean;
@@ -123,6 +139,7 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
     let status: string;
     let tone: Tone;
     let explanation: string | undefined;
+    let aboutChanges = false;
     if (p?.pending) {
       [status, tone] = ["Update interrupted", "destructive"];
       explanation =
@@ -132,12 +149,15 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
         ? [app ? "Running · change not added" : "Last preview available · change not added", "warning"]
         : ["Needs attention", "destructive"];
       explanation = `${title(failed[0])}: ${failed[1].reason}`;
+      aboutChanges = true;
     } else if (prerequisite) {
       [status, tone] = [app ? "Running · waiting for a change" : "Waiting for a change", "secondary"];
       explanation = `Waiting on ${prerequisite.title}.`;
+      aboutChanges = true;
     } else if (waiting.length) {
       [status, tone] = ["Adding handoffs", "warning"];
       explanation = `Adding ${waiting.map(([id]) => title(id)).join(", ")} to the preview.`;
+      aboutChanges = true;
     } else if (!current) {
       [status, tone] = ["No preview yet", "secondary"];
       explanation = "The project bot has not started a preview for this workspace.";
@@ -145,8 +165,10 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
       [status, tone] = missing.length
         ? [`Running · ${plural(missing.length, "handoff")} not included`, "warning"]
         : ["Running", "success"];
-      if (missing.length)
+      if (missing.length) {
         explanation = `Not in this preview yet: ${missing.map((a) => a.title).join(", ")}.`;
+        aboutChanges = true;
+      }
     } else if (starting) {
       [status, tone] = ["Starting app", "warning"];
       explanation = lastLine(starting.output) ?? "Waiting for the development server to respond.";
@@ -160,6 +182,7 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
         "warning",
       ];
       explanation = `Not in this preview yet: ${missing.map((a) => a.title).join(", ")}.`;
+      aboutChanges = true;
     } else {
       [status, tone] = [
         "App not running",
@@ -171,15 +194,15 @@ export function describeWorkspaces(items: readonly Workspace[]): WorkspaceState[
     }
     return {
       workspace,
-      label: [
-        workspace.title,
-        workspace.workspaceRef,
-        p?.current && !p.pending && `Preview ${p.version}`,
-        workspace.reviewed && "finished",
-      ].filter(Boolean).join(" · "),
+      label: workspace.title,
+      meta: [
+        p?.current && !p.pending ? `Preview ${p.version}` : "",
+        workspace.reviewed ? "Finished" : "",
+      ].filter(Boolean),
       status,
       tone,
       explanation,
+      aboutChanges,
       running: Boolean(app),
       url: app?.url,
       isDefault: false,
@@ -217,6 +240,43 @@ function saveWorkspacePreference(key: string, projectId: string, value: Workspac
   } catch {}
 }
 
+function Card({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={cn("rounded-xl border border-border bg-card shadow-xs", className)}>
+      {children}
+    </div>
+  );
+}
+
+function Count({ value }: { value: number }) {
+  return (
+    <span className="rounded-full bg-muted px-1.5 text-[10px] leading-4 tabular-nums text-muted-foreground">
+      {value}
+    </span>
+  );
+}
+
+function SectionTitle({ children, count }: { children: ReactNode; count?: number }) {
+  return (
+    <h3 className="flex items-center gap-1.5 px-1 text-ui font-medium text-foreground">
+      {children}
+      {count !== undefined && <Count value={count} />}
+    </h3>
+  );
+}
+
+/** A short workspace reference, shown only where same-named workspaces need telling apart. */
+function RefChip({ value }: { value: string }) {
+  return (
+    <code
+      title="Workspace reference"
+      className="inline-block rounded-md bg-muted px-1.5 py-0.5 align-middle font-mono text-[11px] text-foreground/70"
+    >
+      {value}
+    </code>
+  );
+}
+
 export function WorkspacePreview({ projectId }: { projectId: string }) {
   const { items, error, stale, epoch } = useWorkspaceInventory(projectId);
   const preferenceKey = machineStorageKey("tot:foundry-workspace:v1");
@@ -231,118 +291,211 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
     setSelection({ scope, value });
   }
   const nav = useContext(LocalNavigationContext);
+  const historyId = useId();
   const states = items ? describeWorkspaces(items) : [];
   const active = currentWorkspaces(states);
-  const older = states.length - active.length;
   const history = states.filter((state) => !active.includes(state));
   const chosen = active.find((s) => s.workspace.owner === owner) ??
     (showHistory ? history.find((s) => s.workspace.owner === owner) : undefined) ??
     active.find((s) => s.isDefault);
   const picker = active.length > 1;
-  const reviewingHistory = chosen && history.includes(chosen);
+  const reviewingHistory = !!chosen && history.includes(chosen);
   return (
-    <section className="h-full overflow-auto">
-      <div className="mx-auto flex max-w-3xl flex-col gap-5 p-4 sm:p-6">
-        <h2 className="text-lg font-semibold">Foundry preview</h2>
-        {error && (
-          <p role="status" className="text-ui text-muted-foreground">
-            {error} {items ? "Showing the last workspace state." : "Waiting to reconnect."}
-          </p>
-        )}
-        {stale && items?.length ? (
-          <p role="status" className="text-ui text-muted-foreground">Showing the last workspace state.</p>
-        ) : null}
-        {picker && (
-          <Field>
-            <FieldLabel htmlFor="preview-workspace">Workspace</FieldLabel>
-            <Select
-              value={reviewingHistory ? "" : chosen?.workspace.owner}
-              onValueChange={(value) => choose({ ...choice, owner: value })}
+    <section aria-label="Workspace" className="flex h-full min-h-0 flex-col">
+      {picker && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2.5">
+          <label htmlFor="preview-workspace" className="shrink-0 text-xs text-muted-foreground">
+            Workspace
+          </label>
+          <Select
+            value={reviewingHistory ? "" : chosen?.workspace.owner}
+            onValueChange={(value) => choose({ ...choice, owner: value })}
+          >
+            <SelectTrigger
+              id="preview-workspace"
+              size="sm"
+              className="min-w-0 flex-1 text-left sm:max-w-sm"
             >
-              <SelectTrigger
-                id="preview-workspace"
-                className="min-h-8 w-full text-left whitespace-normal data-[size=default]:h-auto"
-              >
-                <SelectValue className="min-w-0">
-                  <span className="min-w-0 break-words">{reviewingHistory ? "Choose an active workspace" : chosen?.label}</span>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
-                <SelectGroup>
-                  {active.map((s) => (
-                    <SelectItem
-                      key={s.workspace.owner}
-                      value={s.workspace.owner}
-                      className="[&>span:last-child]:min-w-0"
-                    >
-                      <span className="min-w-0 break-words">{s.label}</span>
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </Field>
-        )}
-        {chosen ? (
-          <>
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui">
-                {(!picker || reviewingHistory) && <strong className="min-w-0 break-words">{chosen.label}</strong>}
-                <Badge variant={chosen.tone}>{chosen.status}</Badge>
-                {picker && chosen.isDefault && <Badge variant="outline">Default</Badge>}
-              </div>
-              {chosen.explanation && (
-                <p className="break-words text-ui text-muted-foreground">{chosen.explanation}</p>
-              )}
-              {chosen.url && (
-                <Button className="mt-1 self-start" onClick={() => openUrl(nav, chosen.url!)}>
-                  Open running app
-                </Button>
-              )}
-            </div>
-            <PreviewDetails
-              key={JSON.stringify([epoch, projectId, chosen.workspace.owner])}
-              board={chosen.workspace}
-            />
-          </>
-        ) : (items || !error) && (
-          <p className="flex items-center gap-2 text-ui text-muted-foreground">
-            {items ? (
-              error || stale
-                ? "The last workspace list was empty."
-                : "No managed workspace yet. The preview appears here when the project bot starts one."
-            ) : (
-              <>
-                <Spinner className="size-3.5" />
-                Loading workspace…
-              </>
-            )}
-          </p>
-        )}
-        {older > 0 && (
-          <section aria-label="Workspace history" className="flex flex-col gap-2">
-            <Button variant="ghost" size="sm" className="self-start" aria-expanded={showHistory}
-              onClick={() => choose({ ...choice, history: !showHistory })}>
-              {showHistory ? "Hide workspace history" : `Workspace history (${older})`}
-            </Button>
-            {showHistory && (
-              <ul className="space-y-1">
-                {history.map((state) => (
-                  <li key={state.workspace.owner}>
-                    <Button variant="ghost" size="sm" className="h-auto whitespace-normal text-left"
-                      aria-pressed={state.workspace.owner === chosen?.workspace.owner}
-                      onClick={() => choose({ ...choice, owner: state.workspace.owner })}>
-                      {state.label}
-                    </Button>
-                  </li>
+              <SelectValue className="min-w-0">
+                <span className="min-w-0 truncate">
+                  {reviewingHistory ? "Choose a current workspace" : chosen?.label}
+                </span>
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
+              <SelectGroup>
+                {active.map((s) => (
+                  <SelectItem
+                    key={s.workspace.owner}
+                    value={s.workspace.owner}
+                    className="[&>span:last-child]:min-w-0"
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate">{s.label}</span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {[s.status, ...s.meta, s.workspace.workspaceRef].join(" · ")}
+                      </span>
+                    </span>
+                  </SelectItem>
                 ))}
-              </ul>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {error && !items ? (
+          <SurfaceState kind="error" message={`${error} Waiting to reconnect.`} />
+        ) : !items ? (
+          <SurfaceState kind="loading" label="Loading workspace…" />
+        ) : (
+          <div className="mx-auto flex max-w-3xl flex-col gap-5 pb-6">
+            {(error || stale) && (
+              <p role="status" className="mx-4 mt-3 rounded-lg bg-muted/60 px-3 py-2 text-ui-xs text-muted-foreground">
+                {error} Showing the last workspace state.
+              </p>
             )}
-          </section>
+            {chosen ? (
+              <>
+                {reviewingHistory && (
+                  <div
+                    role="note"
+                    className="mx-4 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-muted/40 px-3 py-2 text-ui-xs text-muted-foreground"
+                  >
+                    <span className="min-w-0 flex-1">
+                      An earlier workspace. It is read-only and kept for reference.
+                    </span>
+                    <Button variant="outline" size="xs" onClick={() => choose({ ...choice, owner: "" })}>
+                      Back to current workspace
+                    </Button>
+                  </div>
+                )}
+                <WorkspaceHeader state={chosen} onOpen={(url) => openUrl(nav, url)} />
+                <div className="flex flex-col gap-5 px-4">
+                  <PreviewDetails
+                    key={JSON.stringify([epoch, projectId, chosen.workspace.owner])}
+                    board={chosen.workspace}
+                  />
+                </div>
+              </>
+            ) : (
+              <SurfaceState
+                kind="empty"
+                title={error || stale ? "The last workspace list was empty" : "No workspace yet"}
+                description={
+                  error || stale
+                    ? undefined
+                    : "When the project bot starts building, its workspace and running app appear here."
+                }
+              />
+            )}
+            {history.length > 0 && (
+              <section aria-label="Workspace history" className="flex flex-col gap-2 px-4">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="self-start text-muted-foreground"
+                  aria-expanded={showHistory}
+                  aria-controls={historyId}
+                  onClick={() => choose({ ...choice, history: !showHistory })}
+                >
+                  <ChevronRightIcon
+                    data-icon="inline-start"
+                    className={cn("transition-transform motion-reduce:transition-none", showHistory && "rotate-90")}
+                  />
+                  Earlier workspaces ({history.length})
+                </Button>
+                {showHistory && (
+                  <Card className="overflow-hidden">
+                    <ul id={historyId} className="divide-y divide-border">
+                      {history.map((state) => {
+                        const current = state.workspace.owner === chosen?.workspace.owner;
+                        return (
+                          <li key={state.workspace.owner}>
+                            <button
+                              type="button"
+                              aria-pressed={current}
+                              onClick={() => choose({ ...choice, owner: state.workspace.owner })}
+                              className={cn(
+                                "flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+                                current && "bg-muted/60",
+                              )}
+                            >
+                              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                <span className="truncate text-ui font-medium text-foreground">{state.label}</span>
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                                  {state.meta.map((fact) => <span key={fact}>{fact}</span>)}
+                                  <RefChip value={state.workspace.workspaceRef} />
+                                </span>
+                              </span>
+                              {current ? (
+                                <span className="shrink-0 text-xs text-muted-foreground">Viewing</span>
+                              ) : (
+                                <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                              )}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </Card>
+                )}
+              </section>
+            )}
+          </div>
         )}
       </div>
     </section>
   );
+}
+
+function WorkspaceHeader({ state, onOpen }: { state: WorkspaceState; onOpen: (url: string) => void }) {
+  return (
+    <header data-workspace-header className="flex flex-col gap-3 px-4 pt-4">
+      <h2 className="text-lg leading-snug font-semibold text-balance break-words text-foreground">
+        {state.label}
+      </h2>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+        <Badge variant={state.tone} className="max-w-full whitespace-normal">{state.status}</Badge>
+        {state.meta.map((fact) => <span key={fact}>{fact}</span>)}
+        <RefChip value={state.workspace.workspaceRef} />
+      </div>
+      {state.explanation && !state.aboutChanges && (
+        <p className="break-words text-ui text-muted-foreground">{state.explanation}</p>
+      )}
+      {state.url && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <Button onClick={() => onOpen(state.url!)}>
+            Open running app
+            <ExternalLinkIcon data-icon="inline-end" />
+          </Button>
+          <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={state.url}>
+            {state.url.replace(/^https?:\/\//, "")}
+          </span>
+        </div>
+      )}
+    </header>
+  );
+}
+
+type Change = Workspace["assignments"][number];
+function changeState(board: Workspace, change: Change) {
+  const current = board.preview?.current;
+  const waiting = board.waiting?.[change.id];
+  if (waiting?.reason)
+    return { label: "Not added", tone: "text-destructive", icon: <CircleXIcon />, note: waiting.reason };
+  if (waiting?.waitingOn)
+    return {
+      label: "Waiting",
+      tone: "text-muted-foreground",
+      icon: <CircleDashedIcon />,
+      note: `Waiting on ${waiting.waitingOn.title}`,
+    };
+  if (waiting)
+    return { label: "Adding", tone: "text-(--tot-waiting)", icon: <Spinner className="motion-reduce:animate-none" /> };
+  if (current?.whole || current?.ids.includes(change.id))
+    return { label: "Included", tone: "text-(--tot-settled)", icon: <CircleCheckIcon /> };
+  return { label: "Not included", tone: "text-(--tot-waiting)", icon: <CircleDashedIcon /> };
 }
 
 function PreviewDetails({ board }: { board: Workspace }) {
@@ -350,50 +503,46 @@ function PreviewDetails({ board }: { board: Workspace }) {
   return (
     <>
       <section aria-label="In this preview" className="flex flex-col gap-2">
-        <h3 className="text-ui font-medium">In this preview</h3>
-        {current?.whole && (
-          <p className="text-ui text-muted-foreground">The entire reviewed workspace.</p>
-        )}
-        {board.assignments.length ? (
-          <ul className="flex flex-col gap-1.5">
-            {board.assignments.map((a) => {
-              const included = current?.whole || current?.ids.includes(a.id);
-              const waiting = board.waiting?.[a.id];
-              return (
-                <li key={a.id} className="flex items-baseline gap-3 text-ui">
-                  <span className="min-w-0 flex-1 break-words">{a.title}</span>
-                  <Badge
-                    variant={
-                      waiting?.reason
-                        ? "destructive"
-                        : waiting?.waitingOn
-                          ? "secondary"
-                          : waiting || !included
-                            ? "warning"
-                          : "success"
-                    }
-                  >
-                    {waiting?.reason
-                      ? "Not added"
-                      : waiting?.waitingOn
-                        ? `Waiting on ${waiting.waitingOn.title}`
-                        : waiting
-                          ? "Adding"
-                          : included
-                            ? "Included"
-                            : "Not included"}
-                  </Badge>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          !current?.whole && (
-            <p className="text-ui text-muted-foreground">
-              {current ? "The workspace source, before any handoff." : "No handoffs yet."}
+        <SectionTitle count={board.assignments.length || undefined}>In this preview</SectionTitle>
+        <Card className="overflow-hidden">
+          {board.assignments.length ? (
+            <ul className="divide-y divide-border">
+              {board.assignments.map((change) => {
+                const state = changeState(board, change);
+                const files = change.paths?.length ?? 0;
+                return (
+                  <li key={change.id} className="flex items-start gap-3 px-3 py-2.5">
+                    <span aria-hidden className={cn("mt-0.5 flex shrink-0 [&_svg]:size-3.5", state.tone)}>
+                      {state.icon}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-ui break-words text-foreground">{change.title}</span>
+                      {(state.note || files > 0) && (
+                        <span className="text-xs break-words text-muted-foreground">
+                          {state.note ?? plural(files, "file")}
+                        </span>
+                      )}
+                    </span>
+                    <span className={cn("shrink-0 text-xs font-medium", state.tone)}>{state.label}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="px-3 py-3 text-ui text-muted-foreground">
+              {current?.whole
+                ? "Everything in the reviewed workspace."
+                : current
+                  ? "The workspace source, before any changes were added."
+                  : "No changes handed off yet."}
             </p>
-          )
-        )}
+          )}
+          {current?.whole && board.assignments.length > 0 && (
+            <p className="border-t border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+              The preview runs the entire reviewed workspace.
+            </p>
+          )}
+        </Card>
       </section>
       <Terminals board={board} />
     </>
@@ -418,25 +567,26 @@ function Terminals({ board }: { board: Workspace }) {
   const nav = useContext(LocalNavigationContext);
   if (!board.services.length) return null;
   return (
-    <section aria-label="Terminals" className="flex flex-col gap-3 border-t pt-4">
-      <h3 className="text-ui font-medium">Terminals</h3>
+    <section aria-label="Terminals" className="flex flex-col gap-2">
+      <SectionTitle count={board.services.length}>Terminals</SectionTitle>
       {board.services.map((service) => {
         const name = board.commands.find((c) => c.id === service.name)?.name ?? service.name;
         return (
-          <div key={service.name} className="overflow-hidden rounded-lg border">
-            <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-ui">
+          <Card key={service.name} className="overflow-hidden">
+            <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-ui">
+              <TerminalIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate font-medium" title={service.command}>
                 {name}
               </span>
               <Badge variant={serviceTone(service)}>{serviceLabel(service)}</Badge>
               {service.state === "running" && service.url && (
-                <Button variant="ghost" size="sm" onClick={() => openUrl(nav, service.url)}>
+                <Button variant="ghost" size="xs" aria-label={`Open ${name}`} onClick={() => openUrl(nav, service.url)}>
                   Open
                 </Button>
               )}
             </div>
             <TerminalOutput text={service.output} command={service.command} />
-          </div>
+          </Card>
         );
       })}
     </section>

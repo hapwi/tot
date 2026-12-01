@@ -67,7 +67,8 @@ export async function auditWorkspaces(
       (args.fileOffset !== undefined && !path))
     throw new Error("Use a nonnegative fileOffset with one exact changed path.");
   const requested = Array.isArray(ids) ? [...new Set<string>(ids)] : undefined;
-  const page = requested ? [] : boards.slice(start, start + maxWorkspaces);
+  const summary = args.summary === true && !requested;
+  const page = requested ? [] : boards.slice(start, start + (summary ? 48 : maxWorkspaces));
   const nextCursor = start + page.length < boards.length && page.length
     ? inventoryCursor(page.at(-1)!) : null;
   const selections = (requested ? boards : page).flatMap((board) => {
@@ -191,7 +192,7 @@ export async function auditWorkspaces(
             continue;
           }
           counts[status]++;
-          if (examples.length < 20) examples.push({ path, status });
+          if (!summary && examples.length < 20) examples.push({ path, status });
         }
         return { ...counts, examples };
       }
@@ -209,6 +210,7 @@ export async function auditWorkspaces(
     moreWorkspaces: nextCursor !== null,
     nextCursor,
     nextAudit: nextCursor ? { action: "audit", cursor: nextCursor,
+      ...(summary ? { summary: true } : {}),
       ...(typeof args.owner === "string" ? { owner: args.owner } : {}),
       ...(typeof tag === "string" ? { releaseTag: tag } : {}) } : null,
   };
