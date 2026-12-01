@@ -1,10 +1,13 @@
 import type { Store } from "../src/store.ts";
+import { auditWorkspaces } from "./audit.ts";
+import { archiveHistory, historyArchive, unarchiveHistory } from "./archive-record.ts";
+import { previewServices } from "./processes.ts";
 import { runProjectWork } from "./actions.ts";
 import { checkedGroup, groupRecord, listGroups, recordGroupPullRequest } from "./groups.ts";
-import { previewBoards, previewStatus } from "./preview.ts";
+import { previewBoards, previewQueue, previewStatus } from "./preview.ts";
 import { publicationStatus, type PreparedPublication, type TrustedHostPublicationRequest } from "./publication.ts";
 import { openPreparedPullRequest } from "./pull-request.ts";
-import { isManagedTeamRoot, projectTeamTitle, storedBoard } from "./workspace.ts";
+import { isManagedTeamRoot, projectTeamTitle, storedBoard, type Board } from "./workspace.ts";
 
 type ReviewActor = {
   environmentId: string;
@@ -28,6 +31,7 @@ export async function projectReview(
   assertCurrent: (originId?: string) => void,
   refresh?: () => Promise<void>,
   resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
+  workspacesInUse?: () => Promise<(board: Board) => boolean>,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
@@ -35,9 +39,62 @@ export async function projectReview(
       (owner !== undefined && typeof owner !== "string") ||
       (group !== undefined && typeof group !== "string"))
     throw new Error("Choose an exact review from this project's Foundry workspace.");
-  const boards = previewBoards(store, actor.environmentId, actor.projectId, [...actor.botThreads])
+  const historyAction = action === "archive" || action === "unarchive";
+  const boards = previewBoards(store, actor.environmentId, actor.projectId, [...actor.botThreads],
+    action === "audit" || historyAction)
     .filter((board) => isManagedTeamRoot(actor.managedRoot, board.checkout) &&
       (owner === undefined || owner === board.owner));
+  if (action === "audit") return auditWorkspaces(store, actor.root, boards, args, assertCurrent);
+  if (historyAction) {
+    const ids = args.snapshots ?? (typeof snapshot === "string" ? [snapshot] : []);
+    if (!Array.isArray(ids) || !ids.length || ids.length > 12 ||
+        ids.some((id) => typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)))
+      throw new Error("Choose up to 12 exact workspace head snapshots from audit.");
+    // Unarchive is always reversible, even if the remote or original owner is no longer available.
+    if (action === "unarchive") {
+      const restored = boards.filter((board) => ids.includes(board.head) && historyArchive(store, board));
+      assertCurrent();
+      store.transaction(() => {
+        for (const board of restored) unarchiveHistory(store, board);
+      });
+      return { restored: restored.map((board) => ({ owner: board.owner, snapshot: board.head, title: projectTeamTitle(board) })) };
+    }
+    if (!workspacesInUse) throw new Error("The host could not verify which workspaces are still in use.");
+    const checked = await auditWorkspaces(store, actor.root, boards, { snapshots: ids }, assertCurrent);
+    const inUse = await workspacesInUse();
+    assertCurrent();
+    return store.transaction(() => ({
+      results: [...new Set<string>(ids)].map((id) => {
+        const matches = boards.filter((board) => board.head === id);
+        const prior = matches.length === 1 ? matches[0] : undefined;
+        const retained = (reason: string) => ({ snapshot: id, status: "retained", reason });
+        if (!prior) return retained("Choose one exact workspace owner and its current saved snapshot.");
+        const board = storedBoard(store, prior.environmentId, prior.checkout);
+        if (board.owner !== prior.owner || board.originId !== prior.originId ||
+            board.revision !== prior.revision || board.head !== prior.head)
+          return retained("The workspace changed during verification.");
+        if (historyArchive(store, board)) return { snapshot: id, status: "archived", owner: board.owner };
+        try { assertCurrent(board.originId); } catch {
+          return retained("This workspace is stopped, held or no longer available.");
+        }
+        const p = previewStatus(store, board);
+        if (!board.completed || inUse(board) || p?.pending ||
+            (p && previewServices(p.path).some((service) => service.state !== "stopped")) ||
+            Object.keys(previewQueue(store, board)).length ||
+            board.assignments.some((assignment) =>
+              assignment.status !== "integrated" && assignment.status !== "withdrawn" ||
+              assignment.status === "withdrawn" && assignment.files.some((file) =>
+                file.upload || file.versions.length || file.previous?.length)))
+          return retained("The workspace still has active work, a preview or a saved draft.");
+        const proof = checked.workspaces.find((item) => item.owner === board.owner && item.kind === "workspace");
+        const counts = proof?.defaultBranch;
+        if (!counts || !checked.defaultBranch?.compared || counts.notCompared || counts.diverged || counts.notIncluded)
+          return retained("The saved changes are not all verified on the default branch.");
+        archiveHistory(store, board, checked.defaultBranch.commit);
+        return { snapshot: id, status: "archived", owner: board.owner };
+      }),
+    }));
+  }
   const candidates = boards.flatMap((board) => listGroups(store, board).reverse()
     .filter((item) => (group === undefined || item.id === group) &&
       (board.completed?.outcome === "reviewed" || item.reconciledFrom))

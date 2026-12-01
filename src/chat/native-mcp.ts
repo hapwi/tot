@@ -766,7 +766,7 @@ export class NativeMcp {
             this.chat.store.get(`stop:${live.originId}`) ||
             continuationGate(this.chat.store, live.originId) ||
             this.chat.store.get(`report-only:${live.originId}`) ||
-            (args.action !== "list" && projection.thread.interactionMode === "plan") ||
+            (!["list", "audit"].includes(String(args.action)) && projection.thread.interactionMode === "plan") ||
             (originId && (this.chat.store.get(`stop:${originId}`) ||
               continuationGate(this.chat.store, originId))))
           throw new Error("This project review is unavailable, stopped or held.");
@@ -787,7 +787,14 @@ export class NativeMcp {
           throw new Error("The project review request changed.");
       }, async () => resolveProjectBotPublicationAuthority(
         this.chat, request, await this.childScope(claims, true), activeRun,
-      ));
+      ), async () => {
+        const shell = await this.chat.rpc.shellSnapshot();
+        guardReview();
+        return (board) => shell.threads.some((worker) =>
+          (worker.id === board.owner || worker.worktreePath === board.checkout) &&
+          Boolean(worker.activeRunId || worker.pendingRuntimeRequest ||
+            ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status)));
+      });
       if ("pullRequest" in value && value.pullRequest) {
         const url = value.pullRequest.url;
         try {

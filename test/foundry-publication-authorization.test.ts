@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { runProjectWork } from "../foundry/actions.ts";
 import { groupRecord, recordGroupCheck } from "../foundry/groups.ts";
-import { approvePreview, previewCatalog, previewStatus, updatePreview } from "../foundry/preview.ts";
+import { advancePreview, approvePreview, previewBoards, previewCatalog, previewStatus, updatePreview } from "../foundry/preview.ts";
 import { projectReview } from "../foundry/project-review.ts";
 import { pushPreparedReview } from "../foundry/pull-request.ts";
 import type { PreparedPublication } from "../foundry/publication.ts";
@@ -132,6 +132,60 @@ function fixture(t: test.TestContext) {
   };
   return { dir, store, root, secret, secretFile, remote, workspace, registeredState, advanceRemote };
 }
+
+test("the project bot audits existing workspace heads and archives only verified finished work", async (t) => {
+  const f = fixture(t);
+  const included = f.workspace("a");
+  const pending = f.workspace("b");
+  const live = f.workspace("c");
+  for (const work of [included, pending, live])
+    sharedProjectWork(f.store, work.actor, { action: "open", sourceCommit: git(f.root, "rev-parse", "HEAD") });
+  included.propose("include", { "base.txt": "included on main\n" }, "one");
+  pending.propose("pending", { "base.txt": "different change\n", "new.txt": "not on main\n" }, "two");
+  live.propose("running", { "removed.txt": "still in use\n" }, "three");
+  for (const work of [included, pending, live]) {
+    advancePreview(f.store, work.board, f.root);
+    work.finish();
+  }
+  const releaseCommit = git(f.root, "rev-parse", "HEAD");
+  git(f.root, "tag", "-am", "Released", "v0.73.7", releaseCommit);
+  git(f.root, "push", "-q", "origin", "refs/tags/v0.73.7");
+  f.advanceRemote({ "base.txt": "included on main\n", "removed.txt": "still in use\n" });
+  const remoteCommit = git(f.remote, "rev-parse", "main");
+  const before = f.registeredState();
+  const bots = [included.actor.parentId!];
+  const actor = { ...included.actor, threadId: bots[0]!, botThreads: bots, managedRoot: included.actor.managedRoot! };
+  const use = async () => (board: ReturnType<typeof included.board>) => board.owner === live.actor.threadId;
+  const call = async (args: Args) => projectReview(f.store, actor, args, () => {}, undefined, undefined, use);
+  const unknown = "f".repeat(64);
+  const snapshots = [included.board().head, pending.board().head, live.board().head, unknown];
+  const audit = await call({ action: "audit", snapshots, releaseTag: "v0.73.7" });
+  assert.ok("workspaces" in audit && audit.workspaces);
+  assert.deepEqual(audit.defaultBranch, { branch: "main", commit: remoteCommit, compared: true });
+  assert.deepEqual(audit.release, { tag: "v0.73.7", commit: releaseCommit, compared: true });
+  assert.deepEqual(audit.unavailableSnapshots, [unknown]);
+  assert.deepEqual(audit.workspaces.map(w => [w.owner, w.defaultBranch?.included, w.defaultBranch?.notIncluded,
+    w.defaultBranch?.diverged, w.release?.notIncluded]), [
+    [included.actor.threadId, 1, 0, 0, 1],
+    [pending.actor.threadId, 0, 1, 1, 2],
+    [live.actor.threadId, 1, 0, 0, 1],
+  ]);
+  const detail = await call({ action: "audit", snapshot: pending.board().head, path: "base.txt" });
+  assert.ok("file" in detail && detail.file);
+  assert.deepEqual([detail.file.base.text, detail.file.saved.text, detail.file.defaultBranch?.text],
+    ["base\n", "different change\n", "included on main\n"]);
+  const archive = await call({ action: "archive", snapshots });
+  assert.ok("results" in archive && archive.results);
+  assert.deepEqual(archive.results.map(result => result.status), ["archived", "retained", "retained", "retained"], JSON.stringify(archive));
+  assert.deepEqual(previewBoards(f.store, actor.environmentId, actor.projectId, bots).map(b => b.owner),
+    [live.actor.threadId, pending.actor.threadId]);
+  assert.ok(existsSync(included.checkout));
+  assert.equal(included.board().head, snapshots[0]);
+  const restored = await call({ action: "unarchive", snapshot: snapshots[0] });
+  assert.ok("restored" in restored && restored.restored?.length === 1);
+  assert.equal(previewBoards(f.store, actor.environmentId, actor.projectId, bots).length, 3);
+  assert.deepEqual(f.registeredState(), before, "audit and history change never edit refs, index or working files");
+});
 
 test("the same Foundry owner can reconcile a publication conflict without changing the checkout or borrowing approval", async (t) => {
   if (process.platform !== "linux" || !existsSync("/usr/bin/bwrap")) {
