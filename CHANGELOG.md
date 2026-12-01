@@ -66,7 +66,13 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.76.3 candidate
+## 0.76.4 candidate
+
+- Project bots check accessible evidence for concrete questions and give a short answer with the result.
+
+## 0.76.3 - 2026-12-01
+
+Published as [`v0.76.3`](https://github.com/hapwi/tot/releases/tag/v0.76.3) from `f8776959a4030f7dadd616edbd21335ab208fa47`. GitHub release `465525982` was marked Latest stable with twelve verified assets.
 
 - A combined request to stop editing and discard Foundry work can remove a workspace paused by that same request after its worker finishes stopping.
 
