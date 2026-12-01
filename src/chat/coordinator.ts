@@ -16,7 +16,7 @@ import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
-import { inspectProjectFiles, projectFilesTool } from "./project-files-tool.ts";
+import { inspectProjectFiles, projectFilesTool, writeProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
@@ -3991,6 +3991,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (monitor && !isPullRequestWatchRead(body.params?.name))
           throw new Error("Pull request watches can read status and report updates. Further action needs an authorized request.");
       }
+      let nativeImageThread: string | undefined;
       if (projectBot && childProjection && body.method === "tools/call") {
         const args = body.params?.arguments;
         const tool = body.params?.name;
@@ -3998,6 +3999,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const workerRead = (tool==="tot_project_preview" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
+        if (tool === projectFilesTool.name && args?.action === "write") {
+          const ref = childProjection.providerThreads.find(thread => thread.id === owner.run.providerThreadId)?.nativeThreadRef;
+          if (ref?.driver === "codex" && ref.strength === "strong") nativeImageThread = ref.nativeId;
+        }
         const monitor = prWatchNotice(childProjection.messages.find((message) =>
           message.id === owner.run.userMessageId));
         const binding = projectBotBinding(
@@ -4230,8 +4235,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           assertInvocation();
           if (this.store.get("connection")?.environmentId !== session.environmentId)
             throw new Error("The registered checkout belongs to a different host.");
-          const value = await inspectProjectFiles(this.store, childProjection.thread.projectId,
-            (params.arguments ?? {}) as Record<string, unknown>);
+          const args = (params.arguments ?? {}) as Record<string, unknown>;
+          if (args.action === "write") {
+            const modes = [childProjection.thread.runtimeMode, session.selection.runtimeMode,
+              this.store.get("chat-access-ceiling", "approval-required")];
+            if (childProjection.thread.interactionMode === "plan" ||
+                modes.some(mode => !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
+              throw new Error("Direct project edits require an edit-enabled run. Use the project's approval-aware worker for this change.");
+          }
+          const value = args.action === "write"
+            ? writeProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
+            : await inspectProjectFiles(this.store, childProjection.thread.projectId, args);
           assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result: {
             structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],

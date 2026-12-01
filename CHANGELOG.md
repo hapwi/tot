@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can make focused edits in their own checkout and save generated images there when project editing is enabled.
+
 - Image generation in a thread shows as one simple shimmering row that names who is making the image: the project bot, such as Hapstack, or Tot for its own work. When a finished reply links a generated image that is also attached, the image previews once and the attachment stays available as a file. Other images still preview.
 
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
