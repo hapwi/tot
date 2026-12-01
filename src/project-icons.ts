@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { localWorkerConnection } from "./provider/host-source.ts";
@@ -45,6 +45,24 @@ function safeIcon(root: string, candidate: string) {
   }
 }
 
+// Plugin projects can publish their artwork under a project-specific filename.
+function pluginIcon(root: string) {
+  try {
+    const manifest = resolve(root, "plugin.json");
+    const stat = lstatSync(manifest);
+    if (!stat.isFile() || stat.size > 256 * 1024) return null;
+    const ui = JSON.parse(readFileSync(manifest, "utf8"))?.extensions?.["com.openai"]?.interface;
+    for (const path of [ui?.composerIcon, ui?.logo]) {
+      if (typeof path !== "string" || isAbsolute(path)) continue;
+      const icon = safeIcon(root, path);
+      if (icon) return icon;
+    }
+  } catch {
+    // Missing or malformed optional project metadata falls back to conventional names.
+  }
+  return null;
+}
+
 // Only registered host-local projects and images inside their real checkout are addressable.
 function iconSource(store: Store, projectId: string | null, environmentId?: string) {
   const connection = store.get("connection");
@@ -60,6 +78,8 @@ function iconSource(store: Store, projectId: string | null, environmentId?: stri
     const root = realpathSync(project.workspaceRoot);
     const chosen = project.faviconPath && safeIcon(root, project.faviconPath);
     if (chosen) return chosen;
+    const declared = pluginIcon(root);
+    if (declared) return declared;
     for (const name of candidates) {
       const icon = safeIcon(root, name);
       if (icon) return icon;

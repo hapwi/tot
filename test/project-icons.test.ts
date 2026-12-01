@@ -67,6 +67,17 @@ test("project favicons use exact discovered metadata with a bounded root and fal
   project.faviconPath = null;
   discover();
   assert.equal(projectIcon(store, "p"), null);
+  mkdirSync(join(root, "assets"));
+  const asset = join(root, "assets", "hapstack-logo.png");
+  writeFileSync(asset, "shipped icon");
+  const manifest = (composerIcon: string) => writeFileSync(join(root, "plugin.json"),
+    JSON.stringify({ extensions: { "com.openai": { interface: { composerIcon } } } }));
+  manifest("./assets/hapstack-logo.png");
+  project.faviconPath = join(root, "assets", "logo.png");
+  discover();
+  assert.equal(projectIcon(store, "p")?.bytes.toString(), "shipped icon");
+  manifest("../private.png");
+  assert.equal(projectIcon(store, "p"), null);
 });
 
 test("an open client's discovery can pick up a new icon, replace it and return to the folder", (t) => {
