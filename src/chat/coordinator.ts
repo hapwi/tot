@@ -909,7 +909,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
       }
     }
-    if (this.synchronized && session.activeInputId) this.personaTot.recoverActive(session);
+    if (this.synchronized) {
+      if (session.activeInputId) this.personaTot.recoverActive(session);
+      // A verified read in an existing project thread does not consume the lead's
+      // model turn or wait for an unrelated question or approval in main chat.
+      this.personaTot.deliverAuditNext();
+    }
     if (
       session.nativeChildGate ||
       automationPaused(this.store, session) ||

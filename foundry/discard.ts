@@ -11,7 +11,16 @@ import { boardKey, discussionPrefix, isManagedTeamRoot, type Board } from "./wor
 
 export type DiscardAuthority = {
   intent: { all: true } | { selection: string };
+  requestKey: string;
   assertCurrent: () => void;
+};
+
+export type DiscardTarget = Pick<Board,
+  "checkout" | "projectId" | "environmentId" | "owner" | "projectBot" | "originId" | "head" | "revision">;
+
+export const discardTarget = (board: Board): DiscardTarget => {
+  const { checkout, projectId, environmentId, owner, projectBot, originId, head, revision } = board;
+  return { checkout, projectId, environmentId, owner, projectBot, originId, head, revision };
 };
 
 type Receipt = { workspaceIdentity: string; previewIdentity: string | null; deleted: boolean };
@@ -24,10 +33,18 @@ const directory = (path: string) => {
   return `${stat.dev}:${stat.ino}`;
 };
 
+const discardReceiptKey = (target: DiscardTarget) => "foundry-discard:" + createHash("sha256")
+  .update(JSON.stringify([
+    boardKey(target.environmentId, target.checkout), target.projectId, target.owner, target.revision, target.head,
+  ])).digest("hex");
+
+export const alreadyDiscarded = (store: Store, target: DiscardTarget) =>
+  store.get<Receipt>(discardReceiptKey(target))?.deleted === true;
+
 /** Delete only the Foundry workspace, draft records and private preview, never the registered project. */
 export function discardWorkspace(
   store: Store,
-  workspace: Board,
+  workspace: DiscardTarget,
   root: string,
   managedRoot: string,
   guard: () => void,
@@ -35,9 +52,7 @@ export function discardWorkspace(
   if (!isManagedTeamRoot(managedRoot, workspace.checkout))
     return retained("Only a Tot-managed workspace can be discarded.");
   const key = boardKey(workspace.environmentId, workspace.checkout);
-  const receiptKey = "foundry-discard:" + createHash("sha256")
-    .update(JSON.stringify([key, workspace.projectId, workspace.owner, workspace.revision, workspace.head]))
-    .digest("hex");
+  const receiptKey = discardReceiptKey(workspace);
   const old = store.get<Receipt>(receiptKey);
   if (old?.deleted) return { status: "deleted" as const };
   const board = store.get<Board>(key);

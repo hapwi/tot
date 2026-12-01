@@ -28,6 +28,7 @@ import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { StateProjector } from "../src/state-feed.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { PersonaTotMessages, type PersonaTotMessage } from "../src/chat/persona-tot-messages.ts";
+import { recordFoundryAuditPage } from "../src/chat/foundry-audit-progress.ts";
 import type { ChatCommand, ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
@@ -300,6 +301,36 @@ test("Tot and its native workers recall only findings in their own conversation"
   assert.equal(scoped.result.structuredContent.matches.length, 1);
   assert.equal((await f.invoke("tot_thread_findings", { query: "calendar", threadId: "thread" }, claims)).result.isError, true);
   assert.equal((await f.invoke("tot_thread_findings", { query: "calendar" }, { ...claims, runtimeProviderSessionId: "old" })).result.isError, true);
+});
+
+test("a saved Foundry audit continues while the lead is on another active turn", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  const threadId = "tot-project-bot:calendar";
+  t.mock.method(actAs, "threadIdsOf", () => [threadId]);
+  const sends: unknown[][] = [];
+  actAs.delivery = {
+    send: async (...args) => { sends.push(args); },
+    read: async () => null,
+    working: () => false,
+  };
+  f.chat.catalogSubscription = true;
+  f.chat.subscription = true;
+  f.chat.suggestionThread = f.session.threadId;
+  f.chat.budgeting = Promise.resolve();
+  f.store.set("chat-session:session", { ...f.session, nativeChildGate: true });
+  const page = { action: "audit", cursor: "a".repeat(64) };
+  recordFoundryAuditPage(f.store, f.session, threadId, "input", page);
+  assert.equal(f.chat.personaTot.followThrough({
+    personaId: "calendar", personaName: "Calendar", threadId, runId: "bot-run",
+    sourceWorkId: "input", userRequest: true, reply: "Here's the first page.",
+  }), true);
+
+  T3ChatCoordinator.prototype.recover.call(f.chat);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0]?.at(-1), { threadId, continuation: true });
+  assert.equal(f.chat.requireSession().activeInputId, f.session.activeInputId);
 });
 
 test("persona handoffs retry before dispatch and reconcile an interrupted send with its exact command", async (t) => {

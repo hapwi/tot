@@ -712,7 +712,7 @@ export class PersonaThreads {
           );
         if (!lead || lead.archivedAt || lead.deletedAt || this.main.session()?.threadId !== lead.id)
           throw new Error("Tot's lead conversation changed before project bot dispatch.");
-        if (!previous?.dispatch) {
+        if (!previous?.dispatch && !options.continuation) {
           const activity = projectActivity(
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
@@ -797,6 +797,13 @@ export class PersonaThreads {
           ...(!queue ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
           dispatchMode: { type: queue ? "queue_after_active" : "start_immediately" },
         } as unknown as ChatCommand);
+      if (persona.projectBot && options.continuation && sourceWorkId) {
+        const live = this.main.session();
+        if (!live || live.id !== session.id || live.epoch !== session.epoch ||
+            live.environmentId !== session.environmentId ||
+            this.main.store.get(`stop:${sourceWorkId}`) || continuationGate(this.main.store, sourceWorkId))
+          throw new Error("The original request changed or is held. No continuation was sent.");
+      }
       const pending: Pending = previous ?? {
         threadId,
         messageId,
@@ -1398,6 +1405,9 @@ export class PersonaThreads {
               const attachments = item.attachments.filter(
                 (attachment) => !pending.attachmentIds?.includes(attachment.id),
               );
+              // Automatic follow-through is already visible as work activity. Keep its
+              // intermediate prose in the owner thread, but never withhold an attachment.
+              if (pending.continuation && !attachments.length) continue;
               const alreadyRelayed = item.id && pending.progressIds?.includes(item.id);
               if (
                 !item.id ||
