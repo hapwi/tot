@@ -853,6 +853,38 @@ test("signed Foundry deletion removes an inactive draft without touching other w
   assert.deepEqual(f.registeredState(), before);
 });
 
+test("stop and discard resolves the previously paused worker and pins only its workspace", async (t) => {
+  const f = fixture(t), w = f.workspace("a"), other = f.workspace("b");
+  for (const work of [w, other]) await runProjectWork(f.store, work.actor, { action: "open" });
+  const gw = await signedGateway(f, w);
+  const threadId = w.actor.parentId!;
+  const actor = { ...w.actor, threadId, runId: gw.botRun.id, botThreads: [threadId], managedRoot: w.actor.managedRoot! };
+  const authority = () => resolveProjectBotDiscardAuthority(gw.chat,
+    projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId), gw.projectBot, gw.botRun);
+  let workers = [w.actor.threadId, other.actor.threadId];
+  const call = (args: Args = {}) => projectReview(f.store, actor, { action: "discard", ...args },
+    () => {}, undefined, undefined, async (selectedOwner) => (board) =>
+      selectedOwner === board.owner ? null : "Previously paused", authority, async () => workers);
+  const instruction = "stop the work thats going on and get rid of the foundry snapshot if you did create one";
+  gw.recordUserRequest(instruction, true, "later-cleanup");
+  await assert.rejects(call({ scope: "all" }), /no scope/);
+  await assert.rejects(call(), /ambiguous/);
+  workers = [w.actor.threadId];
+  await assert.rejects(call({ snapshot: w.board().head, owner: other.actor.threadId }), /does not match/);
+  assert.ok(existsSync(w.checkout));
+  const result = await call({ snapshot: w.board().head, owner: w.actor.threadId });
+  assert.ok("results" in result && result.results?.[0]?.status === "deleted");
+  workers = [other.actor.threadId];
+  assert.deepEqual(await call(), result);
+  assert.ok(existsSync(other.checkout));
+  gw.recordUserRequest(instruction, true, "no-workspace");
+  workers = ["a worker with no board"];
+  assert.deepEqual(await call(), { results: [] });
+  workers = [other.actor.threadId];
+  assert.deepEqual(await call(), { results: [] });
+  assert.ok(existsSync(other.checkout));
+});
+
 test("one signed project-wide cleanup covers all saved workspaces without harvesting snapshot IDs", async (t) => {
   const f = fixture(t);
   const workspaces = [..."0123456789abcdef"].map((id) => f.workspace(id));
@@ -925,6 +957,8 @@ test("Foundry discard requires a direct and scoped deletion instruction", () => 
   assert.deepEqual(foundryDiscardIntent('Yeah, get rid of the Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
   assert.deepEqual(foundryDiscardIntent('Discard Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
   for (const instruction of [
+    "Stop working and delete the Foundry snapshot if the build passes.",
+    "Do not delete the Foundry snapshot.",
     "Stop working and delete all Foundry work. Keep the icon changes.",
     "Stop working and delete all Foundry work except my draft.",
     "Do not delete all Foundry workspaces.", "Could you delete all Foundry workspaces?",
