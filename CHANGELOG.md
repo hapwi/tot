@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.75.0 candidate
+## 0.75.0 - 2026-12-01
+
+Published as [`v0.75.0`](https://github.com/hapwi/tot/releases/tag/v0.75.0) from `dc08959a8f469ad72669d690ab3687aaa9b91893`. GitHub release `464607236` was marked Latest stable with twelve verified assets.
 
 - Ask the project bot to ship a named change and leave another out. Recovering saved worker edits now carries forward the original instructions and prerequisites.
 
