@@ -105,6 +105,7 @@ export async function controlProjectWorker(
   input: unknown,
   assertCurrent = () => {},
   botThreadId?: string,
+  pauseOriginId?: string,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
@@ -319,6 +320,7 @@ export async function controlProjectWorker(
       store.set(`stopped-run:${runId}`, {
         threadId,
         stopMode: "pause",
+        pauseOriginId: queue.length ? undefined : paused ? stop.pauseOriginId : pauseOriginId,
         requestedAt: paused ? stop.requestedAt : new Date().toISOString(),
         pausedQueueRunIds: paused
           ? stop.pausedQueueRunIds

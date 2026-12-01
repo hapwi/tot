@@ -794,7 +794,12 @@ export class NativeMcp {
         return (board) => {
           for (const worker of shell.threads) {
             if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
-            if (worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`))
+            const stop = worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`);
+            const pausedForThisDiscard = args.action === "discard" && request?.originId &&
+              typeof stop === "object" && stop?.stopMode === "pause" &&
+              stop.threadId === worker.id && stop.pauseOriginId === request.originId &&
+              !stop.pausedQueueRunIds?.length && ["interrupted", "cancelled"].includes(worker.status);
+            if (stop && !pausedForThisDiscard)
               return "A worker was explicitly paused or stopped in this workspace.";
             if (worker.activeRunId || worker.pendingRuntimeRequest ||
                 ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))
@@ -903,6 +908,7 @@ export class NativeMcp {
       return this.projectWorkers(projection, guardInventory, args);
     }
     if (workerControl && isRecord(claims)) {
+      let pauseOriginId: string | undefined;
       if (args.action !== "read" && args.action !== "list") {
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, projection);
         const binding = projectBotBinding(
@@ -933,9 +939,10 @@ export class NativeMcp {
             }
           }
           workerControlEvidence(userText, args.evidence);
+          if (args.action === "pause" && binding) pauseOriginId = binding.originId;
         }
       }
-      const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id);
+      const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id, pauseOriginId);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
     if (cleanup) {

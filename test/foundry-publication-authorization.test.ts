@@ -841,7 +841,7 @@ test("signed Foundry deletion removes an inactive draft without touching other w
   assert.ok("results" in paused && paused.results);
   assert.match(paused.results[0]?.reason ?? "", /paused/);
   assert.ok(existsSync(w.checkout));
-  gw.recordUserRequest("yeah get rid of all foundry work and all old workspaces", true);
+  gw.recordUserRequest("i think you can stop making changes and get rid of any foundry work. its not needed. we ae updating tot outside this app", true);
   const deleted = await call([snapshot, otherSnapshot], other.actor.threadId);
   assert.ok("results" in deleted && deleted.results);
   assert.equal(deleted.results[0]?.status, "deleted");
@@ -887,7 +887,7 @@ test("one signed project-wide cleanup covers all saved workspaces without harves
   await assert.rejects(call(), /explicit chat instruction/);
   gw.recordUserRequest("Delete Foundry workspace " + first!.board().head, true);
   await assert.rejects(call(), /names one Foundry workspace/);
-  gw.recordUserRequest("yeah get rid of all foundry work and all old workspaces", true);
+  gw.recordUserRequest("i think you can stop making changes and get rid of any foundry work. its not needed. we ae updating tot outside this app", true);
   await assert.rejects(call({ action: "discard", scope: "all", owner: first!.actor.threadId }), /uses only/);
   gw.projectBot.runtimeRequests.push({
     id: "question", nodeId: "unknown-node", providerTurnId: null, nativeRequestRef: null,
@@ -925,6 +925,8 @@ test("Foundry discard requires a direct and scoped deletion instruction", () => 
   assert.deepEqual(foundryDiscardIntent('Yeah, get rid of the Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
   assert.deepEqual(foundryDiscardIntent('Discard Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
   for (const instruction of [
+    "Stop working and delete all Foundry work. Keep the icon changes.",
+    "Stop working and delete all Foundry work except my draft.",
     "Do not delete all Foundry workspaces.", "Could you delete all Foundry workspaces?",
     "Delete all Foundry workspaces except Layout.", "Delete all old Foundry workspaces.",
     "If we want it deleted it should be removed.", "Please give me a command to delete all Foundry workspaces.",

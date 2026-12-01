@@ -66,6 +66,10 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
+## 0.76.3 candidate
+
+- A combined request to stop editing and discard Foundry work can remove a workspace paused by that same request after its worker finishes stopping.
+
 ## 0.76.2 candidate
 
 - Project leads default new edits to Foundry, including single-file changes. Tot recognizes project artwork declared in a plugin manifest when the conventional logo file is absent.
