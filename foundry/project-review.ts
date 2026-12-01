@@ -95,6 +95,13 @@ export async function projectReview(
       throw new Error("Choose up to 12 exact workspace head snapshots from audit.");
     if (action === "discard") {
       const authority = await resolveDiscard?.(allDrafts);
+      // An authenticated project inventory with zero targets needs no deletion permission.
+      // Authorized replays still take the receipt path below to return the original counts.
+      if (!authority && allDrafts && projectBoards.length === 0) {
+        assertCurrent();
+        return { scope: "all", checked: 0, deleted: 0, retained: 0, retentionReasons: [],
+          results: [], omittedDetails: 0 } satisfies DiscardSummary;
+      }
       if (!authority)
         throw new Error("Deleting saved work needs an explicit chat instruction naming the Foundry workspace or all Foundry work in this project." +
           (allDrafts ? " Ask the user to confirm deleting all Foundry work in this project. A direct reply such as \"delete it all\" authorizes this cleanup." : ""));

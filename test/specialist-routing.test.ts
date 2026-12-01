@@ -139,6 +139,9 @@ test("Tot manages a Claude timer itself and dispatches explicit development to i
     { id:"other",title:"Tot",workspaceRoot:"/projects/unrelated",repositoryIdentity:{canonicalKey:"github.com/other/tot"} },
   ] } as never);
   const [source,other] = actAs.projectBots();
+  assert.equal(actAs.route(store, "Clean up Foundry work in Renamed checkout").recipient?.id, source.id);
+  assert.equal(actAs.route(store, "Delete all Foundry work", { projectId: "other" }).recipient?.id, other.id);
+  assert.equal(actAs.route(store, "Clean up Foundry work").recipient, undefined);
   assert.ok(source.selfSource);
   assert.equal(other.selfSource, undefined);
   const sent: string[] = [];

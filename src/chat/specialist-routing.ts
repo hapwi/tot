@@ -146,6 +146,15 @@ export function routeSpecialists(
   if (!hostTools && source.length === 1 && /\b(?:hapwi\/tot|tot(?:['’]s)? (?:source(?: code)?|repo(?:sitory)?|codebase))\b/i.test(plain) &&
       /\b(?:edit|add|fix|implement|build|develop|change|review|inspect|test|work on)\b/i.test(plain))
     return explicit(source[0]);
+  if (invocation.type !== "create" && /\bfoundry\b/i.test(plain) &&
+      /\b(?:clean up|cleanup|delete|discard|remove|get rid of)\b/i.test(plain)) {
+    const projects = entries.filter((entry) => entry.role === "Project bot");
+    if (selection.projectId) return explicit(projects.find((entry) => entry.projectId === selection.projectId));
+    const destination = /\b(?:in|for) (?:the )?(.+?)(?: project)?[.!]?$/i.exec(plain.trim())?.[1]?.toLowerCase();
+    const named = projects.filter((entry) => entry.name.toLowerCase() === destination);
+    if (named.length === 1) return explicit(named[0]);
+    return explicit(undefined);
+  }
   if (
     invocation.type === "create" ||
     addressesTot(plain) ||
