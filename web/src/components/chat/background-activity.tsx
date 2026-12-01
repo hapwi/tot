@@ -230,9 +230,8 @@ export function BackgroundActivity() {
         const busy = work.roots.some((root) => root.working && !root.attention) ||
           [...work.workers.values()].some((worker) => !worker.attention && !worker.paused) ||
           extraWorking || Boolean(summary?.working);
-        const label = delivery.get(persona.id)?.label ??
-          attentionLabel(request) ?? (summary?.attention ? summary.label : null) ??
-          (extra?.row.attention ? extra.row.label : null) ?? summary?.label ??
+        const label = attentionLabel(request) ?? (summary?.attention ? summary.label : null) ??
+          (extra?.row.attention ? extra.row.label : null) ?? delivery.get(persona.id)?.label ?? summary?.label ??
           (busy ? `${persona.name} is working` : work.waiting ? "Waiting for worker results" :
             [...work.workers.values()].some((worker) => worker.paused) ? "Worker paused" : extra?.row.label ?? "Working");
         return (

@@ -697,17 +697,17 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
     thread: nativeThread("tot-main"),
     runs: [nativeRun("main-run", "tot-main", "completed", { userMessageId: a.originId })],
   });
-  function recordUserRequest(request: string, composer = false) {
+  function recordUserRequest(request: string, composer = false, originId = a.originId) {
     bindActingFor(f.store, {
       route: "persona", environmentId: a.environmentId, threadId: a.parentId, messageId: botRun.userMessageId,
-      projectId: a.projectId, originId: a.originId, dispatch: "act-as-pending:project-bot",
+      projectId: a.projectId, originId, dispatch: "act-as-pending:project-bot",
     });
     if (composer)
-      f.store.set("project-bot-input:" + a.originId, JSON.stringify([
+      f.store.set("project-bot-input:" + originId, JSON.stringify([
         "main-session", "main-epoch", a.environmentId, null, "project-bot", request,
       ]));
-    main.messages = main.messages.filter((item) => item.id !== a.originId);
-    main.messages.push(nativeMessage(a.originId, {
+    main.messages = main.messages.filter((item) => item.id !== originId);
+    main.messages.push(nativeMessage(originId, {
       threadId: main.thread.id, runId: composer ? null : main.runs[0].id,
       text: composer ? request + '\n\n<tot-act-as>{"invoke":"project-bot"}</tot-act-as>' : request,
       creationSource: composer ? "server" : "web",
@@ -932,6 +932,37 @@ test("Foundry discard requires a direct and scoped deletion instruction", () => 
     "Get rid of all Foundry work and all old Git worktrees.",
     "Get rid of all Foundry work and all old workspaces if all the builds are finished.",
   ]) assert.equal(foundryDiscardIntent(instruction), null, instruction);
+});
+
+test("a direct reply confirms only the project-wide cleanup the host just refused", async (t) => {
+  const f = fixture(t), w = f.workspace("a");
+  await runProjectWork(f.store, w.actor, { action: "open" });
+  const gw = await signedGateway(f, w);
+  const threadId = w.actor.parentId!;
+  const actor = { ...w.actor, threadId, runId: gw.botRun.id, botThreads: [threadId],
+    managedRoot: w.actor.managedRoot! };
+  const authority = (projectWide: boolean) => resolveProjectBotDiscardAuthority(
+    gw.chat, projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId),
+    gw.projectBot, gw.botRun, projectWide,
+  );
+  const call = () => projectReview(f.store, actor, { action: "discard", scope: "all" }, () => {},
+    undefined, undefined, async () => () => null, authority);
+  gw.recordUserRequest("delete it all", false, "unprompted");
+  assert.equal(await authority(true), null, "a bare reply is not authority without a refused request");
+  gw.recordUserRequest("okay can we get rid of the workspace stuff now ?", false, "ask");
+  await assert.rejects(call(), /explicit chat instruction.*delete it all/);
+  assert.ok(existsSync(w.checkout));
+  gw.recordUserRequest("hi", false, "unrelated");
+  gw.recordUserRequest("delete it all", false, "late");
+  assert.equal(await authority(true), null, "only the next message can confirm");
+  gw.recordUserRequest("okay can we get rid of the workspace stuff now ?", false, "ask-again");
+  await assert.rejects(call(), /explicit chat instruction/);
+  gw.recordUserRequest("delete it all", false, "confirm");
+  assert.equal(await authority(false), null, "a reply does not authorize a named-workspace discard");
+  assert.deepEqual((await authority(true))?.intent, { all: true });
+  const result = await call();
+  assert.ok("scope" in result && result.scope === "all" && result.deleted === 1);
+  assert.equal(existsSync(w.checkout), false);
 });
 
 test("signed chat shipment lets the project bot reuse and push the exact tree without a Workspace approval", async (t) => {

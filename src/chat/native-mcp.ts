@@ -802,8 +802,8 @@ export class NativeMcp {
           }
           return null;
         };
-      }, async () => resolveProjectBotDiscardAuthority(
-        this.chat, request, await this.childScope(claims, true), activeRun,
+      }, async (projectWide) => resolveProjectBotDiscardAuthority(
+        this.chat, request, await this.childScope(claims, true), activeRun, projectWide,
       ));
       if (request?.originId && args.action === "audit" && !args.snapshot && !args.snapshots &&
           !args.owner && !args.path && "nextAudit" in value && value.nextAudit !== undefined)

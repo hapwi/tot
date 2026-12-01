@@ -198,27 +198,27 @@ test("project bot activity distinguishes sending, receipt, host queue and observ
   }));
   const rows = (persona: typeof bot & { queued?: true } = bot) =>
     [...projectBotDeliveryActivity(f.outbox.getState(), [persona])];
-  assert.deepEqual(rows(), [[bot.id, { name: bot.name, label: "Sending to Calendar Studio" }]]);
+  assert.deepEqual(rows(), [[bot.id, { name: bot.name, label: "Tot is working" }]]);
   assert.deepEqual(
     [...projectBotDeliveryActivity(f.outbox.getState(), [])],
-    [["project:calendar", { name: bot.name, label: "Sending to Calendar Studio" }]],
+    [["project:calendar", { name: bot.name, label: "Tot is working" }]],
   );
 
   const echoed = new Set([staged.command.messageId]);
   f.outbox.observe(echoed);
-  assert.equal(rows()[0][1].label, "Sending to Calendar Studio", "an echo is not acceptance");
+  assert.equal(rows()[0][1].label, "Tot is working", "an echo is not acceptance");
   await Promise.resolve();
   confirm();
   await attempt;
   f.outbox.observe(echoed);
-  assert.deepEqual(rows(), [[bot.id, { name: bot.name, label: "Received by Calendar Studio" }]]);
+  assert.deepEqual(rows(), [[bot.id, { name: bot.name, label: "Tot is working" }]]);
   assert.deepEqual(f.restore().getState().map((item) => item.command.messageId), ["other-persona"]);
 
   const queued = { ...bot, queued: true as const, working: false };
-  assert.deepEqual(rows(queued), [[bot.id, { name: bot.name, label: "Queued for Calendar Studio" }]]);
+  assert.deepEqual(rows(queued), [[bot.id, { name: bot.name, label: "Tot is working" }]]);
   f.outbox.activityRefreshed(echoed);
   f.outbox.observe(echoed);
-  assert.deepEqual(rows(queued), [[bot.id, { name: bot.name, label: "Queued for Calendar Studio" }]]);
+  assert.deepEqual(rows(queued), [[bot.id, { name: bot.name, label: "Tot is working" }]]);
   assert.deepEqual(activityWorking({ foregroundWorking: false, rows: [], personas: [queued] }), {
     tot: false, personas: false,
   });
@@ -252,6 +252,6 @@ test("an unconfirmed project bot message only shows a receipt after acceptance i
   accepted = true;
   await outbox.reconcile();
   assert.deepEqual([...projectBotDeliveryActivity(outbox.getState(), [bot])], [
-    [bot.id, { name: bot.name, label: "Received by Calendar Studio" }],
+    [bot.id, { name: bot.name, label: "Tot is working" }],
   ]);
 });

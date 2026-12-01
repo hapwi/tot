@@ -70,7 +70,7 @@ export async function projectReview(
   refresh?: () => Promise<void>,
   resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
   workspaceRetention?: () => Promise<(board: Pick<Board, "owner" | "checkout">) => string | null>,
-  resolveDiscard?: () => Promise<DiscardAuthority | null>,
+  resolveDiscard?: (projectWide: boolean) => Promise<DiscardAuthority | null>,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
@@ -93,9 +93,10 @@ export async function projectReview(
         ids.some((id) => typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)))
       throw new Error("Choose up to 12 exact workspace head snapshots from audit.");
     if (action === "discard") {
-      const authority = await resolveDiscard?.();
+      const authority = await resolveDiscard?.(allDrafts);
       if (!authority)
-        throw new Error("Deleting saved work needs an explicit chat instruction naming the Foundry workspace or all Foundry work in this project.");
+        throw new Error("Deleting saved work needs an explicit chat instruction naming the Foundry workspace or all Foundry work in this project." +
+          (allDrafts ? " Ask the user to confirm deleting all Foundry work in this project. A direct reply such as \"delete it all\" authorizes this cleanup." : ""));
       if (!workspaceRetention)
         throw new Error("Tot could not verify which workspaces are still in use. No workspaces were deleted by this call.");
       const selection = "selection" in authority.intent ? authority.intent.selection.toLowerCase() : null;
