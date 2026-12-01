@@ -181,6 +181,14 @@ test("the project bot audits existing workspace heads and archives only verified
     [live.actor.threadId, pending.actor.threadId]);
   assert.ok(existsSync(included.checkout));
   assert.equal(included.board().head, snapshots[0]);
+  const restartedStore = new Store(f.store.directory);
+  try {
+    const reopened = await projectReview(restartedStore, actor, { action: "audit", snapshot: snapshots[0] }, () => {});
+    assert.ok("workspaces" in reopened && reopened.workspaces?.[0]?.archived);
+    assert.equal(previewBoards(restartedStore, actor.environmentId, actor.projectId, bots).length, 2);
+  } finally {
+    restartedStore.close();
+  }
   const restored = await call({ action: "unarchive", snapshot: snapshots[0] });
   assert.ok("restored" in restored && restored.restored?.length === 1);
   assert.equal(previewBoards(f.store, actor.environmentId, actor.projectId, bots).length, 3);

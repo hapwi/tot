@@ -70,7 +70,7 @@
 
 - Tot can compare saved Foundry work with the current default branch or a release without opening another workspace. It tells you which changes are already included, which are still missing, and which files differ.
 
-- The project bot can tidy Workspace history when asked. It hides finished work once it verifies the changes are already on the default branch. It preserves unsent changes and can restore archived entries.
+- The project bot can tidy Workspace history when asked. It hides finished work once it verifies the changes are already on the default branch. It preserves unsent changes and can restore archived entries. The Workspace view remembers your selection when you come back.
 
 ## 0.73.7 - 2026-12-01
 

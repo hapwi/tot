@@ -531,9 +531,10 @@ async function checkWorkspaceActivity() {
     [...atlasAgain.querySelectorAll("button")].find((button) => rowText(button).includes("Preview needs recovery"))?.click();
     await until(() => view() && summary(), "preview surfaces to remount");
     check(showsStatus("App not running") && previewLists === 2 &&
-      selected(latestLabel, "Review the new welcome screen") && historicChoices().length === 0,
-      "reopening shows the active preview without another list or history");
+      selected(refreshedLabel, earlierDetail) && historicChoices().length === 2,
+      "reopening remembers the selected workspace and history");
     document.querySelector<HTMLButtonElement>("[data-close-preview]")!.click();
+    localStorage.removeItem("tot:foundry-workspace:v1");
 
     // Leave the main card open for screenshots.
     card("Calendar Studio")!.click();
