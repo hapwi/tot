@@ -1,5 +1,4 @@
 import { ImageIcon, CheckIcon, TriangleAlertIcon } from "@/components/icons";
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { usePreferences } from "@/components/preferences";
 import type { ImageGenerationState } from "@/lib/chat/image-generation";
 
@@ -11,7 +10,9 @@ const LABELS = {
   cancelled: "Image generation stopped",
 };
 
-/** Presentation only; receives confirmed tool state and never reads the image prompt or output. */
+/** Presentation only; receives confirmed tool state and never reads the image prompt or output.
+ * `personaName` names the project bot or persona doing the work; Tot's own work has none.
+ */
 export function ImageGenerationCard({
   state,
   personaName,
@@ -22,6 +23,7 @@ export function ImageGenerationCard({
   animate?: boolean;
 }) {
   const active = state.status === "pending" || state.status === "running";
+  const sender = personaName?.trim() || "Tot";
   if (!active)
     return (
       <div
@@ -39,8 +41,7 @@ export function ImageGenerationCard({
           <ImageIcon aria-hidden className="size-4" />
         )}
         <span>
-          {LABELS[state.status]}
-          {personaName ? ` · ${personaName}` : ""}
+          {LABELS[state.status]} · <span data-slot="image-generation-sender">{sender}</span>
         </span>
       </div>
     );
@@ -51,24 +52,17 @@ export function ImageGenerationCard({
       aria-busy
       data-slot="image-generation"
       data-state={state.status}
-      className="my-2 max-w-sm"
+      data-motion={animate ? "on" : "off"}
+      className="tot-image-generation-preview relative my-2 flex h-24 w-full max-w-sm items-center gap-3 overflow-hidden rounded-xl border border-border bg-muted/40 px-4"
     >
-      <Card size="sm">
-        <CardHeader>
-          <CardTitle>{LABELS[state.status]}</CardTitle>
-          {personaName && <CardDescription>{personaName}</CardDescription>}
-        </CardHeader>
-        <CardContent>
-          <div
-            aria-hidden
-            data-motion={animate ? "on" : "off"}
-            className="tot-image-generation-preview relative flex h-24 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/40"
-          >
-            <ImageIcon className="size-8 text-muted-foreground/60" />
-            <span className="tot-image-generation-sweep absolute inset-0" />
-          </div>
-        </CardContent>
-      </Card>
+      <ImageIcon aria-hidden className="size-6 shrink-0 text-muted-foreground/60" />
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-sm font-medium text-foreground">{LABELS[state.status]}</span>
+        <span data-slot="image-generation-sender" className="truncate text-xs text-muted-foreground">
+          {sender}
+        </span>
+      </span>
+      <span aria-hidden className="tot-image-generation-sweep pointer-events-none absolute inset-0" />
     </div>
   );
 }
