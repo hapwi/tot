@@ -690,7 +690,8 @@ test("a team cannot adopt another checkout, worker, request key or pending dispa
 test("a replacement contributor continues a stopped contributor's withdrawn proposals", (t) => {
   const f = setup(t);
   const paths = ["first.js", "second.js"];
-  f.assign("ui", paths);
+  f.assign("design", ["design.md"]);
+  f.lead("assign", { id: "ui", title: "UI", brief: "Finish the approved design.", paths, stream: "dialog", dependsOn: ["design"] });
   const stopped = f.worker("ui");
   const file = (id: string, path: string) =>
     f.status().assignments.find((a) => a.id === id)!.files.find((entry) => entry.path === path)!;
@@ -704,18 +705,21 @@ test("a replacement contributor continues a stopped contributor's withdrawn prop
   const saved = file("ui", "first.js").version;
   f.lead("withdraw", { id: "ui", revision: f.revision(), evidence: "Native task stopped before handoff." });
   const resume = (id: string, extra: Args = {}) =>
-    f.lead("assign", { id, title: "Resume ui", brief: "Finish the saved proposal.", paths, sourceId: "ui", ...extra });
+    f.lead("assign", { id, title: "Resume ui", paths, sourceId: "ui", ...extra });
 
   assert.throws(() => resume("partial", { paths: ["second.js"] }), /Include first\.js/);
   assert.throws(() => resume("self-loop", { sourceId: "self-loop" }), /withdrawn assignment/);
   writeFileSync(join(f.checkout, "first.js"), "out-of-band edit\n");
   assert.throws(() => resume("drift"), /first\.js changed after ui was withdrawn/);
   git(f.checkout, "checkout", "--", "first.js");
-  assert.equal(f.status().assignments.length, 1);
+  assert.equal(f.status().assignments.length, 2);
 
   resume("ui-next");
   const next = f.status().assignments.find((a) => a.id === "ui-next")!;
   assert.equal(next.sourceId, "ui");
+  assert.deepEqual(next.dependsOn, ["design"]);
+  assert.equal(next.stream, "dialog");
+  assert.match(JSON.stringify(f.lead("read", { id: "ui-next" })), /Finish the approved design/);
   assert.equal(next.dispatch, "not-started");
   assert.equal(file("ui-next", "first.js").version, saved);
   assert.equal(file("ui-next", "first.js").edits, 1);

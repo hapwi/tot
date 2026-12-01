@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask the project bot to ship a named change and leave another out. Recovering saved worker edits now carries forward the original instructions and prerequisites.
+
 - Foundry saves small snapshot revisions as file changes and compresses large file lists. Existing snapshots remain readable.
 
 - Explicitly discarding a private workspace removes unsaved edits and temporary review copies. Automatic cleanup of finished work keeps edited copies.

@@ -15,7 +15,7 @@ import { advancePreview, approvePreview, previewBoards, previewCatalog, previewS
 import { projectReview } from "../foundry/project-review.ts";
 import { pushPreparedReview } from "../foundry/pull-request.ts";
 import type { PreparedPublication } from "../foundry/publication.ts";
-import { foundryDiscardIntent, resolveProjectBotDiscardAuthority, resolveProjectBotPublicationAuthority } from "../src/chat/foundry-publication-authority.ts";
+import { foundryDiscardIntent, resolveProjectBotDiscardAuthority, scopedShipmentIntent, resolveProjectBotPublicationAuthority } from "../src/chat/foundry-publication-authority.ts";
 import { projectBotBinding } from "../src/chat/project-bots.ts";
 import { contributorKey, sharedProjectWork, storedBoard, type WorkspaceActor } from "../foundry/workspace.ts";
 import { bindActingFor } from "../src/acting-for.ts";
@@ -1148,4 +1148,77 @@ test("signed exact user shipment prepares the checked cumulative fork without pr
   assert.equal(git(receipt.path, "show", ":added.txt"), "inherited addition");
   assert.deepEqual(f.registeredState(), original);
   assert.equal(git(f.remote, "for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
+});
+
+test("signed scoped shipment publishes only the named group and leaves the other work alone", async (t) => {
+  const f = fixture(t), w = f.workspace("a");
+  await runProjectWork(f.store, w.actor, { action: "open" });
+  w.propose("dialog", { "dialog.txt": "dialog fixed\n" }, "Dialog fix");
+  w.propose("voice", { "voice.txt": "live voice draft\n" }, "Live Voice");
+  w.finish();
+  const groups = w.plan();
+  assert.equal(groups.length, 2);
+  const dialog = groups.find((item) => item.streams.includes("Dialog fix"))!;
+  const voice = groups.find((item) => item.streams.includes("Live Voice"))!;
+  for (const [group, command] of [[dialog, "test -f dialog.txt"], [voice, "test -f voice.txt"]] as const)
+    recordGroupCheck(f.store, w.board(), group.id, {
+      snapshot: group.snapshot, command, runId: w.actor.runId,
+      at: new Date().toISOString(), passed: true, exitCode: 0, output: "",
+    });
+  const gw = await signedGateway(f, w);
+  const threadId = w.actor.parentId!;
+  const actor = {
+    projectId: w.actor.projectId, environmentId: w.actor.environmentId, threadId,
+    runId: gw.botRun.id, root: f.root, managedRoot: w.actor.managedRoot!, botThreads: [threadId],
+  };
+  const authority = () => resolveProjectBotPublicationAuthority(
+    gw.chat, projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId),
+    gw.projectBot, gw.botRun,
+  );
+  const review = (group: { id: string; snapshot: string }, args: Args) => projectReview(f.store, actor,
+    { group: group.id, snapshot: group.snapshot, owner: w.actor.threadId, ...args }, () => {}, undefined, authority);
+  const voiceBefore = JSON.stringify(groupRecord(f.store, w.board(), voice.id));
+  const before = f.registeredState();
+  gw.recordUserRequest("ship the dialog fix and leave Live Voice alone");
+  assert.ok(await authority());
+  await assert.rejects(review(voice, { action: "prepare" }), /names only "dialog fix".*No Git changes/);
+  const prep = await review(dialog, { action: "prepare" }) as PreparedPublication;
+  assert.equal(prep.authorization?.kind, "trusted-host-request");
+  assert.equal(prep.authorization?.group, dialog.id);
+  const shipped = git(prep.path, "diff", "--cached", "--name-only", prep.baseCommit);
+  assert.equal(shipped, "dialog.txt");
+  assert.equal(readFileSync(join(prep.path, "dialog.txt"), "utf8"), "dialog fixed\n");
+  assert.equal(existsSync(join(prep.path, "voice.txt")), false);
+  const commit = await pushPreparedReview(f.root, w.checkout, prep, "Fix dialog", async () => {
+    const current = await authority();
+    if (!current) throw new Error("Shipment held");
+    current.assertCurrent();
+  });
+  assert.deepEqual(git(f.remote, "ls-tree", "-r", "--name-only", commit).split("\n").sort(),
+    ["base.txt", "dialog.txt", "removed.txt"]);
+  assert.equal(JSON.stringify(groupRecord(f.store, w.board(), voice.id)), voiceBefore);
+  assert.deepEqual(f.registeredState(), before);
+  const [both] = w.plan({ ids: ["dialog", "voice"], together: ["dialog", "voice"], evidence: "One review" });
+  recordGroupCheck(f.store, w.board(), both.id, {
+    snapshot: both.snapshot, command: "test -f dialog.txt", runId: w.actor.runId,
+    at: new Date().toISOString(), passed: true, exitCode: 0, output: "",
+  });
+  await assert.rejects(review(both, { action: "prepare" }), /names only "dialog fix".*No Git changes/);
+  gw.recordUserRequest("ship it");
+  assert.equal((await authority())?.request.scope, undefined);
+  gw.recordUserRequest("ship the dialog fix and leave Live Voice alone unless it breaks");
+  assert.equal(await authority(), null);
+  gw.recordUserRequest("ship Live Voice and leave Live Voice alone");
+  assert.equal(await authority(), null);
+});
+
+test("a scoped ship instruction names exact work and never a condition", () => {
+  assert.deepEqual(scopedShipmentIntent("ship the dialog fix and leave Live Voice alone"),
+    { ship: "dialog fix", keep: ["Live Voice"] });
+  assert.deepEqual(scopedShipmentIntent("Please ship only the dialog fix."), { ship: "dialog fix", keep: [] });
+  for (const text of [
+    "ship it", "ship the changes", "ship the dialog fix but not Live Voice", "ship the dialog fix if checks pass",
+    "ship the dialog fix and Live Voice", "ship the dialog fix and leave the dialog fix alone",
+    "don't ship the dialog fix", "ship the dialog fix?", "ship everything and leave Live Voice alone",
+  ]) assert.equal(scopedShipmentIntent(text), null, text);
 });

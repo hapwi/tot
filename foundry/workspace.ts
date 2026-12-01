@@ -7,7 +7,7 @@ import {
 } from "./preview.ts";
 import { managedCloseout, retireWorkspace } from "./retirement.ts";
 import { checkedGroup, groupRecord, listGroups, planGroups } from "./groups.ts";
-import type { PublicationAuthorization, TrustedHostPublicationRequest } from "./publication.ts";
+import { shipmentScopeMismatch, type PublicationAuthorization, type TrustedHostPublicationRequest } from "./publication.ts";
 import { assertSeparateManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import {
   chunkSize,
@@ -668,6 +668,17 @@ export function sharedProjectWork(
     const token = typeof args.token === "string" ? args.token : null;
     if (group?.reconciledFrom && group.reconciledFrom.token !== token)
       throw new Error("The remote base moved after reconciliation. Reconcile again before preparation.");
+    if (trustedRequest?.scope) {
+      const work = group && (group.contributions ??
+        source.assignments.filter((task) => group.assignments.includes(task.id)));
+      const mismatch = !group || !work ? "no exact review group was chosen"
+        : !group.reconciledFrom && base !== source.initialSnapshot
+          ? "it also carries earlier workspace changes"
+          : shipmentScopeMismatch(trustedRequest.scope, work);
+      if (mismatch)
+        throw new Error("The user's release instruction names only " + JSON.stringify(trustedRequest.scope.ship) +
+          ". This group cannot use it because " + mismatch + ". Choose the group for exactly that work. No Git changes were made.");
+    }
     let preview: ReturnType<typeof approvedPreview> | undefined;
     let authorization: PublicationAuthorization;
     const botRequest = actor.reviewBot && trustedRequest?.route === "project-bot" &&
@@ -1031,8 +1042,12 @@ export function sharedProjectWork(
         board.initialSnapshot ? projectPath(path) : label(path, 240),
       );
       const prior = board.assignments.find((item) => item.id === id);
-      const stream = args.stream === undefined ? prior?.stream : label(args.stream, 120);
-      const deps = args.dependsOn ?? prior?.dependsOn ?? [];
+      const sourceId = args.sourceId === undefined ? prior?.sourceId : args.sourceId;
+      const source = sourceId === undefined ? undefined : board.assignments.find((t) => t.id === sourceId);
+      if (sourceId !== undefined && (!source || source === prior || source.status !== "withdrawn" || source.imported))
+        throw new Error("Continue a withdrawn assignment recorded in this workspace.");
+      const stream = args.stream === undefined ? (prior ?? source)?.stream : label(args.stream, 120);
+      const deps = args.dependsOn ?? (prior ?? source)?.dependsOn ?? [];
       if (
         !Array.isArray(deps) ||
         deps.some(
@@ -1044,11 +1059,8 @@ export function sharedProjectWork(
       )
         throw new Error("Choose existing prerequisite assignment IDs.");
       const dependsOn = [...new Set<string>(deps)].sort();
-      const brief = prior && args.brief === undefined ? (prior.brief ?? prior.title) : args.brief;
-      const sourceId = args.sourceId === undefined ? prior?.sourceId : args.sourceId;
-      const source = sourceId === undefined ? undefined : board.assignments.find((t) => t.id === sourceId);
-      if (sourceId !== undefined && (!source || source === prior || source.status !== "withdrawn" || source.imported))
-        throw new Error("Continue a withdrawn assignment recorded in this workspace.");
+      const basis = prior ?? source;
+      const brief = basis && args.brief === undefined ? (basis.brief ?? basis.title) : args.brief;
       if (typeof brief !== "string" || !brief.trim() || brief.length > 64000)
         throw new Error("Provide the contributor's complete brief (up to 64,000 characters).");
       const changed = !prior ||

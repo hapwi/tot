@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { TrustedHostPublicationRequest } from "../../foundry/publication.ts";
+import type { ShipmentScope, TrustedHostPublicationRequest } from "../../foundry/publication.ts";
 import { actingFor, type ActingFor } from "../acting-for.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { ownerRequestId } from "../request-owner.ts";
@@ -13,6 +13,26 @@ import { projectBotOriginRun } from "./project-bots.ts";
 // to inspect, approve or defer are not instructions to publish.
 const chatShip = /^(?:yes[, ]+|yeah[, ]+)?(?:please\s+)?(?:we need to\s+|go ahead and\s+)?(?:ship(?:\s+and\s+release)?|publish|release|open (?:a|the) (?:pr|pull request)(?: for)?)\s*(?:(?:it|this|the)\s*)?(?:(?:reviewed\s+)?(?:foundry\s+)?(?:changes|release|update|work)\s*)?(?:privately\s*)?(?:once (?:this is|this|it is) done\s*)?(?:,?\s*please)?[.!]?$/i;
 const getShipped = /^(?:please\s+)?get (?:it|this|the (?:foundry )?changes) shipped(?:,?\s*please)?[.!]?$/i;
+
+// "Ship the dialog fix and leave Live Voice alone": a release instruction limited to named work.
+// The host checks the chosen group against these names. Conditions and holds are not instructions.
+const scopedShip = /^(?:(?:ok(?:ay)?|yes|yeah)[, ]+)?(?:please )?(?:go ahead and )?ship (?:only )?(.+?)(?: only)?(?: privately)?(?:,? and (?:leave|keep) (.+?) (?:alone|out|as is|unshipped|for later))?(?:,? please)?[.!]?$/i;
+const vague = /^(?:it|this|that|them|these|those|all|everything|(?:the )?(?:reviewed )?(?:foundry )?(?:changes?|release|update|work|stuff))$/i;
+
+export function scopedShipmentIntent(text: string): ShipmentScope | null {
+  const request = text.trim().replace(/\s+/g, " ");
+  if (/[?<>`"“”;:\n]|\b(?:if|unless|except|until|before|after|once|when|instead|pretend|simulate|hold|wait|pause|review|approve|confirm|not|don't|never|but)\b/i.test(text))
+    return null;
+  const match = scopedShip.exec(request);
+  if (!match) return null;
+  const label = (value: string | undefined) => value?.replace(/^the /i, "").trim();
+  const ship = label(match[1]), keep = label(match[2]);
+  const clean = (value: string) => value.length <= 80 && !vague.test(value) && !/,|\band\b|\bor\b/i.test(value);
+  if (!ship || !clean(ship) || (keep !== undefined && (!keep || !clean(keep) ||
+      keep.toLowerCase() === ship.toLowerCase())))
+    return null;
+  return { ship, keep: keep ? [keep] : [] };
+}
 
 async function verifiedProjectBotInput(
   chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
@@ -59,8 +79,9 @@ export async function resolveProjectBotPublicationAuthority(
   if (!verified) return null;
   const { session, binding: source, target, text, main, message, assertCurrent } = verified;
   const normalized = text.trim().replace(/\s+/g, " ");
-  if (!normalized || (!chatShip.test(normalized) && !getShipped.test(normalized) &&
-      !explicitlyAuthorizesPublication(text))) return null;
+  const scope = scopedShipmentIntent(text);
+  if (!scope && !chatShip.test(normalized) && !getShipped.test(normalized) &&
+      !explicitlyAuthorizesPublication(text)) return null;
   if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
       hasPendingPublicationReview(main, message.runId))
     throw new Error("A decision for this release is still pending. No Git changes were made by this step.");
@@ -70,6 +91,7 @@ export async function resolveProjectBotPublicationAuthority(
   const request: TrustedHostPublicationRequest = {
     route: "project-bot", originId, projectId, environmentId, owner, runId: run.id, dispatch,
     privateOnly: /\bprivately\b/i.test(text),
+    ...(scope && { scope }),
     requestDigest: createHash("sha256").update(JSON.stringify([
       session.id, session.epoch, target, source.boundAt, originId, run.id, text,
     ])).digest("hex"),
@@ -166,7 +188,7 @@ function explicitlyAuthorizesPublication(text: string) {
     const ships = ship.test(instruction);
     const waives = Boolean(withoutReview && (!instruction || ships));
     if (instruction && !shipping && !ships) return false;
-    if (/\b(?:if|unless|until|after|before|when|once|pending|provided|as soon as|hold|pause|wait|stop|never|review|approve|approval|confirm|not|don't|cannot|can't|only|nothing|instead|quote|say|simulate|example)\b/i.test(instruction))
+    if (/\b(?:if|unless|until|after|before|when|once|pending|provided|as soon as|hold|pause|wait|stop|never|leave|keep|exclude|except|omit|without shipping|review|approve|approval|confirm|not|don't|cannot|can't|only|nothing|instead|quote|say|simulate|example)\b/i.test(instruction))
       return false;
     shipping ||= ships;
     noAdditionalReview ||= waives;

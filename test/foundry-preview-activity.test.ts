@@ -250,6 +250,25 @@ test("one owner and an independent worker deliver into one preview without Git b
   assert.equal(previewBoards(store, "local", "p", [actor.parentId]).length, 1);
 });
 
+test("a focused edit and its follow-up use one owner and update the same preview", (t) => {
+  const { store, root, board, lead } = fixture(t);
+  let previewPath: string | undefined;
+  for (const [id, text] of [["initial", "Dialog"], ["followup", "Poll results"]]) {
+    const claim = lead("assign", { id, title: text, brief: text, paths: ["title.txt"], self: true });
+    assert.equal("assignment" in claim, false);
+    const file = board().assignments.find((item) => item.id === id)!.files[0]!;
+    lead("write", { id, path: file.path, version: file.base, text });
+    lead("handoff", { id, evidence: "Title updated" });
+    lead("integrate", { id, revision: board().revision });
+    advancePreview(store, board, root);
+    const preview = previewStatus(store, board())!;
+    if (previewPath) assert.equal(preview.path, previewPath);
+    previewPath = preview.path;
+    assert.equal(readFileSync(join(preview.path, "title.txt"), "utf8"), text);
+  }
+  assert.ok(board().assignments.every((item) => item.self && !item.taskId));
+});
+
 test("a replacement can integrate saved edits in the managed workspace", (t) => {
   const { store, root, board, activity, lead, handoff } = fixture(t);
   lead("assign", { id: "old", title: "Original", brief: "Change a file", paths: ["old.txt"] });
