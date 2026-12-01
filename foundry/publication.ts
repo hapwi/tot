@@ -9,6 +9,8 @@ import { exportPatch, gitFileOid, snapshotRecord } from "./snapshots.ts";
 export type TrustedHostPublicationRequest = {
   route?: "project-bot";
   privateOnly?: boolean;
+  /** Work the user named in chat. Only a group made entirely of that work may use this request. */
+  scope?: ShipmentScope;
   originId: string;
   projectId: string;
   environmentId: string;
@@ -17,6 +19,23 @@ export type TrustedHostPublicationRequest = {
   dispatch: string;
   requestDigest: string;
 };
+
+export type ShipmentScope = { ship: string; keep: string[] };
+
+const normalizedLabel = (label: string) => label.toLowerCase().replace(/[-_/]+/g, " ")
+  .replace(/^(?:the|a|an)\s+/, "").replace(/\s+/g, " ").trim();
+
+/** Null when every change in the group is the named work and none is work the user kept out. */
+export function shipmentScopeMismatch(
+  scope: ShipmentScope,
+  work: readonly { title?: string; stream?: string }[],
+) {
+  const labels = work.map((item) => [item.stream, item.title].filter((label): label is string => !!label));
+  if (!labels.length || labels.some((item) => !item.some((label) => normalizedLabel(label) === normalizedLabel(scope.ship))))
+    return "it contains work other than " + JSON.stringify(scope.ship);
+  const kept = scope.keep.find((phrase) => labels.some((item) => item.some((label) => normalizedLabel(label).includes(normalizedLabel(phrase)))));
+  return kept ? "it contains " + JSON.stringify(kept) + ", which the user asked to leave alone" : null;
+}
 
 type PublicationScope = {
   snapshot: string;

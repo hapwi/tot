@@ -487,6 +487,12 @@ export async function appConnectionGateway(
             target,
             match?.childThreadId ? { threadId: match.childThreadId, taskId: match.id } : undefined,
           );
+          if (prior && match?.status === "failed") {
+            const task = teamSummary(chat.store, actor.environmentId, actor.checkout)
+              ?.assignments.find((item) => item.id === assignment.id);
+            if (task?.status === "assigned" || task?.status === "editing")
+              throw new Error(`The existing contributor for ${assignment.id} failed before handoff. Its saved edits are available. To continue authorized work, withdraw this assignment and assign a replacement with sourceId ${assignment.id}. Use self:true if the owner can finish it.`);
+          }
           if (!prior) {
             const launch = await native.rpc("tools/call", {
               name: "delegate_task",
