@@ -962,6 +962,10 @@ test("a direct reply confirms only the project-wide cleanup the host just refuse
   assert.deepEqual((await authority(true))?.intent, { all: true });
   const result = await call();
   assert.ok("scope" in result && result.scope === "all" && result.deleted === 1);
+  assert.deepEqual(await call(), result, "the original authorized retry retains its receipt");
+  gw.recordUserRequest("can you try now", false, "retry");
+  assert.deepEqual(await call(), { scope: "all", checked: 0, deleted: 0, retained: 0,
+    retentionReasons: [], results: [], omittedDetails: 0 });
   assert.equal(existsSync(w.checkout), false);
 });
 
