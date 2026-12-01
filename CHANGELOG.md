@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Project bots can delete a requested file in their registered checkout. Codex project leads with edit access can also use their native tools to manage project files.
-
-- On iPhone, image generation names the sender and shimmers while working. Linked generated images stay accessible without a second full preview when the reply includes a generated attachment.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -69,6 +65,14 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.76.1 candidate
+
+- Project bots can delete a requested file in their registered checkout. Codex project leads with edit access can also use their native tools to manage project files.
+
+- On iPhone, image generation names the sender and shimmers while working. Linked generated images stay accessible without a second full preview when the reply includes a generated attachment.
+
+- Full Access is honored for native project lead tools. Local checkout releases retain their pending edits during worker handoff.
 
 ## 0.76.0 - 2026-12-01
 
