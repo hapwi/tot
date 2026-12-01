@@ -4,7 +4,7 @@ import { closeSync, constants, lstatSync, openSync, readdirSync, readSync, realp
 import { dirname, join } from "node:path";
 import type { Store } from "../src/store.ts";
 import { listGroups } from "./groups.ts";
-import { snapshotRecord, type ProjectSnapshot } from "./snapshots.ts";
+import { readCompactVersion, snapshotRecord, type ProjectSnapshot } from "./snapshots.ts";
 import type { Board } from "./workspace.ts";
 
 // `materialize` writes `review-XXXXXX` copies of immutable snapshots into the managed checkout.
@@ -76,7 +76,7 @@ function candidates(store: Store, board: Board) {
 }
 
 const fileSize = (store: Store, blob: string) =>
-  store.get<{ size: number }>("project-version:file:" + blob)?.size;
+  readCompactVersion(store, blob).size;
 
 function matchesSnapshot(store: Store, root: string, scanned: Scanned, snapshots: ProjectSnapshot[]) {
   const shaped = snapshots.filter((snapshot) => snapshot.files.length === scanned.files.size &&

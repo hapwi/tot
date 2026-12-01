@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import type { Store } from "../src/store.ts";
 
@@ -66,6 +67,10 @@ export function putChunk(store: Store, bytes: Buffer) {
   return id;
 }
 export function fileObject(store: Store, parts: string[]) {
+  if (parts.length === 1) {
+    chunk(store, parts[0]!);
+    return parts[0]!;
+  }
   const hash = createHash("sha256");
   let size = 0;
   const lengths = [];
@@ -84,8 +89,11 @@ function object(store: Store, id: string) {
   const file = store.get<{ parts: string[]; lengths?: number[]; size: number }>(
     "project-version:file:" + id,
   );
-  if (!file) throw new Error("Missing project file version.");
-  return file;
+  if (file) return file;
+  // A single chunk is already keyed by the digest of the complete file.
+  const size = store.statement("SELECT length(bytes) AS size FROM project_file_chunks WHERE hash=?").get(id)?.size;
+  if (typeof size !== "number") throw new Error("Missing project file version.");
+  return { parts: [id], lengths: [size], size };
 }
 export function gitFileOid(store: Store, id: string, algorithm: "sha1" | "sha256") {
   const file = object(store, id);
@@ -179,14 +187,43 @@ export function readCompactVersion(
     eof: nextOffset === size,
   };
 }
+type SnapshotDelta = Omit<ProjectSnapshot, "files"> & { changed: Entry[]; removed: string[] };
+type PackedSnapshot = Omit<ProjectSnapshot, "files"> & { packedFiles: string };
+type StoredSnapshot = ProjectSnapshot | SnapshotDelta | PackedSnapshot;
+const maxDeltaDepth = 32;
+const byPath = (a: Entry, b: Entry) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+
+function loadManifest(store: Store, id: string) {
+  const deltas: SnapshotDelta[] = [];
+  let record = store.get<StoredSnapshot>("project-version:snapshot:" + id);
+  while (record && "changed" in record) {
+    if (!record.parent || deltas.length >= maxDeltaDepth) throw new Error("Invalid snapshot delta chain.");
+    deltas.push(record);
+    record = store.get<StoredSnapshot>("project-version:snapshot:" + record.parent);
+  }
+  if (!record) throw new Error("Unknown project snapshot.");
+  const files: Entry[] = "files" in record ? record.files :
+    JSON.parse(inflateRawSync(Buffer.from(record.packedFiles, "base64")).toString("utf8"));
+  const latest = deltas[0] ?? record;
+  const { parent, createdAt, reason, actor, runId } = latest;
+  const snapshot: ProjectSnapshot = { parent, createdAt, reason, actor, runId, files };
+  if (deltas.length) {
+    const tree = new Map(files.map((file) => [file.path, file]));
+    for (const delta of deltas.reverse()) {
+      for (const name of delta.removed) tree.delete(name);
+      for (const file of delta.changed) tree.set(file.path, file);
+    }
+    snapshot.files = [...tree.values()].sort(byPath);
+  }
+  return { snapshot, depth: deltas.length };
+}
+
 export function snapshotRecord(store: Store, id: string) {
-  const snapshot = store.get<ProjectSnapshot>("project-version:snapshot:" + id);
-  if (!snapshot) throw new Error("Unknown project snapshot.");
-  return snapshot;
+  return loadManifest(store, id).snapshot;
 }
 export function saveSnapshot(store: Store, snap: ProjectSnapshot) {
   snap.createdAt = new Date().toISOString();
-  snap.files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  snap.files.sort(byPath);
   const seen = new Set<string>();
   for (const file of snap.files) {
     const name = projectPath(file.path).normalize("NFC").toLowerCase();
@@ -202,7 +239,28 @@ export function saveSnapshot(store: Store, snap: ProjectSnapshot) {
     }
   }
   const id = digest(JSON.stringify(snap));
-  store.set("project-version:snapshot:" + id, snap);
+  const { files, ...metadata } = snap;
+  let stored: StoredSnapshot = snap;
+  const fullManifest = JSON.stringify(files);
+  const fullSize = Buffer.byteLength(fullManifest);
+  if (snap.parent) {
+    const base = loadManifest(store, snap.parent);
+    if (base.depth < maxDeltaDepth) {
+      const previous = new Map(base.snapshot.files.map((file) => [file.path, file]));
+      const changed = files.filter((file) => {
+        const before = previous.get(file.path);
+        previous.delete(file.path);
+        return before?.blob !== file.blob || before.mode !== file.mode;
+      });
+      const delta = { changed, removed: [...previous.keys()] };
+      if (Buffer.byteLength(JSON.stringify(delta)) < fullSize / 2) stored = { ...metadata, ...delta };
+    }
+  }
+  if (stored === snap && fullSize >= 4096) {
+    const packedFiles = deflateRawSync(fullManifest).toString("base64");
+    if (packedFiles.length < fullSize) stored = { ...metadata, packedFiles };
+  }
+  store.set("project-version:snapshot:" + id, stored);
   return id;
 }
 export function importFile(store: Store, root: string, path: string): Entry {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Foundry saves small snapshot revisions as file changes and compresses large file lists. Existing snapshots remain readable.
+
 - Explicitly discarding a private workspace removes unsaved edits and temporary review copies. Automatic cleanup of finished work keeps edited copies.
 
 - Workspace puts current changes and the running app first. Finished workspaces sit in a collapsed, paged history.
