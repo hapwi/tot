@@ -981,9 +981,16 @@ test("a project bot delegates in its project and keeps authority when the native
   f.store.set("chat-session:session", { ...f.session, selection: { ...f.session.selection, runtimeMode: "auto-accept-edits" } });
   assert.equal((await files(edit)).result.structuredContent.bytesWritten, 8);
   assert.equal(readFileSync(join(root, "label.txt"), "utf8"), "Calendar");
-  const saved = await files({ action: "write", path: "icon.png", generatedImage: source });
+  mkdirSync(join(root, "assets"));
+  const saved = await files({ action: "write", path: "assets/logo.png", generatedImage: source });
   assert.equal(saved.result.structuredContent?.bytesWritten, png.length, JSON.stringify(saved.result));
-  assert.deepEqual(readFileSync(join(root, "icon.png")), png);
+  assert.deepEqual(readFileSync(join(root, "assets/logo.png")), png);
+  const remove = { action: "delete", path: "assets/logo.png" };
+  assert.equal((await files(remove)).result.structuredContent?.deleted, true);
+  assert.throws(() => readFileSync(join(root, "assets/logo.png")), { code: "ENOENT" });
+  assert.equal((await files(remove)).result.structuredContent?.deleted, false);
+  assert.equal((await files({ ...remove, path: "../outside" })).result.isError, true);
+  assert.equal((await files({ ...remove, path: "assets" })).result.isError, true);
   assert.equal((await files({ ...edit, path: "../outside" })).result.isError, true);
   assert.equal((await files({ ...edit, path: ".git/config" })).result.isError, true);
   assert.equal((await files({ action: "write", path: "icon.png", generatedImage: join(root, "label.txt") })).result.isError, true);

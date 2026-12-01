@@ -755,18 +755,24 @@ export function buildCodexTurnStartParams(input: {
   return Effect.gen(function* () {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     // Enforce the parent role at the provider turn, without lowering its workers' permission ceiling.
-    const restricted = isTotProjectLead(input.threadId) || Boolean(process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(input.runtimePolicy.cwd)));
-    const sandboxPolicy = restricted ? { type: "readOnly" as const, networkAccess: false } :
-      input.runtimePolicy.sandboxPolicy === undefined
-        ? runtimeModeDefaults.sandboxPolicy
-        : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
+    const projectLead = isTotProjectLead(input.threadId);
+    const restricted = Boolean(process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(input.runtimePolicy.cwd)));
+    const requestedSandbox = !restricted && input.runtimePolicy.sandboxPolicy !== undefined
+      ? yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy)
+      : undefined;
+    const leadWrites = projectLead && Boolean(input.runtimePolicy.cwd) &&
+      input.runtimePolicy.interactionMode !== "plan" && input.runtimePolicy.runtimeMode !== "approval-required" &&
+      (!requestedSandbox || requestedSandbox.type === "dangerFullAccess" || requestedSandbox.type === "workspaceWrite");
+    const sandboxPolicy = restricted || (projectLead && !leadWrites) ? { type: "readOnly" as const, networkAccess: false } :
+      leadWrites ? { type: "workspaceWrite" as const, networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true } :
+      requestedSandbox ?? runtimeModeDefaults.sandboxPolicy;
     // A saved Tot persona is already authorized to read its own skill and context.
     // Keep its read-only sandbox, but let normal sandboxed reads run without the
     // legacy untrusted policy's per-command prompts. Explicit policies still win.
     const personaReads = input.runtimePolicy.runtimeMode === "approval-required" &&
       sandboxPolicy?.type === "readOnly" &&
       isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId);
-    const approvalPolicy = restricted ? "never" :
+    const approvalPolicy = (restricted || projectLead) ? "never" :
       input.runtimePolicy.approvalPolicy === undefined
         ? personaReads ? "on-request" : runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);

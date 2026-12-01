@@ -16,7 +16,7 @@ import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
-import { inspectProjectFiles, projectFilesTool, writeProjectFile } from "./project-files-tool.ts";
+import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { callSharedSkill, sharedSkillTool } from "../shared-skills.ts";
 import { actingFor } from "../acting-for.ts";
@@ -4236,15 +4236,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           if (this.store.get("connection")?.environmentId !== session.environmentId)
             throw new Error("The registered checkout belongs to a different host.");
           const args = (params.arguments ?? {}) as Record<string, unknown>;
-          if (args.action === "write") {
+          const edit = args.action === "write" || args.action === "delete";
+          if (edit) {
             const modes = [childProjection.thread.runtimeMode, session.selection.runtimeMode,
               this.store.get("chat-access-ceiling")];
             if (childProjection.thread.interactionMode === "plan" ||
                 modes.some(mode => mode != null && !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
               throw new Error("Direct project edits require an edit-enabled run. Use the project's approval-aware worker for this change.");
           }
-          const value = args.action === "write"
-            ? writeProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
+          const value = edit
+            ? editProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
             : await inspectProjectFiles(this.store, childProjection.thread.projectId, args);
           assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result: {

@@ -463,6 +463,7 @@ struct MessageAttachments: View {
     let photos: [Photo]
     var published = false
     var linkedImage = false
+    var compact = false
     var trailingImages = false
     @State private var preview: Photo?
 
@@ -473,7 +474,7 @@ struct MessageAttachments: View {
             LazyVGrid(columns: [GridItem(columns, spacing: 8)], alignment: trailingImages ? .trailing : .leading, spacing: 8) {
                 ForEach(photos) { photo in
                     Button { preview = photo } label: {
-                        if photo.type == "file" {
+                        if compact || photo.type == "file" {
                             Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
                                 .padding(.horizontal, 10).frame(minHeight: 36)
                                 .background(theme.card, in: .rect(cornerRadius: 10))

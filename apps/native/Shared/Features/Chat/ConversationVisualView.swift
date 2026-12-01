@@ -3,6 +3,7 @@ import SwiftUI
 struct ConversationVisualView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let card: ConversationVisual
     @State private var showSettings = false
     @State private var routineID: String?
@@ -181,13 +182,24 @@ struct ConversationVisualView: View {
             Image(systemName: symbol).foregroundStyle(image.status == .failed ? theme.destructive : .secondary)
                 .accessibilityHidden(true)
             Text(label).font(.tot(.subheadline, weight: .medium))
-            if let personaName = image.personaName {
-                Text(personaName).font(.tot(.caption)).foregroundStyle(.secondary)
-            }
-            if image.status.active { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            Text(image.personaName ?? "Tot").font(.tot(.caption)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(image.status.active ? theme.card : .clear, in: .rect(cornerRadius: 12))
+        .overlay {
+            if image.status.active && !reduceMotion {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+                    GeometryReader { geometry in
+                        let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2) / 2
+                        LinearGradient(colors: [.clear, .primary.opacity(0.07), .clear], startPoint: .leading, endPoint: .trailing)
+                            .offset(x: geometry.size.width * (phase * 2 - 1))
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 12))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("tot.visual.image")
     }

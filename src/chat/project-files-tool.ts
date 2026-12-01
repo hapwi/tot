@@ -8,11 +8,11 @@ import { authorizedProject, relativePath, projectFile, projectFiles, projectRevi
 
 export const projectFilesTool: McpTool = {
   name: "tot_project_files",
-  description: "Answer questions about your project's registered checkout directly. List a directory (omit path for the root) or read a text file by relative path. For shipped behavior pass revision with the release tag or full commit SHA. Use nextOffset to continue long files. For a focused user-requested checkout edit, write text or copy the exact generatedImage path from this provider session. Use an existing parent directory.",
+  description: "Answer questions about your project's registered checkout directly. List a directory (omit path for the root) or read a text file by relative path. For shipped behavior pass revision with the release tag or full commit SHA. Use nextOffset to continue long files. For a focused user-requested checkout edit, write text or copy the exact generatedImage path from this provider session. Use an existing parent directory. Delete a requested regular file by its relative path using delete.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { enum: ["list", "read", "write"] },
+      action: { enum: ["list", "read", "write", "delete"] },
       path: { type: "string" },
       text: { type: "string" },
       generatedImage: { type: "string" },
@@ -47,7 +47,7 @@ export async function inspectProjectFiles(store: Store, projectId: string, args:
 }
 
 /** Commit one complete file in the bot's registered checkout, preserving existing permissions. */
-export function writeProjectFile(store: Store, projectId: string, args: Record<string, unknown>, nativeThreadId: string | undefined) {
+export function editProjectFile(store: Store, projectId: string, args: Record<string, unknown>, nativeThreadId: string | undefined) {
   if (typeof args.path !== "string" || args.revision !== undefined || args.offset !== undefined)
     throw new Error("Write to a relative path in the current checkout.");
   const path = relativePath(args.path);
@@ -64,6 +64,12 @@ export function writeProjectFile(store: Store, projectId: string, args: Record<s
   const existing = lstatSync(target, { throwIfNoEntry: false });
   if (existing && !existing.isFile()) throw new Error("Choose a regular file.");
 
+  if (args.action === "delete") {
+    if (args.text !== undefined || args.generatedImage !== undefined)
+      throw new Error("Delete takes only a file path.");
+    if (existing) unlinkSync(target);
+    return { path, deleted: Boolean(existing) };
+  }
   let bytes: Buffer;
   if (typeof args.text === "string" && args.generatedImage === undefined) {
     if (Buffer.byteLength(args.text) > 1024 * 1024) throw new Error("Text exceeds 1 MiB.");
