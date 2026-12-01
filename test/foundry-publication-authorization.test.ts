@@ -133,6 +133,35 @@ function fixture(t: test.TestContext) {
   return { dir, store, root, secret, secretFile, remote, workspace, registeredState, advanceRemote };
 }
 
+test("Foundry audit continues through every workspace in stable pages", async (t) => {
+  const f = fixture(t);
+  const ids = [..."0123456789abcd"];
+  const workspaces = ids.map((id) => f.workspace(id));
+  const [first] = workspaces;
+  assert.ok(first);
+  const releaseCommit = git(f.root, "rev-parse", "HEAD");
+  for (const work of workspaces)
+    sharedProjectWork(f.store, work.actor, { action: "open", sourceCommit: releaseCommit });
+  git(f.root, "tag", "v0.73.7", releaseCommit);
+  git(f.root, "push", "-q", "origin", "refs/tags/v0.73.7");
+  const bot = first.actor.parentId!;
+  const actor = { ...first.actor, threadId: bot, botThreads: [bot], managedRoot: first.actor.managedRoot! };
+  const audit = (args: Args) => projectReview(f.store, actor, args, () => {});
+  const page = await audit({ action: "audit", releaseTag: "v0.73.7" });
+  assert.ok("workspaces" in page && page.workspaces && page.nextCursor && page.nextAudit);
+  assert.equal(page.workspaces.length, 12);
+  assert.equal(page.nextAudit.releaseTag, "v0.73.7");
+  // Newly created workspace rows don't shift or duplicate the rest of the original page.
+  sharedProjectWork(f.store, f.workspace("e").actor, { action: "open", sourceCommit: releaseCommit });
+  const last = await audit(page.nextAudit);
+  assert.ok("workspaces" in last && last.workspaces);
+  assert.equal(last.nextCursor, null);
+  assert.equal(last.release?.commit, releaseCommit);
+  assert.deepEqual([...page.workspaces, ...last.workspaces].map((work) => work.owner),
+    workspaces.toReversed().map((work) => work.actor.threadId));
+  await assert.rejects(audit({ ...page.nextAudit, owner: first.actor.threadId }), /inventory changed/);
+});
+
 test("the project bot audits existing workspace heads and archives only verified finished work", async (t) => {
   const f = fixture(t);
   const included = f.workspace("a");
@@ -141,7 +170,8 @@ test("the project bot audits existing workspace heads and archives only verified
   for (const work of [included, pending, live])
     sharedProjectWork(f.store, work.actor, { action: "open", sourceCommit: git(f.root, "rev-parse", "HEAD") });
   included.propose("include", { "base.txt": "included on main\n" }, "one");
-  pending.propose("pending", { "base.txt": "different change\n", "new.txt": "not on main\n" }, "two");
+  const longText = "not on main\n".repeat(2200);
+  pending.propose("pending", { "base.txt": "different change\n", "new.txt": longText }, "two");
   live.propose("running", { "removed.txt": "still in use\n" }, "three");
   for (const work of [included, pending, live]) {
     advancePreview(f.store, work.board, f.root);
@@ -174,11 +204,23 @@ test("the project bot audits existing workspace heads and archives only verified
   assert.ok("file" in detail && detail.file);
   assert.deepEqual([detail.file.base.text, detail.file.saved.text, detail.file.defaultBranch?.text],
     ["base\n", "different change\n", "included on main\n"]);
+  let collected = "";
+  let offset = 0;
+  for (let index = 0; index < 4; index++) {
+    const part = await call({ action: "audit", snapshot: pending.board().head, path: "new.txt", fileOffset: offset });
+    assert.ok("file" in part && part.file);
+    assert.equal(part.file.offset, offset);
+    collected += part.file.saved.text;
+    if (part.file.saved.nextOffset === null) break;
+    offset = part.file.saved.nextOffset;
+  }
+  assert.equal(collected, longText);
   const archive = await call({ action: "archive", snapshots });
   assert.ok("results" in archive && archive.results);
   assert.deepEqual(archive.results.map(result => result.status), ["archived", "retained", "retained", "retained"], JSON.stringify(archive));
   assert.deepEqual(previewBoards(f.store, actor.environmentId, actor.projectId, bots).map(b => b.owner),
     [live.actor.threadId, pending.actor.threadId]);
+  assert.match(archive.results[2]?.reason ?? "", /active or queued work/);
   assert.ok(existsSync(included.checkout));
   assert.equal(included.board().head, snapshots[0]);
   const restartedStore = new Store(f.store.directory);

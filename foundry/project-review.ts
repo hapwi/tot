@@ -78,14 +78,18 @@ export async function projectReview(
           return retained("This workspace is stopped, held or no longer available.");
         }
         const p = previewStatus(store, board);
-        if (!board.completed || inUse(board) || p?.pending ||
-            (p && previewServices(p.path).some((service) => service.state !== "stopped")) ||
-            Object.keys(previewQueue(store, board)).length ||
-            board.assignments.some((assignment) =>
-              assignment.status !== "integrated" && assignment.status !== "withdrawn" ||
-              assignment.status === "withdrawn" && assignment.files.some((file) =>
-                file.upload || file.versions.length || file.previous?.length)))
-          return retained("The workspace still has active work, a preview or a saved draft.");
+        if (inUse(board)) return retained("A worker still has active or queued work in this workspace.");
+        if (p?.pending) return retained("The preview has an interrupted update.");
+        if (p && previewServices(p.path).some((service) => service.state !== "stopped"))
+          return retained("A preview service is still running.");
+        if (Object.keys(previewQueue(store, board)).length)
+          return retained("The preview is still waiting for a handoff.");
+        if (board.assignments.some((assignment) => assignment.status !== "integrated" && assignment.status !== "withdrawn"))
+          return retained("An assignment still has unintegrated work.");
+        if (board.assignments.some((assignment) => assignment.status === "withdrawn" &&
+            assignment.files.some((file) => file.upload || file.versions.length || file.previous?.length)))
+          return retained("A withdrawn assignment still has a saved draft.");
+        if (!board.completed) return retained("The workspace is still open.");
         const proof = checked.workspaces.find((item) => item.owner === board.owner && item.kind === "workspace");
         const counts = proof?.defaultBranch;
         if (!counts || !checked.defaultBranch?.compared || counts.notCompared || counts.diverged || counts.notIncluded)

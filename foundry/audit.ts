@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { projectGit, remoteBase } from "../backend/packages/shared/src/projectGitSource.ts";
 import type { Store } from "../src/store.ts";
 import { historyArchive } from "./archive-record.ts";
@@ -8,6 +9,8 @@ import { projectTeamTitle, type Board } from "./workspace.ts";
 const hash = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const snapshotId = /^[0-9a-f]{64}$/;
 const maxWorkspaces = 12;
+const inventoryCursor = (board: Board) => createHash("sha256")
+  .update(JSON.stringify([board.environmentId, board.projectId, board.checkout, board.owner])).digest("hex");
 type File = ProjectSnapshot["files"][number];
 type GitEntry = { mode: string; oid: string };
 
@@ -50,21 +53,36 @@ export async function auditWorkspaces(
   const path = args.path === undefined ? undefined : projectPath(args.path);
   if (path && (!Array.isArray(ids) || ids.length !== 1))
     throw new Error("Choose one exact saved snapshot when inspecting a changed file.");
-  const selections = boards.flatMap((board) => {
-    const p = previewStatus(store, board);
-    return [
-      { board, snapshot: board.head, kind: "workspace" },
-      ...(p?.current && p.current.snapshot !== board.head
-        ? [{ board, snapshot: p.current.snapshot, kind: "preview" }] : []),
-    ];
-  });
+  const cursor = args.cursor;
+  let start = 0;
+  if (cursor !== undefined) {
+    if (typeof cursor !== "string" || !snapshotId.test(cursor) || ids !== undefined)
+      throw new Error("Use the previous audit's nextCursor to continue the workspace inventory.");
+    const index = boards.findIndex((board) => inventoryCursor(board) === cursor);
+    if (index === -1) throw new Error("This workspace inventory changed. Start a new audit without a cursor.");
+    start = index + 1;
+  }
+  const offset = args.fileOffset ?? 0;
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 ||
+      (args.fileOffset !== undefined && !path))
+    throw new Error("Use a nonnegative fileOffset with one exact changed path.");
   const requested = Array.isArray(ids) ? [...new Set<string>(ids)] : undefined;
+  const page = requested ? [] : boards.slice(start, start + maxWorkspaces);
+  const nextCursor = start + page.length < boards.length && page.length
+    ? inventoryCursor(page.at(-1)!) : null;
+  const selections = (requested ? boards : page).flatMap((board) => {
+    const head = { board, snapshot: board.head, kind: "workspace" };
+    if (!requested) return [head];
+    const p = previewStatus(store, board);
+    return [head, ...(p?.current && p.current.snapshot !== board.head
+      ? [{ board, snapshot: p.current.snapshot, kind: "preview" }] : [])];
+  });
   const targets = requested ? requested.flatMap((id) => {
     const matches = selections.filter((selection) => selection.snapshot === id);
     // A snapshot can be inherited by a fork. Prefer its original workspace head.
     const match = matches.find(({ board, kind }) => kind === "workspace" && !board.forkedFrom) ?? matches[0];
     return match ? [match] : [];
-  }) : selections.filter((selection) => selection.kind === "workspace").slice(0, maxWorkspaces);
+  }) : selections;
   const changes = targets.flatMap(({ board, snapshot, kind }) => {
     let base: ProjectSnapshot, saved: ProjectSnapshot;
     try {
@@ -123,24 +141,30 @@ export async function auditWorkspaces(
   }
   const only = changes[0];
   const fileDetail = path && only?.paths.includes(path) ? await (async () => {
-    const maxText = 12 * 1024;
-    const text = (entry: File | undefined) => entry
-      ? { present: true, text: readTextVersion(store, entry.blob, maxText) }
-      : { present: false, text: null };
+    const maxText = 256 * 1024, pageCharacters = 12 * 1024;
+    const absent = { present: false, text: null, nextOffset: null };
+    const unavailable = { present: true, text: null, nextOffset: null,
+      reason: "Not a supported text file or larger than 256 KiB." };
+    const pageText = (data: string | null) => {
+      if (data === null || data.includes("\0") || data.includes("\uFFFD")) return unavailable;
+      let end = Math.min(data.length, offset + pageCharacters);
+      if (end < data.length && /[\uD800-\uDBFF]/.test(data.charAt(end - 1))) end--;
+      return { present: true, text: data.slice(offset, end), nextOffset: end < data.length ? end : null };
+    };
+    const text = (entry: File | undefined) =>
+      entry ? pageText(readTextVersion(store, entry.blob, maxText)) : absent;
     async function readEntry(target: Target | undefined) {
       if (!target) return null;
       const entry = target.files.get(path!);
-      if (!entry) return { present: false, text: null };
-      if (!hash.test(entry.oid) || !["100644", "100755"].includes(entry.mode))
-        return { present: true, text: null };
+      if (!entry) return absent;
+      if (!hash.test(entry.oid) || !["100644", "100755"].includes(entry.mode)) return unavailable;
       const git = (mode: "-s" | "blob") =>
         projectGit(root, ["--no-replace-objects", "cat-file", mode, entry.oid], "");
       const size = Number(await git("-s"));
-      const data = size <= maxText ? await git("blob") : null;
-      return { present: true, text: data?.includes("\0") || data?.includes("\uFFFD") ? null : data };
+      return size <= maxText ? pageText(await git("blob")) : unavailable;
     }
     const [defaultBranch, releaseFile] = await Promise.all([readEntry(main), readEntry(release)]);
-    return { path, base: text(only.before.get(path)), saved: text(only.after.get(path)),
+    return { path, offset, base: text(only.before.get(path)), saved: text(only.after.get(path)),
       defaultBranch, release: releaseFile };
   })() : undefined;
   guard();
@@ -180,7 +204,12 @@ export async function auditWorkspaces(
         defaultBranch: compare(main), release: compare(release),
       };
     }),
-    unavailableSnapshots: requested?.filter((id) => !changes.some((change) => change.snapshot === id)) ?? [],
-    moreWorkspaces: requested === undefined && boards.length > maxWorkspaces,
+    unavailableSnapshots: targets.filter((target) => !changes.some((change) => change.snapshot === target.snapshot))
+      .map((target) => target.snapshot).concat(requested?.filter((id) => !targets.some((target) => target.snapshot === id)) ?? []),
+    moreWorkspaces: nextCursor !== null,
+    nextCursor,
+    nextAudit: nextCursor ? { action: "audit", cursor: nextCursor,
+      ...(typeof args.owner === "string" ? { owner: args.owner } : {}),
+      ...(typeof tag === "string" ? { releaseTag: tag } : {}) } : null,
   };
 }

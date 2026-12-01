@@ -183,7 +183,7 @@ export const sharedWorkTool: McpTool = {
 
 export const projectReviewTool: McpTool = {
   name: "tot_foundry_review",
-  description: "Audit saved Foundry work in place with audit. Supply snapshots from the user when known and releaseTag for an independently verified release comparison. This compares saved bytes against the remote default branch and exact tag without a worker or new workspace. A diverged file is not a confirmed merge conflict. When asked to clean up history, use archive with exact workspace heads from audit. It hides only finished, inactive work whose saved changes are on the default branch. It never deletes work. Use unarchive to restore an entry. For publication, use list to find the exact owner, group and snapshot, reconcile if the base moved, then check the returned group in Foundry's isolated runner. For an authorized release use open-pr with the exact checked group, title and body. Tot verifies the user's actual chat instruction and opens the PR from the prepared tree. No Workspace approval or Git worker is needed. Link the returned PR. This tool never merges, tags or releases.",
+  description: "Audit saved Foundry work in place with audit. If nextAudit is returned, call it directly and keep going until nextCursor is null. This is continuation, not a blocker or something the user needs to approve. Supply snapshots from the user when known and releaseTag for an independently verified release comparison. This compares saved bytes against the remote default branch and exact tag without a worker or new workspace. A diverged file is not a confirmed merge conflict. When asked to clean up history, use archive with exact workspace heads from audit. It hides only finished, inactive work whose saved changes are on the default branch. It never deletes work. Use unarchive to restore an entry. For publication, use list to find the exact owner, group and snapshot, reconcile if the base moved, then check the returned group in Foundry's isolated runner. For an authorized release use open-pr with the exact checked group, title and body. Tot verifies the user's actual chat instruction and opens the PR from the prepared tree. No Workspace approval or Git worker is needed. Link the returned PR. This tool never merges, tags or releases.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -191,6 +191,8 @@ export const projectReviewTool: McpTool = {
     properties: {
       action: { enum: ["audit", "archive", "unarchive", "list", "reconcile", "check", "preview", "prepare", "open-pr"] },
       snapshots: { type: "array", maxItems: 12, items: { type: "string" }, description: "Exact saved snapshot IDs for audit, archive, or unarchive across this project’s workspaces. Omit for the most recent workspace heads." },
+      cursor: { type: "string", description: "nextCursor from the preceding audit page. Do not combine with explicit snapshots." },
+      fileOffset: { type: "integer", minimum: 0, description: "nextOffset from the exact audit file result to read the next text page." },
       releaseTag: { type: "string", description: "Optional release tag to verify at the registered remote and compare during audit." },
       title: { type: "string", description: "Pull request title for open-pr." },
       body: { type: "string", description: "Optional pull request description for open-pr." },
