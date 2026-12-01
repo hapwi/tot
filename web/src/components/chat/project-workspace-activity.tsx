@@ -218,7 +218,7 @@ export function ProjectEntryPoints({
   const projectId = persona.projectId;
   if (!projectId) return null;
   return (
-    <section aria-label={`${persona.name} links`}>
+    <section aria-label={`${persona.name} links`} className="empty:hidden">
       <ProjectDevLinks projectId={projectId} onOpen={close} />
       {preview && navigation?.workspacePreview && (
         <Button variant="ghost" size="sm" onClick={() => {

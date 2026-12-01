@@ -348,6 +348,29 @@ const git = (root: string, args: string[]) =>
     maxBuffer: MAX_TEXT + 65536,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
   });
+/** Read a committed tree from the registered repository without switching its checkout. */
+export async function projectRevisionFile(store: WorkbenchStore, projectId: string, revision: string, requested: string, list: boolean) {
+  const { root } = await workspace(store, projectId);
+  const path = relativePath(requested);
+  const release = /^v\d+\.\d+\.\d+$/.test(revision);
+  if (!release && !/^[a-f0-9]{40}$/.test(revision)) fail("Use a local stable release tag or full commit SHA.");
+  const ref = release ? "refs/tags/" + revision : revision;
+  const commit = (await git(root, ["rev-parse", "--verify", ref + "^{commit}"])).stdout.trim();
+  const directory = list ? path : path.split("/").slice(0, -1).join("/");
+  const tree = commit + ":./" + directory;
+  const entries = (await git(root, ["ls-tree", "-z", tree])).stdout.split("\0").flatMap(line => {
+    const match = /^(\d+) (\w+) ([a-f0-9]+)\t([\s\S]+)$/.exec(line);
+    if (!match || denied(match[4]!) || !["040000", "100644", "100755"].includes(match[1]!)) return [];
+    return [{ name: match[4]!, kind: match[2] === "tree" ? "directory" : "file", object: match[3]! }];
+  });
+  if (list) return { path, commit, entries: entries.slice(0, 500).map(({ name, kind }) => ({ name, kind })), truncated: entries.length > 500 };
+  const file = entries.find(entry => entry.name === path.split("/").at(-1) && entry.kind === "file");
+  if (!file) fail("Choose a tracked text file at this revision.");
+  if (Number((await git(root, ["cat-file", "-s", file.object])).stdout) > MAX_TEXT) fail("File exceeds the project reader size limit.");
+  const text = (await git(root, ["cat-file", "blob", file.object])).stdout;
+  if (text.includes("\0")) fail("Choose a text file.");
+  return { path, commit, text, truncated: false };
+}
 function statusName(xy: string) {
   if (xy === "??") return "untracked";
   if (xy.includes("U") || ["AA", "DD"].includes(xy)) return "conflicted";

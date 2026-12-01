@@ -23,6 +23,8 @@ const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).
 const workspacePersonas = {
   personas: [],
   projectBots: [
+    { id: "solo", name: "Solo", projectBot: true, projectId: "solo", description: "", icon: null,
+      threadId: "solo-bot", threads: [{ threadId: "solo-bot", working: true }], teams: [] },
     {
       // Live owner + running contributor + ready handoff; settled, empty and stale boards hide.
       id: "project-bot-calendar",
@@ -439,10 +441,19 @@ async function checkWorkspaceActivity() {
     check(!card("Notes Studio"), "an idle project with only a running preview has no card");
     check(!card("Billing"), "a board whose worker stopped has no card");
     check(
-      document.querySelectorAll('[data-slot="tot-working-card"]').length === 2,
-      "only the two projects with genuine work show cards",
+      document.querySelectorAll('[data-slot="tot-working-card"]').length === 3,
+      "only the three projects with genuine work show cards",
     );
 
+    card("Solo")!.click();
+    const solo = await until(() => popover("Solo"), "single-row card");
+    await new Promise(done => setTimeout(done, 250));
+    const outer = solo.getBoundingClientRect();
+    const inner = solo.querySelector("button")!.getBoundingClientRect();
+    check(Math.abs((inner.top - outer.top) - (outer.bottom - inner.bottom)) <= 1,
+      "single project row has even vertical padding");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await until(() => !popover("Solo"), "single-row card dismissed");
     card("Calendar Studio")!.click();
     const calendar = await until(() => popover("Calendar Studio"), "Calendar popover");
     const text = calendar.textContent ?? "";
