@@ -8,7 +8,7 @@ import {
   type ContextType,
 } from "react";
 import { post } from "@/lib/api";
-import { machineEpoch, subscribeMachines } from "@/lib/machines";
+import { machineEpoch, machineStorageKey, subscribeMachines } from "@/lib/machines";
 import { createWorkspaceInventory, currentWorkspaces } from "@/lib/workspace-inventory";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { Badge } from "@/components/ui/badge";
@@ -199,19 +199,41 @@ function openUrl(nav: ContextType<typeof LocalNavigationContext>, url: string) {
   else window.open(url, "_blank", "noopener");
 }
 
+type WorkspacePreference = { owner: string; history: boolean };
+const defaultWorkspacePreference: WorkspacePreference = { owner: "", history: false };
+function savedWorkspacePreference(key: string, projectId: string): WorkspacePreference {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? "{}")[projectId];
+    if (typeof value?.owner === "string" && typeof value?.history === "boolean") return value;
+  } catch {}
+  return defaultWorkspacePreference;
+}
+function saveWorkspacePreference(key: string, projectId: string, value: WorkspacePreference) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? "{}");
+    delete saved[projectId];
+    localStorage.setItem(key,
+      JSON.stringify(Object.fromEntries([...Object.entries(saved), [projectId, value]].slice(-32))));
+  } catch {}
+}
+
 export function WorkspacePreview({ projectId }: { projectId: string }) {
   const { items, error, stale, epoch } = useWorkspaceInventory(projectId);
-  // The selection belongs to one project; switching projects falls back to that project's default.
-  const [selection, setSelection] = useState({ epoch, projectId, owner: "" });
-  const owner =
-    selection.epoch === epoch && selection.projectId === projectId ? selection.owner : "";
+  const preferenceKey = machineStorageKey("tot:foundry-workspace:v1");
+  const scope = JSON.stringify([epoch, preferenceKey, projectId]);
+  const saved = useMemo(() => savedWorkspacePreference(preferenceKey, projectId), [scope, preferenceKey, projectId]);
+  const [selection, setSelection] = useState({ scope: "", value: defaultWorkspacePreference });
+  const choice = selection.scope === scope ? selection.value : saved;
+  const owner = choice.owner;
+  const showHistory = choice.history;
+  function choose(value: WorkspacePreference) {
+    saveWorkspacePreference(preferenceKey, projectId, value);
+    setSelection({ scope, value });
+  }
   const nav = useContext(LocalNavigationContext);
   const states = items ? describeWorkspaces(items) : [];
   const active = currentWorkspaces(states);
   const older = states.length - active.length;
-  const scope = JSON.stringify([epoch, projectId]);
-  const [historyScope, setHistoryScope] = useState("");
-  const showHistory = historyScope === scope;
   const history = states.filter((state) => !active.includes(state));
   const chosen = active.find((s) => s.workspace.owner === owner) ??
     (showHistory ? history.find((s) => s.workspace.owner === owner) : undefined) ??
@@ -235,7 +257,7 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
             <FieldLabel htmlFor="preview-workspace">Workspace</FieldLabel>
             <Select
               value={reviewingHistory ? "" : chosen?.workspace.owner}
-              onValueChange={(value) => setSelection({ epoch, projectId, owner: value })}
+              onValueChange={(value) => choose({ ...choice, owner: value })}
             >
               <SelectTrigger
                 id="preview-workspace"
@@ -300,7 +322,7 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
         {older > 0 && (
           <section aria-label="Workspace history" className="flex flex-col gap-2">
             <Button variant="ghost" size="sm" className="self-start" aria-expanded={showHistory}
-              onClick={() => setHistoryScope(showHistory ? "" : scope)}>
+              onClick={() => choose({ ...choice, history: !showHistory })}>
               {showHistory ? "Hide workspace history" : `Workspace history (${older})`}
             </Button>
             {showHistory && (
@@ -309,7 +331,7 @@ export function WorkspacePreview({ projectId }: { projectId: string }) {
                   <li key={state.workspace.owner}>
                     <Button variant="ghost" size="sm" className="h-auto whitespace-normal text-left"
                       aria-pressed={state.workspace.owner === chosen?.workspace.owner}
-                      onClick={() => setSelection({ epoch, projectId, owner: state.workspace.owner })}>
+                      onClick={() => choose({ ...choice, owner: state.workspace.owner })}>
                       {state.label}
                     </Button>
                   </li>

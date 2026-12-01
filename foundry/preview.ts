@@ -1,4 +1,5 @@
 import { previewServices } from "./processes.ts";
+import { historyArchive } from "./archive-record.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -119,7 +120,7 @@ export function verifyPreviewFiles(store: Store, preview: Preview) {
         "Preview changed outside Tot: " + path + ". Reconcile it before approval or publication.",
       );
 }
-export function previewBoards(store: Store, environment: string, project: string, bots: string[]) {
+export function previewBoards(store: Store, environment: string, project: string, bots: string[], includeArchived = false) {
   if (!bots.length) return [];
   return store
     .statement(`SELECT value FROM settings WHERE key GLOB 'shared-project-work:*'
@@ -127,7 +128,8 @@ export function previewBoards(store: Store, environment: string, project: string
       AND json_extract(value,'$.projectBot') IN (SELECT value FROM json_each(?))
       AND json_extract(value,'$.initialSnapshot') IS NOT NULL ORDER BY rowid DESC`)
     .all(environment, project, JSON.stringify(bots))
-    .map((row) => JSON.parse(String(row.value)) as Board);
+    .map((row) => JSON.parse(String(row.value)) as Board)
+    .filter((board) => includeArchived || !historyArchive(store, board));
 }
 
 function previewActivityState(store: Store, board: Board) {
