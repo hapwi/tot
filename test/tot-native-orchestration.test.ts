@@ -2914,7 +2914,7 @@ test("a delegated completion carries promised preview work until the final coord
       createdBy: "agent",
       creationSource: "server",
       threadId: "thread",
-      runId: "result-run",
+      runId: "run",
       text: "Delegated result",
       delegatedCompletion: { parentRunId: "run", generation: 1, taskIds: ["task"] },
     }),
