@@ -1141,7 +1141,7 @@ export function makeClaudeQueryOptions(input: {
     };
   }
   const projectLead = isTotProjectLead(input.threadId);
-  const selectedTools = projectLead ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
+  const selectedTools = projectLead && input.permissionMode !== "bypassPermissions" ? [] : input.tools ?? CLAUDE_CODE_PRESET_TOOLS;
   const selectionSettings =
     Object.keys(compiledSelection.settings).length === 0
       ? undefined

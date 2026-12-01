@@ -55,7 +55,7 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationPromptForFirstRun } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
-  isTotProjectLead,
+  restrictProjectLeadTools, isTotProjectLead,
   buildRuntimeInstructions,
   isTotCoordinatorRuntime,
 } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -324,7 +324,7 @@ export function makeCursorAgentOptions(input: {
   return {
     model: cursorSdkModelSelection(input.modelSelection),
     name: `T3 Code ${input.threadId}`,
-    ...(isTotProjectLead(input.threadId) ? { tools: ["mcp"] } : {}),
+    ...(restrictProjectLeadTools(input.threadId, input.runtimePolicy) ? { tools: ["mcp"] } : {}),
     mode: input.runtimePolicy.interactionMode === "plan" ? "plan" : "agent",
     ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
     local: {

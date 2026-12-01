@@ -50,6 +50,11 @@ export function isTotProjectLead(threadId?: string | null): boolean {
   return Boolean(process.env.TOT_CHAT_GATEWAY_URL && threadId?.startsWith("tot-project-bot:"));
 }
 
+/** The selected Full Access mode applies to a project lead's native tools as well as its workers. */
+export function restrictProjectLeadTools(threadId: string | null | undefined, policy: { runtimeMode: string; interactionMode?: string }) {
+  return isTotProjectLead(threadId) && (policy.runtimeMode !== "full-access" || policy.interactionMode === "plan");
+}
+
 /** Personas use their own tools, not integrations signed into the user's coding harness. */
 export function isTotPersonaRuntime(workspace?: string | null, threadId?: string): boolean {
   return Boolean(process.env.TOT_CHAT_GATEWAY_URL && workspace &&

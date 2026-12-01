@@ -1,4 +1,4 @@
-import { isTotProjectLead, totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { restrictProjectLeadTools, isTotProjectLead, totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
@@ -477,8 +477,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         mcpSession,
         extensionPath,
         runtimeMode: input.runtimePolicy.runtimeMode,
-        projectLead,
-        disableTools: projectLead,
+        projectLead: restrictProjectLeadTools(input.threadId, input.runtimePolicy),
+        disableExtensions: projectLead,
+        disableTools: restrictProjectLeadTools(input.threadId, input.runtimePolicy),
       });
       const scopedLaunch = yield* agentScope.wrap({
         command: options.settings.binaryPath || "pi",
