@@ -116,7 +116,7 @@ export function foundryDiscardIntent(text: string): DiscardAuthority["intent"] |
     return { all: true };
   // An existence check is resolvable by the host. Other conditions still need a decision.
   const singular = words.replace(/^(?:please )?stop (?:working|making changes|the (?:current |ongoing )?work(?: (?:that['’]?s|that is) going on)?)(?:,? and|, then) /i, "");
-  if (/^(?:delete|discard|remove|get rid of) (?:the|this|its) foundry (?:snapshot|workspace|draft)(?: if (?:you (?:did create|created|made) one|it exists))?[.!]?$/i.test(singular))
+  if (/^(?:delete|discard|remove|get rid of) (?:the|this|its) (?:current )?foundry (?:snapshot|workspace|draft)(?: if (?:you (?:did create|created|made) one|it exists))?[.!]?$/i.test(singular))
     return { currentWorker: true };
   const command = discardCommand.exec(words);
   if (!command) return null;
