@@ -9,7 +9,7 @@ import type { McpTool } from "../shared/worker-mcp.ts";
 import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatRun, type ChatThread } from "./contracts.ts";
+import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 
 /** A new targeted cleanup may dispose of the exact previously paused owner. */
@@ -24,6 +24,30 @@ export function pausedForDiscard(
     Array.isArray(stop.pausedQueueRunIds) && stop.pausedQueueRunIds.length === 0 &&
     !worker.activeRunId && !worker.pendingRuntimeRequest &&
     ["interrupted", "cancelled"].includes(worker.status));
+}
+
+/** A server-delivered handoff identifies the subject when several old pauses remain on the roster. */
+export function discardWorkerCandidates(
+  workers: readonly { threadId: string; status: string }[],
+  projection: ChatProjection,
+  inputId: string,
+) {
+  const inputs = projection.messages.filter((message) =>
+    message.threadId === projection.thread.id && message.role === "user");
+  const index = inputs.findIndex((message) => message.id === inputId);
+  let priorIndex = index - 1;
+  // Repeating the same cleanup after an update still refers to the preceding handoff.
+  while (priorIndex >= 0 && inputs[priorIndex]!.createdBy === "user" &&
+    inputs[priorIndex]!.text === inputs[index]!.text) priorIndex--;
+  const prior = inputs[priorIndex];
+  const handoff = prior?.createdBy === "agent" && prior.creationSource === "server" && prior.delegatedCompletion;
+  if (handoff && handoff.taskIds.length === 1 && workers.every((worker) => worker.status === "paused")) {
+    const task = projection.subagents.find((item) => item.id === handoff.taskIds[0] &&
+      item.threadId === projection.thread.id && item.runId === handoff.parentRunId && item.origin === "app_owned");
+    if (task?.childThreadId && workers.some((worker) => worker.threadId === task.childThreadId))
+      return [task.childThreadId];
+  }
+  return workers.map((worker) => worker.threadId);
 }
 
 export const projectWorkerControlTool: McpTool = {

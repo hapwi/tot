@@ -145,7 +145,7 @@ export async function projectReview(
       const previous = savedBatch()?.result;
       if (previous) return previous;
       const scanUsage = async () => {
-        const retention = await workspaceRetention(selected?.board?.owner);
+        const retention = await workspaceRetention(selected?.board?.owner ?? (selection !== null ? matches[0]?.owner : undefined));
         await refresh?.();
         assertCurrent();
         authority.assertCurrent();

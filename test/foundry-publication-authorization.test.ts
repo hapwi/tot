@@ -1,3 +1,4 @@
+import { discardWorkerCandidates } from "../src/chat/project-worker-control.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -869,7 +870,25 @@ test("stop and discard resolves the previously paused worker and pins only its w
   gw.recordUserRequest(instruction, true, "later-cleanup");
   await assert.rejects(call({ scope: "all" }), /no scope/);
   await assert.rejects(call(), /ambiguous/);
-  workers = [w.actor.threadId];
+  gw.projectBot.messages[0]!.text = instruction;
+  const roster = workers.map(threadId => ({ threadId, status: "paused" }));
+  const handoff = nativeMessage("server-handoff", {
+    threadId, role: "user", createdBy: "agent", creationSource: "server",
+    delegatedCompletion: { generation: 1, parentRunId: gw.botRun.id, taskIds: [gw.projectBot.subagents[0]!.id] },
+  });
+  gw.projectBot.messages.unshift(handoff);
+  const candidates = () => discardWorkerCandidates(roster, gw.projectBot, gw.botRun.userMessageId);
+  assert.deepEqual(candidates(), [w.actor.threadId]);
+  gw.projectBot.messages.splice(1, 0, nativeMessage("other-topic", { threadId, role: "user", text: "How is the release?" }));
+  assert.deepEqual(candidates(), workers, "an unrelated intervening request invalidates the handoff");
+  gw.projectBot.messages.splice(1, 1);
+  roster[1]!.status = "running";
+  assert.deepEqual(candidates(), workers, "an old paused handoff cannot displace current work");
+  roster[1]!.status = "paused";
+  gw.projectBot.messages.splice(1, 0, nativeMessage("same-cleanup", { threadId, role: "user",
+    createdBy: "user", text: gw.projectBot.messages[1]!.text }));
+  workers = candidates();
+  assert.deepEqual(workers, [w.actor.threadId], "repeating the same input preserves its subject");
   await assert.rejects(call({ snapshot: w.board().head, owner: other.actor.threadId }), /does not match/);
   assert.ok(existsSync(w.checkout));
   const result = await call({ snapshot: w.board().head, owner: w.actor.threadId });

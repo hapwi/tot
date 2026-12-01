@@ -67,7 +67,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
-import { controlProjectWorker, pausedForDiscard, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
+import { controlProjectWorker, discardWorkerCandidates, pausedForDiscard, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 
 type Invocation = {
   claims: unknown;
@@ -810,7 +810,7 @@ export class NativeMcp {
           guardReview, threadId);
         if (!("workers" in roster) || !Array.isArray(roster.workers))
           throw new Error("The current worker roster is unavailable.");
-        return roster.workers.map((worker) => worker.threadId);
+        return discardWorkerCandidates(roster.workers, projection, request!.messageId!);
       });
       if (request?.originId && args.action === "audit" && !args.snapshot && !args.snapshots &&
           !args.owner && !args.path && "nextAudit" in value && value.nextAudit !== undefined)
