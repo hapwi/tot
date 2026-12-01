@@ -66,6 +66,10 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
+## 0.76.4 candidate
+
+- Project bots check accessible evidence for concrete questions and give a short answer with the result.
+
 ## 0.76.3 candidate
 
 - A combined request to stop editing and discard Foundry work can remove a workspace paused by that same request after its worker finishes stopping.
