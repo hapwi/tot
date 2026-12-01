@@ -12,6 +12,19 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 
+/** Only the request that paused an idle worker may discard its saved workspace. */
+export function pausedForDiscard(
+  stop: unknown,
+  worker: { id: string; status: string; activeRunId?: string | null; pendingRuntimeRequest?: unknown },
+  originId?: string,
+) {
+  return Boolean(originId && isRecord(stop) && stop.stopMode === "pause" &&
+    stop.threadId === worker.id && stop.pauseOriginId === originId &&
+    Array.isArray(stop.pausedQueueRunIds) && stop.pausedQueueRunIds.length === 0 &&
+    !worker.activeRunId && !worker.pendingRuntimeRequest &&
+    ["interrupted", "cancelled"].includes(worker.status));
+}
+
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
@@ -105,6 +118,7 @@ export async function controlProjectWorker(
   input: unknown,
   assertCurrent = () => {},
   botThreadId?: string,
+  pauseOriginId?: string,
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
@@ -319,6 +333,7 @@ export async function controlProjectWorker(
       store.set(`stopped-run:${runId}`, {
         threadId,
         stopMode: "pause",
+        pauseOriginId: queue.length ? undefined : paused ? stop.pauseOriginId : pauseOriginId,
         requestedAt: paused ? stop.requestedAt : new Date().toISOString(),
         pausedQueueRunIds: paused
           ? stop.pausedQueueRunIds

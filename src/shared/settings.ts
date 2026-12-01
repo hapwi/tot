@@ -856,6 +856,7 @@ export interface Settings {
         threadId?: string;
         stopMode?: "pause" | "stop";
         pausedQueueRunIds?: string[];
+        pauseOriginId?: string;
         effortChangeId?: string;
       }
     | boolean;

@@ -67,7 +67,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
-import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
+import { controlProjectWorker, pausedForDiscard, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 
 type Invocation = {
   claims: unknown;
@@ -794,7 +794,8 @@ export class NativeMcp {
         return (board) => {
           for (const worker of shell.threads) {
             if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
-            if (worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`))
+            const stop = worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`);
+            if (stop && !(args.action === "discard" && pausedForDiscard(stop, worker, request?.originId)))
               return "A worker was explicitly paused or stopped in this workspace.";
             if (worker.activeRunId || worker.pendingRuntimeRequest ||
                 ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))
@@ -903,6 +904,7 @@ export class NativeMcp {
       return this.projectWorkers(projection, guardInventory, args);
     }
     if (workerControl && isRecord(claims)) {
+      let pauseOriginId: string | undefined;
       if (args.action !== "read" && args.action !== "list") {
         const { run, sourceWorkId } = this.chat.personaCollaboration.owner(claims, projection);
         const binding = projectBotBinding(
@@ -933,9 +935,10 @@ export class NativeMcp {
             }
           }
           workerControlEvidence(userText, args.evidence);
+          if (args.action === "pause" && binding) pauseOriginId = binding.originId;
         }
       }
-      const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id);
+      const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id, pauseOriginId);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
     if (cleanup) {

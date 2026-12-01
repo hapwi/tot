@@ -109,6 +109,10 @@ export function foundryDiscardIntent(text: string): { all: true } | { selection:
   const words = request.replace(/^(?:(?:ok(?:ay)?|yes|yeah|yep)[, ]+|please )+/i, "");
   if (/^any work in foundry needs to be (?:removed and deleted|deleted)(?:[.!] we don'?t need them)?[.!]?$/i.test(words))
     return { all: true };
+  // A compound stop-and-discard is still a direct instruction. Accept only the
+  // destructive clause and bounded explanations; a later qualification must win.
+  if (/^(?:i think you can |please )?stop (?:working|making changes)(?:,? and|, then) (?:get rid of|delete|discard|remove) (?:any|all)(?: the)? (?:saved )?foundry (?:work|changes|drafts|workspaces)(?: in this project)?[.!]?(?: it['’]?s not needed[.!]?)?(?: we (?:are |ae )?updating [\w-]+ outside (?:this|the) app[.!]?)?$/i.test(words))
+    return { all: true };
   const command = discardCommand.exec(words);
   if (!command) return null;
   const target = words.slice(command[0].length);
