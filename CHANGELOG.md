@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Tot defaults to a shared Foundry workspace for project changes. Its owner can make small fixes directly, and related follow-ups can queue with that owner instead of launching another workspace.
-
-- The Workspace view says which change a preview is waiting on. A change that could not be added no longer marks a working preview as blocked. Healthy refreshes keep the panel steady, older workspaces stay in a separate history, and worker rows show the provider and model when the host knows them.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -69,6 +65,14 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.73.7 candidate
+
+Tot keeps related work together and makes the workspace easier to follow.
+
+- Related changes share one Foundry workspace and preview. The owner can make small edits directly and queue follow-ups without starting another worker.
+
+- The preview stays steady while it refreshes and tells you which change it’s waiting for. Older workspaces are in a separate history, and worker rows show the provider and model when known.
 
 ## 0.73.6 - 2026-11-30
 
