@@ -29,7 +29,7 @@ export function projectBotDeliveryActivity(
   const bots = personas.filter((persona) => persona.projectBot);
   const rows = new Map<string, { name: string; label: string }>();
   for (const bot of bots)
-    if (bot.queued) rows.set(bot.id, { name: bot.name, label: `Queued for ${bot.name}` });
+    if (bot.queued) rows.set(bot.id, { name: bot.name, label: "Tot is working" });
   for (const send of sends) {
     const { recipient, phase } = send;
     if (
@@ -41,8 +41,7 @@ export function projectBotDeliveryActivity(
     );
     const id = bot?.id ?? recipient.id;
     const name = bot?.name ?? recipient.name;
-    if (phase === "sending") rows.set(id, { name, label: `Sending to ${name}` });
-    else if (!rows.has(id)) rows.set(id, { name, label: `Received by ${name}` });
+    rows.set(id, { name, label: "Tot is working" });
   }
   return rows;
 }

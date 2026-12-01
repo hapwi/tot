@@ -97,15 +97,41 @@ export function foundryDiscardIntent(text: string): { all: true } | { selection:
   return selection && !/^(?:all|everything|this|it)$/i.test(selection) ? { selection } : null;
 }
 
+// A short reply that confirms a project-wide cleanup the host just refused as unclear.
+const confirmsDiscardAll = /^(?:(?:ok(?:ay)?|yes|yeah|yep)[, ]+|please )*(?:delete|discard|remove|get rid of) (?:it all|them all|all of (?:it|them)|everything)(?:,? please)?[.!]?$/i;
+
+function previousUserMessage(main: ChatProjection, message: ChatMessage) {
+  const inputs = main.messages.filter((item) => item.threadId === main.thread.id && item.role === "user" &&
+    item.createdBy === "user" && !item.senderThreadId);
+  const index = inputs.findIndex((item) => item.id === message.id);
+  return index > 0 ? inputs[index - 1] : undefined;
+}
+
 export async function resolveProjectBotDiscardAuthority(
   chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
   binding: (ActingFor & { stopped: boolean }) | null,
   projection: ChatProjection,
   run: ChatRun,
+  projectWide = false,
 ) {
   const verified = await verifiedProjectBotInput(chat, binding, projection, run);
-  const intent = verified && foundryDiscardIntent(verified.text);
-  if (!verified || !intent) return null;
+  if (!verified) return null;
+  let intent = foundryDiscardIntent(verified.text);
+  if (!intent && projectWide && verified.binding.projectId) {
+    // The host, not the model, remembers which verified request it refused for project-wide
+    // cleanup. Only the user's very next chat message can confirm it.
+    const offerKey = "foundry-discard-offer:" + createHash("sha256").update(JSON.stringify([
+      verified.session.id, verified.session.epoch, verified.binding.environmentId, verified.binding.projectId,
+    ])).digest("hex");
+    const request = verified.text.trim().replace(/\s+/g, " ");
+    const offered = chat.store.get<string>(offerKey);
+    if (offered && confirmsDiscardAll.test(request) &&
+        previousUserMessage(verified.main, verified.message)?.id === offered)
+      intent = { all: true };
+    else if (/^(?:(?:ok(?:ay)?|yes|yeah)[, ]+)?(?:can (?:we|you) |please )?(?:delete|discard|remove|get rid of) (?:all |the )?(?:foundry (?:work|drafts|workspaces)|workspace stuff|workspaces)(?: now)?\s*[?!.]?$/i.test(request))
+      chat.store.set(offerKey, verified.message.id);
+  }
+  if (!intent) return null;
   if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
       hasPendingPublicationReview(verified.main, verified.message.runId))
     throw new Error("This cleanup is waiting on an existing question or approval. No workspaces were deleted by this call.");

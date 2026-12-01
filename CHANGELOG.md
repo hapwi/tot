@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- You can confirm a project-wide workspace cleanup by replying “delete it all” to the cleanup prompt.
+
+- Project messages show “Tot is working” throughout sending, receipt and queuing.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
