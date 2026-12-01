@@ -77,15 +77,22 @@ export async function resolveProjectBotPublicationAuthority(
   return { request, assertCurrent };
 }
 
+const discardCommand = /^(?:delete|discard|permanently remove|get rid of) /i;
+const allFoundryWork = /^(?:all|every) (?:saved )?foundry (?:work|workspaces?|drafts?)(?: and (?:all )?(?:the )?old (?:foundry )?workspaces)?(?: (?:in|for) this project)?(?:,? please)?[.!]?$/i;
+
 export function foundryDiscardIntent(text: string): { all: true } | { selection: string } | null {
   const request = text.trim().replace(/\s+/g, " ");
   if (/[?<>`]|\b(?:unless|except|only if|until|before|after|instead|pretend|simulate)\b/i.test(request))
     return null;
-  const words = request.replace(/^(?:(?:ok(?:ay)?|yes)[, ]+|please )+/i, "");
-  if (/^(?:delete|discard|permanently remove) (?:all|every) (?:saved )?foundry (?:work|workspace[s]?|draft[s]?)(?: (?:in|for) this project)?[.!]?$/i.test(words) ||
-      /^any work in foundry needs to be (?:removed and deleted|deleted)(?:[.!] we don'?t need them)?[.!]?$/i.test(words))
+  const words = request.replace(/^(?:(?:ok(?:ay)?|yes|yeah|yep)[, ]+|please )+/i, "");
+  if (/^any work in foundry needs to be (?:removed and deleted|deleted)(?:[.!] we don'?t need them)?[.!]?$/i.test(words))
     return { all: true };
-  const selected = /^(?:delete|discard|permanently remove) (?:the )?foundry workspace (.+?)[.!]?$/i.exec(words)?.[1];
+  const command = discardCommand.exec(words);
+  if (!command) return null;
+  const target = words.slice(command[0].length);
+  // The optional second clause still names this project's Foundry history, never Git worktrees.
+  if (allFoundryWork.test(target)) return { all: true };
+  const selected = /^(?:the )?foundry workspace (.+?)[.!]?$/i.exec(target)?.[1];
   const selection = selected?.replace(/^["“]|["”]$/g, "").trim();
   return selection && !/^(?:all|everything|this|it)$/i.test(selection) ? { selection } : null;
 }

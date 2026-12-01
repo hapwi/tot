@@ -828,20 +828,23 @@ test("signed Foundry deletion removes an inactive draft without touching other w
     gw.chat, projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId),
     gw.projectBot, gw.botRun,
   );
-  const call = (snapshots: string[], reason: string | null = null) => projectReview(f.store, actor,
-    { action: "discard", snapshots }, () => {}, undefined, undefined, async () => () => reason, authority);
+  const call = (snapshots: string[], pausedOwner?: string) => projectReview(f.store, actor,
+    { action: "discard", snapshots }, () => {}, undefined, undefined,
+    async () => (board) => board.owner === pausedOwner ? "A worker was paused." : null, authority);
   const snapshot = w.board().head, otherSnapshot = other.board().head, before = f.registeredState();
   gw.recordUserRequest("Audit Foundry and tell me what could be deleted.", true);
   await assert.rejects(call([snapshot]), /explicit chat instruction/);
   gw.recordUserRequest("Delete Foundry workspace " + snapshot, true);
   await assert.rejects(call([otherSnapshot]), /one workspace named/);
-  const paused = await call([snapshot], "A worker was paused.");
+  const paused = await call([snapshot], w.actor.threadId);
   assert.ok("results" in paused && paused.results);
   assert.match(paused.results[0]?.reason ?? "", /paused/);
   assert.ok(existsSync(w.checkout));
-  const deleted = await call([snapshot]);
+  gw.recordUserRequest("yeah get rid of all foundry work and all old workspaces", true);
+  const deleted = await call([snapshot, otherSnapshot], other.actor.threadId);
   assert.ok("results" in deleted && deleted.results);
   assert.equal(deleted.results[0]?.status, "deleted");
+  assert.match(deleted.results[1]?.reason ?? "", /paused/);
   assert.equal(existsSync(w.checkout), false);
   assert.equal(existsSync(preview.path), false);
   assert.throws(w.board, /Workspace is unavailable/);
@@ -852,11 +855,17 @@ test("signed Foundry deletion removes an inactive draft without touching other w
 test("Foundry discard requires a direct and scoped deletion instruction", () => {
   assert.deepEqual(foundryDiscardIntent("okay any work in foundry needs to be removed and deleted. we dont need them."), { all: true });
   assert.deepEqual(foundryDiscardIntent("Please delete all Foundry workspaces in this project."), { all: true });
+  assert.deepEqual(foundryDiscardIntent("Yeah, get rid of all Foundry drafts in this project, please."), { all: true });
+  assert.deepEqual(foundryDiscardIntent("yeah get rid of all foundry work and all old workspaces"), { all: true });
+  assert.deepEqual(foundryDiscardIntent('Yeah, get rid of the Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
   assert.deepEqual(foundryDiscardIntent('Discard Foundry workspace "Layout refresh".'), { selection: "Layout refresh" });
   for (const instruction of [
     "Do not delete all Foundry workspaces.", "Could you delete all Foundry workspaces?",
     "Delete all Foundry workspaces except Layout.", "Delete all old Foundry workspaces.",
     "If we want it deleted it should be removed.", "Please give me a command to delete all Foundry workspaces.",
+    "Get rid of all old workspaces.", "Don't get rid of all Foundry work and all old workspaces.",
+    "Get rid of all Foundry work and all old Git worktrees.",
+    "Get rid of all Foundry work and all old workspaces if all the builds are finished.",
   ]) assert.equal(foundryDiscardIntent(instruction), null, instruction);
 });
 
