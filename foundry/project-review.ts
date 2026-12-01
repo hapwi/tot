@@ -3,6 +3,7 @@ import { projectGit } from "../backend/packages/shared/src/projectGitSource.ts";
 import { auditWorkspaces } from "./audit.ts";
 import { alreadyDiscarded, discardTarget, discardWorkspace, type DiscardAuthority, type DiscardTarget } from "./discard.ts";
 import { archiveHistory, historyArchive, unarchiveHistory } from "./archive-record.ts";
+import { reclaimDerivedCopies } from "./derived-copies.ts";
 import { previewServices } from "./processes.ts";
 import { runProjectWork } from "./actions.ts";
 import { checkedGroup, groupRecord, listGroups, recordGroupPullRequest } from "./groups.ts";
@@ -191,7 +192,7 @@ export async function projectReview(
       checked.defaultBranch?.compared ? checked.defaultBranch.commit : undefined);
     const nativeRetention = await workspaceRetention();
     assertCurrent();
-    return store.transaction(() => ({
+    const archived = store.transaction(() => ({
       results: [...new Set<string>(ids)].map((id) => {
         const matches = boards.filter((board) => board.head === id);
         const prior = matches.length === 1 ? matches[0] : undefined;
@@ -231,6 +232,21 @@ export async function projectReview(
         return { snapshot: id, status: "archived", owner: board.owner };
       }),
     }));
+    // Review copies of archived work are reproducible from its snapshots. Reclaim only exact
+    // copies, and only while the workspace is still archived, available and idle.
+    return { results: archived.results.map((item) => {
+      if (item.status !== "archived" || !("owner" in item)) return item;
+      const prior = boards.find((board) => board.owner === item.owner && board.head === item.snapshot);
+      if (!prior) return item;
+      const board = storedBoard(store, prior.environmentId, prior.checkout);
+      try { assertCurrent(board.originId); } catch { return item; }
+      const p = previewStatus(store, board);
+      if (board.head !== item.snapshot || !historyArchive(store, board) || nativeRetention(board) ||
+          (p && previewServices(p.path).some((service) => service.state !== "stopped")))
+        return item;
+      const { removed, bytes, kept } = reclaimDerivedCopies(store, board);
+      return removed || kept.length ? { ...item, reclaimed: { copies: removed, bytes, kept: kept.length } } : item;
+    }) };
   }
   const candidates = boards.flatMap((board) => listGroups(store, board).reverse()
     .filter((item) => (group === undefined || item.id === group) &&

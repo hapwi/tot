@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync, rmSync, rmdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { assertSeparateManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import type { Store } from "../src/store.ts";
 import { unarchiveHistory } from "./archive-record.ts";
-import { listGroups, reviewGroupPrefix } from "./groups.ts";
+import { workspaceCheckInUse } from "./derived-copies.ts";
+import { reviewGroupPrefix } from "./groups.ts";
 import { previewDirectory, previewKey, previewStatus } from "./preview.ts";
 import { previewServices } from "./processes.ts";
 import { boardKey, discussionPrefix, isManagedTeamRoot, type Board } from "./workspace.ts";
@@ -32,6 +33,24 @@ const directory = (path: string) => {
     throw new Error("A managed folder moved or was replaced. Nothing was deleted.");
   return `${stat.dev}:${stat.ino}`;
 };
+
+// A mounted volume can look like an ordinary subdirectory. On Linux a bind mount
+// can even have the same device number as its parent.
+function containsMount(path: string) {
+  if (process.platform === "linux") {
+    return readFileSync("/proc/self/mountinfo", "utf8").split("\n").some((line) => {
+      const mount = line.split(" ")[4]?.replace(/\\([0-7]{3})/g, (_, n: string) => String.fromCharCode(parseInt(n, 8)));
+      return mount === path || mount?.startsWith(path + "/");
+    });
+  }
+  const device = lstatSync(dirname(path)).dev;
+  function mounted(dir: string): boolean {
+    if (lstatSync(dir).dev !== device) return true;
+    return readdirSync(dir, { withFileTypes: true }).some((entry) =>
+      entry.isDirectory() && mounted(join(dir, entry.name)));
+  }
+  return mounted(path);
+}
 
 const discardReceiptKey = (target: DiscardTarget) => "foundry-discard:" + createHash("sha256")
   .update(JSON.stringify([
@@ -61,9 +80,6 @@ export function discardWorkspace(
       board.projectBot !== workspace.projectBot || board.originId !== workspace.originId ||
       board.head !== workspace.head || board.revision !== workspace.revision)
     return retained("The workspace changed. Read its current name and snapshot before discarding.");
-  const groups = listGroups(store, board);
-  if (groups.some((group) => group.preparations > 0 || group.pullRequests.length))
-    return retained("This workspace has a prepared or linked pull request.");
   if (store.statement(`SELECT 1 FROM settings
     WHERE key GLOB 'shared-project-work:*' AND key <> ? AND (
       json_extract(value, '$.forkedFrom.workspace') = ?
@@ -75,7 +91,7 @@ export function discardWorkspace(
   const previewRoot = previewDirectory(store, board);
   const previewPath = join(previewRoot, "app");
   const preview = previewStatus(store, board);
-  if (preview?.pending) return retained("An interrupted preview update still needs recovery.");
+  if (workspaceCheckInUse(board.checkout)) return retained("A check is still using this workspace.");
   if (preview && preview.path !== previewPath)
     return retained("The saved preview does not match the private workspace folder.");
   if (previewServices(previewPath).some((service) => service.state !== "stopped"))
@@ -90,14 +106,14 @@ export function discardWorkspace(
         (old && (old.workspaceIdentity !== board.directoryIdentity ||
           (previewIdentity && old.previewIdentity !== previewIdentity))))
       return retained("The private workspace location changed. Nothing was deleted.");
-    if (checkoutIdentity && readdirSync(board.checkout).length)
-      return retained("The workspace directory contains files outside Foundry's saved drafts.");
+    if ((checkoutIdentity && containsMount(board.checkout)) || (previewIdentity && containsMount(previewRoot)))
+      return retained("Unmount the volume inside the workspace before discarding it.");
     guard();
     if (!old) store.set(receiptKey, {
       workspaceIdentity: board.directoryIdentity, previewIdentity, deleted: false,
     } satisfies Receipt);
     if (previewIdentity) rmSync(previewRoot, { recursive: true });
-    if (checkoutIdentity) rmdirSync(board.checkout);
+    if (checkoutIdentity) rmSync(board.checkout, { recursive: true });
     store.transaction(() => {
       store.statement("DELETE FROM settings WHERE key GLOB ? OR key GLOB ? OR key = ? OR key GLOB ?")
         .run(discussionPrefix(board.environmentId, board.checkout) + "*", reviewGroupPrefix(board) + "*",

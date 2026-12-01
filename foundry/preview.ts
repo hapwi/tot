@@ -132,20 +132,23 @@ export function previewBoards(store: Store, environment: string, project: string
     .filter((board) => includeArchived || !historyArchive(store, board));
 }
 
-function previewActivityState(store: Store, board: Board) {
-  const preview = previewStatus(store, board);
+function previewActivityState(store: Store, board: Board, preview: Preview | null) {
   if (preview?.pending) return "needs-recovery";
-  const jobs = previewQueue(store, board);
-  if (
-    !preview?.current && preview?.autoInclude !== false &&
-    board.assignments.some((task) =>
-      (task.status === "ready" || task.status === "integrated") && jobs[task.id]?.reason,
-    )
-  ) return "blocked";
-  if (preview && previewServices(preview.path).some((service) => service.state === "running"))
-    return "running";
+  if (!preview?.current && preview?.autoInclude !== false) {
+    const eligible = board.assignments.filter((task) => task.status === "ready" || task.status === "integrated");
+    if (eligible.length) {
+      const jobs = previewQueue(store, board);
+      if (eligible.some((task) => jobs[task.id]?.reason)) return "blocked";
+    }
+  }
   return null;
 }
+
+type ActivityCandidate = {
+  owner: string; title: string; state: "needs-recovery" | "blocked" | null; path?: string;
+};
+type ActivityIndex = { hasWorkspacePreview: boolean; candidates: ActivityCandidate[] };
+const activityCache = new WeakMap<Store, { stamp: string; projects: Map<string, ActivityIndex> }>();
 
 export function projectPreviewActivity(
   store: Store,
@@ -153,12 +156,39 @@ export function projectPreviewActivity(
   project: string,
   bots: string[],
 ) {
-  const boards = environment ? previewBoards(store, environment, project, bots) : [];
+  if (!environment || !bots.length) return { hasWorkspacePreview: false, workspacePreviewActivity: [] };
+  // Raw SQL writes and other host connections can both change workspace history.
+  // A read inside an open transaction may see changes that later roll back.
+  let cache;
+  if (!store.db.isTransaction) {
+    const row = store.statement("SELECT total_changes() AS local, data_version AS remote FROM pragma_data_version").get()!;
+    const stamp = `${row.local}/${row.remote}`;
+    cache = activityCache.get(store);
+    if (cache?.stamp !== stamp) {
+      cache = { stamp, projects: new Map<string, ActivityIndex>() };
+      activityCache.set(store, cache);
+    }
+  }
+  const key = JSON.stringify([environment, project, bots]);
+  let index = cache?.projects.get(key);
+  if (!index) {
+    const boards = previewBoards(store, environment, project, bots);
+    const candidates: ActivityCandidate[] = [];
+    for (const board of boards) {
+      const preview = previewStatus(store, board);
+      const state = previewActivityState(store, board, preview);
+      if (state || preview) candidates.push({
+        owner: board.owner, title: projectTeamTitle(board), state, path: preview?.path,
+      });
+    }
+    index = { hasWorkspacePreview: boards.length > 0, candidates };
+    if (cache && cache.projects.size < 128) cache.projects.set(key, index);
+  }
   return {
-    hasWorkspacePreview: boards.length > 0,
-    workspacePreviewActivity: boards.flatMap((board) => {
-      const state = previewActivityState(store, board);
-      return state ? [{ owner: board.owner, title: projectTeamTitle(board), state }] : [];
+    hasWorkspacePreview: index.hasWorkspacePreview,
+    workspacePreviewActivity: index.candidates.flatMap(({ owner, title, state, path }) => {
+      const live = state ?? (path && previewServices(path).some((s) => s.state === "running") ? "running" as const : null);
+      return live ? [{ owner, title, state: live }] : [];
     }),
   };
 }
@@ -480,7 +510,9 @@ export function advancePreview(store: Store, load: () => Board, source: string) 
           }
           continue;
         }
-        const ids = [...new Set([...(current?.current?.ids ?? []), id])];
+        const withdrawn = new Set(latest.assignments.filter((a) => a.status === "withdrawn").map((a) => a.id));
+        const retained = (current?.current?.ids ?? []).filter((prior) => !withdrawn.has(prior));
+        const ids = [...new Set([...retained, id])];
         // Another writer can move the preview between reads. Its revision check keeps that update.
         updatePreview(
           store,
@@ -503,16 +535,21 @@ export function advancePreview(store: Store, load: () => Board, source: string) 
         }
       });
     } catch (cause) {
-      store.transaction(() => {
-        const pending = previewQueue(store, board);
-        if (pending[id]?.runId === job.runId) {
-          pending[id] = {
-            runId: job.runId,
-            reason: cause instanceof Error ? cause.message : "Preview requires reconciliation.",
-          };
-          store.set(queueKey(board), pending);
-        }
-      });
+      const interrupted = previewStatus(store, board)?.pending;
+      const reason = cause instanceof Error ? cause.message : "Preview requires reconciliation.";
+      const pending = storedQueue(store, board);
+      if ((!interrupted || interrupted.queuedRuns?.[id] === job.runId) &&
+          pending[id]?.runId === job.runId && pending[id].reason !== reason) {
+        store.transaction(() => {
+          const jobs = storedQueue(store, board);
+          if (jobs[id]?.runId !== job.runId) return;
+          jobs[id] = { runId: job.runId, reason };
+          store.set(queueKey(board), jobs);
+        });
+      }
+      // Every remaining handoff uses this same preview directory. Retry the write once
+      // on the next advance, leaving unrelated jobs ready to run after recovery.
+      if (interrupted) return;
     }
   }
 }

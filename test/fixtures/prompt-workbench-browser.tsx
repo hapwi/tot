@@ -174,6 +174,30 @@ const addedPreview = {
   assignments: [],
   preview: { version: 18, current: { whole: true, ids: [], snapshot: "atlas-added-snapshot" } },
 };
+// One current workspace with a running app and a long record of finished ones.
+const archivePreviews = [
+  {
+    ...latestPreview,
+    owner: "archive-current", title: "Search filters", workspaceRef: "b1000000", revision: 21,
+    assignments: [
+      { id: "filters", title: "Add a date filter" },
+      { id: "sort", title: "Sort results by relevance" },
+    ],
+    commands: [{ id: "web", name: "Web app" }],
+    services: [{
+      name: "web", state: "running", url: "http://127.0.0.1:4100/", command: "bun run dev",
+      output: "Local: http://127.0.0.1:4100/\nready in 412 ms\n", exit: null,
+    }],
+    preview: { version: 21, current: { whole: false, ids: ["filters"], snapshot: "archive-snapshot" } },
+  },
+  ...Array.from({ length: 20 }, (_, index) => ({
+    ...latestPreview,
+    owner: `archive-${index}`, title: `Search filters draft ${20 - index}`,
+    workspaceRef: `b0${String(index).padStart(6, "0")}`, revision: 20 - index, reviewed: true,
+    assignments: [],
+    preview: { version: 20 - index, current: { whole: true, ids: [], snapshot: `archive-${index}` } },
+  })),
+];
 let previewLists = 0;
 let previewWrites = 0;
 let releasePreviewList: (() => void) | undefined;
@@ -190,6 +214,8 @@ if (workspaceActivity) {
       return hostFetch(input, init);
     if (url.pathname === "/api/project-work/preview") {
       const request = JSON.parse(String(init?.body));
+      if (request.projectId === "archive" && request.action === "list")
+        return Response.json({ workspaces: archivePreviews });
       if (init?.method === "POST" && request.projectId === "atlas") {
         if (request.action === "list") {
           previewLists++;
@@ -381,6 +407,7 @@ Object.assign(shell.getState(), {
 });
 
 let openedThread = "";
+let openFixture: (value: string) => void = () => {};
 /** Self-checks for `check-prompt-workbench.ts --workspace-activity`, read back over CDP. */
 async function checkWorkspaceActivity() {
   const passed: string[] = [];
@@ -540,9 +567,56 @@ async function checkWorkspaceActivity() {
     const atlasAgain = await until(() => popover("Atlas"), "Atlas popover again");
     [...atlasAgain.querySelectorAll("button")].find((button) => rowText(button).includes("Preview needs recovery"))?.click();
     await until(() => view() && summary(), "preview surfaces to remount");
-    check(showsStatus("App not running") && previewLists === 2 &&
+    check(rowText(summary()!.querySelector('[data-slot="badge"]')!) === "App not running" &&
+      rowText(header()!.querySelector('[data-slot="badge"]')!) === "Read-only" && previewLists === 2 &&
       selected(refreshedLabel, earlierDetail) && historicChoices().length === 2,
       "reopening remembers the selected workspace and history");
+    document.querySelector<HTMLButtonElement>("[data-close-preview]")!.click();
+
+    // A busy project: current work leads with a plain next step; a long history stays short.
+    await until(() => !view(), "Atlas preview to close");
+    openFixture("preview:archive");
+    await until(() => header()?.querySelector("h2")?.textContent === "Search filters", "archive workspace");
+    const nextStep = view()?.querySelector("[data-next-step]");
+    check(rowText(nextStep!).startsWith("Open the app to try what is included") &&
+      [...(nextStep?.querySelectorAll("button") ?? [])].some((button) => rowText(button) === "Open running app"),
+      "current work leads with an actionable next step");
+    check(rowText(view()!.querySelector('[aria-label="In this preview"] h3')!) === "1 of 2 changes included2",
+      "changes summarise like pull request checks");
+    check(rowText(historyToggle()!) === "Earlier workspaces (20)" && historicChoices().length === 0 &&
+      !historyToggle()!.hasAttribute("aria-controls"),
+      "a long history starts collapsed without a dangling control reference");
+    historyToggle()!.click();
+    await until(() => historicChoices().length === 8, "first page of history");
+    const controls = historyToggle()!.getAttribute("aria-controls");
+    check(controls && document.getElementById(controls)?.contains(historicChoices()[0]!),
+      "the history toggle controls the visible list");
+    const historyButton = (label: string) =>
+      [...(history()?.querySelectorAll<HTMLButtonElement>("button:not([aria-pressed])") ?? [])]
+        .find((button) => rowText(button) === label);
+    check(/Showing 8 of 20/.test(rowText(history()!)), "history says how much is shown");
+    historyButton("Show 8 more")!.click();
+    await until(() => historicChoices().length === 16, "second page of history");
+    historyButton("Show 4 more")!.click();
+    await until(() => historicChoices().length === 20 && !historyButton("Show 4 more"), "whole history");
+    historicChoices()[11]!.click();
+    await until(() => header()?.querySelector("h2")?.textContent === "Search filters draft 9", "older record");
+    check(historicChoices()[11]!.getAttribute("aria-current") === "true" &&
+      !view()?.querySelector("[data-next-step]"), "an old record is marked current and offers no next step");
+    historyButton("Show fewer")!.click();
+    await until(() => historicChoices().length === 12, "shorter history");
+    check(historicChoices().at(-1)?.getAttribute("aria-current") === "true",
+      "showing fewer keeps the viewed record in the list");
+    historicChoices()[11]!.click();
+    await until(() => header()?.querySelector("h2")?.textContent === "Search filters", "back to current work");
+    const terminal = view()?.querySelector<HTMLButtonElement>('[aria-label="Terminals"] button[aria-expanded]');
+    check(terminal?.getAttribute("aria-expanded") === "true" &&
+      document.getElementById(terminal.getAttribute("aria-controls")!)?.tagName === "PRE",
+      "terminal output is open and labelled");
+    terminal!.click();
+    await until(() => terminal!.getAttribute("aria-expanded") === "false", "terminal to collapse");
+    check(!view()?.querySelector('[aria-label="Terminals"] pre'), "a collapsed terminal hides its output");
+    check(view()!.scrollWidth <= view()!.clientWidth + 1, "the workspace view has no horizontal overflow");
     document.querySelector<HTMLButtonElement>("[data-close-preview]")!.click();
     localStorage.removeItem("tot:foundry-workspace:v1");
 
@@ -578,6 +652,7 @@ function WorkspaceActivityFixture() {
     openedThread = value;
     setOpened(value);
   };
+  openFixture = open;
   return (
     <div className="tot-viewport flex bg-background">
       <main className="tot-conversation-pane relative flex min-w-0 flex-1 flex-col">

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,8 @@ import {
   hasRetainedPreview,
   previewBoards,
   previewCatalog,
+  previewQueue,
+  previewKey,
   previewStatus,
   projectPreviewActivity,
   updatePreview,
@@ -63,6 +65,25 @@ test("a completed workspace stays in preview navigation only for its registered 
       hasWorkspacePreview: false, workspacePreviewActivity: [],
     });
   }
+});
+
+test("activity refresh observes another connection and never retains rolled-back recovery state", (t) => {
+  const { store, board, activity } = fixture(t);
+  const key = previewKey(board());
+  const other = new Store(store.directory);
+  t.after(() => other.close());
+  assert.deepEqual(activity().workspacePreviewActivity, []);
+  const interrupted = { pending: {}, version: 1, path: "/fixture/preview" };
+  assert.throws(() => store.transaction(() => {
+    store.set(key, interrupted);
+    assert.equal(activity().workspacePreviewActivity[0]?.state, "needs-recovery");
+    throw Error("rollback");
+  }), /rollback/);
+  assert.deepEqual(activity().workspacePreviewActivity, []);
+  other.set(key, interrupted);
+  assert.equal(activity().workspacePreviewActivity[0]?.state, "needs-recovery");
+  other.delete(key);
+  assert.deepEqual(activity().workspacePreviewActivity, []);
 });
 
 test("preview catalog identifies same-title workspaces independently of order and preview version", (t) => {
@@ -135,6 +156,75 @@ test("a waiting prerequisite preserves the last good preview and an interrupted 
   assert.equal(hasRetainedPreview(store, board()), true);
 });
 
+test("a preview conflict keeps other handoffs queued and resumes them when the edit clears", (t) => {
+  const { store, root, board, lead, handoff } = fixture(t);
+  for (const id of ["first", "second", "third"])
+    lead("assign", { id, title: id, brief: "Write " + id, paths: [id + ".txt"] });
+  handoff("first");
+  advancePreview(store, board, root);
+  const preview = previewStatus(store, board())!;
+  const edit = join(preview.path, "first.txt");
+  writeFileSync(edit, "external change");
+  handoff("second");
+  handoff("third");
+  advancePreview(store, board, root);
+  advancePreview(store, board, root);
+  assert.ok(previewStatus(store, board())?.pending);
+  assert.equal(previewQueue(store, board()).third?.reason, undefined);
+  assert.equal(readFileSync(edit, "utf8"), "external change");
+  writeFileSync(edit, "first");
+  advancePreview(store, board, root);
+  assert.deepEqual(previewStatus(store, board())?.current?.ids.toSorted(), ["first", "second", "third"]);
+  assert.deepEqual(previewQueue(store, board()), {});
+});
+
+test("a withdrawn preview change does not block the next independent handoff", (t) => {
+  const { store, root, board, lead, handoff } = fixture(t);
+  for (const id of ["old", "keep", "next"])
+    lead("assign", { id, title: id, brief: "Write " + id, paths: [id + ".txt"] });
+  handoff("old");
+  handoff("keep");
+  advancePreview(store, board, root);
+  lead("withdraw", { id: "old", revision: board().revision, evidence: "Drop superseded change" });
+  handoff("next");
+  advancePreview(store, board, root);
+  assert.deepEqual(previewStatus(store, board())?.current?.ids.toSorted(), ["keep", "next"]);
+  assert.deepEqual(previewQueue(store, board()), {});
+});
+
+test("independent preview handoffs converge across all three-change orders and withdrawal subsets", async (t) => {
+  const ids = ["a", "b", "c"];
+  for (const first of ids) {
+    for (const second of ids.filter((id) => id !== first)) {
+      const third = ids.find((id) => id !== first && id !== second)!;
+      for (let mask = 0; mask < 8; mask++) {
+        await t.test(`${first}${second}${third} withdrawals ${mask}`, (t) => {
+          const { store, root, board, lead, handoff } = fixture(t);
+          for (const id of [...ids, "last"])
+            lead("assign", { id, title: id, brief: "Write " + id, paths: [id + ".txt"] });
+          for (const id of [first, second, third]) {
+            handoff(id);
+            advancePreview(store, board, root);
+          }
+          const expected = ["last"];
+          ids.forEach((id, index) => {
+            if (mask & (1 << index))
+              lead("withdraw", { id, revision: board().revision, evidence: "Drop change" });
+            else expected.push(id);
+          });
+          handoff("last");
+          advancePreview(store, board, root);
+          const preview = previewStatus(store, board())!;
+          assert.deepEqual(preview.current?.ids.toSorted(), expected.toSorted());
+          assert.deepEqual(readdirSync(preview.path).sort(), expected.map((id) => id + ".txt").sort());
+          advancePreview(store, board, root);
+          assert.equal(previewStatus(store, board())?.version, preview.version);
+        });
+      }
+    }
+  }
+});
+
 test("one owner and an independent worker deliver into one preview without Git branches", (t) => {
   const { store, root, board, lead, handoff, actor } = fixture(t);
   const self = { id: "layout", title: "Layout", brief: "Adjust layout", paths: ["layout.txt"], self: true };
@@ -158,6 +248,22 @@ test("one owner and an independent worker deliver into one preview without Git b
   assert.equal(readFileSync(join(preview.path, "copy.txt"), "utf8"), "copy");
   assert.equal(board().index, "");
   assert.equal(previewBoards(store, "local", "p", [actor.parentId]).length, 1);
+});
+
+test("a replacement can integrate saved edits in the managed workspace", (t) => {
+  const { store, root, board, activity, lead, handoff } = fixture(t);
+  lead("assign", { id: "old", title: "Original", brief: "Change a file", paths: ["old.txt"] });
+  handoff("old");
+  lead("withdraw", { id: "old", revision: board().revision, evidence: "Reassign saved changes" });
+  lead("assign", { id: "replacement", title: "Continue", brief: "Check the saved change",
+    sourceId: "old", self: true, paths: ["old.txt"] });
+  lead("handoff", { id: "replacement", evidence: "Checked original edit" });
+  lead("integrate", { id: "replacement", revision: board().revision, evidence: "Verified" });
+  advancePreview(store, board, root);
+  assert.deepEqual(activity().workspacePreviewActivity, []);
+  const preview = previewStatus(store, board())!;
+  assert.deepEqual(preview.current?.ids, ["replacement"]);
+  assert.equal(readFileSync(join(preview.path, "old.txt"), "utf8"), "old");
 });
 
 test("the exact owner continues an unpublished review without losing its snapshot", (t) => {
