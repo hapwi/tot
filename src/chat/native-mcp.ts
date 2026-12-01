@@ -67,7 +67,7 @@ import { continuationGate } from "../autonomous-coordination.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { attachBrowserScreenshot } from "../generated-images.ts";
 import { nativeSettlementState } from "./thread-settlement.ts";
-import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
+import { controlProjectWorker, pausedForDiscard, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 
 type Invocation = {
   claims: unknown;
@@ -795,11 +795,7 @@ export class NativeMcp {
           for (const worker of shell.threads) {
             if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
             const stop = worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`);
-            const pausedForThisDiscard = args.action === "discard" && request?.originId &&
-              typeof stop === "object" && stop?.stopMode === "pause" &&
-              stop.threadId === worker.id && stop.pauseOriginId === request.originId &&
-              !stop.pausedQueueRunIds?.length && ["interrupted", "cancelled"].includes(worker.status);
-            if (stop && !pausedForThisDiscard)
+            if (stop && !(args.action === "discard" && pausedForDiscard(stop, worker, request?.originId)))
               return "A worker was explicitly paused or stopped in this workspace.";
             if (worker.activeRunId || worker.pendingRuntimeRequest ||
                 ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))

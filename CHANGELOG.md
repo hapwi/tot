@@ -70,7 +70,9 @@
 
 - A combined request to stop editing and discard Foundry work can remove a workspace paused by that same request after its worker finishes stopping.
 
-## 0.76.2 candidate
+## 0.76.2 - 2026-12-01
+
+Published as [`v0.76.2`](https://github.com/hapwi/tot/releases/tag/v0.76.2) from `b650b57752d82ed37f35ae75b553df19ccf9a436`. GitHub release `465502020` was marked Latest stable with twelve verified assets.
 
 - Project leads default new edits to Foundry, including single-file changes. Tot recognizes project artwork declared in a plugin manifest when the conventional logo file is absent.
 

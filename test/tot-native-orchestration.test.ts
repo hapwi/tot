@@ -13,7 +13,7 @@ import { browserScreenshotDirectory } from "../src/artifacts.ts";
 import { actingFor, bindActingFor } from "../src/acting-for.ts";
 import { sharedProjectWork } from "../foundry/workspace.ts";
 import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
-import { controlProjectWorker } from "../src/chat/project-worker-control.ts";
+import { controlProjectWorker, pausedForDiscard } from "../src/chat/project-worker-control.ts";
 import {
   isTotConversationThread,
   totChatApplicationInstructions,
@@ -1600,6 +1600,17 @@ test("Tot arms a native worker's verified provider reset without a scheduling re
   worker.runs.push(nativeRun("held-follow-up", threadId, "queued", { queueHeld: true }));
   await assert.rejects(controlProjectWorker(f.chat, input), /on hold/);
   assert.equal(commands.length, 1);
+});
+
+test("discard uses only the same request's completed pause with an empty queue", () => {
+  const stop = { threadId: "owner", stopMode: "pause", pauseOriginId: "cleanup", pausedQueueRunIds: [] };
+  const worker = { id: "owner", status: "interrupted" };
+  assert.ok(pausedForDiscard(stop, worker, "cleanup"));
+  assert.equal(pausedForDiscard(stop, worker, "other"), false);
+  assert.equal(pausedForDiscard(stop, { ...worker, activeRunId: "new" }, "cleanup"), false);
+  assert.equal(pausedForDiscard(stop, { ...worker, pendingRuntimeRequest: {} }, "cleanup"), false);
+  assert.equal(pausedForDiscard({ ...stop, pausedQueueRunIds: ["queued"] }, worker, "cleanup"), false);
+  assert.equal(pausedForDiscard(stop, { ...worker, id: "another" }, "cleanup"), false);
 });
 
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
