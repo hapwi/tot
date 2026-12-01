@@ -68,6 +68,8 @@
 
 ## 0.76.2 candidate
 
+- Project leads default new edits to Foundry, including single-file changes. Tot recognizes project artwork declared in a plugin manifest when the conventional logo file is absent.
+
 - Tot follows delegated result messages into their own run, including handoffs restored after reconnecting. Scheduled routines can finish from their recorded result turn and continue at the next provider reset.
 
 ## 0.76.1 - 2026-12-01

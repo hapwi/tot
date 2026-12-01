@@ -8,7 +8,7 @@ import { authorizedProject, relativePath, projectFile, projectFiles, projectRevi
 
 export const projectFilesTool: McpTool = {
   name: "tot_project_files",
-  description: "Answer questions about your project's registered checkout directly. List a directory (omit path for the root) or read a text file by relative path. For shipped behavior pass revision with the release tag or full commit SHA. Use nextOffset to continue long files. For a focused user-requested checkout edit, write text or copy the exact generatedImage path from this provider session. Use an existing parent directory. Delete a requested regular file by its relative path using delete.",
+  description: "Answer questions about your project's registered checkout directly. List a directory (omit path for the root) or read a text file by relative path. For shipped behavior pass revision with the release tag or full commit SHA. Use nextOffset to continue long files. Default new edits to Foundry. When the user explicitly requests a direct checkout edit, write text or copy the exact generatedImage path from this provider session. Use an existing parent directory. Delete a requested regular file by its relative path using delete.",
   inputSchema: {
     type: "object",
     properties: {
