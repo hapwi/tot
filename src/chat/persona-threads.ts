@@ -499,7 +499,9 @@ export class PersonaThreads {
       (key ? this.main.store.get<string>(key) : null) ??
       `${persona.projectBot ? "tot-project-bot" : "tot-persona"}:${randomBytes(16).toString("hex")}`;
     if (key) this.main.store.set(key, threadId);
-    const mode = session.selection.runtimeMode ?? "approval-required";
+    const mode = session.selection.runtimeMode ?? (persona.projectBot
+      ? this.main.store.get("chat-access-ceiling", "auto-accept-edits")
+      : "approval-required");
     // A configured project must still be registered and authorized on this host.
     const selectedProject = projectOverride ?? persona.projectId;
     if (
