@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Tot routes Foundry cleanup to the named project. An empty project reports zero workspaces to delete.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -67,6 +65,14 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.75.1 candidate
+
+- Project bots can read source at a release tag or exact commit to answer questions about shipped features.
+
+- The activity card keeps even spacing when a project has no preview links.
+
+- Tot routes Foundry cleanup to the named project. An empty project reports zero workspaces to delete.
 
 ## 0.75.0 - 2026-12-01
 
