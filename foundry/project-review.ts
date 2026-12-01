@@ -1,7 +1,7 @@
 import type { Store } from "../src/store.ts";
 import { projectGit } from "../backend/packages/shared/src/projectGitSource.ts";
 import { auditWorkspaces } from "./audit.ts";
-import { discardWorkspace, type DiscardAuthority } from "./discard.ts";
+import { alreadyDiscarded, discardTarget, discardWorkspace, type DiscardAuthority, type DiscardTarget } from "./discard.ts";
 import { archiveHistory, historyArchive, unarchiveHistory } from "./archive-record.ts";
 import { previewServices } from "./processes.ts";
 import { runProjectWork } from "./actions.ts";
@@ -48,6 +48,19 @@ async function verifiedSourceBases(root: string, boards: readonly Board[], main:
   return new Set(results.filter((commit): commit is string => commit !== null));
 }
 
+type DiscardEntry = { snapshot: string; board?: DiscardTarget; title?: string };
+type KeptDraft = { snapshot: string; owner?: string; title?: string; status: "retained"; reason: string };
+type DiscardSummary = {
+  scope: "all";
+  checked: number;
+  deleted: number;
+  retained: number;
+  retentionReasons: { reason: string; count: number }[];
+  results: KeptDraft[];
+  omittedDetails: number;
+};
+type DiscardBatch = { targets: DiscardEntry[]; result?: DiscardSummary };
+
 /** The bot acts on an exact saved group, not as its worker or as a new workspace owner. */
 export async function projectReview(
   store: Store,
@@ -56,11 +69,14 @@ export async function projectReview(
   assertCurrent: (originId?: string) => void,
   refresh?: () => Promise<void>,
   resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
-  workspaceRetention?: () => Promise<(board: Board) => string | null>,
+  workspaceRetention?: () => Promise<(board: Pick<Board, "owner" | "checkout">) => string | null>,
   resolveDiscard?: () => Promise<DiscardAuthority | null>,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
+  const allDrafts = action === "discard" && args.scope === "all";
+  if (args.scope !== undefined && (!allDrafts || Object.keys(args).some((key) => key !== "scope" && key !== "action")))
+    throw new Error("Project-wide discard uses only action: discard and scope: all.");
   if (!actor.botThreads.includes(actor.threadId) ||
       (owner !== undefined && typeof owner !== "string") ||
       (group !== undefined && typeof group !== "string"))
@@ -72,39 +88,92 @@ export async function projectReview(
   const boards = projectBoards.filter((board) => owner === undefined || owner === board.owner);
   if (action === "audit") return auditWorkspaces(store, actor.root, boards, args, assertCurrent);
   if (historyAction) {
-    const ids = args.snapshots ?? (typeof snapshot === "string" ? [snapshot] : []);
-    if (!Array.isArray(ids) || !ids.length || ids.length > 12 ||
+    const ids = allDrafts ? [] : args.snapshots ?? (typeof snapshot === "string" ? [snapshot] : []);
+    if (!Array.isArray(ids) || (!allDrafts && !ids.length) || ids.length > 12 ||
         ids.some((id) => typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)))
       throw new Error("Choose up to 12 exact workspace head snapshots from audit.");
     if (action === "discard") {
       const authority = await resolveDiscard?.();
-      if (!authority || !workspaceRetention)
+      if (!authority)
         throw new Error("Deleting saved work needs an explicit chat instruction naming the Foundry workspace or all Foundry work in this project.");
+      if (!workspaceRetention)
+        throw new Error("Tot could not verify which workspaces are still in use. No workspaces were deleted by this call.");
       const selection = "selection" in authority.intent ? authority.intent.selection.toLowerCase() : null;
+      if (allDrafts && selection !== null)
+        throw new Error("This request names one Foundry workspace, not all workspaces in the project.");
       const matches = selection === null ? projectBoards : projectBoards.filter((board) =>
         board.head === selection || projectTeamTitle(board).toLowerCase() === selection);
       if (selection !== null && (matches.length !== 1 || ids.length !== 1 || ids[0] !== matches[0]!.head))
         throw new Error("The requested deletion must match one workspace named in the original chat instruction.");
-      const nativeRetention = await workspaceRetention();
-      await refresh?.();
-      return { results: [...new Set<string>(ids)].map((id) => {
+      const key = allDrafts ? `foundry-discard-batch:${authority.requestKey}` : null;
+      const savedBatch = () => key ? store.get<DiscardBatch>(key) : null;
+      const previous = savedBatch()?.result;
+      if (previous) return previous;
+      const scanUsage = async () => {
+        const retention = await workspaceRetention();
+        await refresh?.();
+        assertCurrent();
+        authority.assertCurrent();
+        return retention;
+      };
+      let nativeRetention = await scanUsage();
+      // Freeze the host's exact inventory before deleting anything. A retry cannot sweep
+      // workspaces that arrived later, and a lost tool reply cannot turn success into "nothing".
+      const describe = (board: Board): DiscardEntry => ({
+        snapshot: board.head, board: discardTarget(board), title: projectTeamTitle(board),
+      });
+      let batch = savedBatch();
+      if (batch?.result) return batch.result;
+      if (key && !batch) {
+        batch = { targets: matches.map(describe) };
+        store.set(key, batch);
+      }
+      const targets = batch?.targets ?? [...new Set<string>(ids)].map((id): DiscardEntry => {
         const candidates = boards.filter((board) => board.head === id && matches.includes(board));
-        const board = candidates.length === 1 ? candidates[0] : undefined;
-        const retained = (reason: string) => ({ snapshot: id, status: "retained", reason });
+        return candidates.length === 1 ? describe(candidates[0]!) : { snapshot: id };
+      });
+      const applyTarget = ({ snapshot, board, title }: DiscardEntry) => {
+        const target = board ? { snapshot, owner: board.owner, title } : { snapshot };
+        const retained = (reason: string): KeptDraft => ({ ...target, status: "retained", reason });
         if (!board) return retained("Choose one exact workspace owner and its current saved snapshot.");
         assertCurrent();
         authority.assertCurrent();
+        if (alreadyDiscarded(store, board)) return { ...target, status: "deleted" as const };
         try { assertCurrent(board.originId); } catch {
           return retained("This workspace is stopped, held or no longer available.");
         }
         const reason = nativeRetention(board);
         if (reason) return retained(reason);
-        const result = discardWorkspace(store, board, actor.root, actor.managedRoot, () => {
+        return { ...target, ...discardWorkspace(store, board, actor.root, actor.managedRoot, () => {
           assertCurrent(board.originId);
           authority.assertCurrent();
-        });
-        return { snapshot: id, owner: board.owner, ...result };
-      }) };
+        }) };
+      };
+      const results: ReturnType<typeof applyTarget>[] = [];
+      for (const [index, target] of targets.entries()) {
+        // Refresh native usage between small groups. A large history does not hold the main
+        // conversation until the entire scan finishes or reuse one aging live-worker view.
+        if (allDrafts && index > 0 && index % 12 === 0) {
+          nativeRetention = await scanUsage();
+          const current = savedBatch()?.result;
+          if (current) return current;
+        }
+        results.push(applyTarget(target));
+      }
+      if (!allDrafts) return { results };
+      const deleted = results.filter((item) => item.status === "deleted").length;
+      const reasons = new Map<string, number>();
+      for (const item of results)
+        if (item.status === "retained") reasons.set(item.reason, (reasons.get(item.reason) ?? 0) + 1);
+      const retained = results.length - deleted;
+      const result: DiscardSummary = {
+        scope: "all", checked: results.length, deleted, retained,
+        retentionReasons: [...reasons].map(([reason, count]) => ({ reason, count })),
+        results: results.filter((item): item is KeptDraft => item.status === "retained").slice(0, 24),
+        omittedDetails: Math.max(0, retained - 24),
+      };
+      if (key) store.set(key, { targets: [], result } satisfies DiscardBatch);
+      return result;
     }
     // Unarchive is always reversible, even if the remote or original owner is no longer available.
     if (action === "unarchive") {

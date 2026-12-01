@@ -77,8 +77,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     store,
     session: () => mainSession,
     requireSession: () => ({
-      environmentId: "host",
-      threadId: "thread",
+      ...mainSession,
       projectId: "scratch",
       selection: {},
     }),
@@ -506,6 +505,36 @@ test("a steered project bot turn retains both requests and publishes one reply",
   for (const messageId of [first.messageId, correction.messageId])
     assert.equal(f.store.get(`act-as-outcome:${messageId}`), "completed");
   assert.deepEqual([...f.replies.keys()], ["act-as-reply:shared-run"]);
+});
+
+test("automatic project follow-through posts the result without echoing its progress", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const start = await f.threads.send(bot.id, "Check the workspace history.", "audit", "audit");
+  const threadId = start.threadId!;
+  const continuation = await f.threads.send(
+    bot.id, "Audit the next page.", "audit-next", "audit", [], { threadId, continuation: true },
+  );
+  assert.equal(continuation.threadId, threadId);
+  const run = nativeRun("audit-next-run", threadId, "running", { userMessageId: continuation.messageId! });
+  f.projection.runs.push(run);
+  f.projection.messages.push(nativeMessage(continuation.messageId!, { threadId, runId: run.id }));
+  f.projection.turnItems.push({
+    id: "working", type: "assistant_message", runId: run.id, text: "I'll check the next page.",
+  });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.deepEqual([...f.replies], []);
+  f.projection.runs.at(-1)!.status = "completed";
+  f.projection.turnItems.push({
+    id: "verified", type: "assistant_message", runId: run.id, text: "I checked all 18 workspaces.",
+  });
+  await check();
+  assert.deepEqual([...f.replies], [
+    [`act-as-reply:${run.id}`, `[[act-as:${bot.id}]]
+
+I checked all 18 workspaces.`],
+  ]);
 });
 
 test("a late worker result reaches main chat once after the bot already replied", async (t) => {

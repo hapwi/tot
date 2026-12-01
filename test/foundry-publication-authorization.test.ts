@@ -9,6 +9,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { runProjectWork } from "../foundry/actions.ts";
+import { archiveHistory } from "../foundry/archive-record.ts";
 import { groupRecord, recordGroupCheck } from "../foundry/groups.ts";
 import { advancePreview, approvePreview, previewBoards, previewCatalog, previewStatus, updatePreview } from "../foundry/preview.ts";
 import { projectReview } from "../foundry/project-review.ts";
@@ -53,12 +54,12 @@ function fixture(t: test.TestContext) {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  function workspace(id: string) {
-    const managedRoot = managedWorkspaceRoot(secretFile, "project");
-    const checkout = join(managedRoot, id.repeat(64));
+  function workspace(id: string, projectId = "project") {
+    const managedRoot = managedWorkspaceRoot(secretFile, projectId);
+    const checkout = join(managedRoot, id.repeat(64).slice(0, 64));
     mkdirSync(checkout, { recursive: true });
     const actor: WorkspaceActor = {
-      environmentId: "environment", projectId: "project", originId: "origin-" + id,
+      environmentId: "environment", projectId, originId: "origin-" + id,
       threadId: "owner-" + id, parentId: "tot-project-bot:project", runId: "run-" + id,
       root, checkout, managedRoot,
     };
@@ -244,7 +245,7 @@ test("the project bot audits existing workspace heads and archives only verified
 
 test("cleanup can hide an idle empty workspace but preserves open, local and stopped work", async (t) => {
   const f = fixture(t);
-  const [unused, local, paused, opened, withdrawn] = ["a", "b", "c", "d", "e"].map(f.workspace);
+  const [unused, local, paused, opened, withdrawn] = ["a", "b", "c", "d", "e"].map((id) => f.workspace(id));
   const source = git(f.root, "rev-parse", "HEAD");
   for (const work of [unused!, paused!, opened!, withdrawn!])
     sharedProjectWork(f.store, work.actor, { action: "open", sourceCommit: source });
@@ -849,6 +850,70 @@ test("signed Foundry deletion removes an inactive draft without touching other w
   assert.equal(existsSync(preview.path), false);
   assert.throws(w.board, /Workspace is unavailable/);
   assert.equal(other.board().head, otherSnapshot);
+  assert.deepEqual(f.registeredState(), before);
+});
+
+test("one signed project-wide cleanup covers all saved workspaces without harvesting snapshot IDs", async (t) => {
+  const f = fixture(t);
+  const workspaces = [..."0123456789abcdef"].map((id) => f.workspace(id));
+  const [first, paused, active] = workspaces;
+  const foreign = f.workspace("f", "another-project");
+  for (const work of workspaces)
+    await runProjectWork(f.store, work.actor, { action: "open" });
+  archiveHistory(f.store, first!.board(), git(f.root, "rev-parse", "HEAD"));
+  // A different project's board is not part of this operation even if it uses identical source.
+  await runProjectWork(f.store, foreign.actor, { action: "open" });
+  const gw = await signedGateway(f, first!);
+  const threadId = first!.actor.parentId!;
+  const actor = { ...first!.actor, threadId, runId: gw.botRun.id, botThreads: [threadId],
+    managedRoot: first!.actor.managedRoot! };
+  const authority = () => resolveProjectBotDiscardAuthority(
+    gw.chat, projectBotBinding(f.store, actor.environmentId, gw.projectBot, actor.runId),
+    gw.projectBot, gw.botRun,
+  );
+  let interruptAfterFirst = false;
+  const guard = () => {
+    if (interruptAfterFirst && workspaces.some(({ checkout }) => !existsSync(checkout)))
+      throw new Error("Connection interrupted after one workspace");
+  };
+  const call = (args: Args = { action: "discard", scope: "all" }) => projectReview(
+    f.store, actor, args, guard, undefined, undefined, async () => (board) =>
+      board.owner === paused!.actor.threadId ? "A worker was paused." :
+      board.owner === active!.actor.threadId ? "A worker is still running." : null,
+    authority,
+  );
+  const before = f.registeredState();
+  gw.recordUserRequest("Which Foundry workspaces can we delete?", true);
+  await assert.rejects(call(), /explicit chat instruction/);
+  gw.recordUserRequest("Delete Foundry workspace " + first!.board().head, true);
+  await assert.rejects(call(), /names one Foundry workspace/);
+  gw.recordUserRequest("yeah get rid of all foundry work and all old workspaces", true);
+  await assert.rejects(call({ action: "discard", scope: "all", owner: first!.actor.threadId }), /uses only/);
+  gw.projectBot.runtimeRequests.push({
+    id: "question", nodeId: "unknown-node", providerTurnId: null, nativeRequestRef: null,
+    kind: "user_input", status: "pending", responseCapability: { type: "message" },
+    createdAt: "2026-10-20T00:00:00Z", resolvedAt: null,
+  });
+  await assert.rejects(call(), /waiting on an existing question or approval/);
+  gw.projectBot.runtimeRequests.pop();
+  assert.ok(workspaces.every(({ checkout }) => existsSync(checkout)));
+  interruptAfterFirst = true;
+  await assert.rejects(call(), /interrupted after one workspace/);
+  interruptAfterFirst = false;
+  assert.equal(workspaces.filter(({ checkout }) => !existsSync(checkout)).length, 1);
+  const later = f.workspace("ab");
+  await runProjectWork(f.store, later.actor, { action: "open" });
+  const result = await call();
+  assert.ok("scope" in result && result.scope === "all");
+  assert.equal(result.checked, workspaces.length);
+  assert.equal(result.deleted, workspaces.length - 2);
+  assert.equal(result.retained, 2);
+  assert.deepEqual(new Set(result.retentionReasons.map(({ reason }) => reason)),
+    new Set(["A worker was paused.", "A worker is still running."]));
+  assert.deepEqual(workspaces.filter(({ checkout }) => existsSync(checkout)), [paused, active]);
+  assert.ok(existsSync(foreign.checkout));
+  assert.deepEqual(await call(), result, "a retry returns the original outcome");
+  assert.ok(existsSync(later.checkout), "the old request cannot sweep a later workspace");
   assert.deepEqual(f.registeredState(), before);
 });
 

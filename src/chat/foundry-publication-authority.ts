@@ -105,11 +105,18 @@ export async function resolveProjectBotDiscardAuthority(
 ) {
   const verified = await verifiedProjectBotInput(chat, binding, projection, run);
   const intent = verified && foundryDiscardIntent(verified.text);
-  if (!verified || !intent || hasPendingPublicationReview(projection, run.id,
-        projectBotOriginRun(projection, run.id)?.id) ||
-      hasPendingPublicationReview(verified.main, verified.message.runId)) return null;
+  if (!verified || !intent) return null;
+  if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
+      hasPendingPublicationReview(verified.main, verified.message.runId))
+    throw new Error("This cleanup is waiting on an existing question or approval. No workspaces were deleted by this call.");
   verified.assertCurrent();
-  return { intent, assertCurrent: verified.assertCurrent };
+  // Keep a retry on the same inventory through a new provider turn or a lost reply.
+  // Only the original verified user input can supply this key.
+  const { session, binding: source, text } = verified;
+  const requestKey = createHash("sha256").update(JSON.stringify([
+    session.id, session.epoch, source.environmentId, source.projectId, source.originId, text,
+  ])).digest("hex");
+  return { intent, requestKey, assertCurrent: verified.assertCurrent };
 }
 
 const previewReview =

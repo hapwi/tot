@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When a project bot picks work back up on its own, its routine progress stays in the project thread. The result still appears in the main chat.
+
+- Foundry audits pick up in the same project chat without waiting for Tot to finish another conversation. Tot carries on from the last page it checked instead of starting over.
+
+- When you ask to delete all saved Foundry drafts in a project, Tot checks them all in one pass and tells you what it kept and why. A retry keeps the original results and leaves newer workspaces alone.
+
 - Tot recognizes requests like “get rid of all Foundry work” without asking you to rephrase. It still keeps protected work untouched.
 
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
