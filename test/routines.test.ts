@@ -725,7 +725,30 @@ test("a routine's native dispatch is journaled as a Tot notification and uncerta
   const runner = new RoutineChatRunner(chat);
   await assert.rejects(runner.start(run), /lost acknowledgement/);
   assert.equal(runner.inspect(run).status, "unconfirmed");
+  const inputKey = `provider-input:${session.activeInputId}` as const;
   session = { ...session, state: "idle", activeInputId: null };
+  await runner.start(run);
+  assert.equal(sends, 1);
+
+  // Replay the old host's saved waiting row and the later native result turn.
+  const input = f.store.get(inputKey)!;
+  f.store.set(inputKey, { ...input, phase: "accepted", runId: "parent" });
+  f.store.put("work", { ...chat.work(run.id)!, status: "waiting" });
+  f.store.set("chat-run:tot-session:parent", {
+    id: "parent", userMessageId: input.messageId, status: "completed",
+    delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null },
+  });
+  f.store.set("chat-run:tot-session:result", {
+    id: "result", userMessageId: "report", status: "completed",
+  });
+  const binding = { sourceWorkId: run.id, parentRunId: "parent", taskIds: ["probe"], generation: 1 };
+  f.store.set("chat-native-completion:report", { ...binding, sourceWorkId: "other" });
+  assert.equal(runner.inspect(run).status, "running");
+  f.store.set("chat-native-completion:report", binding);
+  for (const [status, expected] of [["running", "running"], ["failed", "failed"], ["completed", "succeeded"]]) {
+    f.store.set("chat-run:tot-session:result", { id: "result", userMessageId: "report", status });
+    assert.equal(runner.inspect(run).status, expected);
+  }
   await runner.start(run);
   assert.equal(sends, 1);
 });

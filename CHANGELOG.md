@@ -66,6 +66,10 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
+## 0.76.2 candidate
+
+- Tot follows delegated result messages into their own run, including handoffs restored after reconnecting. Scheduled routines can finish from their recorded result turn and continue at the next provider reset.
+
 ## 0.76.1 - 2026-12-01
 
 Published as [`v0.76.1`](https://github.com/hapwi/tot/releases/tag/v0.76.1) from `34b8b20dc441c59f9442b8305358985236bee874`. GitHub release `465479485` was marked Latest stable with twelve verified assets.

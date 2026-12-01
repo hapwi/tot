@@ -54,6 +54,36 @@ export class RoutineChatRunner implements RoutineRunner {
     if (project) return project;
     const work = this.chat.work(run.id);
     const receipt = this.chat.store.get<InputReceipt>(`provider-input:${inputId(run)}`);
+    // Read the native result turn even when the old host left its work row waiting.
+    // A completed probe alone does not finish a routine with a pending follow-up.
+    if (receipt?.workId === run.id && receipt.runId && receipt.sessionId &&
+        (work?.status === "waiting" || work?.status === "completed" || work?.status === "running")) {
+      const parent = this.chat.store.get(`chat-run:${receipt.sessionId}:${receipt.runId}`);
+      if (parent?.userMessageId === receipt.messageId && parent.status === "completed" &&
+          parent.delegatedCompletion?.disposition === "open") {
+        let current = parent;
+        const seen = new Set<string>();
+        while (current.delegatedCompletion?.disposition === "open") {
+          const delegation = current.delegatedCompletion;
+          if (current.status !== "completed" || seen.has(current.id) || delegation.nextGeneration < 2)
+            return { status: "running", error: null };
+          seen.add(current.id);
+          const row = this.chat.store.statement(
+            `SELECT r.value FROM settings r JOIN settings c
+               ON c.key='chat-native-completion:' || json_extract(r.value,'$.userMessageId')
+             WHERE r.key GLOB ? AND json_extract(c.value,'$.sourceWorkId')=?
+               AND json_extract(c.value,'$.parentRunId')=? AND json_extract(c.value,'$.generation')=?
+             LIMIT 2`,
+          ).all(`chat-run:${receipt.sessionId}:*`, run.id, current.id, delegation.nextGeneration - 1);
+          if (row.length !== 1) return { status: "running", error: null };
+          current = JSON.parse(String(row[0].value)) as typeof parent;
+        }
+        if (current.status === "completed") return { status: "succeeded", error: null };
+        if (["failed", "cancelled", "interrupted", "rolled_back"].includes(current.status))
+          return { status: "failed", error: `Routine result turn ended as ${current.status}.` };
+        return { status: "running", error: null };
+      }
+    }
     if (
       work &&
       ["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(work.status)

@@ -1943,6 +1943,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input = { ...input, runId: run.id, delivery: "start" };
       }
     }
+    // A server-created result message can initially carry its parent's run ID.
+    // The run whose primary input is this exact message owns its execution.
+    if (input?.runId && input.runId !== run.id && input.kind === "tool-result" &&
+        input.workId === workId && input.sessionId === session.id &&
+        this.store.get(`chat-native-completion:${workId}`)?.parentRunId === input.runId) {
+      input = { ...input, runId: run.id };
+    }
     if (!input || input.workId !== workId || (input.runId && input.runId !== run.id))
       throw new Error("Tot Chat run acceptance changed.");
     if (!run.delegatedCompletion || run.delegatedCompletion.disposition === "disposed")
