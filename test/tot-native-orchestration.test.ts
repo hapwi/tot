@@ -974,6 +974,8 @@ test("a project bot delegates in its project and keeps authority when the native
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1LkAAAAASUVORK5CYII=", "base64");
   writeFileSync(source, png);
   const edit = { action: "write", path: "label.txt", text: "Calendar" };
+  assert.equal((await files(edit)).result.structuredContent?.bytesWritten, 8);
+  f.store.set("chat-access-ceiling", "approval-required");
   assert.equal((await files(edit)).result.isError, true);
   f.store.set("chat-access-ceiling", "auto-accept-edits");
   f.store.set("chat-session:session", { ...f.session, selection: { ...f.session.selection, runtimeMode: "auto-accept-edits" } });

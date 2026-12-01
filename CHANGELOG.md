@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Project bots can make focused edits in their own checkout and save generated images there when project editing is enabled.
-
-- Image generation in a thread shows as one simple shimmering row that names who is making the image: the project bot, such as Hapstack, or Tot for its own work. When a finished reply links a generated image that is also attached, the image previews once and the attachment stays available as a file. Other images still preview.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -69,6 +65,12 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.76.0 candidate
+
+- Project bots can make focused edits in their own checkout and save generated images there by default, while respecting an explicit approval setting.
+
+- Image generation in a thread shows as one simple shimmering row that names who is making the image: the project bot, such as Hapstack, or Tot for its own work. When a finished reply links a generated image that is also attached, the image previews once and the attachment stays available as a file. Other images still preview.
 
 ## 0.75.1 - 2026-12-01
 

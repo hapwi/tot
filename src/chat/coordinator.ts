@@ -4238,9 +4238,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           const args = (params.arguments ?? {}) as Record<string, unknown>;
           if (args.action === "write") {
             const modes = [childProjection.thread.runtimeMode, session.selection.runtimeMode,
-              this.store.get("chat-access-ceiling", "approval-required")];
+              this.store.get("chat-access-ceiling")];
             if (childProjection.thread.interactionMode === "plan" ||
-                modes.some(mode => !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
+                modes.some(mode => mode != null && !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
               throw new Error("Direct project edits require an edit-enabled run. Use the project's approval-aware worker for this change.");
           }
           const value = args.action === "write"
