@@ -1602,9 +1602,14 @@ test("Tot arms a native worker's verified provider reset without a scheduling re
   assert.equal(commands.length, 1);
 });
 
-test("discard uses only the same request's completed pause with an empty queue", () => {
+test("discard requires the same pause request or its exact selected idle owner", () => {
   const stop = { threadId: "owner", stopMode: "pause", pauseOriginId: "cleanup", pausedQueueRunIds: [] };
   const worker = { id: "owner", status: "interrupted" };
+  const legacy = { ...stop, pauseOriginId: undefined };
+  assert.ok(pausedForDiscard(legacy, worker, "new", "owner"));
+  assert.equal(pausedForDiscard(legacy, worker, "new", "other"), false);
+  assert.equal(pausedForDiscard(legacy, { ...worker, status: "running" }, "new", "owner"), false);
+  assert.equal(pausedForDiscard({ ...legacy, pausedQueueRunIds: ["q"] }, worker, "new", "owner"), false);
   assert.ok(pausedForDiscard(stop, worker, "cleanup"));
   assert.equal(pausedForDiscard(stop, worker, "other"), false);
   assert.equal(pausedForDiscard(stop, { ...worker, activeRunId: "new" }, "cleanup"), false);

@@ -12,14 +12,15 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
 
-/** Only the request that paused an idle worker may discard its saved workspace. */
+/** A new targeted cleanup may dispose of the exact previously paused owner. */
 export function pausedForDiscard(
   stop: unknown,
   worker: { id: string; status: string; activeRunId?: string | null; pendingRuntimeRequest?: unknown },
   originId?: string,
+  selectedOwner?: string,
 ) {
   return Boolean(originId && isRecord(stop) && stop.stopMode === "pause" &&
-    stop.threadId === worker.id && stop.pauseOriginId === originId &&
+    stop.threadId === worker.id && (stop.pauseOriginId === originId || selectedOwner === worker.id) &&
     Array.isArray(stop.pausedQueueRunIds) && stop.pausedQueueRunIds.length === 0 &&
     !worker.activeRunId && !worker.pendingRuntimeRequest &&
     ["interrupted", "cancelled"].includes(worker.status));

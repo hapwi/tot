@@ -1,3 +1,4 @@
+import type { DiscardAuthority } from "../../foundry/discard.ts";
 import { createHash } from "node:crypto";
 import type { ShipmentScope, TrustedHostPublicationRequest } from "../../foundry/publication.ts";
 import { actingFor, type ActingFor } from "../acting-for.ts";
@@ -102,7 +103,7 @@ export async function resolveProjectBotPublicationAuthority(
 const discardCommand = /^(?:delete|discard|permanently remove|get rid of) /i;
 const allFoundryWork = /^(?:all|every) (?:saved )?foundry (?:work|workspaces?|drafts?)(?: and (?:all )?(?:the )?old (?:foundry )?workspaces)?(?: (?:in|for) this project)?(?:,? please)?[.!]?$/i;
 
-export function foundryDiscardIntent(text: string): { all: true } | { selection: string } | null {
+export function foundryDiscardIntent(text: string): DiscardAuthority["intent"] | null {
   const request = text.trim().replace(/\s+/g, " ");
   if (/[?<>`]|\b(?:unless|except|only if|until|before|after|instead|pretend|simulate)\b/i.test(request))
     return null;
@@ -113,6 +114,10 @@ export function foundryDiscardIntent(text: string): { all: true } | { selection:
   // destructive clause and bounded explanations; a later qualification must win.
   if (/^(?:i think you can |please )?stop (?:working|making changes)(?:,? and|, then) (?:get rid of|delete|discard|remove) (?:any|all)(?: the)? (?:saved )?foundry (?:work|changes|drafts|workspaces)(?: in this project)?[.!]?(?: it['’]?s not needed[.!]?)?(?: we (?:are |ae )?updating [\w-]+ outside (?:this|the) app[.!]?)?$/i.test(words))
     return { all: true };
+  // An existence check is resolvable by the host. Other conditions still need a decision.
+  const singular = words.replace(/^(?:please )?stop (?:working|making changes|the (?:current |ongoing )?work(?: (?:that['’]?s|that is) going on)?)(?:,? and|, then) /i, "");
+  if (/^(?:delete|discard|remove|get rid of) (?:the|this|its) foundry (?:snapshot|workspace|draft)(?: if (?:you (?:did create|created|made) one|it exists))?[.!]?$/i.test(singular))
+    return { currentWorker: true };
   const command = discardCommand.exec(words);
   if (!command) return null;
   const target = words.slice(command[0].length);

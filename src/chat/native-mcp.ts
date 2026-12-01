@@ -788,14 +788,14 @@ export class NativeMcp {
           throw new Error("The project review request changed.");
       }, async () => resolveProjectBotPublicationAuthority(
         this.chat, request, await this.childScope(claims, true), activeRun,
-      ), async () => {
+      ), async (selectedOwner) => {
         const shell = await this.chat.rpc.shellSnapshot();
         guardReview();
         return (board) => {
           for (const worker of shell.threads) {
             if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
             const stop = worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`);
-            if (stop && !(args.action === "discard" && pausedForDiscard(stop, worker, request?.originId)))
+            if (stop && !(args.action === "discard" && pausedForDiscard(stop, { ...worker, status: worker.activityRunStatus ?? worker.status }, request?.originId, selectedOwner)))
               return "A worker was explicitly paused or stopped in this workspace.";
             if (worker.activeRunId || worker.pendingRuntimeRequest ||
                 ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))
@@ -805,7 +805,13 @@ export class NativeMcp {
         };
       }, async (projectWide) => resolveProjectBotDiscardAuthority(
         this.chat, request, await this.childScope(claims, true), activeRun, projectWide,
-      ));
+      ), async () => {
+        const roster = await controlProjectWorker(this.chat, { action: "list", projectId: project!.id },
+          guardReview, threadId);
+        if (!("workers" in roster) || !Array.isArray(roster.workers))
+          throw new Error("The current worker roster is unavailable.");
+        return roster.workers.map((worker) => worker.threadId);
+      });
       if (request?.originId && args.action === "audit" && !args.snapshot && !args.snapshots &&
           !args.owner && !args.path && "nextAudit" in value && value.nextAudit !== undefined)
         recordFoundryAuditPage(this.chat.store, this.chat.requireSession(), threadId,

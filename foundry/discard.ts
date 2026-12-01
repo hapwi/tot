@@ -11,7 +11,7 @@ import { previewServices } from "./processes.ts";
 import { boardKey, discussionPrefix, isManagedTeamRoot, type Board } from "./workspace.ts";
 
 export type DiscardAuthority = {
-  intent: { all: true } | { selection: string };
+  intent: { all: true } | { selection: string } | { currentWorker: true };
   requestKey: string;
   assertCurrent: () => void;
 };

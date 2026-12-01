@@ -70,8 +70,9 @@ export async function projectReview(
   assertCurrent: (originId?: string) => void,
   refresh?: () => Promise<void>,
   resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
-  workspaceRetention?: () => Promise<(board: Pick<Board, "owner" | "checkout">) => string | null>,
+  workspaceRetention?: (selectedOwner?: string) => Promise<(board: Pick<Board, "owner" | "checkout">) => string | null>,
   resolveDiscard?: (projectWide: boolean) => Promise<DiscardAuthority | null>,
+  currentWorkers?: () => Promise<readonly string[]>,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
@@ -90,7 +91,7 @@ export async function projectReview(
   if (action === "audit") return auditWorkspaces(store, actor.root, boards, args, assertCurrent);
   if (historyAction) {
     const ids = allDrafts ? [] : args.snapshots ?? (typeof snapshot === "string" ? [snapshot] : []);
-    if (!Array.isArray(ids) || (!allDrafts && !ids.length) || ids.length > 12 ||
+    if (!Array.isArray(ids) || (action !== "discard" && !ids.length) || ids.length > 12 ||
         ids.some((id) => typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)))
       throw new Error("Choose up to 12 exact workspace head snapshots from audit.");
     if (action === "discard") {
@@ -107,6 +108,31 @@ export async function projectReview(
           (allDrafts ? " Ask the user to confirm deleting all Foundry work in this project. A direct reply such as \"delete it all\" authorizes this cleanup." : ""));
       if (!workspaceRetention)
         throw new Error("Tot could not verify which workspaces are still in use. No workspaces were deleted by this call.");
+      const contextual = "currentWorker" in authority.intent;
+      if (!contextual && !allDrafts && !ids.length)
+        throw new Error("Choose an exact workspace head snapshot from audit.");
+      if (contextual && (allDrafts || ids.length > 1))
+        throw new Error("Discard the current worker’s workspace with action: discard and no scope.");
+      const contextKey = `foundry-discard-current:${authority.requestKey}`;
+      let context = contextual ? store.get<{ targets: DiscardEntry[] }>(contextKey) : null;
+      if (contextual && !context) {
+        if (!currentWorkers) throw new Error("The current worker roster is unavailable.");
+        const workers = await currentWorkers();
+        assertCurrent();
+        authority.assertCurrent();
+        if (workers.length > 1 || (!workers.length && projectBoards.length))
+          throw new Error("The current worker is ambiguous. Ask which workspace to discard by name.");
+        const owned = projectBoards.filter((board) => board.owner === workers[0]);
+        if (owned.length > 1) throw new Error("This worker has several workspaces. Ask which one to discard by name.");
+        context = store.get<{ targets: DiscardEntry[] }>(contextKey) ?? { targets: owned.map((b) =>
+          ({ snapshot: b.head, board: discardTarget(b), title: projectTeamTitle(b) })) };
+        store.set(contextKey, context);
+      }
+      const selected = context?.targets[0];
+      if (context && ((owner !== undefined && owner !== selected?.board?.owner) ||
+          (ids.length && ids[0] !== selected?.snapshot)))
+        throw new Error("The supplied workspace does not match the current worker’s saved snapshot.");
+      if (context && !selected) return { results: [] };
       const selection = "selection" in authority.intent ? authority.intent.selection.toLowerCase() : null;
       if (allDrafts && selection !== null)
         throw new Error("This request names one Foundry workspace, not all workspaces in the project.");
@@ -119,7 +145,7 @@ export async function projectReview(
       const previous = savedBatch()?.result;
       if (previous) return previous;
       const scanUsage = async () => {
-        const retention = await workspaceRetention();
+        const retention = await workspaceRetention(selected?.board?.owner);
         await refresh?.();
         assertCurrent();
         authority.assertCurrent();
@@ -137,7 +163,7 @@ export async function projectReview(
         batch = { targets: matches.map(describe) };
         store.set(key, batch);
       }
-      const targets = batch?.targets ?? [...new Set<string>(ids)].map((id): DiscardEntry => {
+      const targets = context?.targets ?? batch?.targets ?? [...new Set<string>(ids)].map((id): DiscardEntry => {
         const candidates = boards.filter((board) => board.head === id && matches.includes(board));
         return candidates.length === 1 ? describe(candidates[0]!) : { snapshot: id };
       });
