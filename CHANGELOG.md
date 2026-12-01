@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.76.5 candidate
+## 0.76.5 - 2026-12-01
+
+Published as [`v0.76.5`](https://github.com/hapwi/tot/releases/tag/v0.76.5) from `81374000cc7bdf193a7fe7a5b03a49abed08682c`. GitHub release `465567897` was marked Latest stable with twelve verified assets.
 
 - Asking Tot to stop work and discard its Foundry snapshot can clean up the current worker’s workspace even after that worker has paused. A recent worker handoff identifies the target when older paused workers are still listed.
 
