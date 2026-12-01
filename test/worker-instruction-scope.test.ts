@@ -89,7 +89,7 @@ test("private children sharing Tot's workspace receive an execution role rather 
     Object.values(totChatAdditionalContext(undefined, cwd, id))
       .map((v: any) => v.value)
       .join("");
-  const chatVoice = /Talk like a teammate who remembers what we're building/;
+  const chatVoice = /Use contractions, plain words, and a little warmth/;
   for (const id of ["tot-chat:main", "tot-background:private"]) {
     const value = text(id, workspace);
     assert.match(value, /^COORDINATOR_ONLY_POLICY_SENTINEL\n\n/);
