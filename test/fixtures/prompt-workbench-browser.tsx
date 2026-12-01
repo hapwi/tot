@@ -485,13 +485,19 @@ async function checkWorkspaceActivity() {
     const historyToggle = () => history()?.querySelector<HTMLButtonElement>('button[aria-expanded]');
     const historicChoices = () =>
       [...(history()?.querySelectorAll<HTMLButtonElement>('button[aria-pressed]') ?? [])];
-    const selected = (label: string, detail: string) =>
-      view()?.textContent?.includes(label) &&
+    // A workspace reads as its name plus "Preview N"; the short reference only tells same-named ones apart.
+    const describes = (element: Element | null | undefined, [version, ref]: readonly string[]) => {
+      const text = rowText(element ?? document.createElement("i"));
+      return text.includes("Onboarding flow") && text.includes(version!) && text.includes(ref!);
+    };
+    const header = () => view()?.querySelector("[data-workspace-header]");
+    const selected = (label: readonly string[], detail: string) =>
+      describes(header(), label) &&
       view()?.querySelector('[aria-label="In this preview"]')?.textContent?.includes(detail);
-    const latestLabel = "Onboarding flow · a170bbee · Preview 17";
-    const earlierLabel = "Onboarding flow · a160cafe · Preview 16";
-    const refreshedLabel = "Onboarding flow · a160cafe · Preview 17";
-    const addedLabel = "Onboarding flow · a180dead · Preview 18";
+    const latestLabel = ["Preview 17", "a170bbee"] as const;
+    const earlierLabel = ["Preview 16", "a160cafe"] as const;
+    const refreshedLabel = ["Preview 17", "a160cafe"] as const;
+    const addedLabel = ["Preview 18", "a180dead"] as const;
     const earlierDetail = "Review the original welcome screen";
     const release = await until(() => releasePreviewList, "first Atlas preview list");
     // Cross the real five-second poll interval while the first response is outstanding.
@@ -506,22 +512,26 @@ async function checkWorkspaceActivity() {
 
     check(!picker() && selected(latestLabel, "Review the new welcome screen"),
       "one active workspace opens directly without a picker");
-    check(rowText(historyToggle()!) === "Workspace history (1)" && historicChoices().length === 0,
+    check(rowText(historyToggle()!) === "Earlier workspaces (1)" && historicChoices().length === 0,
       "older workspaces stay out of the active preview");
+    check(header()?.querySelector("h2")?.textContent === "Onboarding flow" &&
+      !header()?.querySelector("h2")?.textContent?.includes("a170bbee"),
+      "the workspace heading is its name, without the technical reference");
     historyToggle()!.click();
-    const earlierOption = await until(() => historicChoices().find((button) => rowText(button) === earlierLabel),
+    const earlierOption = await until(() => historicChoices().find((button) => describes(button, earlierLabel)),
       "earlier workspace to appear in history");
     earlierOption.click();
     await until(() => selected(earlierLabel, earlierDetail), "history selection to open Preview 16 details");
-    check(previewWrites === 0 && !view()?.textContent?.includes("Approve this preview"),
-      "workspace history is read-only");
+    check(previewWrites === 0 && !view()?.textContent?.includes("Approve this preview") &&
+      /read-only/.test(view()?.querySelector('[role="note"]')?.textContent ?? ""),
+      "workspace history is read-only and says so");
     const refresh = await until(() => releasePreviewRefresh, "healthy background workspace refresh");
     check(!view()?.textContent?.includes("Showing the last workspace state") &&
       !summary()?.textContent?.includes("Showing the last workspace state") &&
       selected(earlierLabel, earlierDetail), "a healthy refresh does not shift or hide the last view");
     refresh();
     await until(() => selected(refreshedLabel, earlierDetail), "the chosen workspace to refresh in place");
-    check(historicChoices().some((button) => rowText(button) === addedLabel) && previewWrites === 0,
+    check(historicChoices().some((button) => describes(button, addedLabel)) && previewWrites === 0,
       "preview picker keeps stable labels and selection");
 
     document.querySelector<HTMLButtonElement>("[data-close-preview]")!.click();

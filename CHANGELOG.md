@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Project bots can delete explicitly requested Foundry drafts without deleting project files or disturbing work that is still in use.
+
+- Tot and project bots lead with the answer, say what actually happened, and keep routine worker handoffs out of the conversation.
+
+- Workspace uses the same layout as Pull Requests. You can see the current preview, the changes it includes, and earlier workspaces without scanning a long menu.
+
+- Tot can finish a Foundry audit across all saved workspaces and read longer changed files in parts. Tot can hide unused workspaces with no changes and explains why any workspace must stay.
+
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

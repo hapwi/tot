@@ -14,7 +14,7 @@ import { projectBotOriginRun } from "./project-bots.ts";
 const chatShip = /^(?:yes[, ]+|yeah[, ]+)?(?:please\s+)?(?:we need to\s+|go ahead and\s+)?(?:ship(?:\s+and\s+release)?|publish|release|open (?:a|the) (?:pr|pull request)(?: for)?)\s*(?:(?:it|this|the)\s*)?(?:(?:reviewed\s+)?(?:foundry\s+)?(?:changes|release|update|work)\s*)?(?:privately\s*)?(?:once (?:this is|this|it is) done\s*)?(?:,?\s*please)?[.!]?$/i;
 const getShipped = /^(?:please\s+)?get (?:it|this|the (?:foundry )?changes) shipped(?:,?\s*please)?[.!]?$/i;
 
-export async function resolveProjectBotPublicationAuthority(
+async function verifiedProjectBotInput(
   chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
   binding: (ActingFor & { stopped: boolean }) | null,
   projection: ChatProjection,
@@ -25,7 +25,7 @@ export async function resolveProjectBotPublicationAuthority(
       !binding.messageId || !binding.projectId || binding.threadId !== projection.thread.id ||
       binding.projectId !== projection.thread.projectId || binding.environmentId !== session.environmentId)
     return null;
-  const { environmentId, originId, projectId, threadId: owner, dispatch, messageId } = binding;
+  const { environmentId, originId, threadId: owner, messageId } = binding;
   const target = { environmentId, threadId: owner, messageId };
   const main = await chat.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
   const message = main.messages.find((item) => item.id === originId);
@@ -34,13 +34,7 @@ export async function resolveProjectBotPublicationAuthority(
   const composerKey = "project-bot-input:" + originId;
   const receipt = chat.store.get<string>(composerKey);
   const text = userRequestText(message, session, binding, receipt);
-  const normalized = text?.trim().replace(/\s+/g, " ");
-  if (!text || !normalized || (!chatShip.test(normalized) && !getShipped.test(normalized) &&
-      !explicitlyAuthorizesPublication(text)))
-    return null;
-  if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
-      hasPendingPublicationReview(main, message.runId))
-    throw new Error("A decision for this release is still pending. No Git changes were made by this step.");
+  if (!text) return null;
   const assertCurrent = () => {
     const live = chat.session();
     if (!live || live.id !== session.id || live.epoch !== session.epoch ||
@@ -50,17 +44,65 @@ export async function resolveProjectBotPublicationAuthority(
         chat.store.get("stopped-run:" + run.id) ||
         chat.store.get("task-closed:" + originId) ||
         chat.store.get<string>(composerKey) !== receipt || continuationGate(chat.store, originId))
-      throw new Error("The chat publication instruction changed or is held.");
+      throw new Error("The original chat instruction changed or is held.");
   };
+  return { session, binding, target, text, main, message, assertCurrent };
+}
+
+export async function resolveProjectBotPublicationAuthority(
+  chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
+  binding: (ActingFor & { stopped: boolean }) | null,
+  projection: ChatProjection,
+  run: ChatRun,
+) {
+  const verified = await verifiedProjectBotInput(chat, binding, projection, run);
+  if (!verified) return null;
+  const { session, binding: source, target, text, main, message, assertCurrent } = verified;
+  const normalized = text.trim().replace(/\s+/g, " ");
+  if (!normalized || (!chatShip.test(normalized) && !getShipped.test(normalized) &&
+      !explicitlyAuthorizesPublication(text))) return null;
+  if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
+      hasPendingPublicationReview(main, message.runId))
+    throw new Error("A decision for this release is still pending. No Git changes were made by this step.");
+  const { environmentId, originId, projectId, threadId: owner, dispatch } = source;
+  if (!projectId) return null;
   assertCurrent();
   const request: TrustedHostPublicationRequest = {
     route: "project-bot", originId, projectId, environmentId, owner, runId: run.id, dispatch,
     privateOnly: /\bprivately\b/i.test(text),
     requestDigest: createHash("sha256").update(JSON.stringify([
-      session.id, session.epoch, target, binding.boundAt, originId, run.id, text,
+      session.id, session.epoch, target, source.boundAt, originId, run.id, text,
     ])).digest("hex"),
   };
   return { request, assertCurrent };
+}
+
+export function foundryDiscardIntent(text: string): { all: true } | { selection: string } | null {
+  const request = text.trim().replace(/\s+/g, " ");
+  if (/[?<>`]|\b(?:unless|except|only if|until|before|after|instead|pretend|simulate)\b/i.test(request))
+    return null;
+  const words = request.replace(/^(?:(?:ok(?:ay)?|yes)[, ]+|please )+/i, "");
+  if (/^(?:delete|discard|permanently remove) (?:all|every) (?:saved )?foundry (?:work|workspace[s]?|draft[s]?)(?: (?:in|for) this project)?[.!]?$/i.test(words) ||
+      /^any work in foundry needs to be (?:removed and deleted|deleted)(?:[.!] we don'?t need them)?[.!]?$/i.test(words))
+    return { all: true };
+  const selected = /^(?:delete|discard|permanently remove) (?:the )?foundry workspace (.+?)[.!]?$/i.exec(words)?.[1];
+  const selection = selected?.replace(/^["“]|["”]$/g, "").trim();
+  return selection && !/^(?:all|everything|this|it)$/i.test(selection) ? { selection } : null;
+}
+
+export async function resolveProjectBotDiscardAuthority(
+  chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
+  binding: (ActingFor & { stopped: boolean }) | null,
+  projection: ChatProjection,
+  run: ChatRun,
+) {
+  const verified = await verifiedProjectBotInput(chat, binding, projection, run);
+  const intent = verified && foundryDiscardIntent(verified.text);
+  if (!verified || !intent || hasPendingPublicationReview(projection, run.id,
+        projectBotOriginRun(projection, run.id)?.id) ||
+      hasPendingPublicationReview(verified.main, verified.message.runId)) return null;
+  verified.assertCurrent();
+  return { intent, assertCurrent: verified.assertCurrent };
 }
 
 const previewReview =

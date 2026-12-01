@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
+import { recordFoundryAuditPage } from "../src/chat/foundry-audit-progress.ts";
 import {
   looksUnfinished,
   personaTotReplyTarget,
@@ -187,6 +188,32 @@ test("follow-through checks fire for unfinished replies, at most twice per user 
     event.text,
     /If a decision is required, surface it once; if everything is complete, stay quiet/,
   );
+});
+
+test("a verified next Foundry page continues even when the bot's reply sounds finished", (t) => {
+  const f = fixture(t);
+  const response = { personaId: "nfl-odds", personaName: "Calendar", threadId: "tot-project-bot:calendar",
+    runId: "run-foundry", reply: "Audited the workspace history.", userRequest: true, sourceWorkId: "audit-1" };
+  const page = { action: "audit", cursor: "a".repeat(64), summary: true };
+  assert.equal(f.messages.followThrough(response), false);
+  recordFoundryAuditPage(f.store, session, response.threadId, response.sourceWorkId, page);
+  assert.equal(f.messages.followThrough({ ...response, sourceWorkId: "unrelated" }), false);
+  assert.equal(f.messages.followThrough(response), true);
+  assert.equal(f.messages.followThrough(response), false);
+  assert.equal(f.messages.deliverNext(), true);
+  assert.match(f.dispatched[0]!.events[0]!.text, /more workspace results for the same authorized request/);
+  assert.match(f.dispatched[0]!.events[0]!.text, /"summary":true/);
+});
+
+test("a Foundry audit that finishes before delivery does not wake the bot again", (t) => {
+  const f = fixture(t);
+  const response = { personaId: "nfl-odds", personaName: "Calendar", threadId: "tot-project-bot:calendar",
+    runId: "run-finished", reply: "Audited workspaces.", userRequest: true, sourceWorkId: "audit-2" };
+  recordFoundryAuditPage(f.store, session, response.threadId, response.sourceWorkId, {action:"audit",cursor:"b".repeat(64)});
+  assert.equal(f.messages.followThrough(response), true);
+  recordFoundryAuditPage(f.store, session, response.threadId, response.sourceWorkId, null);
+  assert.equal(f.messages.deliverNext(), false);
+  assert.equal(f.dispatched.length, 0);
 });
 
 test("explicit unfinished work prompts one exact-thread continuation without new authority", async (t) => {

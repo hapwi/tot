@@ -55,7 +55,7 @@ type Group = {
   links: Link[];
 };
 type Scope = Pick<Board, "environmentId" | "projectId" | "checkout" | "originId" | "head">;
-const prefix = (board: Scope) =>
+export const reviewGroupPrefix = (board: Scope) =>
   "project-pr-group:" +
   createHash("sha256")
     .update(JSON.stringify([board.environmentId, board.projectId, board.checkout, board.originId]))
@@ -64,7 +64,7 @@ const prefix = (board: Scope) =>
 export function listGroups(store: Store, board: Scope) {
   return store
     .statement("SELECT value FROM settings WHERE key GLOB ? ORDER BY rowid")
-    .all(prefix(board) + "*")
+    .all(reviewGroupPrefix(board) + "*")
     .map((row) => {
       const { id, snapshot, assignments, streams, reconciledFrom, checks, preparations, links } = JSON.parse(
         String(row.value),
@@ -82,7 +82,7 @@ export function listGroups(store: Store, board: Scope) {
     });
 }
 export function groupRecord(store: Store, board: Scope, id: unknown, current = false) {
-  const group = typeof id === "string" && store.get<Group>(prefix(board) + id);
+  const group = typeof id === "string" && store.get<Group>(reviewGroupPrefix(board) + id);
   if (!group) throw new Error("Choose a publication group from this workspace.");
   if (current && group.head !== board.head)
     throw new Error("The integrated workspace changed. Plan and check this selection again.");
@@ -92,7 +92,7 @@ function updateGroup(store: Store, board: Scope, id: string, change: (group: Gro
   return store.transaction(() => {
     const group = groupRecord(store, board, id);
     change(group);
-    store.set(prefix(board) + id, group);
+    store.set(reviewGroupPrefix(board) + id, group);
     return group;
   });
 }
@@ -216,7 +216,7 @@ export function planGroups(
         ]),
       )
       .digest("hex");
-    let group = store.get<Group>(prefix(board) + id);
+    let group = store.get<Group>(reviewGroupPrefix(board) + id);
     if (!group) {
       const files = new Map(snapshotRecord(store, initial).files.map((file) => [file.path, file]));
       for (const task of tasks)
@@ -249,7 +249,7 @@ export function planGroups(
         preparations: [],
         links: [],
       };
-      store.set(prefix(board) + id, group);
+      store.set(reviewGroupPrefix(board) + id, group);
     }
     groups.push(group);
   }
@@ -291,11 +291,11 @@ export function reconcileGroup(
     // A manual resolution always evaluates the conflict and its supplied bytes.
     const retryKey = resolutions === undefined && path === undefined
       ? "project-reconciled-review:" + createHash("sha256").update(JSON.stringify([
-        prefix(board), board.head, prefix(source), id, original.snapshot, target.token,
+        reviewGroupPrefix(board), board.head, reviewGroupPrefix(source), id, original.snapshot, target.token,
       ])).digest("hex")
       : null;
     const previousId = retryKey && store.get<string>(retryKey);
-    const previousReview = previousId && store.get<Group>(prefix(board) + previousId);
+    const previousReview = previousId && store.get<Group>(reviewGroupPrefix(board) + previousId);
     if (previousReview && previousReview.head === board.head &&
         previousReview.reconciledFrom?.group === id &&
         previousReview.reconciledFrom.workspace === source.checkout &&
@@ -315,7 +315,7 @@ export function reconcileGroup(
     const group = createHash("sha256").update(JSON.stringify([
       "reconciled", id, target.token, files,
     ])).digest("hex");
-    let saved = store.get<Group>(prefix(board) + group);
+    let saved = store.get<Group>(reviewGroupPrefix(board) + group);
     if (!saved) {
       const newBase = saveSnapshot(store, {
         parent: null, reason: "Publication base from " + target.commit, actor,
@@ -332,7 +332,7 @@ export function reconcileGroup(
         reconciledFrom: { workspace: source.checkout, group: id, ...target },
         checks: [], preparations: [], links: [],
       };
-      store.set(prefix(board) + group, saved);
+      store.set(reviewGroupPrefix(board) + group, saved);
     }
     if (retryKey) store.set(retryKey, group);
     return {

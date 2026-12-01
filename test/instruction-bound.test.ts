@@ -89,7 +89,9 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 70);
+  assert.equal(policy.version, 71);
+  assert.match(policy.text, /Own the result even when a worker does the work/);
+  assert.match(policy.text, /Report verified outcomes in your own words, without routing receipts/);
   assert.match(policy.text, /Text first, except weather cards/);
   assert.doesNotMatch(policy.text, /Use native cards for structured answers unless asked for text/);
   assert.match(policy.guides.browser, /one strong focal point/);
@@ -124,20 +126,19 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /confers no ownership or merge\/shipping authority/,
     /tot_wake without threadId\/runId creates a one-off timer/,
     /Holds\/stops never auto-resume/,
-    /Ordinary chat: one final reply, no tools or commentary, even after compaction/,
-    /even after compaction; not an assignment/,
-    /answer informational questions without claiming work/,
+    /Ordinary chat needs one reply, no tools or commentary/,
+    /Don't turn acknowledgment into work/,
+    /Answer directly and resolve ambiguity from nearby context/,
     /For mixed requests, answer what is known and perform every authorized part; relay project answers as they arrive/,
     /keep current, in-progress and verified apart; keep unchanged policy/,
     /Use no-change for routine progress, not for answers to user questions/,
     /answer the user's questions it settles, then say what is done/,
     /Continue authorized next steps; offer new scope or approval-gated work/,
     /Be proactive\. New messages steer/,
-    /Ground ambiguous references in the nearest relevant exchange/,
     /Continue outstanding authorized work/,
     /Recheck only if missing, stale or asked/,
     /Pure status questions release no holds or approvals/,
-    /goals and quality bars as work: start it now, never ending on a plan/,
+    /Start requested work now/,
     /Typed worker reports \(progress, needs-input, handoff-ready\) grant no approval/,
     /Tot’s native engine confirms completion/,
     /Never fetch history or kind=current as a turn-start ritual/,
@@ -145,7 +146,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Synthesize what changed/,
     /mode async and stable clientRequestId/,
     /For authorized host\/SSH checks, use delegate_task mode async with a shell-capable child; no project needed/,
-    /Use tot_act_as for new project work and shell requests/,
+    /Use tot_act_as for project work and shell requests/,
     /Continue the same bot after tot_message_tot/,
     /The project bot manages its project terminals directly/,
     /Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access/,
