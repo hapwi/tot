@@ -52,7 +52,7 @@ import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { isTotProjectLead, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { restrictProjectLeadTools, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -2683,7 +2683,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       policy: RulesPolicy,
       appThreadId: string | null,
     ) {
-      if (appThreadId && isTotProjectLead(appThreadId)) {
+      if (appThreadId && restrictProjectLeadTools(appThreadId, policy)) {
         const name = yield* mcpServerNameFor(appThreadId);
         return [rule("*", "deny"), rule(`${name}_*`, "allow")];
       }

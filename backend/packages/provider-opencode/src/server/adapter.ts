@@ -64,7 +64,7 @@ import {
 } from "@t3tools/provider-core/server/nativeProtocolLogging";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { isTotProjectLead, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { restrictProjectLeadTools, buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -959,7 +959,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const hasT3Mcp = mcpSession !== undefined && !connection.external;
-        const leadRules: PermissionRuleset | undefined = isTotProjectLead(input.threadId) ? [
+        const leadRules: PermissionRuleset | undefined = restrictProjectLeadTools(input.threadId, input.runtimePolicy) ? [
           { permission: "*", pattern: "*", action: "deny" },
           ...(hasT3Mcp ? [{ permission: `${mcpSession.serverName ?? "t3-code"}_*`, pattern: "*", action: "allow" as const }] : []),
         ] : undefined;

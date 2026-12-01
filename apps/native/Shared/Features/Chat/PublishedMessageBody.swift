@@ -56,6 +56,13 @@ struct PublishedMessageBody: View, Equatable {
         return parts
     }
 
+    private func attachmentAlreadyPreviews(_ photo: Photo) -> Bool {
+        let source = URLComponents(string: photo.url)?.queryItems?.first { $0.name == "src" }?.value ?? photo.url
+        return source.contains("/generated_images/") && message.photos?.contains {
+            $0.type == "image" && $0.name.wholeMatch(of: /Generated image(?: [0-9]+)?\.[A-Za-z]+/) != nil
+        } == true
+    }
+
     var body: some View {
         let content = parts
         ForEach(content.indices, id: \.self) { index in
@@ -63,8 +70,8 @@ struct PublishedMessageBody: View, Equatable {
             case .text(let text):
                 MarkdownView(text: text, lead: lead, streaming: message.streaming == true && index == content.indices.last)
                     .equatable()
-            case .media(let photo): MessageAttachments(photos: [photo], published: true)
-            case .linkedImage(let photo): MessageAttachments(photos: [photo], published: true, linkedImage: true)
+            case .media(let photo): MessageAttachments(photos: [photo], published: true, compact: attachmentAlreadyPreviews(photo))
+            case .linkedImage(let photo): MessageAttachments(photos: [photo], published: true, linkedImage: true, compact: attachmentAlreadyPreviews(photo))
             case .card(let card): ResultCardView(card: card)
             }
         }
