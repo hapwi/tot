@@ -43,6 +43,7 @@ function rowRunId(row: Row): string | null {
 
 /** Who wrote a reply: a persona's id, null for Tot, undefined for rows that are not replies. */
 function rowSpeaker(row: Row): string | null | undefined {
+  if (row.kind === "image-generation") return row.personaId ?? null;
   if (row.kind !== "message" || row.row.item.type !== "assistant_message") return undefined;
   return actAsReply(stripReplyLink(taskMessage(row.row.item.text).text))?.id ?? null;
 }

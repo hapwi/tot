@@ -46,6 +46,8 @@ import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-up
 import { resultStacks, type Stack } from "@/lib/chat/result-stacks";
 import { Activity, ConversationNotices } from "./activity";
 import { ChatAttachment } from "./assets";
+import { FileCard } from "./file-preview";
+import { inlineGeneratedImageAttachments } from "@/lib/chat/image-links";
 import { PublishedVisual } from "./visual";
 import { UsageLimitsVisual } from "./usage-visual";
 import { isUsageVisualItem } from "@/lib/chat/usage-visual";
@@ -72,6 +74,7 @@ import { WorktreeCleanupCards } from "./worktree-cleanup-card";
 import { withRoutineRuns } from "@/lib/chat/routine-runs";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
+const NO_INLINE: ReadonlySet<string> = new Set();
 /**
  * A message whose text is only a task reference or reply link, with nothing attached, shows no
  * content. Wake notices that Tot answers with nothing produce these, and each would otherwise
@@ -818,6 +821,11 @@ function MessageItemFragment({
   };
 }) {
   const { text, report, visibleText, streaming, item, session, attachments } = sectionState;
+  // The same generated image previews inline; its attachment remains as a file.
+  const inline =
+    text && item.type === "assistant_message"
+      ? inlineGeneratedImageAttachments(report?.body ?? visibleText, attachments)
+      : NO_INLINE;
   return (
     <>
       {text && (
@@ -835,9 +843,13 @@ function MessageItemFragment({
         />
       )}
       <div className="flex flex-wrap gap-2">
-        {attachments.map((attachment) => (
-          <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
-        ))}
+        {attachments.map((attachment) =>
+          inline.has(attachment.id) ? (
+            <FileCard key={attachment.id} attachment={attachment} />
+          ) : (
+            <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
+          ),
+        )}
       </div>
     </>
   );

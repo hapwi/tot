@@ -285,3 +285,77 @@ test("personas relay owned public image refs even without text and never duplica
     );
   }
 });
+
+test("image progress renders one shimmer surface naming the project bot or Tot", async () => {
+  const { createServer } = await import("vite");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { fileURLToPath } = await import("node:url");
+  const cacheDir = mkdtempSync(join(tmpdir(), "tot-image-render-"));
+  const server = await createServer({
+    cacheDir,
+    configFile: false,
+    root: fileURLToPath(new URL("../web", import.meta.url)),
+    resolve: { alias: { "@": fileURLToPath(new URL("../web/src", import.meta.url)) } },
+    optimizeDeps: { noDiscovery: true, entries: [] },
+    server: { middlewareMode: true, watch: null, ws: false },
+    oxc: { jsx: { runtime: "automatic" } },
+  });
+  try {
+    const { ImageGenerationCard } = await server.ssrLoadModule(
+      "/src/components/chat/image-generation.tsx",
+    );
+    const render = (props: Record<string, unknown>) =>
+      renderToStaticMarkup(createElement(ImageGenerationCard, props));
+    const bot = render({ state: { status: "running" }, personaName: "Hapstack", animate: true });
+    assert.match(bot, /Creating image/);
+    assert.match(bot, /data-slot="image-generation-sender"[^>]*>Hapstack</);
+    assert.match(bot, /data-motion="on"/);
+    assert.equal(bot.match(/tot-image-generation-sweep/g)?.length, 1, "keeps the shimmer");
+    assert.doesNotMatch(bot, /data-slot="card/, "one surface, no nested cards");
+    assert.equal(bot.match(/border-border/g)?.length, 1, "a single bordered surface");
+    const own = render({ state: { status: "pending" } });
+    assert.match(own, /Preparing image/);
+    assert.match(own, /data-slot="image-generation-sender"[^>]*>Tot</);
+    assert.match(render({ state: { status: "completed" }, personaName: "Hapstack" }), /Image generated · <span[^>]*>Hapstack</);
+    assert.match(render({ state: { status: "completed" } }), /Image generated · <span[^>]*>Tot</);
+  } finally {
+    await server.close();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("a finished relay previews a generated image once and keeps distinct images and files", async () => {
+  const { inlineGeneratedImageAttachments } = await import("../web/src/lib/chat/image-links.ts");
+  const image = (id: string, name: string) => ({ id, name, type: "image", mimeType: "image/png" });
+  const generated = image("generated", "Generated image.png");
+  const second = image("generated-2", "Generated image 2.png");
+  const screenshot = image("screenshot", "panel.png");
+  const file = { id: "notes", name: "notes.md", type: "file", mimeType: "text/markdown" };
+  const link = "/home/u/.codex/generated_images/thread/exec-1.png";
+  const relay = `Here it is: [exec-1.png](${link})`;
+  assert.deepEqual(
+    [...inlineGeneratedImageAttachments(relay, [generated, screenshot, file])],
+    ["generated"],
+    "the attachment matching the inline generated link becomes file access only",
+  );
+  assert.deepEqual(
+    [...inlineGeneratedImageAttachments(`![render](file://${link})\n${relay}`, [generated, second])],
+    ["generated"],
+    "the same generated file referenced twice still matches one attachment",
+  );
+  assert.deepEqual(
+    [...inlineGeneratedImageAttachments(relay, [generated, second])],
+    ["generated"],
+    "an additional generated image keeps its own preview",
+  );
+  for (const text of [
+    "Here it is.",
+    "[panel](/tmp/panel.png)",
+    "[remote](https://example.com/generated_images/a.png)",
+    "`" + `[exec-1.png](${link})` + "`",
+    "```\n" + `[exec-1.png](${link})` + "\n```",
+  ])
+    assert.equal(inlineGeneratedImageAttachments(text, [generated]).size, 0, text);
+  assert.equal(inlineGeneratedImageAttachments(relay, [screenshot, file]).size, 0);
+});

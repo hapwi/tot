@@ -21,6 +21,7 @@ export type Row =
       key: string;
       kind: "image-generation";
       state: ImageGenerationState;
+      personaId?: string;
       personaName?: string;
       sourceMessageId?: string;
     }
@@ -110,10 +111,13 @@ export function directTimelineRows(
     if (!fullActivity && internalBackgroundItem(item)) continue;
     const image = imageGenerationState(item);
     if (image) {
+      const owner = personas.find(persona => persona.threadId === row.sourceThreadId);
       rows.push({
         key: `image-generation:${row.sourceThreadId}:${row.sourceItemId}`,
         kind: "image-generation",
         state: image,
+        personaId: owner?.id,
+        personaName: owner?.name,
       });
     } else if (isPublishedHtmlItem(item) || isUsageVisualItem(item) || isRoutineVisualItem(item)) {
       rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
@@ -165,6 +169,7 @@ export function directTimelineRows(
           key,
           kind: "image-generation",
           state: { status: image.status },
+          personaId: persona.id,
           personaName: persona.name,
           sourceMessageId: image.sourceMessageId,
         };
