@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.76.4 candidate
+## 0.76.4 - 2026-12-01
+
+Published as [`v0.76.4`](https://github.com/hapwi/tot/releases/tag/v0.76.4) from `bdae83403664e35e9762a914f58053fca88dc5ee`. GitHub release `465535154` was marked Latest stable with twelve verified assets.
 
 - Project bots check accessible evidence for concrete questions and give a short answer with the result.
 
