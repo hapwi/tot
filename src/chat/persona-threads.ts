@@ -12,7 +12,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceRuns, workspaceWorkerState, type WorkspaceWorker } from "./project-bots.ts";
+import { projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceRuns, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 
@@ -102,10 +102,11 @@ const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Ru
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "paused"> & {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "paused" | "timing"> & {
   threadId: string;
   parentThreadId: string;
   title: string;
+  model?: string;
   status: string;
   runId: string | null;
   startedAt: string | null;
@@ -210,6 +211,7 @@ export class PersonaThreads {
   private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
   // The engine names each thread the way T3 Code's sidebar does; the menu shows those names.
   private titles = new Map<string, string>();
+  private workerNames = new Map<string, { original: string; title: string }>();
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
   private projectWorkers = new Map<string, Omit<LiveProjectWorker, "parentThreadId" | "runId">[]>();
@@ -290,6 +292,29 @@ export class PersonaThreads {
     return undefined;
   }
 
+  /** For a clipped role-prefixed thread name, read its recorded assignment once.
+   * Only extend text matching that exact child and original prefix. */
+  private workerTitle(threadId: string, original: string, parentThreadId: string) {
+    if (!original.startsWith("Act as the ") || !original.endsWith("...")) return original;
+    const key = JSON.stringify([parentThreadId, threadId]);
+    const prior = this.workerNames.get(key);
+    if (prior?.original === original) return prior.title;
+    const name = { original, title: original };
+    this.workerNames.set(key, name);
+    void this.main.rpc.request("orchestration.getThreadProjection", { threadId: parentThreadId })
+      .then((projection) => {
+        const task = projection.subagents.find((item) => item.origin === "app_owned" && item.childThreadId === threadId);
+        const prompt = task?.prompt?.trim();
+        if (!prompt?.startsWith(original.slice(0, -3)) || this.workerNames.get(key) !== name) return;
+        const firstLine = prompt.match(/^(Act as the [^\n]+ for this task\.[ \t]*\n\s*[^\n]+)/)?.[1];
+        if (!firstLine) return;
+        name.title = firstLine.length > 240 ? firstLine.slice(0, 239) + "…" : firstLine;
+        this.actAs.changed();
+      })
+      .catch(() => { if (this.workerNames.get(key) === name) this.workerNames.delete(key); });
+    return original;
+  }
+
   activity(id: string) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
@@ -315,7 +340,9 @@ export class PersonaThreads {
     const workers = this.liveProjectWorkers
       ? [...this.liveProjectWorkers.values()]
           .filter((worker) => rootIds.has(worker.parentThreadId))
-          .map(({ parentThreadId: _parent, ...worker }) => worker)
+          .map(({ parentThreadId, ...worker }) => ({
+            ...worker, title: this.workerTitle(worker.threadId, worker.title, parentThreadId),
+          }))
       : [
           ...new Map(
             pending.flatMap((item) =>
@@ -372,8 +399,14 @@ export class PersonaThreads {
     const roots = new Set(registeredProjectBotThreads(this.main.store, this.actAs, id, projectId));
     return teams.map(team => {
       const runs = workspaceRuns(workers, projectId, roots, team.owner);
+      const ownerParent = workers.get(team.owner)?.parent;
       return { ...team, ownerRun: runs.ownerRun,
-        assignments: team.assignments.map(task => ({ ...task, run: runs.contributor(task.threadId) })) };
+        title: runs.ownerRun && ownerParent ? this.workerTitle(team.owner, team.title, ownerParent) : team.title,
+        assignments: team.assignments.map(task => {
+          const run = runs.contributor(task.threadId);
+          const title = run && task.threadId ? this.workerTitle(task.threadId, task.title, team.owner) : task.title;
+          return { ...task, title, run };
+        }) };
     });
   }
 
@@ -973,6 +1006,8 @@ export class PersonaThreads {
       threadId: thread.id,
       parentThreadId,
       title: thread.title || "Worker thread",
+      ...(run.model ? { model: run.model } : {}),
+      ...(run.timing ? { timing: run.timing } : {}),
       status,
       ...(attention ? { attention } : {}),
       ...(paused ? { paused } : {}),
@@ -1305,6 +1340,8 @@ export class PersonaThreads {
                       title: child.title || "Worker thread",
                       status: child.status,
                       startedAt: child.startedAt ?? null,
+                      ...workerTiming(child.status, child.startedAt, child.completedAt),
+                      ...(child.model ? { model: child.model } : {}),
                       driverKind: child.driver ?? null,
                     },
                   ]

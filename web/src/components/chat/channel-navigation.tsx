@@ -3,7 +3,7 @@ import { Button as Row } from "@ui-sdk/react/button";
 import { ProjectFavicon } from "@/components/agent-task";
 import { Companion } from "@/components/companion";
 import { PanelLeftClose } from "@/components/icons";
-import { usePersonaSettings, refreshPersonas } from "@/lib/act-as";
+import { usePersonaSettings, recordProjectVisit } from "@/lib/act-as";
 import { activityTitle, isPausedWorker } from "@/lib/chat/background-activity";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { personaStatus, personaWorkerActive } from "@/lib/persona-presentation";
@@ -82,7 +82,7 @@ export function ChannelNavigation({
         </Row>
       </div>
       <Row
-        className={cn(row, selected === null && "bg-sidebar-accent font-medium")}
+        className={cn(row, selected === null && "tot-channel-selected font-medium")}
         aria-current={selected === null ? "page" : undefined}
         onClick={() => onSelect(null)}
       >
@@ -93,42 +93,47 @@ export function ChannelNavigation({
       <div className="min-h-0 overflow-y-auto">
         <section className="mt-6">
           <h2 className={heading}>Project channels</h2>
-          {bots.map((bot) => {
-            const project = projects.find((p) => p.id === bot.projectId);
-            const status = personaStatus(bot);
-            const active =
-              bot.workers?.filter((worker) => personaWorkerActive(worker.status)).length ?? 0;
-            return (
-              <Row
-                key={bot.id}
-                aria-current={selected === bot.id ? "page" : undefined}
-                className={cn(row, selected === bot.id && "bg-sidebar-accent font-medium")}
-                onClick={() => onSelect(bot.id)}
-              >
-                <ProjectFavicon project={project} className="size-4" />
-                <span className="flex-1 truncate">{bot.name}</span>
-                {active > 0 && !catalog.error && (
-                  <span
-                    className="shrink-0 text-ui-2xs text-muted-foreground"
-                    title={active + (active === 1 ? " active worker" : " active workers")}
-                  >
-                    {active} active
-                  </span>
-                )}
-                {!catalog.error && status.state !== "ready" && (
-                  <span
-                    role="img"
-                    aria-label={status.label}
-                    title={status.label}
-                    className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      status.state === "attention" ? "bg-(--tot-waiting)" : "bg-primary",
-                    )}
-                  />
-                )}
-              </Row>
-            );
-          })}
+          <div className="tot-chrome-well space-y-px rounded-xl p-1 empty:hidden">
+            {bots.map((bot) => {
+              const project = projects.find((p) => p.id === bot.projectId);
+              const status = personaStatus(bot);
+              const active =
+                bot.workers?.filter((worker) => personaWorkerActive(worker.status)).length ?? 0;
+              return (
+                <Row
+                  key={bot.id}
+                  aria-current={selected === bot.id ? "page" : undefined}
+                  className={cn(row, selected === bot.id && "tot-channel-selected font-medium")}
+                  onClick={() => {
+                    onSelect(bot.id);
+                    recordProjectVisit({ id: bot.id });
+                  }}
+                >
+                  <ProjectFavicon project={project} className="size-4" />
+                  <span className="flex-1 truncate">{bot.name}</span>
+                  {active > 0 && !catalog.error && (
+                    <span
+                      className="shrink-0 text-ui-2xs text-muted-foreground"
+                      title={active + (active === 1 ? " active worker" : " active workers")}
+                    >
+                      {active} active
+                    </span>
+                  )}
+                  {!catalog.error && status.state !== "ready" && (
+                    <span
+                      role="img"
+                      aria-label={status.label}
+                      title={status.label}
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        status.state === "attention" ? "bg-(--tot-waiting)" : "bg-primary",
+                      )}
+                    />
+                  )}
+                </Row>
+              );
+            })}
+          </div>
           {catalog.error ? (
             <Row className={row} onClick={() => void refreshPersonas()}>
               Retry loading channels
@@ -164,6 +169,7 @@ export function ChannelNavigation({
                   key={agent.threadId}
                   className={row}
                   onClick={() => {
+                    if (agent.projectId && agent.environmentId) recordProjectVisit({ projectId: agent.projectId, environmentId: agent.environmentId });
                     nav?.thread(agent.threadId, agent.environmentId ?? undefined, agent);
                     onThreadOpen();
                   }}
@@ -188,6 +194,7 @@ export function ChannelNavigation({
               key={worker.threadId}
               className={row}
               onClick={() => {
+                recordProjectVisit({ id: bot.id });
                 nav?.thread(worker.threadId, session?.environmentId);
                 onThreadOpen();
               }}

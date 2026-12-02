@@ -953,14 +953,33 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     background: color-mix(in oklab, var(--foreground) 6%, transparent);
     color: var(--foreground);
   }
-  /* The open tab wears the header buttons' surface, border and shadow, so tabs and buttons read
-     as one set of controls. */
+  /* Navigation sits below the toolbar plane. The current tab catches light along its top edge. */
+  .tot-chrome-well {
+    background: color-mix(in srgb, var(--background) 95%, black);
+    box-shadow: inset 0 1px 3px rgb(0 0 0 / 16%), 0 1px 0 rgb(255 255 255 / 70%);
+  }
+  .dark .tot-chrome-well {
+    background: color-mix(in srgb, var(--background) 78%, black);
+    box-shadow: inset 0 1px 3px rgb(0 0 0 / 55%), 0 1px 0 rgb(255 255 255 / 9%);
+  }
+  .tot-history-steps > button {
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 8px;
+  }
+  .tot-history-steps > button:enabled:hover {
+    background: var(--tot-floating-surface);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 1px 2px rgb(0 0 0 / 20%);
+  }
+  .tot-history-steps > button:enabled:active {
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 25%);
+  }
   .tot-tab-active,
-  .tot-tab-active:hover {
-    background-color: var(--tot-floating-surface);
-    box-shadow:
-      inset 0 0 0 1px var(--tot-floating-border),
-      var(--tot-floating-shadow);
+  .tot-tab-active:hover,
+  .tot-channel-selected {
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--tot-floating-surface) 96%, white), var(--tot-floating-surface));
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px var(--tot-floating-border),
+      0 1px 2px rgb(0 0 0 / 20%);
     color: var(--foreground);
   }
   .tot-tab-live {

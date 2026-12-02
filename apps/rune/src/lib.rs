@@ -1,5 +1,6 @@
 mod host;
 mod icons;
+mod provider_icons;
 mod transcript;
 pub use host::Connection;
 use host::{Catalog, Host};
@@ -41,7 +42,10 @@ struct State {
     host: Host,
     page: Page,
     catalog: Catalog,
+    catalog_received: std::time::Instant,
+    next_timer_tick: f64,
     orb: rune::Pixels,
+    antigravity: rune::Pixels,
     marks: HashMap<String, Option<rune::Image>>,
     loading_marks: HashMap<String, Latest<Option<rune::Image>>>,
     messages: Vec<Message>,
@@ -56,6 +60,8 @@ struct State {
     in_flight: bool,
     desktop_navigation: bool,
     project_filter: TextEdit,
+    visits: HashMap<String, u64>,
+    visit_sender: Option<std::sync::mpsc::Sender<String>>,
     expanded_messages: HashSet<String>,
     embedded: bool,
     can_chat: bool,
@@ -115,6 +121,8 @@ impl State {
             Ok(catalog) => {
                 let previous = self.target();
                 self.catalog = catalog;
+                self.catalog_received = std::time::Instant::now();
+                self.order_visited_projects();
                 for channel in &self.catalog.project_bots {
                     if let Some(id) = &channel.project_id
                         && !channel.self_source
@@ -139,7 +147,29 @@ impl State {
             Err(error) => self.catalog_error = Some(format!("Couldn’t refresh channels. {error}")),
         }
     }
+    fn order_visited_projects(&mut self) {
+        // Drop local visits once the host has incorporated them. A read-only device
+        // keeps its own visits in this window while still following newer host work.
+        self.visits.retain(|id, at| self.catalog.project_bots.iter()
+            .any(|c| c.id == *id && c.last_activity_at_ms < *at));
+        if !self.visits.is_empty() {
+            self.catalog.project_bots.sort_by_key(|c| std::cmp::Reverse(
+                c.last_activity_at_ms.max(*self.visits.get(&c.id).unwrap_or(&0))
+            ));
+        }
+    }
     fn open(&mut self, page: Page) {
+        if let Page::Project(id) | Page::Worker { project: id, .. } = &page
+            && self.catalog.project_bots.iter().any(|c| &c.id == id)
+        {
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_millis() as u64;
+            self.visits.insert(id.clone(), at);
+            self.order_visited_projects();
+            if let Some(sender) = &self.visit_sender {
+                let _ = sender.send(id.clone());
+            }
+        }
         self.sidebar = false;
         self.show_team = false;
         self.in_flight = false;
@@ -314,7 +344,18 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.next_read = now + 5.0;
     }
-    tx.wake_after(Duration::from_secs(5));
+    let ticking = s.catalog.project_bots.iter().any(|c| {
+        let visible = s.in_flight || match &s.page {
+            Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
+            Page::Main => false,
+        };
+        visible && c.workers.iter().any(|w| w.run.timing.as_ref().is_some_and(host::Timing::is_live))
+    });
+    if ticking && now >= s.next_timer_tick {
+        s.next_timer_tick = now + 1.;
+        changed = true;
+    }
+    tx.wake_after(Duration::from_secs(if ticking { 1 } else { 5 }));
     changed
 }
 fn workspace(
@@ -333,6 +374,16 @@ fn workspace(
         ],
         families: ("Inter", "OpenMono"),
         setup: Some(|s: &mut State, w| {
+            if s.can_chat {
+                let host = s.host.clone();
+                let (send, visits) = std::sync::mpsc::channel::<String>();
+                s.visit_sender = Some(send);
+                std::thread::spawn(move || {
+                    for project in visits {
+                        let _ = host.project_opened(&project);
+                    }
+                });
+            }
             s.refresh.set_waker(w.clone());
             s.history.set_waker(w.clone());
             s.wake = Some(w);
@@ -354,8 +405,12 @@ impl State {
         let (width, height, rgba) =
             rune::image::png_rgba_bytes(include_bytes!("../../../public/assets/tot-marble.png"))
                 .expect("bundled Tot artwork");
+        let (mark_width, mark_height, mark_rgba) =
+            rune::image::png_rgba_bytes(include_bytes!("provider-antigravity.png"))
+                .expect("bundled Antigravity mark");
         Self {
             orb: rune::Pixels::from_rgba(width, height, rgba),
+            antigravity: rune::Pixels::from_rgba(mark_width, mark_height, mark_rgba),
             marks: HashMap::new(),
             loading_marks: HashMap::new(),
             host,
@@ -365,6 +420,8 @@ impl State {
             show_team: false,
             page: Page::Main,
             catalog: Catalog::default(),
+            catalog_received: std::time::Instant::now(),
+            next_timer_tick: 0.,
             messages: vec![],
             recent: VecDeque::new(),
             worker_title: String::new(),
@@ -375,6 +432,8 @@ impl State {
             in_flight: false,
             desktop_navigation: false,
             project_filter: TextEdit::new(""),
+            visits: HashMap::new(),
+            visit_sender: None,
             expanded_messages: HashSet::new(),
             catalog_error: None,
             history_error: None,

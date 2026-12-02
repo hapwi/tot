@@ -66,6 +66,16 @@ export function projectWorkerAssignments(projection: ChatProjection, threads: re
   });
 }
 
+/** Keep a terminal run's elapsed time fixed even when the project is reopened days later. */
+export function workerTiming(status: string, start?: string | null, end?: string | null) {
+  const startMs = Date.parse(start ?? "");
+  if (!Number.isFinite(startMs)) return {};
+  if (["running", "in_progress", "starting", "waiting"].includes(status))
+    return { timing: { startMs } };
+  const endMs = Date.parse(end ?? "");
+  return Number.isFinite(endMs) && endMs >= startMs ? { timing: { startMs, endMs } } : {};
+}
+
 export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThread) {
   const parent = thread.lineage.parentThreadId;
   if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
@@ -84,6 +94,8 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
     run: {
       status, title: thread.title?.slice(0, 200), activeRunId: closed ? null : thread.activeRunId,
       startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
+      ...workerTiming(status,
+        thread.activityRunStartedAt ?? thread.latestRunStartedAt, thread.latestRunCompletedAt),
       ...(driver ? { driverKind: driver } : {}),
       ...(model ? { model } : {}),
       ...(attention ? { attention } : {}),

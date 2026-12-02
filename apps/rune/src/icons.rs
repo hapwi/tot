@@ -108,7 +108,20 @@ pub const STATUS_DONE: Icon = Icon {
 <path d="M5.7 8.2L7.3 9.7L10.3 6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-/// Empty ring for stopped or idle work.
+/// Stop symbol, distinct from both pause and the empty idle ring.
+pub const STATUS_STOPPED: Icon = Icon {
+    name: "status-stopped",
+    view: 16.0,
+    body: r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.9" fill="currentColor"/>"#,
+};
+
+pub const STATUS_FAILED: Icon = Icon {
+    name: "status-failed",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m6 6 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+/// Empty ring for idle work.
 pub const STATUS_IDLE: Icon = Icon {
     name: "status-idle",
     view: 16.0,

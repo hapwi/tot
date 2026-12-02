@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { getJson } from "@/lib/api";
+import { getJson, post } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
-import { machineEpoch, subscribeMachines } from "./machines";
+import { currentMachine, machineEpoch, subscribeMachines } from "./machines";
 import { personaStatus } from "./persona-presentation";
 import { createPersonaCatalog } from "./persona-catalog";
 import { addressesTot, customizeRequest, personaInvocation } from "./persona-routing";
@@ -29,6 +29,7 @@ export type PersonaWorkerSummary = {
   driverKind?: string | null;
 };
 export type PersonaSummary = Persona & {
+  lastActivityAtMs?: number;
   /** A preview is available to open; an entry point, never activity on its own. */
   hasWorkspacePreview?: boolean;
   /** Boards whose preview has real evidence; only non-running states need the user. */
@@ -47,6 +48,9 @@ export type PersonaSummary = Persona & {
   imageGenerations?: ActiveImageGeneration[];
 };
 
+// A read-only pairing can still organize this window without changing the host.
+const localVisits = new Map<string, number>();
+
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
 const catalog = createPersonaCatalog(async () => {
   try {
@@ -58,13 +62,35 @@ const catalog = createPersonaCatalog(async () => {
     );
     if (!Array.isArray(result.personas))
       throw new Error("The host returned an unreadable persona list. Retry to reconnect.");
-    return [...result.personas, ...(result.projectBots ?? [])];
+    const projects = result.projectBots ?? [];
+    if (localVisits.size) {
+      const latest = (p: PersonaSummary) => Math.max(p.lastActivityAtMs ?? 0, localVisits.get(p.id) ?? 0);
+      projects.sort((a, b) => latest(b) - latest(a));
+    }
+    return [...result.personas, ...projects];
   } catch (error) {
     if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
       throw new Error("Personas did not load in time. Retry to reconnect.");
     throw error;
   }
 });
+export function recordProjectVisit(project: { id: string } | { environmentId: string; projectId: string }) {
+  const device = currentMachine();
+  if (device && !device.scopes.includes("chat:write")) {
+    const id = "id" in project ? project.id :
+      catalog.getSnapshot().find((p) => p.projectBot && p.projectId === project.projectId)?.id;
+    if (id) {
+      localVisits.set(id, Date.now());
+      void refreshPersonas();
+    }
+    return;
+  }
+  const host = machineEpoch();
+  void post("/api/projects/opened", project)
+    .then(() => { if (host === machineEpoch()) return refreshPersonas(); })
+    .catch(() => {}); // Opening a channel still works when the host is offline or read-only.
+}
+
 export function refreshPersonas() {
   return catalog.refresh().finally(syncPoll);
 }
@@ -105,6 +131,7 @@ export function nudgePersonas() {
     }, delay);
 }
 subscribeMachines(() => {
+  localVisits.clear();
   catalog.reset();
   syncPoll();
   if (catalog.subscriberCount) void refreshPersonas();

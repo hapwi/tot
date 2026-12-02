@@ -492,10 +492,10 @@ export function WorkbenchPanel({
           >
             <div
               data-slot="workbench-header"
-              className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+              className="flex h-11 shrink-0 items-center gap-1 pr-2 pl-1.5 pt-[var(--tot-safe-top)] box-content"
             >
-              {/* Center the 32px tabs on the same line as the 28px header controls. */}
-              <div className="flex min-w-0 items-center gap-1.5">
+              {/* The 28px tabs share one line with the 28px header controls. */}
+              <div className="flex min-w-0 items-center gap-1">
                 <TabStrip
                   stripRef={strip}
                   surfaces={state.surfaces}
@@ -707,12 +707,15 @@ function TabStrip({
         role="tablist"
         aria-label="Open in the work area"
         onScroll={measure}
-        className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain"
+        className="tot-chrome-well scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-xl p-[3px]"
       >
         {surfaces.map((surface, index) => (
           <div
             key={surface.id}
-            className="relative min-w-0 shrink-0 max-w-full"
+            className={cn(
+              "relative max-w-full",
+              surface.kind === "browser" ? "min-w-28 shrink" : "min-w-0 shrink-0",
+            )}
             onDragOver={(event) => {
               if (!dragging.current || dragging.current === surface.id) return;
               event.preventDefault();
@@ -794,8 +797,8 @@ function WorkbenchTab({
   return (
     <div
       className={cn(
-        "tot-tab group/tab relative flex h-8 max-w-[min(15rem,100%)] shrink-0 items-center rounded-[min(var(--radius-md),12px)]",
-        surface.kind === "browser" && "w-52",
+        "tot-tab group/tab relative flex h-7 max-w-[min(15rem,100%)] shrink-0 items-center rounded-[min(var(--radius-md),10px)]",
+        surface.kind === "browser" && "w-48 max-w-full shrink",
         selected && "tot-tab-active",
       )}
     >
@@ -815,7 +818,7 @@ function WorkbenchTab({
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
         className={cn(
-          "flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2.5 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
+          "flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-6 pl-2 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
           surface.kind === "browser" && "w-full",
         )}
       >
@@ -851,7 +854,7 @@ function WorkbenchTab({
         aria-label={`Close ${label}`}
         onClick={onClose}
         className={cn(
-          "absolute right-1 flex size-5 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-accent hover:text-foreground [@media(hover:none)]:opacity-100",
+          "absolute right-1 flex size-[18px] items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-accent hover:text-foreground [@media(hover:none)]:opacity-100",
           selected && "opacity-100",
         )}
       >

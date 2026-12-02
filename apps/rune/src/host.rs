@@ -33,6 +33,8 @@ pub struct Channel {
     pub thread_id: Option<String>,
     pub project_id: Option<String>,
     #[serde(default)]
+    pub last_activity_at_ms: u64,
+    #[serde(default)]
     pub self_source: bool,
     #[serde(default)]
     pub workers: Vec<Worker>,
@@ -71,6 +73,7 @@ pub struct Worker {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    pub timing: Option<Timing>,
     pub active_run_id: Option<String>,
     pub run_id: Option<String>,
     pub status: String,
@@ -82,6 +85,23 @@ pub struct Run {
     #[serde(default)]
     pub model: Option<String>,
 }
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timing {
+    start_ms: u64,
+    end_ms: Option<u64>,
+}
+impl Timing {
+    pub fn is_live(&self) -> bool { self.end_ms.is_none() }
+    pub fn elapsed(&self, host_now_ms: u64) -> String {
+        let seconds = self.end_ms.unwrap_or(host_now_ms).saturating_sub(self.start_ms) / 1000;
+        if seconds >= 3600 {
+            format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        } else {
+            format!("{}:{:02}", seconds / 60, seconds % 60)
+        }
+    }
+}
 fn attention(value: Option<&str>) -> Option<&'static str> {
     match value {
         Some("question") => Some("Needs your response"),
@@ -89,31 +109,98 @@ fn attention(value: Option<&str>) -> Option<&'static str> {
         _ => None,
     }
 }
+/// Splits a delegation brief into the role it names ("Act as the implementation sub-agent for
+/// this task.") and what follows it.
+fn brief(text: &str) -> (Option<&str>, &str) {
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix("Act as the ")
+        && let Some(end) = rest.find(" for this task")
+    {
+        let after = rest[end + " for this task".len()..].trim_start_matches(['.', ':']);
+        return (Some(rest[..end].trim()), after.trim());
+    }
+    (None, text)
+}
+
+/// A one-line task name from a thread title or brief: the first line that isn't delegation
+/// boilerplate, cut at its first sentence. A title the host already cut short loses its
+/// partial word instead of showing "integr...".
+fn task_name(text: &str) -> Option<String> {
+    let (_, rest) = brief(text);
+    let line = rest
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("You are "))?;
+    let line = line
+        .strip_prefix("Task:")
+        .or_else(|| line.strip_prefix("Goal:"))
+        .unwrap_or(line)
+        .trim();
+    let (line, cut) = match line.strip_suffix("...").or_else(|| line.strip_suffix('…')) {
+        Some(head) => (
+            head.rsplit_once(' ').map_or(head, |(words, _)| words).trim_end_matches([',', ';', ':', ' ']),
+            true,
+        ),
+        None => (line, false),
+    };
+    let sentence = line
+        .char_indices()
+        .find(|&(i, ch)| {
+            matches!(ch, '.' | '!' | '?')
+                && line[i + 1..].starts_with(' ')
+                && i > 12
+        })
+        .map_or(line, |(i, _)| &line[..i]);
+    let sentence = sentence.trim_end_matches('.').trim();
+    if sentence.is_empty() {
+        return None;
+    }
+    let mut name = sentence.to_string();
+    if cut && sentence.len() == line.len() {
+        name.push('…');
+    }
+    Some(name)
+}
+
 impl Worker {
-    pub fn task_title(&self) -> &str {
-        const PREFIX: &str = "Act as the implementation sub-agent for this task.";
-        let title = self
-            .title
-            .strip_prefix(PREFIX)
-            .unwrap_or(&self.title)
-            .trim();
-        if self.title.starts_with(PREFIX) && (title.is_empty() || title.ends_with("...")) {
-            return self.run.model.as_deref().unwrap_or("Worker conversation");
-        }
-        title
+    /// What the worker is doing, in words a person would use. Never the model or provider.
+    pub fn task_title(&self) -> String {
+        [Some(self.title.as_str()), self.run.title.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(task_name)
+            .unwrap_or_else(|| "Untitled task".into())
+    }
+    /// The role a delegation brief gave the worker, such as "Implementation sub-agent".
+    pub fn role(&self) -> Option<String> {
+        let role = [Some(self.title.as_str()), self.run.title.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|text| brief(text).0)?;
+        let mut chars = role.chars();
+        let first = chars.next()?;
+        Some(first.to_uppercase().chain(chars).collect())
     }
     pub fn name(&self) -> &str {
         self.run
             .title
             .as_deref()
             .filter(|name| {
-                !name.is_empty() && !name.starts_with("Act as the implementation sub-agent")
+                !name.is_empty() && !name.starts_with("Act as the ")
             })
             .or(self.run.driver_kind.as_deref())
             .unwrap_or("Worker")
     }
 }
 impl Run {
+    pub fn display_status(&self) -> &str {
+        self.activity().unwrap_or(match self.status.as_str() {
+            "completed" | "succeeded" => "Finished",
+            "failed" => "Failed",
+            "cancelled" | "interrupted" | "stopped" => "Stopped",
+            status => status,
+        })
+    }
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref()).or_else(|| match self.status.as_str() {
             _ if self.paused => Some("Paused"),
@@ -143,6 +230,13 @@ impl Channel {
                     run: run.clone(),
                 };
                 if let Some(existing) = self.workers.iter_mut().find(|w| w.thread_id == *id) {
+                    let mut worker = worker;
+                    if let Some(prefix) = worker.title.strip_suffix("...")
+                        && existing.title.starts_with(prefix)
+                        && existing.title.len() > worker.title.len()
+                    {
+                        worker.title = existing.title.clone();
+                    }
                     *existing = worker;
                 } else {
                     self.workers.push(worker);
@@ -171,6 +265,8 @@ impl Channel {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    #[serde(default)]
+    pub server_time_ms: u64,
     pub project_bots: Vec<Channel>,
     #[serde(default)]
     pub personas: Vec<Persona>,
@@ -304,15 +400,19 @@ impl Host {
         image.wait().ok()?;
         Some(image)
     }
+    pub fn project_opened(&self, id: &str) -> Result<(), String> {
+        let _: Value = self.execute(
+            self.client.post(self.origin.join("/api/projects/opened").unwrap())
+                .header("x-tot-request", "1").json(&json!({ "id": id })),
+        )?;
+        Ok(())
+    }
     pub fn catalog(&self) -> Result<Catalog, String> {
         self.execute::<Catalog>(self.client.get(self.origin.join("/api/act-as").unwrap()))
             .map(|mut catalog| {
                 for channel in &mut catalog.project_bots {
                     channel.merge_team_runs();
                 }
-                catalog
-                    .project_bots
-                    .sort_by_cached_key(|project| project.name.to_lowercase());
                 catalog
             })
     }
