@@ -707,7 +707,7 @@ function TabStrip({
         role="tablist"
         aria-label="Open in the work area"
         onScroll={measure}
-        className="tot-chrome-well scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-xl p-[3px]"
+        className="tot-chrome-well scrollbar-none flex min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-xl p-1"
       >
         {surfaces.map((surface, index) => (
           <div
@@ -797,7 +797,7 @@ function WorkbenchTab({
   return (
     <div
       className={cn(
-        "tot-tab group/tab relative flex h-7 max-w-[min(15rem,100%)] shrink-0 items-center rounded-[min(var(--radius-md),10px)]",
+        "tot-tab group/tab relative flex h-7 max-w-[min(15rem,100%)] shrink-0 items-center rounded-lg",
         surface.kind === "browser" && "w-48 max-w-full shrink",
         selected && "tot-tab-active",
       )}

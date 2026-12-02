@@ -30,13 +30,11 @@ pub const USAGE: Icon = Icon {
     body: r#"<path d="M3.5 12.5V8.5M8 12.5V3.5M12.5 12.5V6.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
 };
 
-/// Sliders icon for Settings utility navigation.
+/// Gear for the icon-only Settings control.
 pub const SETTINGS: Icon = Icon {
     name: "settings",
-    view: 16.0,
-    body: r#"<path d="M2.5 5H6.5M9.5 5H13.5M2.5 11H9.5M12.5 11H13.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
-<circle cx="8" cy="5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.45"/>
-<circle cx="11" cy="11" r="1.6" fill="none" stroke="currentColor" stroke-width="1.45"/>"#,
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="m10 2-.6 2.4-1.7 1-2.4-.7-2 3.5L5 10l-.1 2 .1 2-1.7 1.8 2 3.5 2.4-.7 1.7 1 .6 2.4h4l.6-2.4 1.7-1 2.4.7 2-3.5L19 14l.1-2-.1-2 1.7-1.8-2-3.5-2.4.7-1.7-1L14 2Z"/><circle cx="12" cy="12" r="3.4"/></g>"#,
 };
 
 /// Back chevron for narrow / iPhone channel navigation.
