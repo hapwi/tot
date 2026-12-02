@@ -1051,7 +1051,7 @@ export class PersonaThreads {
       return;
     if (item.kind !== "snapshot" && item.kind !== "thread.updated") return;
     const threads = item.kind === "snapshot"
-      ? [...item.snapshot.threads, ...item.snapshot.archivedThreads]
+      ? [...item.snapshot.threads, ...(item.snapshot.archivedThreads ?? [])]
       : [item.thread];
     const registered = new Set(this.actAs.projectBots().flatMap((bot) => bot.projectId ? [bot.projectId] : []));
     const recency = ownedShellProjectActivity(environmentId, threads, registered, (id) => {
