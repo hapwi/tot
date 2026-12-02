@@ -226,6 +226,7 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
             .any(|el| el.key.as_deref() == Some(key))
     };
     assert!(!contains(&rt, "main"));
+    assert!(!contains(&rt, "work-area"));
     let tap = |rt: &mut Runtime<State>, label: &str| {
         let button = rt
             .elements()
@@ -348,6 +349,7 @@ fn packaged_sidebar_exposes_the_full_workbench_destinations() {
     let elements = rt.elements();
     for (key, label) in [
         ("main-chat", "Main chat"),
+        ("work-area", "Work area"),
         ("usage", "Usage"),
         ("settings", "Settings"),
     ] {

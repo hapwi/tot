@@ -67,7 +67,7 @@ async function runeConnection(endpoint: string, signal: AbortSignal) {
 }
 
 /** One launcher per selected desktop connection. Credentials only cross a private stdin pipe. */
-export type WorkspaceDestination = "main-chat" | "usage" | "settings";
+export type WorkspaceDestination = "main-chat" | "work-area" | "usage" | "settings";
 
 export function runeWorkspace(address: string, setBusy: (busy: boolean) => void, navigate: (page: WorkspaceDestination) => void) {
   const endpoint = serviceOrigin(address);
@@ -89,7 +89,7 @@ export function runeWorkspace(address: string, setBusy: (busy: boolean) => void,
     });
     const routes = createInterface({ input: child.stdout });
     routes.on("line", (line) => {
-      if (!signal.aborted && (line === "main-chat" || line === "usage" || line === "settings")) navigate(line);
+      if (!signal.aborted && (line === "main-chat" || line === "work-area" || line === "usage" || line === "settings")) navigate(line);
     });
     let launched = false;
     const changed = (
