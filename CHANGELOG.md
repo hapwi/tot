@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.78.0 - release candidate
+## 0.78.0 - 2026-12-02
+
+Published as [`v0.78.0`](https://github.com/hapwi/tot/releases/tag/v0.78.0) from `5d2438db9d8871af03b6b888976d6cd8ad0ecd76`. GitHub marked release `465791274` Latest stable with twelve verified assets.
 
 - Foundry previews on hosts with system Tailscale and private Tot access share the hosting computer’s verified MagicDNS name and prefer the dev server’s own port. Managed terminal previews also use the host name when opened from a paired device.
 
