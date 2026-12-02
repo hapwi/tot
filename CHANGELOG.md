@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-- In flight and the project team name each worker's task in plain words, without delegation boilerplate or the model name, and show the worker's role, provider mark, model and status separately. Workers without a known provider say so. Compact worker rows show a provider mark, model and elapsed time under the task title, with a separate status icon. Timers stop when a run ends. Back controls and related navigation sit in recessed groups, with a raised surface for the selected tab. The sidebar footer aligns Usage with the navigation and gives Settings its own gear button. The Work Area launcher groups actions in a recessed list, and browser tabs have even spacing inside their strip. The desktop sidebar is slightly wider, with aligned icons and a quieter selection. In the Work Area, browser tabs share the space before scrolling, the tab row is more compact, and the address bar is a rounded field.
-
-- Projects you open or work on move to the top of the sidebar. Tot remembers the order across sessions and includes work by project bots and workers.
-
-- Project Channels puts Main chat at the top of one searchable sidebar, with Usage and Settings at the bottom. On wide windows, select a project to see its bot, workers and conversation side by side. On smaller screens, open Team from the conversation. Long instructions between agents fold away in the worker conversation. You can message a running worker directly when your device has permission to operate agents. The project team and conversation sit in separate inset panels, with tighter rows on desktop and large tap targets on iPhone. In flight groups workers by project and shows each worker’s model when available, along with whether it’s working, paused or needs your response. Chat uses Inter for conversation and navigation, OpenMono for code, expandable long messages and clickable Markdown links. On desktop, open the Work Area directly from Project Channels to return to your work tabs. Project Channels uses the paired host and closes when the host connection changes. On iPhone, Back returns from Project Channels to chat, and switching hosts clears the previous channel view.
-
-- Project workers share the registered local checkout, inherit the selected editing access and can install project dependencies themselves. Foundry records local checkpoints, and project-scoped cleanup preserves the checkout and other projects’ history.
-
-- Project channels put the main Tot conversation, project bots and active workers in one sidebar. Open a channel to message its project bot or select a worker to read the task. Desktop and iPhone also have a native Rune channels view. Tot bundles OpenMono for code.
-
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -75,6 +65,15 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.79.0 - release candidate
+
+Project Channels brings conversations and active work into one workspace.
+
+- Open **View → Project Channels** on desktop to see Main chat, a searchable project list and In flight. Projects move to the top when you open them or their agents do work.
+- Open a project to see its conversation and team side by side. Worker rows show the task, provider icon, model and elapsed time. Timers stop when work ends. You can send a follow-up directly to a running worker when your device has permission.
+- The sidebar keeps Usage at the foot of the project list and Settings in a gear button. Work Area opens your existing work tabs. Launcher actions sit in a recessed list, and the selected browser tab is raised inside a horizontal strip with even spacing.
+- Local project workers can install dependencies and share the registered checkout. Foundry records local checkpoints and can discard one project’s saved work while preserving its files and other projects’ history.
 
 ## 0.78.0 - 2026-12-02
 
