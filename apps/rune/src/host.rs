@@ -77,6 +77,8 @@ pub struct Run {
     #[serde(default)]
     pub paused: bool,
     pub driver_kind: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
 }
 fn attention(value: Option<&str>) -> Option<&'static str> {
     match value {

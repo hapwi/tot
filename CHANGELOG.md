@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Rune Project Channels has one searchable project sidebar and a dedicated In flight view for workers. Main chat, Usage and Settings are reachable from Channels. Chat uses Inter for conversation and navigation, OpenMono for code, expandable long messages and clickable Markdown links. On desktop, Project Channels uses the paired host and closes when the host connection changes. On iPhone, Back returns from Project Channels to chat, and switching hosts clears the previous channel view.
+- Project Channels puts Main chat at the top of one searchable sidebar, with Usage and Settings at the bottom. The composer lines up with the conversation. In flight groups workers by project and shows each worker’s model when available, along with whether it’s working, paused or needs your response. Chat uses Inter for conversation and navigation, OpenMono for code, expandable long messages and clickable Markdown links. On desktop, Project Channels uses the paired host and closes when the host connection changes. On iPhone, Back returns from Project Channels to chat, and switching hosts clears the previous channel view.
 
 - Project workers share the registered local checkout, inherit the selected editing access and can install project dependencies themselves. Foundry records local checkpoints, and project-scoped cleanup preserves the checkout and other projects’ history.
 
