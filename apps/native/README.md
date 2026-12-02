@@ -12,6 +12,8 @@ Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Co
 
 The shared iPhone simulator uses the same `dev.tot.native` app identity for every revision so installing a new build replaces the old one without clearing its data. Use separate DerivedData paths or build numbers to distinguish test builds. Only override `TOT_IOS_SIMULATOR_BUNDLE_ID` on a dedicated simulator when a test explicitly needs isolated app data.
 
+The native project channels use Rune. On the build Mac, install Rust and the iPhone and simulator targets with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. Intel simulators additionally need `x86_64-apple-ios`. Xcode builds the locked crate as a target dependency.
+
 Xcode’s “Bundle native resources” phase builds the shared orb, limits, thread and composer logic and theme palette using Node and the repository’s locked JavaScript dependencies. When Xcode runs on a separate Mac, build the resources in the checkout with `apps/native/Tools/build-panels.sh /absolute/output/directory`, copy that directory to the Mac, and pass `TOT_IOS_PREBUILT_PANELS=/absolute/copied/directory` to xcodebuild.
 
 On the Mac, from this directory:

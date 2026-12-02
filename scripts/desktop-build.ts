@@ -187,6 +187,13 @@ await withBuildLock(root, target, async () => {
           );
         }
       }
+      const runeTarget = platform === "darwin" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-gnu";
+      const runeBuild = join(root, "out/rune");
+      execFileSync("cargo", ["build", "--locked", "--release", "--target", runeTarget,
+        "--manifest-path", join(root, "apps/rune/Cargo.toml"), "--target-dir", runeBuild,
+        "--bin", "tot-rune"], { stdio: "inherit" });
+      await mkdir(join(desktopSource, "bin"), {recursive:true});
+      await cp(join(runeBuild, runeTarget, "release/tot-rune"), join(desktopSource, "bin/tot-rune"));
       await stageDesktopClient(root, desktopSource);
       await stageHostBundle(root, join(desktopSource, "host"));
       const [directory] = await packager({

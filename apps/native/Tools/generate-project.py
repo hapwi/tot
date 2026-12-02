@@ -37,7 +37,7 @@ platforms = {
         'target': 'Tot iOS',
         'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')) + [activity_attributes],
         'resources': [tot_license, 'Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
-                      'Shared/Resources/Fonts/Inter-Regular.ttf', 'Shared/Resources/Fonts/Inter-Medium.ttf', 'Shared/Resources/Fonts/LICENSE.txt',
+                      'Shared/Resources/Fonts/OpenMono-Regular.ttf', 'Shared/Resources/Fonts/OpenMono-Medium.ttf', 'Shared/Resources/Fonts/OpenMono-OFL.txt',
                       'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
         'plain': ['iOS/Resources/Info.plist', 'iOS/Tot.entitlements'],
     },
@@ -155,6 +155,9 @@ for name, platform in platforms.items():
             'PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]': '$(TOT_IOS_SIMULATOR_BUNDLE_ID)',
             'CODE_SIGN_ENTITLEMENTS': 'iOS/Tot.entitlements',
             'TARGETED_DEVICE_FAMILY': '1', 'SUPPORTS_MACCATALYST': 'NO',
+            # Cargo builds Rune and its pinned dependencies outside Xcode's source tree.
+            'LIBRARY_SEARCH_PATHS': '$(inherited) "$(BUILT_PRODUCTS_DIR)/Rune"',
+            'OTHER_LDFLAGS': '$(inherited) -ltot_rune -lc++ -liconv -lz -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics -framework CoreText -framework Security -framework SystemConfiguration -framework CoreFoundation -framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework AudioToolbox -framework VideoToolbox -framework GameController',
             'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks',
         }
     else:
@@ -177,10 +180,28 @@ for name, platform in platforms.items():
     objects.append((config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(config_ids)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
     target = ident('target', name)
     targets[name] = target
+    rune_phase = ident('phase', name, 'rune')
+    rune_script = 'exec /bin/sh "$SRCROOT/Tools/build-rune.sh"'
+    objects.append((rune_phase, f'{{ isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); name = "Build Rune workspace"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {q(rune_script)}; }}'))
     panels_phase = ident('phase', name, 'panels')
     panels_script = 'exec /bin/sh "$SRCROOT/Tools/build-panels.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/HostPanels"'
-    objects.append((panels_phase, f'{{ isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); name = "Bundle native resources"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {q(panels_script)}; }}'))
-    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},{panels_phase},{embed_phase},); buildRules = (); dependencies = ({widget_dependency},); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
+    # Xcode's sandbox needs explicit access to the shared resource builder and its inputs.
+    panel_inputs = ['$(SRCROOT)/Tools/build-panels.sh', '$(SRCROOT)/Panels', '$(SRCROOT)/../../web/src/lib/brand-icons.ts', '$(SRCROOT)/../../node_modules', '$(TOT_IOS_PREBUILT_PANELS)']
+    panels = '$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/HostPanels'
+    panel_outputs = [panels] + [f'{panels}/{asset}' for asset in ('themes.json', 'draft.js', 'limits.js', 'orb.js', 'thread.js', 'BrandMarks.bundle', 'BrandMarks.bundle/Assets.car', 'BrandMarks.bundle/Info.plist')]
+    objects.append((panels_phase, f'{{ isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputPaths = ({",".join(q(v) for v in panel_inputs)},); outputPaths = ({",".join(q(v) for v in panel_outputs)},); name = "Bundle native resources"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {q(panels_script)}; }}'))
+    rune_target = ident('target', 'Rune')
+    rune_list = ident('configlist', 'Rune')
+    rune_configs = []
+    for configuration in ('Debug', 'Release'):
+        config = ident('config', 'Rune', configuration)
+        rune_configs.append(config)
+        objects.append((config, f'{{ isa = XCBuildConfiguration; buildSettings = {{ SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 27.0; }}; name = {configuration}; }}'))
+    objects.append((rune_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(rune_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
+    objects.append((rune_target, f'{{ isa = PBXAggregateTarget; buildConfigurationList = {rune_list}; buildPhases = ({rune_phase},); dependencies = (); name = "Tot Rune"; productName = "Tot Rune"; }}'))
+    rune_dep = ident('dependency', 'Rune')
+    objects.append((rune_dep, f'{{ isa = PBXTargetDependency; target = {rune_target}; }}'))
+    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},{panels_phase},{embed_phase},); buildRules = (); dependencies = ({widget_dependency},{rune_dep},); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
 
 test_target = ident('target', 'UITests')
 test_product = ident('product', 'UITests')
@@ -219,7 +240,7 @@ project_config_list = ident('configlist', 'project')
 objects.append((project_config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(project_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
 project = ident('project')
 attributes = ' '.join(f'{target} = {{ CreatedOnToolsVersion = 27.1; }};' for target in targets.values())
-objects.append((project, f'{{ isa = PBXProject; attributes = {{ BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2710; LastUpgradeCheck = 2710; TargetAttributes = {{ {attributes} }}; }}; buildConfigurationList = {project_config_list}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base,); mainGroup = {group_id("")}; packageReferences = ({package_ref},); productRefGroup = {products_group}; projectDirPath = ""; projectRoot = ""; targets = ({",".join(targets.values())},{widget_target},{test_target},); }}'))
+objects.append((project, f'{{ isa = PBXProject; attributes = {{ BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2710; LastUpgradeCheck = 2710; TargetAttributes = {{ {attributes} }}; }}; buildConfigurationList = {project_config_list}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base,); mainGroup = {group_id("")}; packageReferences = ({package_ref},); productRefGroup = {products_group}; projectDirPath = ""; projectRoot = ""; targets = ({",".join(targets.values())},{rune_target},{widget_target},{test_target},); }}'))
 
 body = '\n'.join(f'\t\t{key} = {value};' for key, value in sorted(objects))
 pbxproj = f'// !$*UTF8*$!\n{{\n\tarchiveVersion = 1;\n\tclasses = {{}};\n\tobjectVersion = 56;\n\tobjects = {{\n{body}\n\t}};\n\trootObject = {project};\n}}\n'

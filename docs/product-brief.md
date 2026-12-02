@@ -40,7 +40,7 @@ Use `/` in the composer to choose a project or add personas. Use `@` to attach a
 
 Keep recipient selection, progress, and results in the one main Tot room. Users can talk to a project bot directly there, and the bot delegates to its workers. Open a worker from the project’s activity or result when detail is needed. Do not add a searchable thread directory or a separate inbox.
 
-The shared visual system uses Inter with -0.15px tracking, regular (400) body text and medium (500) headings and emphasis. Use Tailwind neutral surfaces: #1C1C1C dark background, #E5E5E5 primary text and #A1A1A1 subtle text. Controls and containers use 8–12px corners; circles remain for avatars, status dots and native selection affordances. Use the existing free Hugeicons set for app icons; solid styles wait for licensed assets. Preserve platform-owned controls and recognizable provider logos. Keep semantic error, warning and success colors distinct, keyboard focus visible, and native Dynamic Type scaling intact.
+The shared visual system uses OpenMono, regular (400) body text and medium (500) headings and emphasis. Use Tailwind neutral surfaces: #1C1C1C dark background, #E5E5E5 primary text and #A1A1A1 subtle text. Controls and containers use 8–12px corners; circles remain for avatars, status dots and native selection affordances. Use the existing free Hugeicons set for app icons; solid styles wait for licensed assets. Preserve platform-owned controls and recognizable provider logos. Keep semantic error, warning and success colors distinct, keyboard focus visible, and native Dynamic Type scaling intact.
 
 The interface must be simple, clean, modern, and carefully designed. Show relevant work in progress without turning the primary experience into a dashboard. Use compact activity indicators and expandable details. Put project management and customization behind secondary icon controls with accessible labels.
 
@@ -57,6 +57,14 @@ Tot gathers the relevant project context, coordinates implementation and review 
 ## Shared project work
 
 Foundry owns the working versions, file assignments and common preview. Default to one active managed workspace for a related set of requests. Workers propose changes to that shared workspace, not separate Git branches. The owner handles focused work directly and adds contributors only for independent paths. Follow-ups retain their owner. Use Git to select the source and to publish the exact checked result when asked. Keep distinct request authority, review evidence and holds intact. The chat and preview should report what is available and what is still waiting, without asking the user to manage the workspace.
+
+### Project channels and optional teamwork
+
+A person can use Tot and every project channel on their own. The project and its conversation persist as workers come and go. The project bot handles small changes directly, keeps related follow-ups with their owner, and starts another worker when a separate outcome can advance in parallel. A waiting dependency belongs on the existing task. People can explicitly choose who works on what.
+
+The sidebar gives each project one channel and shows current tasks, owners and states across projects. Opening a task leads to its worker thread. When a worker finishes, the project bot brings the result back to the channel and the task leaves the active list.
+
+Human collaboration is an opt-in product direction. Joining a project should require an invitation with project-scoped permissions. Messages and decisions should identify their author. A member may see progress, steer work or approve an action according to their role. Pairing another device to the host is a separate operation from inviting a person to a project.
 
 ## Onboarding
 
@@ -157,7 +165,7 @@ Project implementation runs in Tot-owned project threads, with native execution 
 
 ## Background help in Tot
 
-Tot remains the single assistant the user talks to. Substantial independent research and browser work uses temporary child threads in Tot's own backend. Worker results and unfinished-request checks queue into the main conversation as notifications, scoped to their exact tasks. Each waits until Tot finishes its current reply, then Tot answers it in the conversation. Child threads run independently, so the conversation stays available for new messages. Users should not need to create, name or manage a collection of bots. Do not create or name specialist profiles for normal operation. Internal child transcripts and orchestration payloads do not appear in the main chat; Tot supplies the answer, meaningful progress and real blockers.
+Tot remains the main conversation across projects. People can also speak directly to a project bot in its channel. Substantial independent research and browser work uses temporary child threads in Tot's own backend. Worker results and unfinished-request checks queue into the main conversation as notifications, scoped to their exact tasks. Each waits until Tot finishes its current reply, then Tot answers it in the conversation. Child threads run independently, so the conversation stays available for new messages. Users should not need to create, name or manage a collection of bots. Do not create or name specialist profiles for normal operation. Internal child transcripts and orchestration payloads do not appear in the main chat; Tot supplies the answer, meaningful progress and real blockers.
 
 Each background assignment keeps its original request identity, bounded context and result evidence. A later unrelated message does not replace it; related corrections retain the same owner. Accepted child work stays unfinished until Tot reports the result or a real blocker. Tot synthesizes results in the main conversation, while the existing activity controls remain available for inspection. Ordinary replies need no delegation; project implementation retains the separate Tot project-worker route and its existing authority gates.
 

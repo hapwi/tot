@@ -1,3 +1,4 @@
+import { openRuneWorkspace } from "./rune-workspace.ts";
 import {
   BrowserPasskeys,
   configurePasskeys,
@@ -1934,7 +1935,8 @@ async function start() {
         },
       }),
     );
-    view.insert(1, new MenuItem({ type: "separator" }));
+    if (app.isPackaged) view.insert(0, new MenuItem({ label: "Project Channels", click: () => void openRuneWorkspace(origin) }));
+    view.insert(app.isPackaged ? 2 : 1, new MenuItem({ type: "separator" }));
   }
   function enableMiniChatShortcut(enabled: boolean) {
     if (miniChatShortcutEnabled === enabled) return;

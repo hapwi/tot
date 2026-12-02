@@ -1,9 +1,5 @@
-@font-face {
-  font-family: Inter;
-  src: url("/assets/inter-latin.woff2") format("woff2");
-  font-weight: 400 500;
-  font-display: swap;
-}
+@font-face { font-family: "Open Mono"; font-style: normal; font-weight: 100 499; font-display: swap; src: url("/assets/OpenMono-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Open Mono"; font-style: normal; font-weight: 500 900; font-display: swap; src: url("/assets/OpenMono-Medium.woff2") format("woff2"); }
 :root {
   --background: #fafafa;
   --surface: #fff;
@@ -27,7 +23,7 @@
   }
 }
 :root {
-  font-family: Inter, system-ui, sans-serif;
+  font-family: "Open Mono", system-ui, sans-serif;
   letter-spacing: -0.15px;
   color-scheme: light dark;
   color: var(--ink);

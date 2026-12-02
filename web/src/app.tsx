@@ -1,3 +1,8 @@
+import { ChannelNavigation } from "@/components/chat/channel-navigation";
+import { ProjectChannel } from "@/components/chat/project-channel";
+import { usePersonas } from "@/lib/act-as";
+import { PanelLeft } from "@/components/icons";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { AgentTerminalsMenu } from "@/components/agent-terminals";
 import { PanelLoadBoundary } from "@/components/panel-load-boundary";
 import { UsageDialog } from "@/components/usage";
@@ -896,9 +901,17 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const { onboarding } = useShellFrame();
   useVisualViewport();
   const { prefs, animate } = usePreferences();
+  const wide = useMediaQuery("(min-width: 1280px)");
+  const [railOpen, setRailOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [channel, setChannel] = useState<{ environment: string; id: string } | null>(null);
+  const bots = usePersonas();
   const narrow = useMediaQuery("(max-width: 1023px)");
   const { bench, savedBench, dispatch, overlay, current, mobile } = useWorkbenchFrame(narrow);
   const chat = useDirectChat();
+  const bot = channel && channel.environment === chat?.environmentId
+    ? bots.find(item => item.projectBot && item.id === channel.id)
+    : undefined;
   const simulator = useSimulatorState(chat?.thread.rpc ?? null);
   const simulatorVisible = bench.open && current?.kind === "simulator";
   const revealedSimulators = useRef<{ rpc: NonNullable<typeof simulator>["rpc"]; keys: Set<string> }>(null);
@@ -1079,6 +1092,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   }, [composerCollapsed, miniChat, composerHost.floating, returnToComposer]);
   useWorkbenchTabShortcuts(benchRef, closeSurface, newBrowser, add.desktop, toggleMiniFromKeyboard);
   const returnConversation = useStableCallback(() => {
+    setChannel(null);
     dispatch({ type: "hide" });
     returnToComposer();
   });
@@ -1145,9 +1159,23 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     [surfaceContext],
   );
 
+  const showNavigation = directChat && !onboarding && Boolean(chat);
+  const channelNav = showNavigation && <ChannelNavigation name={name} selected={channel?.environment === chat?.environmentId ? channel?.id ?? null : null}
+    onSelect={id => {
+      dispatch({ type: "hide" });
+      setChannel(id && chat ? {environment: chat.environmentId, id} : null);
+      setDrawerOpen(false);
+      if (!id) returnToComposer();
+    }}
+    onThreadOpen={() => setDrawerOpen(false)}
+    onClose={() => wide ? setRailOpen(false) : setDrawerOpen(false)} />;
   return (
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
+        {showNavigation && (wide ? railOpen && <aside className="w-52 shrink-0 border-r border-sidebar-border bg-sidebar">{channelNav}</aside> :
+          <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}><SheetContent side="left" aria-describedby={undefined} showCloseButton={false} className="max-w-72 bg-sidebar pt-[var(--tot-safe-top)]">
+            <SheetTitle className="sr-only">Conversations and activity</SheetTitle>{channelNav}
+          </SheetContent></Sheet>)}
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <MiniChatPortals target={miniChatExpanded ? composerHost.panel : null}>
             <div
@@ -1184,6 +1212,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               )}
               {!miniChat && !onboarding && (
                 <ShellHeader
+                  onNavigation={showNavigation && !(wide && railOpen) ? () => wide ? setRailOpen(true) : setDrawerOpen(true) : undefined}
                   onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
                   name={name}
                   working={working}
@@ -1194,6 +1223,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                   onShowWorkArea={() => dispatch({ type: "show" })}
                 />
               )}
+              {channel && chat && channel.environment === chat.environmentId && !miniChat && !bot ? <section className="m-auto p-4 text-ui"><p>This project channel is unavailable.</p><button className="mt-3 underline" onClick={() => setChannel(null)}>Return to {name}</button></section> : bot && chat && !miniChat ? <ProjectChannel key={chat.environmentId + ":" + bot.id} environment={chat.environmentId} bot={bot}/> : <>
               <ShellStage
                 directChat={directChat}
                 covered={overlay && !miniChat}
@@ -1224,6 +1254,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 replyTo={replyTo}
                 onClearReply={clearReply}
               />
+              </>}
             </div>
           </MiniChatPortals>
           {bench.open && !onboarding && (
@@ -1342,6 +1373,7 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
 }
 
 function ShellHeader({
+  onNavigation,
   name,
   working,
   bench,
@@ -1351,6 +1383,7 @@ function ShellHeader({
   onOpenUsage,
   onOpenProviderSettings,
 }: {
+  onNavigation?: () => void;
   name: string;
   working: boolean;
   bench: WorkbenchState;
@@ -1373,9 +1406,10 @@ function ShellHeader({
         macWindowControls && "pl-20",
       )}
     >
+      {onNavigation && <Button variant="floating" size="floating" aria-label="Open conversations and activity" onClick={onNavigation}><PanelLeft /></Button>}
       <h1 className="sr-only">Conversation with {name}</h1>
       <span aria-hidden className="tot-chat-header-fade" />
-      <div className="pointer-events-none absolute left-[var(--tot-conversation-center,50%)] flex -translate-x-1/2 select-none items-center max-sm:left-3 max-sm:translate-x-0">
+      <div className="pointer-events-none absolute left-[var(--tot-conversation-center,50%)] flex -translate-x-1/2 select-none items-center max-sm:left-12 max-sm:translate-x-0">
         <HeaderCompanion working={working} />
       </div>
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
