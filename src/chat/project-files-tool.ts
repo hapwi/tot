@@ -1,3 +1,5 @@
+import { projectToolchain } from "../../foundry/commands.ts";
+import { isRecord } from "../shared/json.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { Store } from "../store.ts";
 import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, openSync, writeFileSync, closeSync, fchmodSync } from "node:fs";
@@ -44,6 +46,23 @@ export async function inspectProjectFiles(store: Store, projectId: string, args:
   const text = file.text.slice(offset, offset + 12000);
   const end = offset + text.length;
   return { path: file.path, ...("commit" in file && { commit: file.commit }), text, nextOffset: end < file.text.length ? end : null, truncated: file.truncated };
+}
+
+/** Report the host checkout separately from any unpublished Foundry preview. */
+export async function checkoutDevCommand(store: Store, projectId: string) {
+  const listing = await projectFiles(store, projectId, "");
+  const names = new Set(listing.entries.map((entry) => entry.name));
+  if (!names.has("package.json")) return null;
+  const manifest = await projectFile(store, projectId, "package.json");
+  if (manifest.kind !== "text" || manifest.truncated) return null;
+  const pkg: unknown = JSON.parse(manifest.text);
+  if (!isRecord(pkg)) return null;
+  const { manager, runner } = projectToolchain(pkg, names);
+  return {
+    packageManager: manager,
+    devCommand: runner && isRecord(pkg.scripts) && typeof pkg.scripts.dev === "string"
+      ? runner + " run dev" : null,
+  };
 }
 
 /** Commit one complete file in the bot's registered checkout, preserving existing permissions. */

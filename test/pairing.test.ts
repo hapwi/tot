@@ -798,6 +798,15 @@ test("a full-control connected client pairs another device to the same host with
   try {
     const { record: owner } = await pair(host, "control");
     const { record: viewer } = await pair(host, "read");
+    // Missing instanceId reaches request validation only for a full-control device.
+    for (const method of ["GET", "POST"]) {
+      const path = "/api/providers/antigravity";
+      const input = { method, ...(method === "POST" ? { body: { action: "sign-in" } } : {}) };
+      const denied = await call(host, path, { ...input, record: viewer });
+      assert.equal(denied.status, 403);
+      const allowed = await call(host, path, { ...input, record: owner });
+      assert.match((await allowed.json()).error, /Provide instanceId/);
+    }
     const updateView = await (await call(host, "/api/host-app-update", { record: owner })).json();
     assert.equal(updateView.instanceId, owner.instanceId);
     assert.equal(updateView.available, false);

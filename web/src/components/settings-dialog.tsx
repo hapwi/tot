@@ -290,7 +290,6 @@ export function SettingsDialog({
   const mobile = useMediaQuery(mobileWorkbenchQuery);
   const tab = deriveSettingsDialogTab(mobile, requestedTab);
   const client = useClientVersion();
-  const [pairRequest, setPairRequest] = useState(0);
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
   const [appsProvider, setAppsProvider] = useState<string | null>(initialAppsProvider ?? null);
@@ -361,7 +360,7 @@ export function SettingsDialog({
           onOpenProviders={() => onTabChange("providers")}
         />,
       )}
-      {page("connection", <HostDevicesPage onError={onError} pairRequest={pairRequest} />)}
+      {page("connection", <HostDevicesPage onError={onError} />)}
       {page(
         "routines",
         open && tab === "routines" ? (
@@ -398,7 +397,6 @@ export function SettingsDialog({
             <DialogTitle className="px-5 pt-4 pb-3 text-base font-semibold tracking-tight pointer-coarse:pt-6 sm:px-4 sm:pt-5">
               Settings
             </DialogTitle>
-            <ConnectPhoneButton onClick={() => { setPairRequest((n) => n + 1); onTabChange("connection"); }} />
             {wide && (
               <div className="px-2.5 pb-3">
                 {/* The icon is centred on the input alone, not on the padded wrapper. */}
@@ -508,12 +506,12 @@ export function SettingsDialog({
 }
 
 /** This host and its devices, the computers that run work, then other Tot hosts. */
-function HostDevicesPage({ onError, pairRequest }: { onError: (message: string) => void; pairRequest: number }) {
+function HostDevicesPage({ onError }: { onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
   const manage = machines?.host.canManageDevices ?? false;
   return (
     <>
-      <HostConnections onError={onError} pairRequest={pairRequest} />
+      <HostConnections onError={onError} />
       <WorkerEnvironments manage={manage} onError={onError} />
       <TotHostLinksSettings manage={manage} onError={onError} />
     </>
@@ -613,11 +611,6 @@ function OwnerNameRow({ open }: { open: boolean }) {
       }
     />
   );
-}
-
-function ConnectPhoneButton({ onClick }: { onClick: () => void }) {
-  const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
-  return machines?.host.canManageDevices ? <Button size="sm" variant="outline" className="mx-3 mb-3 self-start" onClick={onClick}>Connect my phone</Button> : null;
 }
 
 function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {

@@ -737,4 +737,23 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       }),
     ),
   );
+
+  it.effect("keeps remembered and handshake CLI versions when a lightweight probe reports unknown", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const provider = yield* makeAntigravityProvider(decodeSettings({ enabled: true }), {
+          stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
+          probe: Effect.succeed({
+            ...initializeResult,
+            agentInfo: { ...initializeResult.agentInfo, version: "unknown" },
+          }),
+          supportsTextGeneration: Effect.succeed(true),
+          rememberedMetadata: { version: "1.5.21", slashCommands: expectedCommands },
+        });
+        const checked = yield* provider.snapshot.refresh;
+        expect(checked.version).toBe("1.5.21");
+        expect(checked.slashCommands).toEqual(expectedCommands);
+      }),
+    ),
+  );
 });

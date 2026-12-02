@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os";
 import { isIPv4 } from "node:net";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -99,6 +100,17 @@ export class PrivateNetwork {
     } catch {
       return null;
     }
+  }
+
+  /** Bind only a kernel-owned Tailscale address on a host already configured for private Tot access. */
+  async previewListener(privateAccessEnabled: boolean) {
+    const network = await this.previewRoutes();
+    if (!network?.ipv4 || (!privateAccessEnabled && !network.routes.some(
+      (route) => route.target.origin === this.localOrigin && route.target.pathname === "/",
+    ))) return null;
+    return Object.values(networkInterfaces()).some((rows) =>
+      rows?.some((row) => !row.internal && row.address === network.ipv4),
+    ) ? { ip: network.ipv4, hostname: network.dnsName, reservedPorts: network.ports } : null;
   }
 
   private async inspect(port: number) {

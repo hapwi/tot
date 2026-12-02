@@ -29,7 +29,7 @@ import {
   projectThreadCall,
 } from "./project-thread-tools.ts";
 import { issueTools, isIssueTool, isIssueRead, taskIssueCommand } from "../task-issues.ts";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -325,6 +325,16 @@ export async function appConnectionGateway(
         )
           throw new Error("This action requires a live, authorized worker in the shared checkout.");
         const binding = guard();
+        if (args.action === "message-project") {
+          if (contributor || !parentId.startsWith("tot-project-bot:") ||
+              typeof args.text !== "string" || !args.text.trim() || args.text.length > 8192)
+            throw new Error("The integration owner can send a short message to its project bot.");
+          const message = args.text.trim();
+          const clientRequestId = createHash("sha256").update(JSON.stringify([thread.id, run.id, parentId, message])).digest("hex").slice(0, 40);
+          const result = await native.rpc("tools/call", { name: "t3_thread_send",
+            arguments: { threadId: parentId, message, clientRequestId } });
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         const actor = {
           ...identity,
           originId: binding.originId,

@@ -574,4 +574,57 @@ describe("readAntigravityUsage", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("skips agy index databases like conversation_summaries.db without partial errors", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      yield* seedDatabase(path.join(dir, "conversation_summaries.db"), (db) =>
+        db.exec("CREATE TABLE summaries (id TEXT PRIMARY KEY, summary TEXT)"),
+      );
+      const result = yield* readAntigravityUsage(dir, 0);
+      assert.deepStrictEqual(result.errors, []);
+      assert.deepStrictEqual(result.files, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("decodes agy 1.5 model IDs and sets rateModel for effort and orchestrator variants", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const dir = yield* tempDir;
+      const stamp = protoNumber(1, 1780000000);
+      const neonStep = [
+        ...protoBytes(9, [
+          ...protoNumber(1, 1532),
+          ...protoNumber(2, 100),
+          ...protoNumber(3, 50),
+          ...protoText(11, "neon-1"),
+        ]),
+        ...protoBytes(8, stamp),
+      ];
+      const orchestratorStep = [
+        ...protoBytes(9, [
+          ...protoNumber(1, 1537),
+          ...protoNumber(2, 200),
+          ...protoNumber(3, 80),
+          ...protoText(11, "orch-1"),
+        ]),
+        ...protoBytes(8, stamp),
+      ];
+      yield* seedDatabase(path.join(dir, "session-15.db"), (db) =>
+        Effect.gen(function* () {
+          yield* createTables(db);
+          yield* db.run("INSERT INTO steps VALUES (?, ?)", [0, new Uint8Array(neonStep)]);
+          yield* db.run("INSERT INTO steps VALUES (?, ?)", [1, new Uint8Array(orchestratorStep)]);
+        }),
+      );
+      const result = yield* readAntigravityUsage(dir, 0);
+      assert.deepStrictEqual(result.errors, []);
+      const read = records(result);
+      assert.strictEqual(read.find((r) => r.dedupeKey === "antigravity:11:neon-1")?.model, "gemini-4-neon");
+      const orch = read.find((r) => r.dedupeKey === "antigravity:11:orch-1");
+      assert.strictEqual(orch?.model, "gemini-pro-orchestrator-neon");
+      assert.strictEqual(orch?.rateModel, "gemini-4-neon");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

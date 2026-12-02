@@ -108,7 +108,7 @@ import {
   updatePreview,
 } from "../foundry/preview.ts";
 import { previewCommands, previewCommandAction } from "../foundry/commands.ts";
-import { previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
+import { configurePreviewNetwork, previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
 import { projectTeamActivity, storedBoard } from "../foundry/workspace.ts";
 import { registeredProjectBotThreads } from "./chat/project-bots.ts";
 import { Store } from "./store.ts";
@@ -190,6 +190,9 @@ const allowedOrigins = new Set([
 ]);
 const allowedHosts = new Set([...allowedOrigins].map((value) => new URL(value).host));
 const privateNetwork = new PrivateNetwork(origin);
+configurePreviewNetwork(() => privateNetwork.previewListener(
+  Boolean(store.get("private-network")?.enabled || remotePairingRequired(publicOrigin)),
+));
 let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
@@ -884,8 +887,10 @@ const server = createServer(async (req, res) => {
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
     if (url.pathname === "/api/providers/antigravity") {
-      if (!hostControls || (req.method === "POST" && req.headers["x-tot-request"] !== "1"))
-        return json(res, 403, { error: "Open Tot on the host to set up Antigravity." });
+      if (!deviceControls)
+        return json(res, 403, { error: "Antigravity setup requires full control of this Tot host." });
+      if (req.method === "POST" && req.headers["x-tot-request"] !== "1")
+        return json(res, 403, { error: "Use Tot Settings to manage Antigravity." });
       res.setHeader("Cache-Control", "private, no-store");
       if (req.method !== "GET" && req.method !== "POST")
         return json(res, 405, { error: "Choose a supported Antigravity setup action." });
@@ -901,6 +906,11 @@ const server = createServer(async (req, res) => {
       const provider = (await rpc.config()).providers.find(
         (item) => item.instanceId === instanceId,
       );
+      if (access.device) {
+        const current = pairing.devices().find((device) => device.deviceId === access.device!.deviceId);
+        if (!pairing.active(current) || !PAIRING_SCOPES.every((scope) => current.scopes.includes(scope)))
+          return json(res, 403, { error: "This device no longer has full control of the host." });
+      }
       if (provider?.driver !== "antigravity" || !provider.enabled)
         return json(res, 404, { error: "Choose an enabled Antigravity instance on this host." });
       if (req.method === "GET" && action === "install")
@@ -935,6 +945,18 @@ const server = createServer(async (req, res) => {
           await rpc.request(
             "provider.auth.complete",
             { instanceId, flowId, callbackUrl },
+            { mutation: true },
+          ),
+        );
+      }
+      if (req.method === "POST" && action === "respond") {
+        const { flowId, interactionId, code } = strings(input, ["flowId", "interactionId", "code"]);
+        return json(
+          res,
+          202,
+          await rpc.request(
+            "provider.auth.respond",
+            { instanceId, flowId, interactionId, response: { type: "credentials", values: { code } } },
             { mutation: true },
           ),
         );

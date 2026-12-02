@@ -446,7 +446,7 @@ export function sharedProjectWork(
       )
         throw new Error("Choose a linked project checkout separate from the normal checkout.");
     }
-    if (args.source !== undefined && (args.source !== "working-tree" || !managed ||
+    if (args.source !== undefined && (!["working-tree", "remote-default"].includes(String(args.source)) || !managed ||
         args.sourceCommit !== undefined || args.workspace !== undefined || args.snapshot !== undefined))
       throw new Error("Choose a managed working tree, a pinned commit or a sibling snapshot.");
     const fork = managed && args.workspace !== undefined;
@@ -456,6 +456,8 @@ export function sharedProjectWork(
       throw new Error("A snapshot selection requires a sibling workspace.");
     if (managed && args.paths !== undefined && !Array.isArray(args.paths))
       throw new Error("Select exact files to seed this workspace.");
+    if (args.source === "remote-default" && !remoteCommit && (!store.get<Board>(key) || args.paths !== undefined))
+      throw new Error("Open the remote default branch without a path selection.");
     const commit = args.sourceCommit ?? remoteCommit ?? undefined;
     if (
       commit !== undefined &&
@@ -466,11 +468,16 @@ export function sharedProjectWork(
       paths:
         managed && Array.isArray(args.paths) ? [...new Set(args.paths.map(projectPath))].sort() : [],
       ...(commit === undefined ? {} : { commit: commit.toLowerCase() }),
-      ...(args.source === "working-tree" && args.paths === undefined ? { workingTree: true as const } : {}),
-      ...(managed && !fork && (!explicitSeed || (args.source === "working-tree" && args.paths === undefined)) ? { tracked: true as const } : {}),
+      ...(!commit && !fork && managed && args.paths === undefined ? { workingTree: true as const } : {}),
+      ...(managed && !fork && (!explicitSeed || (args.source !== undefined && args.paths === undefined)) ? { tracked: true as const } : {}),
     };
     const seedSnapshot = (parent: string | null) => {
       const sourceRoot = realpathSync(actor.root);
+      const files = seed.commit
+        ? importCommit(store, sourceRoot, seed.commit, seed.paths, seed.tracked)
+        : seed.tracked ? importTrackedFiles(store, sourceRoot, seed.workingTree) : importPaths(store, sourceRoot, seed.paths);
+      if (parent && seed.workingTree && !files.length && !snapshotRecord(store, parent).files.length)
+        return parent;
       return saveSnapshot(store, {
         parent,
         reason:
@@ -478,16 +485,15 @@ export function sharedProjectWork(
           (seed.commit ? " from " + seed.commit : ""),
         actor: actor.threadId,
         runId: actor.runId,
-        files: seed.commit
-          ? importCommit(store, sourceRoot, seed.commit, seed.paths, seed.tracked)
-          : seed.tracked ? importTrackedFiles(store, sourceRoot, seed.workingTree) : importPaths(store, sourceRoot, seed.paths),
+        files,
       }, actor);
     };
     return store.transaction(() => {
       if (store.get<Board>(key)) {
         const old = load();
         lead(old);
-        if (!explicitSeed && !fork) return visible(old);
+        if ((!explicitSeed && !fork) || (args.source === "remote-default" && old.source?.commit && !remoteCommit)) return visible(old);
+        if (args.source === "remote-default" && !remoteCommit) throw new Error("Open a new workspace for a different source.");
         if (fork) {
           if (
             old.forkedFrom &&
@@ -501,7 +507,8 @@ export function sharedProjectWork(
           return visible(old);
         if (
           JSON.stringify(seed) === JSON.stringify(old.source) &&
-          !(old.completed?.outcome === "withdrawn" && args.revision !== undefined)
+          !(args.revision !== undefined && (old.completed?.outcome === "withdrawn" ||
+            (seed.workingTree && old.initialSnapshot && !snapshotRecord(store, old.initialSnapshot).files.length)))
         )
           return visible(old);
         if (
@@ -519,6 +526,7 @@ export function sharedProjectWork(
           throw new Error("Provide source paths or a pinned commit to reseed this workspace.");
         revision(old);
         const next = seedSnapshot(old.head);
+        if (next === old.head && !old.completed && JSON.stringify(seed) === JSON.stringify(old.source)) return visible(old);
         if (!old.completed) {
           const previous = snapshotRecord(store, old.head).files;
           const expanded = new Map(snapshotRecord(store, next).files.map((file) => [file.path, file]));

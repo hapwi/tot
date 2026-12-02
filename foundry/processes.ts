@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { mkdirSync, mkdtempSync, existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { previewDependencyModules, sandboxToolchainArgs } from "./toolchain-runtime.ts";
 type Service = {
   owner: string;
   name: string;
@@ -22,6 +23,11 @@ type Service = {
 type Runtime = ReturnType<typeof createRuntime>;
 const runtimes = new Map<string, Runtime>();
 const history = new Map<string, Map<string, Service>>();
+type PrivateListener = { ip: string; hostname: string; reservedPorts: Set<string> };
+let privateListenerAddress: (() => Promise<PrivateListener | null>) | undefined;
+export function configurePreviewNetwork(resolveAddress: () => Promise<PrivateListener | null>) {
+  privateListenerAddress = resolveAddress;
+}
 const terminalListeners = new Set<() => void>();
 export function watchPreviewTerminals(listener: () => void) {
   terminalListeners.add(listener);
@@ -63,7 +69,7 @@ export function previewServices(path: string) {
 export function previewServerStatus(path: string) {
   const services = previewServices(path);
   return (
-    services.find((s) => s.name === "npm:dev" && s.state === "running") ??
+    services.find((s) => s.name === "script:dev" && s.state === "running") ??
     services.find((s) => s.port && s.state === "running") ??
     services.at(-1) ??
     null
@@ -82,12 +88,14 @@ function createRuntime(path: string, source: string) {
   // Mount distribution tools and the installed project dependencies read-only. Writable caches,
   // the process table, loopback and HOME belong exclusively to this preview.
   mkdirSync(join(path, "node_modules"), { recursive: true });
-  const npm = join(dirname(dirname(process.execPath)), "lib/node_modules/npm"),
-    modules = join(source, "node_modules");
   const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
     .filter(existsSync)
     .flatMap((p) => ["--ro-bind", realpathSync(p), p]);
-  const runtimeModules = existsSync(modules) ? realpathSync(modules) : null;
+  const runtimeModules = previewDependencyModules(path, source);
+  const toolchain = sandboxToolchainArgs(path, {
+    hasProjectModules: true,
+    includeAllInstalledManagers: true,
+  });
   const runner = fileURLToPath(new URL("./preview-runner.cjs", import.meta.url));
   // Only the close handler removes the relay folder, so nothing may throw between here and spawn.
   const root = mkdtempSync(join(tmpdir(), "tot-relay-"));
@@ -117,19 +125,7 @@ function createRuntime(path: string, source: string) {
       "/dev",
       "--tmpfs",
       "/tmp",
-      "--ro-bind",
-      process.execPath,
-      "/tools/node",
-      ...(existsSync(join(npm, "bin/npm-cli.js"))
-        ? [
-            "--ro-bind",
-            npm,
-            "/tools/lib/npm",
-            "--symlink",
-            "/tools/lib/npm/bin/npm-cli.js",
-            "/tools/npm",
-          ]
-        : []),
+      ...toolchain.mountArgs,
       "--bind",
       dir,
       "/relay",
@@ -144,12 +140,7 @@ function createRuntime(path: string, source: string) {
       "/tools/runner.cjs",
       "--chdir",
       "/project",
-      "--setenv",
-      "PATH",
-      "/project/node_modules/.bin:/tools:/usr/bin:/bin",
-      "--setenv",
-      "HOME",
-      "/tmp",
+      ...toolchain.envArgs,
       "--",
       "/tools/node",
       "/tools/runner.cjs",
@@ -207,6 +198,8 @@ export async function startPreviewServer(
     (port !== null && (!Number.isSafeInteger(port) || port < 1024 || port > 65535))
   )
     throw new Error("Choose a project command and its local HTTP port, or a background process.");
+  const privateListener = port ? await privateListenerAddress?.() : null;
+  const listenHost = privateListener?.ip ?? "127.0.0.1";
   let r = runtimes.get(path);
   if (!r || r.child.stdin!.writableEnded) {
     r = createRuntime(path, source);
@@ -246,15 +239,25 @@ export async function startPreviewServer(
           local.pipe(dest).pipe(local);
         });
       s.listener = listener;
-      await new Promise<void>((ok, bad) => {
+      const listen = (number: number) => new Promise<void>((ok, bad) => {
         listener.once("error", bad);
-        listener.listen(0, "127.0.0.1", ok);
+        listener.listen(number, listenHost, () => {
+          listener.off("error", bad);
+          ok();
+        });
       });
+      const preferred = privateListener && !privateListener.reservedPorts.has(String(port)) ? port : 0;
+      try {
+        await listen(preferred);
+      } catch (error) {
+        if (!preferred || (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+        await listen(0);
+      }
       const address = listener.address();
       if (!address || typeof address === "string") throw new Error("Preview listener unavailable.");
-      s.url = "http://127.0.0.1:" + address.port;
+      s.url = "http://" + (privateListener?.hostname ?? address.address) + ":" + address.port;
     }
-    r.child.stdin!.write(JSON.stringify({ action: "start", id: s.id, command, port }) + "\n");
+    r.child.stdin!.write(JSON.stringify({ action: "start", id: s.id, command, port, hostname: privateListener?.hostname }) + "\n");
     for (let i = 0; i < 75 && s.state === "starting"; i++) {
       if (port)
         try {
@@ -263,7 +266,7 @@ export async function startPreviewServer(
             redirect: "manual",
           });
           await response.body?.cancel();
-          if (response.status < 500) {
+          if (response.ok || (response.status >= 300 && response.status < 400)) {
             s.state = "running";
             break;
           }

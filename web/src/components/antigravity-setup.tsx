@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { getJson, post } from "@/lib/api";
+import { settingsSources, useSetting } from "@/lib/settings-data";
 import { refreshProviders } from "@/lib/provider-store";
+import { isRecord } from "../../../src/shared/json.ts";
 import type { ChatMethods } from "../../../src/shared/chat-contracts.ts";
 import type { ProviderRow } from "../../../src/shared/provider-maintenance.ts";
 
 type Install = ChatMethods["provider.install.start"]["output"];
 type Auth = ChatMethods["provider.auth.start"]["output"];
 type Setup = Install | Auth;
-type Action = "install" | "sign-in" | "complete" | "cancel";
+type Action = "install" | "sign-in" | "complete" | "respond" | "cancel";
 const route = "/api/providers/antigravity";
 const activePhase = /^(downloading|extracting|verifying|starting|waiting)$/;
 
@@ -26,14 +28,18 @@ function googleSignIn(value: string | null | undefined) {
   }
 }
 
-export function AntigravitySetup({ row, local }: { row: ProviderRow; local: boolean }) {
+export function AntigravitySetup({ row }: { row: ProviderRow }) {
+  const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
+  const canManage = machines?.host.canManageDevices;
   const [state, setState] = useState<Setup | null>(null);
   const [installedHere, setInstalledHere] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [callbackUrl, setCallbackUrl] = useState("");
+  const [answer, setAnswer] = useState("");
   const version = useRef(0);
   const auth = state && isAuth(state) ? state : null;
+  const interaction = isRecord(auth?.interaction) ? auth.interaction : null;
+  const codeId = interaction?.type === "credentials" && typeof interaction.id === "string" ? interaction.id : null;
   const installed = row.installed || installedHere;
   const active = Boolean(state && activePhase.test(state.phase));
   const mode = installed ? "sign-in" : "install";
@@ -48,7 +54,7 @@ export function AntigravitySetup({ row, local }: { row: ProviderRow; local: bool
     }
   }, []);
   useEffect(() => {
-    if (!local || authenticated || busy) return;
+    if (!canManage || authenticated || busy) return;
     const controller = new AbortController();
     let poll: ReturnType<typeof setTimeout>;
     async function load() {
@@ -71,9 +77,9 @@ export function AntigravitySetup({ row, local }: { row: ProviderRow; local: bool
       controller.abort();
       clearTimeout(poll);
     };
-  }, [accept, busy, instanceId, local, mode, authenticated]);
+  }, [accept, busy, instanceId, canManage, mode, authenticated]);
 
-  async function act(action: Action, extra?: { flowId: string; callbackUrl?: string }) {
+  async function act(action: Action, extra?: { flowId: string; callbackUrl?: string; interactionId?: string; code?: string }) {
     version.current++;
     setBusy(true);
     setError("");
@@ -87,22 +93,24 @@ export function AntigravitySetup({ row, local }: { row: ProviderRow; local: bool
   }
   function complete(event: FormEvent) {
     event.preventDefault();
-    if (!auth?.flowId || !callbackUrl.trim()) return;
-    const value = callbackUrl.trim();
-    setCallbackUrl("");
-    void act("complete", { flowId: auth.flowId, callbackUrl: value });
+    if (!auth?.flowId || !answer.trim()) return;
+    const value = answer.trim();
+    setAnswer("");
+    if (codeId) void act("respond", { flowId: auth.flowId, interactionId: codeId, code: value });
+    else void act("complete", { flowId: auth.flowId, callbackUrl: value });
   }
   if (authenticated || auth?.phase === "succeeded") return null;
-  if (!local)
+  if (canManage === undefined) return null;
+  if (!canManage)
     return (
       <p className="px-4 pb-3 text-xs text-muted-foreground">
-        Open Tot on the host to set up Antigravity.
+        Antigravity setup requires a device paired with full control.
       </p>
     );
   const link = googleSignIn(auth?.authorizationUrl);
   return (
     <div className="flex flex-col items-start gap-2 px-4 pb-3 text-xs text-muted-foreground">
-      <p>Tot uses its own Antigravity runtime and Google sign-in.</p>
+      <p>Set up Antigravity on the connected Tot host.</p>
       {error && (
         <p role="alert" className="text-destructive">
           {error}
@@ -119,7 +127,7 @@ export function AntigravitySetup({ row, local }: { row: ProviderRow; local: bool
           {installed ? "Sign in to Antigravity" : "Install Antigravity"}
         </Button>
       )}
-      {auth?.phase === "waiting" && link && (
+      {auth?.phase === "waiting" && link && (codeId || interaction?.type === "browser") && (
         <form className="flex w-full flex-wrap items-end gap-2" onSubmit={complete}>
           <Button asChild size="sm" variant="outline">
             <a href={link} target="_blank" rel="noreferrer">
@@ -127,17 +135,17 @@ export function AntigravitySetup({ row, local }: { row: ProviderRow; local: bool
             </a>
           </Button>
           <label className="flex min-w-48 flex-1 flex-col gap-1">
-            Return URL from Antigravity
+            {codeId ? "Code from the Antigravity page" : "Return URL from Antigravity"}
             <input
               className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
               type="password"
               autoComplete="off"
               spellCheck={false}
-              value={callbackUrl}
-              onChange={(event) => setCallbackUrl(event.target.value)}
+              value={answer}
+              onChange={(event) => setAnswer(event.target.value)}
             />
           </label>
-          <Button size="sm" disabled={busy || !callbackUrl.trim()}>
+          <Button size="sm" disabled={busy || !answer.trim()}>
             Finish sign-in
           </Button>
         </form>

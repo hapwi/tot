@@ -42,6 +42,11 @@ type NativeMethods = ChatMethods & {
     output: void;
     event: DiscoveredServers;
   };
+  "provider.auth.respond": {
+    input: { instanceId: string; flowId: string; interactionId: string; response: { type: "credentials"; values: { code: string } } };
+    output: ChatMethods["provider.auth.start"]["output"];
+    event: never;
+  };
   "provider.refreshPlugins": {
     input: { threadId: string; instanceId: string };
     output: PluginSessionRefresh;

@@ -21,12 +21,12 @@ function stop(id) {
 readline
   .createInterface({ input: process.stdin })
   .on("line", (line) => {
-    const { id, action, command, port } = JSON.parse(line);
+    const { id, action, command, port, hostname } = JSON.parse(line);
     if (action === "stop") return stop(id);
     const child = spawn("/bin/sh", ["-c", command], {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, ...(port ? { PORT: String(port) } : {}) },
+      env: { ...process.env, ...(hostname ? { __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: hostname } : {}), ...(port ? { PORT: String(port) } : {}) },
     });
     const relay = port
       ? net.createServer((socket) => {

@@ -8,6 +8,7 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentTerminalSummary } from "../shared/agent-terminal-summary.ts";
 import type { LivePage } from "../shared/live-page.ts";
 import type { PrivateNetwork } from "../private-network.ts";
+import { openTerminalPreviewRelay } from "./terminal-preview-relay.ts";
 import { previewGuidance } from "./preview-guidance.ts";
 
 type Projection = ChatMethods["orchestration.getThreadProjection"]["output"];
@@ -22,13 +23,13 @@ const exec = promisify(execFile);
 type PageOwner = { title: string; threadId: string | null; projectId: string };
 
 // Tailscale can terminate TLS for a loopback service whose certificate the normal scanner rejects.
-async function proxyListener(target: URL) {
+async function proxyListener(target: URL, expectedPid?: number) {
   if (process.platform !== "linux" && process.platform !== "darwin") return null;
   try {
     const command = process.platform === "darwin" ? "/usr/sbin/lsof" : "lsof";
     const { stdout } = await exec(
       command,
-      ["-nP", "-a", `-iTCP@${target.hostname}:${target.port || "443"}`, "-sTCP:LISTEN", "-Fp"],
+      ["-nP", "-a", ...(expectedPid ? ["-p", String(expectedPid)] : []), `-iTCP@${target.hostname}:${target.port || "443"}`, "-sTCP:LISTEN", "-Fp"],
       { timeout: 1500, maxBuffer: 16 * 1024 },
     );
     const pids = stdout.match(/^p[1-9]\d*$/gm);
@@ -146,7 +147,7 @@ const titleEntities: Record<string, string> = {
   nbsp: " ",
 };
 const localPreviewLink =
-  /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:[/?#][^\s<>"'\])`]*[^\s<>"'\])`.,;!])?(?!\.[a-z0-9])(?=$|[\s<>"'\])`.,;!])/gi;
+  /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?::\d{1,5})?(?:[/?#][^\s<>"'\])`]*[^\s<>"'\])`.,;!])?(?!\.[a-z0-9])(?=$|[\s<>"'\])`.,;!])/gi;
 
 function previewLabel(terminalId: string | undefined, title: string | null, fallback: string) {
   const terminalName = terminalId && managed.exec(terminalId)?.[1];
@@ -212,7 +213,10 @@ async function readWebPage(url: URL) {
 export class AgentTerminals {
   readonly rpc: T3ChatClient;
   private readonly network?: Pick<PrivateNetwork, "previewRoutes">;
-  constructor(rpc: T3ChatClient, network?: Pick<PrivateNetwork, "previewRoutes">) {
+  private readonly listener?: () => ReturnType<PrivateNetwork["previewListener"]>;
+  private readonly relays = new Map<string, { ownerKey: string; port: number; close: () => void }>();
+  constructor(rpc: T3ChatClient, network?: Pick<PrivateNetwork, "previewRoutes">, listener?: () => ReturnType<PrivateNetwork["previewListener"]>) {
+    this.listener = listener;
     this.rpc = rpc;
     this.network = network;
   }
@@ -234,6 +238,10 @@ export class AgentTerminals {
         .map((row) => [JSON.stringify([row.threadId, row.terminalId]), row]),
     );
     const network = await this.network?.previewRoutes();
+    if (!network || !live.size) {
+      for (const relay of this.relays.values()) relay.close();
+      this.relays.clear();
+    }
     if (!network || (!live.size && !network.routes.length)) return [];
     // Configured private proxies identify HTTP targets even when the worker used its own shell.
     const configuredUrls = [...new Set(network.routes.map(({ target }) => target.href))].slice(
@@ -243,13 +251,27 @@ export class AgentTerminals {
     const { servers } = await snapshot<DiscoveredServers>((onItem, signal) =>
       this.rpc.request("subscribeDiscoveredLocalServers", { configuredUrls }, { onItem, signal }),
     );
+    const relayId = (ownerKey: string, pid: number | null, origin: string, ip: string | undefined) =>
+      JSON.stringify([ownerKey, pid, origin, ip]);
+    const activeIds = new Set(servers.flatMap(({ terminal, url, pid }) => {
+      const origin = URL.parse(url)?.origin;
+      if (!terminal || !origin) return [];
+      const key = JSON.stringify([terminal.threadId, terminal.terminalId]);
+      return live.has(key) ? [relayId(key, pid, origin, network.ipv4)] : [];
+    }));
+    for (const [id, relay] of this.relays) {
+      if (activeIds.has(id)) continue;
+      relay.close();
+      this.relays.delete(id);
+    }
+    let privateListener: ReturnType<NonNullable<typeof this.listener>> | undefined;
     const discoveredOrigins = new Set(servers.map(({ url }) => URL.parse(url)?.origin));
     const missing = new Map<string, URL>();
     for (const { target, selfSignedUpstream } of network.routes) {
       if (selfSignedUpstream && configuredUrls.includes(target.href) && !discoveredOrigins.has(target.origin))
         missing.set(target.origin, target);
     }
-    const proxyListeners = await Promise.all([...missing.values()].map(proxyListener));
+    const proxyListeners = await Promise.all([...missing.values()].map((target) => proxyListener(target)));
     let workspace: Promise<ShellSnapshot | null> | undefined;
     const getWorkspace = () => (workspace ??= this.rpc.shellSnapshot().catch(() => null));
     const pages = await Promise.all(
@@ -296,11 +318,47 @@ export class AgentTerminals {
         const matched = await Promise.all(
           urls.map(async (url) => {
             const address = new URL(url);
+            const id = key && relayId(key, server.pid, local.origin, network.ipv4);
+            const prior = id ? this.relays.get(id) : undefined;
+            if (prior) address.port = String(prior.port);
             let page = await readWebPage(address);
-            // Vite can accept the host's Tailnet IP while rejecting its MagicDNS name.
-            if (!page && direct && network.ipv4) {
-              address.hostname = network.ipv4;
-              page = await readWebPage(address);
+            if (direct && key && id && server.pid && this.listener && network.ipv4 &&
+                local.protocol === "http:" && Number(port) >= 1024 &&
+                ["127.0.0.1", "localhost", "[::1]"].includes(local.hostname)) {
+              // Another workspace may be serving the same port on the tailnet interface.
+              if (page && !prior) {
+                const target = new URL(address);
+                target.hostname = network.ipv4;
+                const bound = await proxyListener(target);
+                if (bound && bound.pid !== server.pid) page = null;
+              }
+              if (!page && !prior && await readWebPage(local)) {
+                privateListener ??= this.listener();
+                const listener = await privateListener;
+                if (listener?.hostname === address.hostname && !listener.reservedPorts.has(port)) {
+                  const loopback = local.hostname === "[::1]" ? "::1" : local.hostname;
+                  const pid = server.pid;
+                  const owned = async (connectedAddress: string) => {
+                    const target = new URL(local);
+                    target.hostname = connectedAddress.includes(":") ? `[${connectedAddress}]` : connectedAddress;
+                    return (await proxyListener(target, pid))?.pid === pid;
+                  };
+                  const open = (externalPort: number) =>
+                    openTerminalPreviewRelay(listener.ip, loopback, Number(port), owned, externalPort);
+                  const relay = await open(Number(port)).catch((error) =>
+                    error.code === "EADDRINUSE" ? open(0).catch(() => null) : null);
+                  if (relay) {
+                    address.port = String(relay.port);
+                    page = await readWebPage(address);
+                    if (page && this.controller && this.live.get(key)?.status === "running")
+                      this.relays.set(id, { ownerKey: key, ...relay });
+                    else {
+                      relay.close();
+                      page = null;
+                    }
+                  }
+                }
+              }
             }
             if (!page) return null;
             return {
@@ -308,6 +366,7 @@ export class AgentTerminals {
               url: address.href,
               port: Number(port),
               protocol: local.protocol,
+              hostIp: network.ipv4,
               threadId: owner?.threadId ?? project?.threadId ?? null,
               projectId: project?.projectId ?? null,
             };
@@ -343,6 +402,7 @@ export class AgentTerminals {
                 const matching = pages.filter(
                   (page) =>
                     page.port === port &&
+                    (!local.hostname.startsWith("100.") || page.hostIp === local.hostname) &&
                     page.protocol === local.protocol &&
                     (page.threadId === threadId || (projectId && page.projectId === projectId)),
                 );
@@ -416,6 +476,13 @@ export class AgentTerminals {
       this.live.set(id, { name: match[1]!, threadId, terminalId, cwd, status, exitCode });
       return true;
     };
+    const pruneRelays = () => {
+      for (const [id, relay] of this.relays) {
+        if (!controller.signal.aborted && this.live.get(relay.ownerKey)?.status === "running") continue;
+        relay.close();
+        this.relays.delete(id);
+      }
+    };
     const connect = async () => {
       try {
         await this.rpc.request(
@@ -429,10 +496,12 @@ export class AgentTerminals {
                 this.live.clear();
                 for (const item of event.terminals) upsert(item);
                 this.ready = true;
+                pruneRelays();
                 changed();
               } else if (
                 event.type === "upsert" ? upsert(event.terminal) : this.live.delete(key(event))
               ) {
+                pruneRelays();
                 changed();
               }
             },
@@ -451,6 +520,7 @@ export class AgentTerminals {
     void connect();
     return () => {
       controller.abort();
+      pruneRelays();
       clearTimeout(retry);
       this.controller = undefined;
     };
@@ -614,7 +684,9 @@ export class AgentTerminals {
     )
       throw new Error("Provide one foreground shell command.");
     const shell = args.interactiveShell === true ? '"$SHELL" -ic' : "/bin/sh -c";
-    const data = `exec ${shell} '${command.replaceAll("'", "'\"'\"'")}'\r`;
+    const dnsName = (await this.network?.previewRoutes())?.dnsName;
+    const env = dnsName && /^[a-z0-9.-]+\.ts\.net$/i.test(dnsName) ? `env __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${dnsName} ` : "";
+    const data = `exec ${env}${shell} '${command.replaceAll("'", "'\"'\"'")}'\r`;
     if (restart) {
       const { terminalId } = args;
       if (typeof terminalId !== "string" || !managed.test(terminalId))
@@ -651,7 +723,7 @@ export class AgentTerminals {
       const existing = (await this.metadata()).find(
         (t) => t.threadId === target && t.terminalId.startsWith(prefix),
       );
-      if (existing)
+      if (existing && (existing.status === "starting" || existing.status === "running"))
         return {
           threadId: target,
           terminalId: existing.terminalId,
@@ -672,12 +744,13 @@ export class AgentTerminals {
         throw new Error("Choose a full-access project thread to host this terminal.");
       const project = (await this.rpc.projectSnapshot()).find((p) => p.id === owner.projectId);
       if (!project) throw new Error("The thread’s project is unavailable.");
-      const id = { threadId: target, terminalId: prefix + randomUUID() };
+      const id = { threadId: target, terminalId: existing?.terminalId ?? prefix + randomUUID() };
       guard();
       await this.rpc.request(
-        "terminal.open",
+        existing ? "terminal.restart" : "terminal.open",
         {
           ...id,
+          cols: 100, rows: 30,
           cwd: owner.worktreePath ?? project.workspaceRoot,
           worktreePath: owner.worktreePath,
         },

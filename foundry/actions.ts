@@ -59,13 +59,14 @@ export async function runProjectWork(
   let remoteCommit: string | null = null;
   let reset: string | null = null;
   const baseKey = resetBaseKey(actor.environmentId, actor.projectId);
-  if (args.action === "open" && args.source === undefined && args.sourceCommit === undefined &&
+  if (args.action === "open" && (args.source === undefined || args.source === "remote-default") && args.sourceCommit === undefined &&
       args.paths === undefined && args.workspace === undefined && args.snapshot === undefined &&
       isManagedTeamRoot(actor.managedRoot, realpathSync(actor.checkout)) &&
       !teamSummary(store, actor.environmentId, actor.checkout)) {
-    reset = store.get<string>(baseKey);
+    reset = args.source === undefined ? store.get<string>(baseKey) : null;
     remoteCommit = reset
-      ? await localMain(actor.root) : await freshProjectCommit(actor.root);
+      ? await localMain(actor.root) : args.source === "remote-default" ? await freshProjectCommit(actor.root) : null;
+    if (args.source === "remote-default" && !remoteCommit) throw new Error("No remote default branch is available.");
     guard();
   }
   let trusted: HostPublicationAuthority | null = null;

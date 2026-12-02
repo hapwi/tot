@@ -248,7 +248,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   ) {
     super(store, worker, directory, origin, notify, true);
     this.rpc = new T3ChatClient(store);
-    this.terminals = new AgentTerminals(this.rpc, new PrivateNetwork(origin));
+    const network = new PrivateNetwork(origin);
+    this.terminals = new AgentTerminals(this.rpc, network, () => network.previewListener(
+      Boolean(store.get("private-network")?.enabled),
+    ));
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
     this.threadWatchHost = new ThreadWatchHost(this);

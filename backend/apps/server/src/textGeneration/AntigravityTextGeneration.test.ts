@@ -643,4 +643,14 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
       expect(yield* fixture.fs.readFileString(`${fixture.sessionBase}.meta`)).toBe(metadata);
     }).pipe(Effect.scoped),
   );
+
+  it.effect("treats agy 1.5's 0-byte mcp_config.json as empty", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture();
+      const configDir = fixture.path.join(fixture.profileDirectory, "config");
+      yield* fixture.fs.makeDirectory(configDir, { recursive: true });
+      yield* fixture.fs.writeFileString(fixture.path.join(configDir, "mcp_config.json"), "");
+      expect(yield* isAntigravityTextGenerationAvailable(fixture.profileDirectory)).toBe(true);
+    }).pipe(Effect.scoped),
+  );
 });

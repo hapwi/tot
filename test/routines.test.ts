@@ -1077,6 +1077,23 @@ function webhookRoutine(
   ) as Routine;
 }
 
+test("only matching event data starts a routine and replay stays deduplicated after restart", async (t) => {
+  const f = fixture(t);
+  const routine = f.scheduler.command({ ...f.input,
+    schedule: { type: "event", event: "webhook", maxRunsPerDay: 3,
+      dataFilter: { field: "build.passed", equals: true } },
+  }, "user-source") as Routine;
+  const deliver = (id: string, data: unknown) => f.scheduler.deliverWebhook(routine.id, { id, data });
+  assert.equal(deliver("missing", {}).outcome, "ignored");
+  assert.equal(deliver("wrong", { build: { passed: "true" } }).outcome, "ignored");
+  assert.equal(deliver("match", { build: { passed: true } }).outcome, "accepted");
+  f.reopen();
+  await f.scheduler.tick();
+  assert.equal(deliver("match", { build: { passed: true } }).outcome, "accepted");
+  await f.scheduler.tick();
+  assert.deepEqual(f.calls.map(run => run.event?.id), ["match"]);
+});
+
 test("webhook bursts queue in order, survive restart and run one at a time", async (t) => {
   const f = fixture(t);
   const routine = webhookRoutine(f);

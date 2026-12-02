@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient } from "effect/http";
@@ -23,6 +24,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  AntigravityKeyringChecker,
   resolveAntigravityInstanceDirectories,
 } from "../antigravityAuthSupport.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -546,5 +548,243 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect(h.launches).toEqual([]);
       expect(h.acquisitions).toEqual([]);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "auto-detects host agy CLI keyring login on probe without isolating the default instance keyring",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const nodePath = yield* HostProcess.ExecutablePath;
+        const baseEnv = yield* HostProcess.Environment;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-host-login-" });
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const agyPath = path.join(root, "agy");
+        yield* fs.writeFileString(
+          agyPath,
+          `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"\n`,
+          { mode: 0o755 },
+        );
+        const cliExecutable = {
+          executablePath: agyPath,
+          harnessPath: null,
+          source: "path",
+          version: null,
+          managedVersionDirectory: null,
+        } satisfies AntigravityInstallation.AntigravityExecutable;
+        const launches: Array<{
+          args: ReadonlyArray<string>;
+          env: NodeJS.ProcessEnv | undefined;
+        }> = [];
+        const observedSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") {
+              return yield* Effect.die("Unexpected process pipeline.");
+            }
+            const handle = yield* spawner.spawn(command);
+            launches.push({ args: command.args, env: command.options.env });
+            return handle;
+          }),
+        );
+        const instanceId = ProviderInstanceId.make("antigravity");
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          config.stateDir,
+          instanceId,
+        );
+        const instance = yield* AntigravityDriver.create({
+          instanceId,
+          displayName: "Antigravity",
+          enabled: true,
+          config: AntigravityDriver.defaultConfig(),
+          environment: [
+            { name: "PATH", value: `${root}:${baseEnv.PATH ?? ""}`, sensitive: false },
+            { name: "T3_ACP_ANTIGRAVITY", value: "1", sensitive: false },
+          ],
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+              managedDirectory: root,
+              resolve: () => Effect.succeed(cliExecutable),
+              acquire: () => Effect.succeed(cliExecutable),
+            }),
+          ),
+          Effect.provideService(HostProcess.Environment, {
+            HOME: baseEnv.HOME ?? root,
+            PATH: `${root}:${baseEnv.PATH ?? ""}`,
+          }),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+          Effect.provideService(AntigravityKeyringChecker, () => Effect.succeed(true)),
+        );
+
+        const authenticatedUpdate = yield* instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.auth.status === "authenticated"),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        yield* instance.snapshot.refresh;
+        const ready = yield* Fiber.join(authenticatedUpdate);
+        expect(ready._tag).toBe("Some");
+        if (ready._tag === "Some") {
+          expect(ready.value.installed).toBe(true);
+          expect(ready.value.status).toBe("ready");
+          expect(ready.value.models.length).toBeGreaterThan(0);
+          expect(ready.value.usageLimits).toBeUndefined();
+        }
+        const cliLaunches = launches.filter((launch) => launch.args[0] === "acp");
+        expect(cliLaunches).toHaveLength(1);
+        expect(cliLaunches[0]?.args).toEqual([
+          "acp",
+          "--gemini-dir",
+          directories.profile,
+          "--app-data-dir",
+          "antigravity-acp",
+        ]);
+        expect(cliLaunches[0]?.env?.SSH_CONNECTION).toBeUndefined();
+        expect(cliLaunches[0]?.env?.ANTIGRAVITY_HARNESS_PATH).toBeUndefined();
+        expect(cliLaunches[0]?.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "isolates agy CLI keyring with SSH_CONNECTION when a profile token exists",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const nodePath = yield* HostProcess.ExecutablePath;
+        const baseEnv = yield* HostProcess.Environment;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-profile-token-" });
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        const agyPath = path.join(root, "agy");
+        yield* fs.writeFileString(
+          agyPath,
+          `#!/bin/sh\nexec ${shellQuote(nodePath)} ${shellQuote(mockAgentPath)} "$@"\n`,
+          { mode: 0o755 },
+        );
+        const cliExecutable = {
+          executablePath: agyPath,
+          harnessPath: null,
+          source: "path",
+          version: null,
+          managedVersionDirectory: null,
+        } satisfies AntigravityInstallation.AntigravityExecutable;
+        const instanceId = ProviderInstanceId.make("antigravity-profile-isolated");
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          config.stateDir,
+          instanceId,
+        );
+        yield* fs.makeDirectory(path.join(directories.profile, "antigravity-acp"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(directories.profile, "antigravity-acp", "antigravity-oauth-token"),
+          JSON.stringify({ token: { access_token: "fixture-profile-token" } }),
+        );
+        const launches: Array<{
+          args: ReadonlyArray<string>;
+          env: NodeJS.ProcessEnv | undefined;
+        }> = [];
+        const observedSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") {
+              return yield* Effect.die("Unexpected process pipeline.");
+            }
+            const handle = yield* spawner.spawn(command);
+            launches.push({ args: command.args, env: command.options.env });
+            return handle;
+          }),
+        );
+        const instance = yield* AntigravityDriver.create({
+          instanceId,
+          displayName: "Antigravity Work",
+          enabled: true,
+          config: AntigravityDriver.defaultConfig(),
+          environment: [
+            { name: "PATH", value: `${root}:${baseEnv.PATH ?? ""}`, sensitive: false },
+            { name: "T3_ACP_ANTIGRAVITY", value: "1", sensitive: false },
+          ],
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+              managedDirectory: root,
+              resolve: () => Effect.succeed(cliExecutable),
+              acquire: () => Effect.succeed(cliExecutable),
+            }),
+          ),
+          Effect.provideService(HostProcess.Environment, {
+            HOME: baseEnv.HOME ?? root,
+            PATH: `${root}:${baseEnv.PATH ?? ""}`,
+          }),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+          Effect.provideService(AntigravityKeyringChecker, () => Effect.succeed(false)),
+        );
+
+        const authenticatedUpdate = yield* instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.auth.status === "authenticated"),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        yield* instance.snapshot.refresh;
+        const ready = yield* Fiber.join(authenticatedUpdate);
+        expect(ready._tag).toBe("Some");
+        const cliLaunches = launches.filter((launch) => launch.args[0] === "acp");
+        expect(cliLaunches).toHaveLength(1);
+        expect(cliLaunches[0]?.env?.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "does not auto-launch agy CLI on probe when no host or profile credential exists",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-signed-out-" });
+        const agyPath = path.join(root, "agy");
+        yield* fs.writeFileString(agyPath, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        const cliExecutable = {
+          executablePath: agyPath,
+          harnessPath: null,
+          source: "path",
+          version: null,
+          managedVersionDirectory: null,
+        } satisfies AntigravityInstallation.AntigravityExecutable;
+        let spawns = 0;
+        const observedSpawner = ChildProcessSpawner.make(() => {
+          spawns += 1;
+          return Effect.die("Unexpected spawn without stored credentials.");
+        });
+        const instance = yield* AntigravityDriver.create({
+          instanceId: ProviderInstanceId.make("antigravity"),
+          displayName: "Antigravity",
+          enabled: true,
+          config: AntigravityDriver.defaultConfig(),
+          environment: [],
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+              managedDirectory: root,
+              resolve: () => Effect.succeed(cliExecutable),
+              acquire: () => Effect.succeed(cliExecutable),
+            }),
+          ),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
+          Effect.provideService(AntigravityKeyringChecker, () => Effect.succeed(false)),
+        );
+
+        const snapshot = yield* instance.snapshot.refresh;
+        expect(snapshot.installed).toBe(true);
+        expect(snapshot.auth.status).toBe("unknown");
+        expect(spawns).toBe(0);
+      }).pipe(Effect.scoped),
   );
 });

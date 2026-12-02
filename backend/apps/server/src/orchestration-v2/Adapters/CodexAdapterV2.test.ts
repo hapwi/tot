@@ -708,6 +708,7 @@ describe("CodexAdapterV2 process spawning", () => {
           url: session.endpoint,
           tool_timeout_sec: 3900,
           default_tools_approval_mode: "approve",
+          omit_tools_from: ["code_mode", "deferred"],
           http_headers: { Authorization: session.authorizationHeader },
         },
       });

@@ -1,3 +1,4 @@
+import { checkoutDevCommand } from "./project-files-tool.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
 import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
 import { projectReview } from "../../foundry/project-review.ts";
@@ -239,7 +240,10 @@ export class NativeMcp {
           if (tool.name === "delegate_task")
             return {
               ...tool,
-              description: `${tool.description ?? "Delegate project work."} Use one managed workspace owner for the request. Send related follow-ups to that owner. The owner does focused work directly and adds contributors inside the same workspace only for independent work. Use a separate Git worktree only when the task explicitly requires Git checkout semantics. A steer refusal is not a reason to create a replacement worker or team.`,
+              description: `${tool.description ?? "Delegate project work."} Use one managed workspace owner for a cohesive deliverable. Send related follow-ups to that owner. The owner does focused work directly and adds contributors inside the same workspace only for independent work. Use a separate Git worktree only when the task explicitly requires Git checkout semantics. For a separate deliverable that should start concurrently, use parallel:true with its own stable clientRequestId and requested target. A steer refusal is not a reason to create a replacement worker or team.`,
+              inputSchema: { ...tool.inputSchema, properties: { ...(isRecord(tool.inputSchema?.properties) ? tool.inputSchema.properties : {}),
+                parallel: { type: "boolean", description: "Start an independent deliverable concurrently in a separate managed workspace. Requires a stable clientRequestId." },
+              } },
             };
           if (tool.name !== "t3_thread_send") return tool;
           const send = withoutDeliveryMode(tool);
@@ -882,6 +886,11 @@ export class NativeMcp {
         }
         if (!urls.some((address) => URL.parse(address)?.origin === url.origin))
           throw new Error("That server is not a running preview of this project. Check its terminal output and available pages.");
+        if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+          const clientId = this.browserClient(this.childBrowserRoute(projection, claims));
+          if (clientId && this.browsers?.client(clientId).device !== "local")
+            throw new Error("This preview is listening only on the Tot host. Start a private host preview and use its verified tailnet link on this device.");
+        }
         assertCurrent();
         name = "tot_browser_open";
         args = { url: url.href, open: true };
@@ -917,7 +926,7 @@ export class NativeMcp {
               })),
             };
         const result = args.action === "commands"
-          ? { ...value, checkout: { root: project.workspaceRoot, terminal: "tot_terminal", guidance: "For a checkout dev server, inspect package.json with tot_project_files and start the requested command with tot_terminal from this project. No workspace owner is needed." } }
+          ? { ...value, checkout: { root: project.workspaceRoot, terminal: "tot_terminal", ...await checkoutDevCommand(this.chat.store, project.id).catch(() => null), guidance: "For a checkout dev server, inspect the manifest and lockfile with tot_project_files. Use vp run dev for Vite+ and the declared manager for dependencies. Start the requested command with tot_terminal from this project. No workspace owner is needed." } }
           : value;
         return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
@@ -1204,10 +1213,19 @@ export class NativeMcp {
         const env = this.chat.requireSession().environmentId;
         const request = ownerRequestId(store, bot.sourceWorkId);
         const projectId = projection.thread.projectId;
+        const parallel = args.parallel === true;
+        if (parallel && (typeof args.clientRequestId !== "string" || !args.clientRequestId.trim()))
+          throw new Error("Provide a stable clientRequestId for the independent assignment.");
+        const scope = [env, projectId, projection.thread.id, request];
+        if (parallel) scope.push(String(args.clientRequestId));
         managedKey = "foundry-owner-start:" + createHash("sha256")
-          .update(JSON.stringify([env, projectId, projection.thread.id, request])).digest("hex");
+          .update(JSON.stringify(scope)).digest("hex");
         const teams = projectTeams(store, env, projectId, projection.thread.id)
-          .filter((team) => team.initialSnapshot && ownerRequestId(store, team.originId) === request);
+          .filter((team) => team.initialSnapshot && ownerRequestId(store, team.originId) === request)
+          .filter((team) => {
+            const lane = store.get<string>(`foundry-parallel-owner:${env}:${team.owner}`);
+            return parallel ? lane === managedKey : !lane;
+          });
         const available = (team: typeof teams[number]) =>
           !store.get(`stop:${team.originId}`) && !continuationGate(store, team.originId);
         const open = teams.filter((team) => !team.completed && available(team));
@@ -1246,7 +1264,7 @@ export class NativeMcp {
       const workflow = (delegate || followup) && bot?.sourceWorkId
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
-      const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
+      const { timeoutMs: _wait, afterCurrent: _afterCurrent, parallel: _parallel, ...asyncArgs } = args;
       const memory = delegate && typeof args.task === "string"
         ? workerMemoryBrief(this.chat.store, projection.thread.projectId, args.task) : "";
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
@@ -1259,7 +1277,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Use tot_shared_work in this one Tot-managed workspace. Open it once. For a focused change, reserve the paths with assign and self:true, then write, hand off and integrate without a child worker. Delegate exact paths only for independent work that can proceed in parallel. By default open the latest remote default branch. Use source working-tree for local edits, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. Ask it only about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Use tot_shared_work in this one Tot-managed workspace. Open it once. For a focused change, reserve the paths with assign and self:true, then write, hand off and integrate without a child worker. Delegate exact paths only for independent work that can proceed in parallel. Open the local project by default. Use source remote-default only for an explicitly requested remote base, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. ${isolation === "managed" ? "For host dependency setup, use the stable folder from update-preview. Send its exact folder, snapshot and command with tot_shared_work action message-project. Queued means the project bot will return its result asynchronously." : `Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}.`} Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1297,7 +1315,15 @@ export class NativeMcp {
       try {
         const result = await (managedKey ? this.managedProjectStarts.get(managedKey)! : launch());
         const managedReceipt = managedKey && this.managedOwnerReceipt(result);
-        if (managedKey && managedReceipt) this.chat.store.set(managedKey, managedReceipt);
+        if (managedKey && managedReceipt) {
+          const key = managedKey;
+          const env = this.chat.requireSession().environmentId;
+          this.chat.store.transaction(() => {
+            this.chat.store.set(key, managedReceipt);
+            if (args.parallel === true)
+              this.chat.store.set(`foundry-parallel-owner:${env}:${managedReceipt.childThreadId}`, key);
+          });
+        }
         let receipt = result.structuredContent;
         if (followup && !result.isError && receipt === undefined) {
           const text = result.content?.find((item) => item.type === "text")?.text;

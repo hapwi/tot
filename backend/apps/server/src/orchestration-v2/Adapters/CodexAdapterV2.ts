@@ -1367,7 +1367,9 @@ export function codexThreadRuntimeParams(input: {
                 // generic MCP invocation approval to native coordination. This
                 // does not approve other configured servers or their elicitations.
                 ...(mcpSession.serverName === "tot"
-                  ? { default_tools_approval_mode: "approve" }
+                  // The upstream T3 direct-tool surface keeps host operations callable
+                  // when the provider's optional Code Mode helper is unavailable.
+                  ? { default_tools_approval_mode: "approve", omit_tools_from: ["code_mode", "deferred"] }
                   : {}),
                 http_headers: {
                   Authorization: mcpSession.authorizationHeader,

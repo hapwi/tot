@@ -290,7 +290,8 @@ private struct StatusLine: View {
     }
     private var status: (String, Color) {
         if !row.installed { return ("Not installed", .secondary) }
-        if row.auth != "authenticated" { return ("Sign in needed", theme.waiting) }
+        if row.auth == "unauthenticated" { return ("Sign in needed", theme.waiting) }
+        if row.auth == "unknown" && row.status != "error" { return (row.driver == "antigravity" ? "Sign-in checked on use" : "Sign-in unverified", theme.mutedForeground) }
         if row.status == "error" { return ("Unavailable", theme.destructive) }
         if row.status == "warning" { return ("Needs attention", theme.waiting) }
         return ("Ready", theme.settled)
