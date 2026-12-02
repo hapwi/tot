@@ -68,7 +68,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.80.0 - release candidate
+## 0.80.0 - 2026-12-02
+
+Published as [`v0.80.0`](https://github.com/hapwi/tot/releases/tag/v0.80.0) from `d892281d3800502ea85083196d0dde71b12eff80`. GitHub marked release `466410676` Latest stable with twelve verified assets.
 
 - The sidebar button stays in the same place as the sidebar and Work area open or close. On Mac it sits beside the traffic lights. Click it or press ⌘B (Ctrl+B on Linux).
 - Right-click a project in the Rune or web sidebar to pin or unpin it. On touchscreens, press and hold. Pinned projects stay at the top across devices connected to the same host, ordered by recent use.
