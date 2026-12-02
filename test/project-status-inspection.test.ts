@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { projectActivity, projectBotId, projectBots } from "../src/chat/project-bots.ts";
+import { projectActivity, projectBotId, projectBots, workerTiming } from "../src/chat/project-bots.ts";
 import { Store } from "../src/store.ts";
 import { nativeThread } from "./fixtures/native-projection.ts";
 
@@ -66,4 +66,16 @@ test("project activity verifies native lineage and keeps recorded reviews visibl
   assert.throws(() => read("other"), /registered project bot/);
   store.delete(`project-bot-thread:${current}`);
   assert.throws(() => read(), /registration changed/);
+});
+
+test("worker timers tick only for live runs and freeze at a recorded finish", () => {
+  const start = "2026-12-01T10:00:00Z";
+  const end = "2026-12-01T10:01:24Z";
+  assert.deepEqual(workerTiming("running", start), { timing: { startMs: Date.parse(start) } });
+  assert.deepEqual(workerTiming("interrupted", start, end), {
+    timing: { startMs: Date.parse(start), endMs: Date.parse(end) },
+  });
+  assert.deepEqual(workerTiming("paused", start), {});
+  assert.deepEqual(workerTiming("completed", end, start), {});
+  assert.deepEqual(workerTiming("running", undefined), {});
 });

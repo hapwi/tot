@@ -707,7 +707,7 @@ function TabStrip({
         role="tablist"
         aria-label="Open in the work area"
         onScroll={measure}
-        className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain"
+        className="tot-chrome-well scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-xl p-[3px]"
       >
         {surfaces.map((surface, index) => (
           <div

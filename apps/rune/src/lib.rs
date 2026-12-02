@@ -42,6 +42,8 @@ struct State {
     host: Host,
     page: Page,
     catalog: Catalog,
+    catalog_received: std::time::Instant,
+    next_timer_tick: f64,
     orb: rune::Pixels,
     antigravity: rune::Pixels,
     marks: HashMap<String, Option<rune::Image>>,
@@ -119,6 +121,7 @@ impl State {
             Ok(catalog) => {
                 let previous = self.target();
                 self.catalog = catalog;
+                self.catalog_received = std::time::Instant::now();
                 self.order_visited_projects();
                 for channel in &self.catalog.project_bots {
                     if let Some(id) = &channel.project_id
@@ -341,7 +344,18 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.next_read = now + 5.0;
     }
-    tx.wake_after(Duration::from_secs(5));
+    let ticking = s.catalog.project_bots.iter().any(|c| {
+        let visible = s.in_flight || match &s.page {
+            Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
+            Page::Main => false,
+        };
+        visible && c.workers.iter().any(|w| w.run.timing.as_ref().is_some_and(host::Timing::is_live))
+    });
+    if ticking && now >= s.next_timer_tick {
+        s.next_timer_tick = now + 1.;
+        changed = true;
+    }
+    tx.wake_after(Duration::from_secs(if ticking { 1 } else { 5 }));
     changed
 }
 fn workspace(
@@ -406,6 +420,8 @@ impl State {
             show_team: false,
             page: Page::Main,
             catalog: Catalog::default(),
+            catalog_received: std::time::Instant::now(),
+            next_timer_tick: 0.,
             messages: vec![],
             recent: VecDeque::new(),
             worker_title: String::new(),

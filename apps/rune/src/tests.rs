@@ -489,3 +489,22 @@ fn project_order_follows_visits_and_newer_host_work() {
     s.open(Page::Main);
     assert!(receive.try_recv().is_err());
 }
+
+#[test]
+fn stopped_worker_row_shows_model_and_frozen_time_with_accessible_status() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog = serde_json::from_value(json!({"serverTimeMs":900000, "projectBots":[
+        {"id":"g","name":"Golf","workers":[{"threadId":"w","title":"Create course artwork",
+        "driverKind":"claudeAgent","model":"claude-opus-5-5","status":"interrupted",
+        "timing":{"startMs":1000,"endMs":85000}}]}
+    ]})).unwrap();
+    s.page = Page::Project("g".into());
+    let mut rt = Runtime::new(s, view, (1180., 740.), Env::new(true, 1.));
+    rt.frame(0.);
+    let entries = rt.elements();
+    let words: Vec<_> = entries.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert!(words.contains(&"Opus 5.5") && words.contains(&"1:24"));
+    assert!(!words.contains(&"Stopped") && !words.contains(&"Claude"));
+    let row = entries.iter().find(|e| e.key.as_deref() == Some("team/w")).unwrap();
+    assert!(row.label.as_deref().unwrap().contains("Stopped"));
+}

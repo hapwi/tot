@@ -995,6 +995,7 @@ test("native project workers stay visible while the lead is idle and the shell r
     status: worker.status,
     runId: worker.activeRunId,
     startedAt: worker.activityRunStartedAt,
+    timing: { startMs: Date.parse(worker.activityRunStartedAt) },
     driverKind: null,
   }]);
   streams[0]!.disconnect(new Error("Shell connection lost"));

@@ -492,7 +492,7 @@ function BrowserChrome({
       aria-label="Browser controls"
       className="flex min-h-10 shrink-0 items-center gap-1 px-2 pt-0.5 pb-1.5 shadow-[inset_0_-1px_0_var(--border)] [&_svg]:size-4"
     >
-      <div role="group" aria-label="Navigation" className="flex items-center gap-0.5">
+      <div role="group" aria-label="Navigation" className="tot-history-steps tot-chrome-well flex items-center gap-px rounded-[10px] p-0.5">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -511,17 +511,17 @@ function BrowserChrome({
         >
           <ArrowRightIcon />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={loading ? "Stop loading" : "Reload page"}
-          disabled={!onReload || navigation.reloadDisabled}
-          title={navigation.reloadTitle}
-          onClick={onReload}
-        >
-          {loading ? <SquareIcon /> : <RotateCwIcon />}
-        </Button>
       </div>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={loading ? "Stop loading" : "Reload page"}
+        disabled={!onReload || navigation.reloadDisabled}
+        title={navigation.reloadTitle}
+        onClick={onReload}
+      >
+        {loading ? <SquareIcon /> : <RotateCwIcon />}
+      </Button>
       {children}
     </div>
   );

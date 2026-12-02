@@ -3010,6 +3010,7 @@ const server = createServer(async (req, res) => {
         void refreshAgents().catch(() => {});
       const recent = environment ? savedProjectActivity(store, environment) : {};
       return json(res, 200, {
+        serverTimeMs: Date.now(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent).map((bot) => {
           const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId!);
           return {

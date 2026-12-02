@@ -73,6 +73,7 @@ pub struct Worker {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    pub timing: Option<Timing>,
     pub active_run_id: Option<String>,
     pub run_id: Option<String>,
     pub status: String,
@@ -83,6 +84,23 @@ pub struct Run {
     pub driver_kind: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timing {
+    start_ms: u64,
+    end_ms: Option<u64>,
+}
+impl Timing {
+    pub fn is_live(&self) -> bool { self.end_ms.is_none() }
+    pub fn elapsed(&self, host_now_ms: u64) -> String {
+        let seconds = self.end_ms.unwrap_or(host_now_ms).saturating_sub(self.start_ms) / 1000;
+        if seconds >= 3600 {
+            format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        } else {
+            format!("{}:{:02}", seconds / 60, seconds % 60)
+        }
+    }
 }
 fn attention(value: Option<&str>) -> Option<&'static str> {
     match value {
@@ -175,6 +193,14 @@ impl Worker {
     }
 }
 impl Run {
+    pub fn display_status(&self) -> &str {
+        self.activity().unwrap_or(match self.status.as_str() {
+            "completed" | "succeeded" => "Finished",
+            "failed" => "Failed",
+            "cancelled" | "interrupted" | "stopped" => "Stopped",
+            status => status,
+        })
+    }
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref()).or_else(|| match self.status.as_str() {
             _ if self.paused => Some("Paused"),
@@ -239,6 +265,8 @@ impl Channel {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    #[serde(default)]
+    pub server_time_ms: u64,
     pub project_bots: Vec<Channel>,
     #[serde(default)]
     pub personas: Vec<Persona>,
