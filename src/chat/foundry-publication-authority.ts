@@ -122,6 +122,13 @@ export function foundryDiscardIntent(text: string): DiscardAuthority["intent"] |
   if (/[?<>`]|\b(?:unless|except|only if|until|before|after|instead|pretend|simulate)\b/i.test(request))
     return null;
   const words = request.replace(/^(?:(?:ok(?:ay)?|yes|yeah|yep)[, ]+|please )+/i, "");
+  // A request about paused snapshots must never widen to other idle work.
+  const paused = /^(?:(?:there should (?:not be any|be no) paused work|stop (?:the )?paused work)[,.]? (?:so |and )?)?(?:delete|discard|remove|get rid of) (?:any(?:thing)?|all|the) (?:paused (?:foundry )?(?:work|snapshots?|workspaces?)|(?:work |that )?(?:that )?was being worked on in (?:foundry )?snapshots)[.!]?$/i;
+  if (paused.test(words)) return { all: true, paused: "only" };
+  const emptyProject = /^(?:delete|discard|remove|get rid of) (?:all|any) paused work[.!] (?:we don['’]?t need this work to be done anymore,? so )?(?:make sure (?:that )?)?foundry for this project is empty and has no snapshots[.!]?$/i;
+  if (emptyProject.test(words)) return { all: true, paused: "include" };
+  if (/^(?:(?:i|we) (?:just )?want to )?(?:get rid of|discard|delete|remove) (?:any|all) (?:saved )?foundry work(?: that was (?:going on or started|started))?(?: (?:in|for) this project)?[.!]?$/i.test(words))
+    return { all: true };
   if (/^any work in foundry needs to be (?:removed and deleted|deleted)(?:[.!] we don'?t need them)?[.!]?$/i.test(words))
     return { all: true };
   // A compound stop-and-discard is still a direct instruction. Accept only the
@@ -145,11 +152,27 @@ export function foundryDiscardIntent(text: string): DiscardAuthority["intent"] |
 // A short reply that confirms a project-wide cleanup the host just refused as unclear.
 const confirmsDiscardAll = /^(?:(?:ok(?:ay)?|yes|yeah|yep)[, ]+|please )*(?:delete|discard|remove|get rid of) (?:it all|them all|all of (?:it|them)|everything)(?:,? please)?[.!]?$/i;
 
-function previousUserMessage(main: ChatProjection, message: ChatMessage) {
-  const inputs = main.messages.filter((item) => item.threadId === main.thread.id && item.role === "user" &&
-    item.createdBy === "user" && !item.senderThreadId);
-  const index = inputs.findIndex((item) => item.id === message.id);
-  return index > 0 ? inputs[index - 1] : undefined;
+function previousUserMessage(
+  verified: NonNullable<Awaited<ReturnType<typeof verifiedProjectBotInput>>>,
+  store: T3ChatCoordinator["store"],
+) {
+  const { main, message, session, binding } = verified;
+  const index = main.messages.findIndex(item => item.id === message.id);
+  return main.messages.slice(0, index).findLast(item => {
+    if (item.threadId !== main.thread.id || item.role !== "user" || item.createdBy !== "user" || item.senderThreadId) return false;
+    if (item.creationSource === "web" || item.creationSource === "mobile") {
+      const project = selectedChatProject(item.text);
+      return !project || project === binding.projectId;
+    }
+    const receipt = store.get<string>("project-bot-input:" + item.id);
+    if (item.creationSource !== "server" || !receipt) return true;
+    try {
+      const recorded: unknown = JSON.parse(receipt);
+      if (!Array.isArray(recorded) || typeof recorded[4] !== "string") return true;
+      const dispatch = "act-as-pending:" + recorded[4];
+      return dispatch === binding.dispatch || !userRequestText(item, session, { ...binding, dispatch }, receipt);
+    } catch { return true; }
+  });
 }
 
 export async function resolveProjectBotDiscardAuthority(
@@ -171,7 +194,7 @@ export async function resolveProjectBotDiscardAuthority(
     const request = verified.text.trim().replace(/\s+/g, " ");
     const offered = chat.store.get<string>(offerKey);
     if (offered && confirmsDiscardAll.test(request) &&
-        previousUserMessage(verified.main, verified.message)?.id === offered)
+        previousUserMessage(verified, chat.store)?.id === offered)
       intent = { all: true };
     else if (/^(?:(?:ok(?:ay)?|yes|yeah)[, ]+)?(?:can (?:we|you) |please )?(?:delete|discard|remove|get rid of) (?:all |the )?(?:foundry (?:work|drafts|workspaces)|workspace stuff|workspaces)(?: now)?\s*[?!.]?$/i.test(request))
       chat.store.set(offerKey, verified.message.id);

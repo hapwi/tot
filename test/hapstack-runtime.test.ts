@@ -16,6 +16,7 @@ import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import {
   effectiveWorkflow,
   privateWorkflowGuidance,
+  readPinnedWorkflow,
   workerWorkflowContext,
 } from "../src/hapstack-context.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
@@ -36,6 +37,13 @@ test("the bundled pin gives workers readable skills and a commit-specific remote
     readFileSync(join(pin.bundle.root!, "skills/hap-mode/references/runtime.md"), "utf8"),
     /runtime/i,
   );
+  assert.equal(readPinnedWorkflow(pin), readFileSync(pin.bundle.entryPath, "utf8"));
+  assert.equal(readPinnedWorkflow({ ...pin, bundle: { ...pin.bundle, root: undefined } }), readPinnedWorkflow(pin));
+  for (const path of ["hap-mode/references/runtime.md", "hap-mode/playbooks/bug-fix.md"]) {
+    assert.equal(readPinnedWorkflow(pin, path), readFileSync(join(pin.bundle.root!, "skills", path), "utf8"));
+  }
+  assert.throws(() => readPinnedWorkflow(pin, "../CHANGELOG.md"));
+  assert.throws(() => readPinnedWorkflow({ enabled: false }));
   const prompt = workerWorkflowContext("Inspect this change", pin);
   assert.ok(prompt.includes(pin.bundle.entryPath));
   assert.ok(

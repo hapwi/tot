@@ -49,4 +49,4 @@ export function contributorSlot(threadId?: string | null) {
 }
 
 /** Drivers with a native tool boundary for shared-work contributors. */
-export const sharedContributorDrivers: readonly string[] = ["codex", "claudeAgent"];
+export const sharedContributorDrivers: readonly string[] = ["codex", "claudeAgent", "antigravity"];

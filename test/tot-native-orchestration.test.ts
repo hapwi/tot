@@ -920,7 +920,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(instructions, /Cut eyebrows, redundant subtitles/);
   const tools = (await f.invoke(undefined, {}, claims)).result.tools;
   const delegateTool = tools.find((tool: { name: string }) => tool.name === "delegate_task");
-  assert.match(delegateTool?.description, /one managed workspace owner.*follow-ups to that owner.*not a reason to create a replacement/);
+  assert.match(delegateTool?.description, /shared local folder with inherited access/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_skill"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_shadcn_registry"));
   const shadcn = await f.invoke("tot_shadcn_skill", { document: "rules/composition.md" }, claims);
@@ -1216,6 +1216,9 @@ test("a project bot delegates in its project and keeps authority when the native
     assert.equal(f.nativeCalls.at(-1)?.name, name);
   }
   const jobs = [
+    { task: "Add styles locally.", clientRequestId: "local-style", target: {model:"neon"} },
+    { task: "Add assets locally.", clientRequestId: "local-assets", target: {model:"opus"} },
+    { task: "Update local docs.", clientRequestId: "local-docs" },
     { task: "Add a calendar export.", clientRequestId: "calendar-export", isolation: "worktree" },
     { task: "Add an independent print layout.", clientRequestId: "calendar-print", isolation: "managed", parallel: true, target: {model:"print-model"} },
     { task: "Update the icons separately.", clientRequestId: "calendar-icons", isolation: "managed", parallel: true, target: {model:"icon-model"} },
@@ -1247,9 +1250,9 @@ test("a project bot delegates in its project and keeps authority when the native
       assert.ok(!response.result.isError, JSON.stringify(response.result));
       const receipt = response.result.structuredContent;
       assert.equal(receipt.taskId, jobs[index]!.clientRequestId);
-      assert.equal(receipt.isolation, jobs[index]!.isolation);
+      assert.equal(receipt.isolation, jobs[index]!.isolation ?? "shared");
       assert.equal(receipt.parallel, undefined);
-      if (jobs[index]!.parallel) assert.deepEqual(receipt.target, jobs[index]!.target);
+      if (jobs[index]!.target) assert.deepEqual(receipt.target, jobs[index]!.target);
       assert.equal(receipt.mode, "async");
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
     }
@@ -1306,15 +1309,15 @@ test("a project bot delegates in its project and keeps authority when the native
     runs: [nativeRun("integration-run", integration, "running")],
   }));
   const launchesBeforeStart = f.nativeCalls.filter((call) => call.name === "delegate_task").length;
-  const first = f.invoke("delegate_task", { task: "Fix the calendar preview." }, claims);
-  const second = f.invoke("delegate_task", { task: "Add an independent adjustment to the calendar buttons." }, claims);
+  const first = f.invoke("delegate_task", { task: "Fix the calendar preview.", isolation: "managed" }, claims);
+  const second = f.invoke("delegate_task", { task: "Add an independent adjustment to the calendar buttons.", isolation: "managed" }, claims);
   const workspaceStarts = await Promise.all([first, second]);
   const outcomes = workspaceStarts.map(({ result }) => result.structuredContent);
   assert.equal(outcomes.filter((value) => value?.isolation === "managed").length, 1, JSON.stringify(workspaceStarts));
   assert.equal(outcomes.filter((value) => value?.status === "existing-workspace").length, 1);
   assert.ok(outcomes.every((value) => value.childThreadId === integration));
   assert.equal(f.nativeCalls.filter((call) => call.name === "delegate_task").length, launchesBeforeStart + 1);
-  assert.equal((await f.invoke("delegate_task", { task: "Also fix the keyboard shortcut." }, claims))
+  assert.equal((await f.invoke("delegate_task", { task: "Also fix the keyboard shortcut.", isolation: "managed" }, claims))
     .result.structuredContent.status, "existing-workspace", "reuse before the owner opens the board");
   writeFileSync(join(root, "index.html"), "<h1>Uncommitted preview</h1>");
   sharedCheckoutBusy = true;
@@ -1360,7 +1363,7 @@ test("a project bot delegates in its project and keeps authority when the native
     { task: "Work with the uncommitted preview.", isolation: "shared" },
     claims,
   );
-  assert.equal(shared.result.structuredContent.status, "existing-workspace");
+  assert.equal(shared.result.structuredContent.isolation, "shared", JSON.stringify(shared.result));
   const review = await f.invoke(
     "delegate_task",
     { task: "Review the preview.", role: "review", mode: "wait", timeoutMs: 360000 },
@@ -1397,7 +1400,7 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.match(JSON.stringify(rejected.result), /fresh thread/);
   git("restore", "index.html");
   const fresh = await f.invoke("delegate_task", { task: "Add an independent print view." }, claims);
-  assert.equal(fresh.result.structuredContent.status, "existing-workspace");
+  assert.equal(fresh.result.structuredContent.isolation, "shared", JSON.stringify(fresh.result));
   assert.equal(
     (await f.invoke("t3_thread_organize", { action: "settle", threadId: "thread" }, claims)).result
       .isError,
