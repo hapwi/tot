@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.81.0
+## 0.81.0 - 2026-12-02
+
+GitHub published release `467021565` as Latest stable from `ff792b1a15a28330d6567ccb4ef18b26f7b67975` with twelve verified assets. [Tot 0.81.0](https://github.com/hapwi/tot/releases/tag/v0.81.0)
 
 - Closing the hosting desktop window keeps Tot available to paired devices. Use Quit Tot to stop hosting.
 - On Mac, the Tot menu opens Settings or checks for updates even with the sidebar closed.
