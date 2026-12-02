@@ -15,7 +15,7 @@ fn catalog() -> Catalog {
         "personas":[{"id":"editor","name":"Editor"}]
     })).unwrap()
 }
-fn state(endpoint: &str, embedded: bool) -> State {
+pub(crate) fn state(endpoint: &str, embedded: bool) -> State {
     let host = Host::new(
         Connection {
             endpoint: endpoint.into(),
@@ -522,19 +522,19 @@ fn stopped_worker_row_shows_model_and_frozen_time_with_accessible_status() {
     assert!(row.label.as_deref().unwrap().contains("Stopped"));
 }
 
-fn find(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
+pub(crate) fn find(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
         .map(|e| e.rect)
 }
-fn press(rt: &mut Runtime<State>, key: &str) {
+pub(crate) fn press(rt: &mut Runtime<State>, key: &str) {
     let [x, y, w, h] = find(rt, key).unwrap_or_else(|| panic!("no {key}"));
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(0.);
 }
-fn settle(rt: &mut Runtime<State>) {
+pub(crate) fn settle(rt: &mut Runtime<State>) {
     for _ in 0..60 {
         rt.frame(1. / 60.);
     }
@@ -568,16 +568,17 @@ fn tot_chat_row_opens_main_and_every_project_uses_its_own_mark() {
 fn sidebar_toggles_by_button_and_chord_and_stays_clear_of_the_traffic_lights() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
-    rt.set_titlebar_inset(67.);
+    rt.set_titlebar_inset(76.);
     rt.frame(0.);
     let [x, ..] = find(&rt, "sidebar-toggle").unwrap();
-    assert!(x >= 67., "toggle at {x} sits under the traffic lights");
+    assert!(x >= 76., "toggle at {x} sits under the traffic lights");
     assert!(find(&rt, "channels").is_some());
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
-    assert!(rt.state.rail_hidden && find(&rt, "channels").is_none());
+    let (rail, _) = rt.presented("channels").unwrap();
+    assert!(rt.state.rail_hidden && rail[0] + rail[2] <= 0.5);
     let [x, ..] = find(&rt, "sidebar-toggle").unwrap();
-    assert!(x >= 67.);
+    assert_eq!(x, 86.);
     rt.key(chord('b'));
     settle(&mut rt);
     assert!(!rt.state.rail_hidden && find(&rt, "channels").is_some());
@@ -590,7 +591,7 @@ fn sidebar_toggles_by_button_and_chord_and_stays_clear_of_the_traffic_lights() {
 }
 
 #[test]
-fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platforms() {
+fn sidebar_toggle_matches_the_rail_and_native_chrome_at_both_endpoints() {
     let toggle_nodes = |rt: &Runtime<State>| {
         rt.elements()
             .into_iter()
@@ -598,10 +599,14 @@ fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platform
             .collect::<Vec<_>>()
     };
 
-    // Simulated macOS traffic lights (67pt): stable exact x/y across rail open/closed & Work area.
+    let titlebar = crate::workspace_view::desktop_titlebar();
+    assert_eq!(titlebar.height(), 52.);
+    assert_eq!(titlebar.traffic_lights_origin(), Some((16., 19.)));
+
+    // Simulate the three native AppKit lights and check both OpenCode-style control positions.
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
-    rt.set_titlebar_inset(67.);
+    rt.set_titlebar_inset(76.);
     settle(&mut rt);
 
     let initial = toggle_nodes(&rt);
@@ -609,8 +614,14 @@ fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platform
     assert_eq!(initial[0].role, "button");
     assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
     let rect = initial[0].rect;
-    assert!(rect[0] >= 67. + 8., "toggle at {} must clear macOS traffic lights with native gap", rect[0]);
-    assert!(rect[2] >= 32. && rect[3] >= 28., "toggle hit target {:?} should stay comfortable", rect);
+    let rail = find(&rt, "channels").unwrap();
+    assert!((rect[0] + rect[2] + 8. - rail[0] - rail[2]).abs() <= 0.5, "toggle aligns to the rail's trailing edge");
+    assert!(rect[2] >= 32. && rect[3] >= 24., "toggle hit target {:?} should stay comfortable", rect);
+    assert!(
+        (rect[1] + rect[3] / 2. - 26.).abs() <= 0.5,
+        "toggle {:?} must share the traffic lights' centreline (y 26)",
+        rect
+    );
 
     // Close sidebar on chat.
     press(&mut rt, "sidebar-toggle");
@@ -619,7 +630,8 @@ fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platform
     let closed = toggle_nodes(&rt);
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0].label.as_deref(), Some("Show sidebar"));
-    assert_eq!(closed[0].rect, rect, "toggle must not shift when sidebar closes");
+    let collapsed = [86., rect[1], rect[2], rect[3]];
+    assert_eq!(closed[0].rect, collapsed, "collapsed toggle sits 10pt beyond the native lights");
 
     // Open Work area with sidebar closed.
     rt.state.open_work_area();
@@ -628,7 +640,7 @@ fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platform
     let work_closed = toggle_nodes(&rt);
     assert_eq!(work_closed.len(), 1);
     assert_eq!(work_closed[0].label.as_deref(), Some("Show sidebar"));
-    assert_eq!(work_closed[0].rect, rect, "toggle must not shift when Work area opens");
+    assert_eq!(work_closed[0].rect, collapsed, "Work area must not move the collapsed toggle");
 
     // Reopen sidebar while Work area is open.
     press(&mut rt, "sidebar-toggle");
@@ -639,33 +651,32 @@ fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platform
     assert_eq!(work_open[0].label.as_deref(), Some("Hide sidebar"));
     assert_eq!(work_open[0].rect, rect, "toggle must not shift when sidebar reopens in Work area");
 
-    // Platforms without leading traffic lights (Linux / Windows / macOS full-screen): left-aligned & stable.
+    // Without leading lights the collapsed toggle comes back to the window's leading inset.
     let mut non_mac = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     non_mac.on_key = Some(on_key);
     non_mac.set_titlebar_inset(0.);
     settle(&mut non_mac);
-    let open_rect = toggle_nodes(&non_mac)[0].rect;
-    assert_eq!(open_rect[0], 10., "without traffic lights, toggle should align with sidebar leading edge");
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, rect);
     press(&mut non_mac, "sidebar-toggle");
     settle(&mut non_mac);
-    assert_eq!(toggle_nodes(&non_mac)[0].rect, open_rect, "non-mac toggle must not shift when sidebar closes");
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, [10., rect[1], rect[2], rect[3]]);
 
     // Narrow desktop window: single toggle at the exact same x/y across sidebar closed & open.
     let mut narrow_rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 760.), Env::new(true, 1.));
     narrow_rt.on_key = Some(on_key);
-    narrow_rt.set_titlebar_inset(67.);
+    narrow_rt.set_titlebar_inset(76.);
     settle(&mut narrow_rt);
     let narrow_closed = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_closed.len(), 1);
     assert_eq!(narrow_closed[0].label.as_deref(), Some("Show sidebar"));
-    assert_eq!(narrow_closed[0].rect, rect, "narrow desktop toggle must match wide desktop x/y");
+    assert_eq!(narrow_closed[0].rect, collapsed);
     press(&mut narrow_rt, "sidebar-toggle");
     settle(&mut narrow_rt);
     assert!(narrow_rt.state.sidebar);
     let narrow_open = toggle_nodes(&narrow_rt);
     assert_eq!(narrow_open.len(), 1);
     assert_eq!(narrow_open[0].label.as_deref(), Some("Hide sidebar"));
-    assert_eq!(narrow_open[0].rect, rect, "narrow desktop toggle must not shift when sidebar opens");
+    assert_eq!(narrow_open[0].rect, collapsed, "narrow navigation has no rail edge to follow");
 
     // Embedded iPhone layout must not render the desktop sidebar toggle.
     let mut phone = Runtime::new(state("http://127.0.0.1:1", true), view, (390., 844.), Env::new(true, 1.));
@@ -673,11 +684,130 @@ fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platform
     assert!(toggle_nodes(&phone).is_empty(), "embedded iPhone layout should not render desktop sidebar-toggle");
 }
 
+fn many_projects(n: usize) -> State {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.project_bots = (0..n)
+        .map(|i| serde_json::from_value(json!({"id": format!("p{i}"), "name": format!("Project {i}"), "threadId": format!("t{i}")})).unwrap())
+        .collect();
+    s
+}
+
+#[test]
+fn rail_and_toggle_slide_as_one_seam_without_fading_or_jumping() {
+    for reduced in [false, true] {
+        let mut rt = Runtime::new(many_projects(30), view, (1180., 760.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        rt.set_titlebar_inset(76.);
+        if reduced {
+            rt.set_system_reduced_motion(true);
+        }
+        settle(&mut rt);
+        let toggle = find(&rt, "sidebar-toggle").unwrap();
+        let pane = find(&rt, "conversation-pane").unwrap();
+        let collapsed_x = 86.;
+        for close in [true, false] {
+            press(&mut rt, "sidebar-toggle");
+            let mut last_x = find(&rt, "conversation-pane").unwrap()[0];
+            for frame in 0..40 {
+                rt.frame(1. / 60.);
+                let elements = rt.elements();
+                let toggles: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect();
+                assert_eq!(toggles.len(), 1, "frame {frame}: exactly one sidebar toggle");
+                let [toggle_x, toggle_y, w, h] = toggles[0].rect;
+                assert_eq!([toggle_y, w, h], [toggle[1], toggle[2], toggle[3]]);
+                let panes: Vec<_> = elements.iter().filter(|e| e.key.as_deref() == Some("conversation-pane")).collect();
+                assert_eq!(panes.len(), 1, "frame {frame}: the pane moves, it is never remounted or cross-faded");
+                let [x, y, ..] = panes[0].rect;
+                assert_eq!(y, pane[1], "frame {frame}: the pane's top edge never moves");
+                assert!(if close { x <= last_x + 0.01 } else { x >= last_x - 0.01 }, "frame {frame}: pane travels one way ({last_x} -> {x})");
+                last_x = x;
+                if reduced {
+                    // Reduce Motion: all three land at once, without a crossfade.
+                    assert!((x - panes[0].target[0]).abs() <= 0.5, "frame {frame}: reduced motion lands the pane");
+                    assert!((toggle_x - toggles[0].target[0]).abs() <= 0.5);
+                }
+                let (rail, alpha) = rt.presented("channels").unwrap();
+                assert_eq!(alpha, 1., "frame {frame}: rail stays opaque for the entire slide");
+                assert_eq!(rt.presented("sidebar-toggle").unwrap().1, 1.);
+                let seam = rail[0] + rail[2] + 8.;
+                assert!((seam - x).abs() <= 1.5, "frame {frame}: rail edge {seam} and pane edge {x} travel together");
+                let progress = (x - 8.) / (pane[0] - 8.);
+                let expected_toggle_x = collapsed_x + progress * (toggle[0] - collapsed_x);
+                assert!((toggle_x - expected_toggle_x).abs() <= 1.5, "frame {frame}: the toggle follows the rail");
+            }
+            settle(&mut rt);
+            assert_eq!(rt.state.rail_hidden, close);
+            if !close {
+                assert_eq!(find(&rt, "conversation-pane").unwrap(), pane);
+            }
+        }
+        if !reduced {
+            press(&mut rt, "sidebar-toggle");
+            for _ in 0..5 { rt.frame(1. / 60.); }
+            let mid = find(&rt, "sidebar-toggle").unwrap();
+            assert!(mid[0] > collapsed_x && mid[0] < toggle[0]);
+            press(&mut rt, "sidebar-toggle");
+            assert!((find(&rt, "sidebar-toggle").unwrap()[0] - mid[0]).abs() <= 1.);
+            settle(&mut rt);
+            assert_eq!(find(&rt, "sidebar-toggle").unwrap(), toggle);
+        }
+    }
+}
+
+#[test]
+fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list() {
+    for size in [(1180., 760.), (980., 620.), (760., 520.)] {
+        let s = many_projects(30);
+        assert!(!s.desktop_navigation, "paired and local standalone clients report no desktop navigation");
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+        let well = find(&rt, "project-group").unwrap();
+        let usage = find(&rt, "usage").expect("Usage is in the sidebar footer");
+        let settings = find(&rt, "settings").expect("Settings is in the sidebar footer");
+        for [x, y, w, h] in [usage, settings] {
+            assert!(x >= 0. && y >= well[1] + well[3] && x + w <= size.0 && y + h <= size.1, "{size:?}: footer {:?} sits inside the window below the list", [x, y, w, h]);
+        }
+        // The list scrolls under its rim; the footer stays put and actionable.
+        let rows = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("project/p"))).count();
+        assert_eq!(rows(&rt), 30);
+        let first = find(&rt, "project/p0").unwrap();
+        rt.pointer_move(well[0] + 40., well[1] + 40.);
+        rt.wheel(well[0] + 40., well[1] + 40., -600.);
+        settle(&mut rt);
+        assert_ne!(find(&rt, "project/p0").map(|r| r[1]), Some(first[1]), "{size:?}: the project list scrolls");
+        assert_eq!(find(&rt, "settings").unwrap(), settings, "{size:?}: footer holds while the list scrolls");
+        press(&mut rt, "settings");
+        settle(&mut rt);
+        assert!(rt.state.surfaces.is_open(), "{size:?}: Settings opens");
+        press(&mut rt, "usage");
+        settle(&mut rt);
+        assert!(rt.state.surfaces.is_open());
+    }
+    // The embedded iPhone view keeps its own affordances.
+    let mut phone = Runtime::new(state("http://127.0.0.1:1", true), view, (390., 844.), Env::new(true, 1.));
+    phone.state.sidebar = true;
+    settle(&mut phone);
+    assert!(find(&phone, "sidebar-footer").is_none());
+}
+
+#[test]
+fn only_the_destination_that_holds_the_pane_reads_as_selected() {
+    let mut s = state("http://127.0.0.1:1", false);
+    assert!(crate::workspace_view::conversation_shown(&s));
+    s.open_work_area();
+    assert!(!crate::workspace_view::conversation_shown(&s), "Tot chat must not stay lit beside the Work area");
+    s.open_surface(crate::desktop_surfaces::DesktopSurface::Settings);
+    assert!(!crate::workspace_view::conversation_shown(&s), "Tot chat must not stay lit beside Settings");
+    s.surfaces.close();
+    assert!(crate::workspace_view::conversation_shown(&s));
+}
+
 #[test]
 fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
     let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
-    rt.set_titlebar_inset(67.);
+    rt.set_titlebar_inset(76.);
     settle(&mut rt);
 
     let [x, y, w, h] = find(&rt, "sidebar-toggle").unwrap();
@@ -696,27 +826,24 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
     assert_eq!(rt.cursor(), rune::Cursor::Pointer);
 
     // Every edge of the hit target toggles reliably and never starts a window drag.
-    let edges = [
-        (x + 1., y + 1.),
-        (x + w - 1., y + 1.),
-        (x + 1., y + h - 1.),
-        (x + w - 1., y + h - 1.),
-    ];
+    let edges = [(1., 1.), (w - 1., 1.), (1., h - 1.), (w - 1., h - 1.)];
     let mut expected_hidden = false;
-    for (px, py) in edges {
+    for (dx, dy) in edges {
+        let [x, y, ..] = find(&rt, "sidebar-toggle").unwrap();
+        let (px, py) = (x + dx, y + dy);
         click_at(&mut rt, px, py);
         expected_hidden = !expected_hidden;
         assert_eq!(rt.state.rail_hidden, expected_hidden, "edge click ({px}, {py}) must toggle sidebar");
         assert!(rt.take_titlebar_action().is_none(), "clicking sidebar-toggle must not trigger window drag");
-        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [x, y, w, h]);
+        assert_eq!(&find(&rt, "sidebar-toggle").unwrap()[1..], &[y, w, h]);
     }
 
-    // Repeated close/reopen clicks at the exact same center point work every time.
+    // Repeated close/reopen clicks work at the button's current center.
     for _ in 0..4 {
+        let [x, y, w, h] = find(&rt, "sidebar-toggle").unwrap();
         click_at(&mut rt, x + w / 2., y + h / 2.);
         expected_hidden = !expected_hidden;
         assert_eq!(rt.state.rail_hidden, expected_hidden);
-        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [x, y, w, h]);
     }
 
     // Keyboard focus traversal reaches sidebar-toggle and activates it via Space.
@@ -734,6 +861,7 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
     assert_eq!(rt.state.rail_hidden, expected_hidden);
 
     // Drag area outside the toggle does not toggle the sidebar and stays draggable.
+    let [x, y, w, h] = find(&rt, "sidebar-toggle").unwrap();
     let drag_x = x + w + 24.;
     let drag_y = y + h / 2.;
     rt.pointer_move(drag_x, drag_y);
@@ -853,6 +981,45 @@ fn reply(id: &str) -> Message {
 }
 
 #[test]
+fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
+    use std::sync::mpsc;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut s = state(&format!("http://{}", listener.local_addr().unwrap()), false);
+    let (icon, started) = mpsc::channel();
+    let (history, requested) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut stalled_icons = Vec::new();
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            if line.contains("/api/project-icon?") {
+                stalled_icons.push(socket);
+                let _ = icon.send(());
+            } else if line.contains("/api/agent?threadId=thread-11") {
+                let body = r#"{"items":[]}"#;
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                history.send(stalled_icons.len()).unwrap();
+                break;
+            }
+        }
+    });
+    let mut projects = catalog();
+    projects.project_bots = (0..12).map(|i| serde_json::from_value(json!({
+        "id":format!("bot-{i}"), "name":format!("Project {i}"), "projectId":format!("id-{i}"),
+        "threadId":format!("thread-{i}")
+    })).unwrap()).collect();
+    s.refreshed(Ok(projects));
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    s.messages = vec![reply("cached-main")];
+    s.open(Page::Project("bot-11".into()));
+    assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
+    s.open(Page::Main);
+    assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
+    server.join().unwrap();
+}
+
+#[test]
 fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let mut s = state("http://127.0.0.1:1", false);
     s.messages = (10..40).map(|i| reply(&format!("m{i}"))).collect();
@@ -886,6 +1053,13 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     rt.state.recent_loaded(HistoryPage { messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
     let ids: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages).filter_map(|m| m.id.clone()).collect();
     assert_eq!(ids, (0..41).map(|i| format!("m{i}")).collect::<Vec<_>>());
+    rt.state.older = Some(HistoryCursor::Main("earlier".into()));
+    rt.state.open(Page::Project("project".into()));
+    rt.state.messages.push(reply("project-only"));
+    rt.state.open(Page::Main);
+    assert_eq!(rt.state.older, Some(HistoryCursor::Main("earlier".into())));
+    assert_eq!(rt.state.older_messages.first().and_then(|m| m.id.as_deref()), Some("m0"));
+    assert_eq!(rt.state.messages.last().and_then(|m| m.id.as_deref()), Some("m40"));
 }
 
 #[test]
@@ -914,13 +1088,13 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 
 #[test]
 fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
-    // Close, minimise and zoom at (7, 6), 14pt on a 23pt pitch.
-    let lights = [0., 0., 67. + 4., 6. + 14. + 4.];
+    // Close, minimise and zoom at (16, 19), 14pt on a 23pt pitch.
+    let lights = [12., 15., 68., 22.];
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
     let mut rt = Runtime::new(s, view, (495., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
-    rt.set_titlebar_inset(67.);
+    rt.set_titlebar_inset(76.);
     let check = |rt: &Runtime<State>, scene: &str| {
         for e in rt.elements() {
             if e.role == "button" {
@@ -951,6 +1125,54 @@ fn timed(mut s: State) -> State {
     worker.title = "Act as the implementation sub-agent for this task.\n\nRebuild the native chat header so very long worker titles wrap cleanly".into();
     worker.run.timing = serde_json::from_value(json!({"startMs":1000,"endMs":85000})).unwrap();
     s
+}
+
+#[test]
+fn desktop_sidebar_has_equal_gutters_to_window_and_pane() {
+    for width in [720., 980., 1180., 1600.] {
+        let s = state("http://127.0.0.1:1", false);
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        let pane = find(&rt, "conversation-pane").unwrap();
+        for key in ["main", "project-group", "sidebar-footer"] {
+            let [left, _, w, _] = find(&rt, key).unwrap();
+            let right = pane[0] - left - w;
+            assert!((left - right).abs() <= 1., "{width} {key}: left {left}, right {right}");
+        }
+    }
+}
+
+#[test]
+fn sidebar_destinations_share_the_project_name_column() {
+    let s = state("http://127.0.0.1:1", false);
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let elements = rt.elements();
+    let left = |name| elements.iter().find(|e| e.text.as_deref() == Some(name)).unwrap().rect[0];
+    for destination in ["Tot chat", "In flight", "Work area", "Usage"] {
+        assert!((left(destination) - left("Field Notes")).abs() < 1., "{destination}");
+    }
+}
+
+#[test]
+fn project_header_keeps_identity_inline() {
+    for (width, name) in [(360., "Tot"), (390., "A project with a long descriptive name"), (980., "Tot"), (1300., "Tot")] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.project_bots[0].name = name.into();
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+        settle(&mut rt);
+        let title = find(&rt, "conversation-title").unwrap();
+        let meta = find(&rt, "conversation-meta").unwrap();
+        let mid = |r: [f32; 4]| r[1] + r[3] / 2.;
+        assert!((mid(title) - mid(meta)).abs() <= 1., "{width}: {title:?} {meta:?}");
+        assert!(title[2] > 0. && title[0] + title[2] <= meta[0]);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Project bot")));
+        if let Some(team) = find(&rt, "open-team") {
+            assert!((mid(team) - mid(meta)).abs() <= 1.);
+            assert!(meta[0] + meta[2] <= team[0] && team[0] + team[2] <= width);
+        }
+    }
 }
 
 #[test]
@@ -1003,6 +1225,15 @@ fn needing_a_response_is_an_icon_with_its_name_kept_for_assistive_tech() {
         let run = &mut s.catalog.project_bots[0].workers[0].run;
         run.status = "waiting".into();
         run.attention = Some("question".into());
+        let request = serde_json::from_value(json!({
+            "key":"q1", "threadId":"child", "projectId":"project", "requestId":"req",
+            "title":"Choose the destination", "status":"pending", "schemaHash":"v1",
+            "questions":[{"id":"dest","question":"Where should it go?","options":[]}]
+        })).unwrap();
+        s.decisions.apply_snapshot(host::DecisionsSnapshot {
+            pending_inputs: Ok(vec![request]),
+            coordinator: Ok(host::CoordinatorStatus::default()),
+        }, &s.catalog);
         s.page = page.clone();
         let mut rt = Runtime::new(s, view, (1280., 760.), Env::new(true, 1.));
         settle(&mut rt);
@@ -1032,7 +1263,7 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
     settle(&mut rt);
     press(&mut rt, "work-area");
     settle(&mut rt);
-    assert!(rt.state.work_area && find(&rt, "work-area-page").is_some() && find(&rt, "browser").is_some());
+    assert!(rt.state.work_area && find(&rt, "work-area-page").is_some() && find(&rt, "work-area-launcher").is_some());
     rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
     settle(&mut rt);
     assert!(!rt.state.work_area && find(&rt, "message").is_some());
@@ -1403,4 +1634,545 @@ fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
 
     drop(rt);
     let _ = server.join();
+}
+
+/// The last message's bottom edge, clear of the transcript's own bottom edge by `margin`.
+fn last_entry_clear(rt: &Runtime<State>, last: &str, margin: f32, when: &str) {
+    let [_, ty, _, th] = find(rt, "transcript").unwrap();
+    let [_, ey, _, eh] = find(rt, last).unwrap_or_else(|| panic!("{when}: no {last}"));
+    assert!(
+        ey + eh + margin <= ty + th + 0.5,
+        "{when}: last message bottom {} is not clear of the transcript bottom {}",
+        ey + eh,
+        ty + th
+    );
+    for pinned in ["composer", "decision-drawer"] {
+        if let Some([_, py, _, _]) = find(rt, pinned) {
+            assert!(ty + th <= py + 0.5, "{when}: transcript runs under the {pinned}");
+        }
+    }
+}
+
+#[test]
+fn incoming_reply_clears_the_composer_in_main_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.messages = (0..28).map(|i| reply(&format!("history-{i}"))).collect();
+    let mut rt = Runtime::new(s, view, (1050., 540.), Env::new(true, 1.));
+    settle(&mut rt);
+    let mut latest = reply("latest");
+    latest.text = "I’m Tot, your head developer and project lead.".into();
+    rt.update(|s, _| s.messages.push(latest));
+    settle(&mut rt);
+    last_entry_clear(&rt, "entry/latest", 32., "new reply");
+    assert!(!rt.state.away_from_latest);
+    assert!(find(&rt, "entry/latest").unwrap()[1] >= find(&rt, "transcript").unwrap()[1]);
+}
+
+#[test]
+fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
+    use crate::host::{CoordinatorPendingRequest, DecisionsSnapshot};
+    let mut s = state("http://127.0.0.1:1", false);
+    s.messages = (0..40).map(|i| reply(&format!("m{i}"))).collect();
+    let catalog = catalog();
+    s.decisions.apply_snapshot(
+        DecisionsSnapshot {
+            pending_inputs: Ok(vec![]),
+            coordinator: Ok(host::CoordinatorStatus {
+                backend: Some("tot-t3".into()),
+                session: Some(host::CoordinatorSession {
+                    id: "sess-1".into(),
+                    state: "waiting".into(),
+                    environment_id: Some("env-local".into()),
+                    thread_id: Some("coord-thr-1".into()),
+                    active_run_id: Some("run-1".into()),
+                    ..Default::default()
+                }),
+                pending: vec![CoordinatorPendingRequest {
+                    key: "perm-1".into(),
+                    kind: "permission".into(),
+                    status: "pending".into(),
+                    live: true,
+                    blocking: Some(true),
+                    schema_hash: None,
+                    session_id: Some("sess-1".into()),
+                    summary: Some("Run the tests".into()),
+                    questions: vec![],
+                }],
+            }),
+        },
+        &catalog,
+    );
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(find(&rt, "decision-drawer").is_some(), "{:?}", rt.state.decisions.items.iter().map(|i| &i.availability).collect::<Vec<_>>());
+    // Real trailing space under the last message, so it sits clear of the bottom edge.
+    last_entry_clear(&rt, "entry/m39", 12., "drawer expanded");
+
+    rt.state.decisions.set_drawer_collapsed(true);
+    rt.invalidate();
+    settle(&mut rt);
+    last_entry_clear(&rt, "entry/m39", 12., "drawer collapsed");
+
+    let [x, y, w, h] = find(&rt, "transcript").unwrap();
+    for _ in 0..10 {
+        rt.wheel(x + w / 2., y + h / 2., 200.);
+        rt.frame(1. / 60.);
+    }
+    settle(&mut rt);
+    assert!(rt.state.away_from_latest);
+    press(&mut rt, "jump-latest");
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    last_entry_clear(&rt, "entry/m39", 12., "after jump to latest");
+
+    rt.state.decisions.set_drawer_collapsed(false);
+    rt.set_viewport((900., 620.), 1.);
+    rt.invalidate();
+    settle(&mut rt);
+    last_entry_clear(&rt, "entry/m39", 12., "after resize with drawer expanded");
+    rt.set_viewport((1280., 900.), 1.);
+    rt.invalidate();
+    settle(&mut rt);
+    last_entry_clear(&rt, "entry/m39", 12., "after growing the window");
+}
+
+#[test]
+fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Worker { project: "project".into(), thread: "child".into() };
+    s.messages = serde_json::from_value(json!([
+        {"role":"agent","id":"h1","senderThreadId":"bot-thread","text":"Please check the panel."},
+        {"role":"user","id":"h2","text":"Unattributed handoff"},
+        {"role":"assistant","id":"r1","text":"Checked it."}
+    ]))
+    .unwrap();
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let [ex, _, ew, _] = find(&rt, "entry/h1").unwrap();
+    let [sx, _, sw, _] = find(&rt, "entry/h1/sender").expect("sender label kept");
+    assert!(sx + sw >= ex + ew - 1. && sx > ex + ew / 2., "sender label is not trailing");
+    let sender = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("entry/h1/sender")).unwrap();
+    assert_eq!(sender.text.as_deref(), Some("Field Notes"));
+    // The reply from this worker stays at the leading edge of the column.
+    let [rx, ..] = find(&rt, "entry/r1").unwrap();
+    let reply_text = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.text.as_deref().is_some_and(|t| t.contains("Checked it.")))
+        .map(|e| e.rect)
+        .next()
+        .expect("reply text");
+    assert!((reply_text[0] - rx).abs() <= 1.);
+    let handoff_text = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.text.as_deref() == Some("Please check the panel."))
+        .map(|e| e.rect)
+        .next()
+        .expect("handoff text");
+    assert!(handoff_text[0] > ex + ew / 2., "handoff bubble is not trailing");
+}
+
+#[test]
+fn accepted_message_says_sent_without_claiming_work() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.editor = TextEdit::new("Start the review");
+    assert!(s.send());
+    let id = s.outbox.entries(&Page::Main)[0].id.clone();
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
+    rt.state.outbox.clear_in_flight(&Page::Main);
+    rt.state.outbox.apply_result(&Page::Main, &id, Ok(()), &rt.state.host.clone(), None);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
+    assert!(find(&rt, "working-indicator").is_none());
+    // Working shows only once the coordinator's run is confirmed.
+    rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
+        state: "running".into(),
+        ..Default::default()
+    }));
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_some());
+}
+
+/// A local stand-in for the host's attachment routes: it keeps every uploaded byte, every send
+/// and every discard, and lists accepted Tot chat messages with their files as history does.
+#[derive(Default)]
+struct AttachmentHost {
+    uploads: Vec<(String, String, String, Vec<u8>)>,
+    sends: Vec<(String, Value)>,
+    discards: Vec<String>,
+    fail_sends: usize,
+    history: Vec<Value>,
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(&value[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn serve_attachment_host(host: std::sync::Arc<std::sync::Mutex<AttachmentHost>>) -> String {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { continue };
+            let host = host.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
+                }
+                let mut headers = HashMap::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                    }
+                }
+                let len: usize = headers.get("content-length").map_or(0, |v| v.parse().unwrap());
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                let path = first.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let mut h = host.lock().unwrap();
+                let (status, reply) = match path.split('?').next().unwrap() {
+                    "/api/photos" => {
+                        let id = format!("photo-{}", h.uploads.len() + 1);
+                        let name = percent_decode(&headers["x-tot-file-name"]);
+                        let mime = headers["content-type"].clone();
+                        let kind = if mime.starts_with("image/") { "image" } else { "file" };
+                        let reply = json!({"id":id,"type":kind,"name":name,"mimeType":mime,
+                            "sizeBytes":body.len(),"url":format!("/api/photo?id={id}")});
+                        h.uploads.push((id, name, mime, body));
+                        ("201 Created", reply)
+                    }
+                    "/api/photo/discard" => {
+                        let input: Value = serde_json::from_slice(&body).unwrap();
+                        h.discards.push(input["id"].as_str().unwrap().to_owned());
+                        ("200 OK", json!({"ok":true}))
+                    }
+                    route @ ("/api/message" | "/api/project-chat/photo-message" | "/api/project-chat/message") => {
+                        let input: Value = serde_json::from_slice(&body).unwrap();
+                        h.sends.push((route.to_owned(), input.clone()));
+                        if h.fail_sends > 0 {
+                            h.fail_sends -= 1;
+                            ("503 Unavailable", json!({"error":"The host is restarting."}))
+                        } else {
+                            if route == "/api/message"
+                                && !h.history.iter().any(|m| m["id"] == input["id"])
+                            {
+                                let files: Vec<Value> = input["photos"].as_array().unwrap().iter().map(|id| {
+                                    let (_, name, mime, bytes) = h.uploads.iter().find(|u| Value::from(u.0.clone()) == *id).unwrap();
+                                    json!({"id":id,"name":name,"mimeType":mime,"sizeBytes":bytes.len()})
+                                }).collect();
+                                h.history.push(json!({"role":"user","id":input["id"],"text":input["text"],"photos":files}));
+                            }
+                            ("202 Accepted", json!({"ok":true,"delivered":true}))
+                        }
+                    }
+                    "/api/messages" => ("200 OK", json!({"messages":h.history})),
+                    _ => ("503 Unavailable", json!({"error":"Not in this fixture."})),
+                };
+                drop(h);
+                let reply = reply.to_string();
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            });
+        }
+    });
+    endpoint
+}
+
+fn pump(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+    let start = Instant::now();
+    while !done(&rt.state) {
+        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+        rt.key(KeyEvent { key: Key::Pause, mods: Default::default() });
+        rt.frame(1. / 60.);
+        thread::sleep(Duration::from_millis(5));
+    }
+    rt.invalidate();
+    rt.frame(0.);
+}
+
+#[test]
+fn composer_attaches_photos_and_files_sends_them_alone_retries_and_reconciles() {
+    use std::sync::{Arc, Mutex};
+    let fixture = Arc::new(Mutex::new(AttachmentHost::default()));
+    let endpoint = serve_attachment_host(fixture.clone());
+    let dir = std::env::temp_dir().join(format!("tot-rune-attach-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let photo = dir.join("screen shot.png");
+    let notes = dir.join("plan notes é.md");
+    let extra = dir.join("extra.bin");
+    let photo_bytes: Vec<u8> = (0..4096u32).map(|i| (i * 7 % 251) as u8).collect();
+    std::fs::write(&photo, &photo_bytes).unwrap();
+    std::fs::write(&notes, "# Plan\n\nShip the attach button.\n").unwrap();
+    std::fs::write(&extra, [0u8, 1, 2, 3]).unwrap();
+
+    let mut s = state(&endpoint, false);
+    s.next_read = f64::MAX;
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.on_key = Some(|s, ev, tx| {
+        if ev.key == Key::Pause {
+            return poll(s, 0., tx);
+        }
+        on_key(s, ev, tx)
+    });
+    settle(&mut rt);
+
+    // The native picker opens for several files at once and both upload with their real bytes.
+    press(&mut rt, "attach-files");
+    assert!(rt.file_dialog().is_some() && rt.file_dialog_multiple());
+    rt.resolve_file_dialog_files(Some(vec![photo.clone(), notes.clone()])).unwrap();
+    rt.frame(0.);
+    assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 2);
+    pump(&mut rt, "uploads", |s| s.attachments.all_ready(&Page::Main));
+    {
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.uploads.len(), 2);
+        assert_eq!((h.uploads[0].1.as_str(), h.uploads[0].2.as_str()), ("screen shot.png", "image/png"));
+        assert_eq!(h.uploads[0].3, photo_bytes);
+        assert_eq!((h.uploads[1].1.as_str(), h.uploads[1].2.as_str()), ("plan notes é.md", "text/markdown"));
+        assert_eq!(h.uploads[1].3, std::fs::read(&notes).unwrap());
+    }
+    let chips: Vec<_> = rt.state.attachments.entries(&Page::Main).iter().map(|i| i.id.clone()).collect();
+    assert!(chips.iter().all(|id| find(&rt, &format!("draft-attachment/{id}")).is_some()));
+
+    // A third file is removed before sending: it leaves the draft and is released on the host.
+    rt.state.attach(Page::Main, std::slice::from_ref(&extra));
+    pump(&mut rt, "third upload", |s| s.attachments.all_ready(&Page::Main));
+    let third = rt.state.attachments.entries(&Page::Main)[2].id.clone();
+    press(&mut rt, &format!("remove-attachment/{third}"));
+    assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 2, "{:?}", rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.contains("attachment") || k.starts_with("composer"))).map(|e| (e.key.clone(), e.rect)).collect::<Vec<_>>());
+    let start = Instant::now();
+    while fixture.lock().unwrap().discards.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fixture.lock().unwrap().discards, vec!["photo-3".to_owned()]);
+
+    // Each conversation keeps its own draft files.
+    rt.update(|s, _| s.open(Page::Project("project".into())));
+    settle(&mut rt);
+    assert!(rt.state.attachments.entries(&rt.state.page).is_empty());
+    assert!(find(&rt, "draft-attachments").is_none() && find(&rt, "attach-files").is_some());
+    rt.update(|s, _| s.open(Page::Main));
+    settle(&mut rt);
+    assert_eq!(rt.state.attachments.entries(&Page::Main).len(), 2);
+
+    // Files alone send, in order, under one message id; a failed send keeps them and Retry
+    // reuses the same id and the same uploads.
+    fixture.lock().unwrap().fail_sends = 1;
+    assert!(rt.state.editor.text.is_empty());
+    press(&mut rt, "send-button");
+    assert!(rt.state.attachments.entries(&Page::Main).is_empty());
+    let id = rt.state.outbox.entries(&Page::Main)[0].id.clone();
+    assert!(find(&rt, &format!("outgoing/{id}/files")).is_some());
+    pump(&mut rt, "failed send", |s| s.outbox.first_error(&Page::Main).is_some());
+    assert!(find(&rt, "retry-send").is_some());
+    settle(&mut rt);
+    press(&mut rt, "retry-send");
+    assert!(rt.state.outbox.is_sending(&Page::Main));
+    pump(&mut rt, "retried send", |s| !s.outbox.is_sending(&Page::Main));
+    {
+        let h = fixture.lock().unwrap();
+        assert_eq!(h.uploads.len(), 3, "a retry must not upload again");
+        assert_eq!(h.sends.len(), 2);
+        for (route, body) in &h.sends {
+            assert_eq!(route, "/api/message");
+            assert_eq!(body["id"], Value::from(id.clone()));
+            assert_eq!(body["text"], "");
+            assert_eq!(body["photos"], json!(["photo-1", "photo-2"]));
+        }
+    }
+
+    // History lists the message with its files; the optimistic copy yields to it.
+    rt.state.load();
+    pump(&mut rt, "history", |s| s.outbox.is_empty());
+    settle(&mut rt);
+    assert!(find(&rt, &format!("entry/{id}/files")).is_some());
+    assert!(find(&rt, &format!("entry/{id}/file/1")).is_some());
+    assert!(find(&rt, &format!("outgoing/{id}")).is_none());
+
+    // A project bot takes files on its photo route, with the iPhone app's line for no words.
+    rt.update(|s, _| s.open(Page::Project("project".into())));
+    settle(&mut rt);
+    rt.state.attach(Page::Project("project".into()), std::slice::from_ref(&notes));
+    pump(&mut rt, "project upload", |s| s.attachments.all_ready(&s.page));
+    press(&mut rt, "send-button");
+    pump(&mut rt, "project send", |s| !s.outbox.is_sending(&s.page));
+    {
+        let h = fixture.lock().unwrap();
+        let (route, body) = h.sends.last().unwrap();
+        assert_eq!(route, "/api/project-chat/photo-message");
+        assert_eq!(body["id"], "project");
+        assert_eq!(body["text"], "Review these attachments.");
+        assert_eq!(body["photos"], json!(["photo-4"]));
+    }
+
+    // A worker follow-up has no attachment field on the host, so it offers no attach control.
+    rt.state.catalog.project_bots[0].workers[0].run.active_run_id = Some("run-1".into());
+    rt.update(|s, _| s.open(Page::Worker { project: "project".into(), thread: "child".into() }));
+    settle(&mut rt);
+    assert!(find(&rt, "attach-files").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edit_after_a_failed_send_returns_its_files_to_the_draft() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let file: transcript::Attachment =
+        serde_json::from_value(json!({"id":"photo-9","name":"a.txt","mimeType":"text/plain","sizeBytes":3})).unwrap();
+    s.attachments.restore(Page::Main, vec![file.clone()]);
+    s.editor = TextEdit::new("With a file");
+    assert!(s.send());
+    let id = s.outbox.entries(&Page::Main)[0].id.clone();
+    s.outbox.clear_in_flight(&Page::Main);
+    s.outbox.apply_result(&Page::Main, &id, Err("offline".into()), &s.host.clone(), None);
+    s.discard_failed_entry(Some(&id));
+    assert_eq!(s.editor.text, "With a file");
+    assert!(s.attachments.all_ready(&Page::Main));
+    assert_eq!(s.attachments.take_ready(&Page::Main), vec![file]);
+}
+
+#[test]
+fn send_reaches_the_host_while_background_reads_hold_every_shared_worker() {
+    use std::io::Read;
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    // Background reads park on this gate until the test opens it.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let held = Arc::new(Mutex::new(0usize));
+    let (posts_tx, posts) = mpsc::channel::<Value>();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    {
+        let (gate, held) = (gate.clone(), held.clone());
+        thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                let (gate, held, posts_tx) = (gate.clone(), held.clone(), posts_tx.clone());
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(conn.try_clone().unwrap());
+                    let mut first = String::new();
+                    reader.read_line(&mut first).unwrap();
+                    let mut len = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        if line == "\r\n" || line.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    reader.read_exact(&mut body).unwrap();
+                    let reply = if first.starts_with("POST /api/message ") {
+                        posts_tx.send(serde_json::from_slice(&body).unwrap()).unwrap();
+                        r#"{"ok":true}"#
+                    } else {
+                        *held.lock().unwrap() += 1;
+                        let (open, wake) = &*gate;
+                        let mut open = open.lock().unwrap();
+                        while !*open {
+                            open = wake.wait(open).unwrap();
+                        }
+                        r#"{"messages":[]}"#
+                    };
+                    let _ = write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                });
+            }
+        });
+    }
+    let mut s = state(&endpoint, false);
+    // Fill every shared Latest worker with a read the host is holding.
+    let reads: Vec<Latest<Result<Vec<Message>, String>>> = (0..6).map(|_| Latest::default()).collect();
+    for read in &reads {
+        let host = s.host.clone();
+        read.request((), move |_| host.history(None, false));
+    }
+    let start = Instant::now();
+    while *held.lock().unwrap() < 4 {
+        assert!(start.elapsed() < Duration::from_secs(5), "reads never reached the host");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // The pool is saturated: one more background read can't even reach the host.
+    thread::sleep(Duration::from_millis(200));
+    let saturated = *held.lock().unwrap();
+
+    s.editor = TextEdit::new("Ship it now");
+    assert!(s.send());
+    let id = s.outbox.entries(&Page::Main)[0].id.clone();
+    let post = posts
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the send waited behind background reads");
+    assert_eq!((post["id"].as_str(), post["text"].as_str()), (Some(id.as_str()), Some("Ship it now")));
+    assert_eq!(*held.lock().unwrap(), saturated, "background reads were still all held");
+    // Its receipt wakes the app; the reads finish only once the host lets them.
+    assert_eq!(s.outbox.wait_in_flight(&Page::Main), Some(Ok(())));
+    let (open, wake) = &*gate;
+    *open.lock().unwrap() = true;
+    wake.notify_all();
+    for read in &reads {
+        let start = Instant::now();
+        while read.is_pending() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (860., 700.), Env::new(true, 1.));
+    settle(&mut rt);
+    let single = find(&rt, "composer").unwrap();
+    press(&mut rt, "message");
+    let words = "The second line must stay inside the composer. ".repeat(4);
+    rt.key(KeyEvent { key: Key::Text(words.clone()), mods: Default::default() });
+    settle(&mut rt);
+    assert!(find(&rt, "composer").unwrap()[3] >= single[3] + 20.);
+    rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
+    rt.frame(0.);
+    assert!(rt.state.editor.text.ends_with('\n'));
+    let draft = rt.state.editor.text.clone();
+    let [x, y, w, h] = find(&rt, "composer").unwrap();
+    rt.drag_files(vec!["photo.png".into(), "notes.txt".into()], Some((x + w/2., y + h/2.)));
+    settle(&mut rt);
+    assert!(find(&rt, "composer-file-drop-hint").is_some());
+    rt.drag_files_leave();
+    settle(&mut rt);
+    assert!(find(&rt, "composer-file-drop-hint").is_none());
+    assert_eq!(rt.state.editor.text, draft);
+    rt.update(|s, _| s.editor = TextEdit::new(&"a pasted paragraph\n".repeat(50)));
+    settle(&mut rt);
+    let [_, cy, _, ch] = find(&rt, "composer").unwrap();
+    let [_, vy, _, vh] = find(&rt, "composer-text-viewport").unwrap();
+    assert!(vh <= 7. * 22.5 + 1. && vy >= cy && vy + vh <= cy + ch);
 }

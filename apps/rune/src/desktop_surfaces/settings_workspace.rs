@@ -344,6 +344,7 @@ pub fn settings_personas_body<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     mut body: El,
+    narrow: bool,
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
     let busy = s.personas_load.is_pending() || s.mutation.is_pending();
@@ -356,38 +357,31 @@ pub fn settings_personas_body<S: 'static>(
         ));
     }
 
-    // Create / Edit Persona form
-    let editing_label = if s.persona_edit_previous_id.is_some() {
-        "EDIT PERSONA"
+    let editing = s.persona_edit_previous_id.is_some();
+    let editing_label = if editing { "Edit persona" } else { "New persona" };
+    let labelled = |label: &str, field: El| {
+        col().gap(5.).min_w(0.).child(txt(label, LABEL, c.text)).child(field.min_h(32.))
+    };
+    let name = labelled("Display name", input_field(
+        "persona-name-input", &s.persona_name, "Persona name", "Inbox triage", c,
+        move |root: &mut S| &mut write(root).persona_name,
+    ));
+    let command = labelled("Slash command", input_field(
+        "persona-id-input", &s.persona_id, "Slash command", "inbox-triage", c,
+        move |root: &mut S| &mut write(root).persona_id,
+    ));
+    let fields = if narrow {
+        col().w_full().gap(10.).child(name).child(command)
     } else {
-        "NEW PERSONA"
+        row().w_full().gap(12.).child(name.grow(1.)).child(command.grow(1.))
     };
     let form = card_box(
         col()
+            .key("persona-editor")
             .w_full()
-            .padding(12.)
-            .gap(8.)
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.)
-                    .child(input_field(
-                        "persona-name-input",
-                        &s.persona_name,
-                        "Persona name",
-                        "Display name (e.g. Inbox triage)",
-                        c,
-                        move |root: &mut S| &mut write(root).persona_name,
-                    ))
-                    .child(input_field(
-                        "persona-id-input",
-                        &s.persona_id,
-                        "Slash command",
-                        "command-slug",
-                        c,
-                        move |root: &mut S| &mut write(root).persona_id,
-                    )),
-            )
+            .padding(14.)
+            .gap(10.)
+            .child(fields)
             .child(input_field(
                 "persona-desc-input",
                 &s.persona_description,
@@ -420,7 +414,7 @@ pub fn settings_personas_body<S: 'static>(
                     .justify_end()
                     .child(secondary_button(
                         "persona-form-reset".into(),
-                        "Clear",
+                        if editing { "Cancel edit" } else { "Clear" },
                         false,
                         busy,
                         c,
@@ -428,11 +422,7 @@ pub fn settings_personas_body<S: 'static>(
                     ))
                     .child(primary_button(
                         "persona-form-save",
-                        if s.persona_edit_previous_id.is_some() {
-                            "Update persona"
-                        } else {
-                            "Save persona"
-                        },
+                        if editing { "Update persona" } else { "Create persona" },
                         !can_write
                             || busy
                             || s.persona_name.text.trim().is_empty()
@@ -453,7 +443,7 @@ pub fn settings_personas_body<S: 'static>(
                 row()
                     .w_full()
                     .items_center()
-                    .child(txt(editing_label, SECTION_TITLE, c.muted))
+                    .child(txt(editing_label, LABEL, c.text).key("persona-editor-title"))
                     .child(el().grow(1.))
                     .child(secondary_button(
                         "personas-refresh".into(),
@@ -464,6 +454,7 @@ pub fn settings_personas_body<S: 'static>(
                         move |root: &mut S| write(root).request_personas_load(),
                     )),
             )
+            .child(txt("Choose a command you can type after / in chat.", META, c.secondary).w_full().wrap())
             .child(form),
     );
 
@@ -560,7 +551,7 @@ pub fn settings_personas_body<S: 'static>(
             col()
                 .w_full()
                 .gap(8.)
-                .child(txt("SAVED PERSONAS", SECTION_TITLE, c.muted))
+                .child(txt("Saved personas", SECTION_TITLE, c.text))
                 .child(list),
         );
     } else if busy {
@@ -579,6 +570,7 @@ pub fn settings_routines_body<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     mut body: El,
+    narrow: bool,
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
     let can_edit = s.client.scopes().can_manage_limits;
@@ -588,7 +580,7 @@ pub fn settings_routines_body<S: 'static>(
         row()
             .w_full()
             .items_center()
-            .child(txt("SCHEDULED ROUTINES", SECTION_TITLE, c.muted))
+            .child(txt("Scheduled routines", SECTION_TITLE, c.text))
             .child(el().grow(1.))
             .child(secondary_button(
                 "routines-refresh".into(),
@@ -643,68 +635,42 @@ pub fn settings_routines_body<S: 'static>(
                 let rid_del = rid.clone();
                 let r_edit = routine.clone();
 
-                let mut card = col()
-                    .key(format!("routine-row-{}", routine.id))
-                    .w_full()
-                    .padding(12.)
-                    .gap(8.)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.)
-                            .items_center()
-                            .child(
-                                col()
-                                    .grow(1.)
-                                    .shrink()
-                                    .min_w(0.)
-                                    .gap(2.)
-                                    .child(
-                                        row()
-                                            .gap(6.)
-                                            .items_center()
-                                            .child(txt(&routine.title, LABEL, c.text))
-                                            .child(badge_pill(&owner_label, c.pill, c.secondary))
-                                            .child(badge_pill(
-                                                &routine.status,
-                                                if is_paused { c.paused_bg } else { c.working_bg },
-                                                if is_paused { c.paused } else { c.working },
-                                            )),
-                                    )
-                                    .child(txt(&routine.prompt, META, c.secondary).w_full().wrap()),
-                            )
-                            .child(secondary_button(
-                                format!("routine-toggle-{}", routine.id),
-                                if is_paused { "Resume" } else { "Pause" },
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).run_routine_action(
-                                        rid_toggle.clone(),
-                                        if is_paused { "resume" } else { "pause" },
-                                    );
-                                },
-                            ))
-                            .child(secondary_button(
-                                format!("routine-edit-{}", routine.id),
-                                "Edit",
-                                is_editing,
-                                !can_edit || busy,
-                                c,
-                                move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
-                            ))
-                            .child(secondary_button(
-                                format!("routine-delete-{}", routine.id),
-                                "Delete",
-                                false,
-                                !can_write || busy,
-                                c,
-                                move |root: &mut S| {
-                                    write(root).routine_confirm_delete_id = Some(rid_del.clone());
-                                },
-                            )),
-                    );
+                let details = col().gap(3.).min_w(0.)
+                    .child(txt(&routine.title, LABEL, c.text).wrap())
+                    .child(row().gap(6.).flex_wrap().items_center()
+                        .child(badge_pill(&owner_label, c.pill, c.secondary))
+                        .child(badge_pill(
+                            &routine.status,
+                            if is_paused { c.paused_bg } else { c.working_bg },
+                            if is_paused { c.paused } else { c.working },
+                        )))
+                    .child(txt(&routine.prompt, META, c.secondary).w_full().wrap());
+                let actions = row().gap(6.).flex_wrap().items_center()
+                    .child(secondary_button(
+                        format!("routine-toggle-{}", routine.id),
+                        if is_paused { "Resume" } else { "Pause" },
+                        false, !can_write || busy, c,
+                        move |root: &mut S| write(root).run_routine_action(
+                            rid_toggle.clone(), if is_paused { "resume" } else { "pause" },
+                        ),
+                    ))
+                    .child(secondary_button(
+                        format!("routine-edit-{}", routine.id),
+                        "Edit", is_editing, !can_edit || busy, c,
+                        move |root: &mut S| write(root).begin_routine_edit(r_edit.clone()),
+                    ))
+                    .child(secondary_button(
+                        format!("routine-delete-{}", routine.id),
+                        "Delete", false, !can_write || busy, c,
+                        move |root: &mut S| write(root).routine_confirm_delete_id = Some(rid_del.clone()),
+                    ));
+                let head = if narrow {
+                    col().w_full().gap(10.).child(details.w_full()).child(actions)
+                } else {
+                    row().w_full().gap(12.).items_center().child(details.grow(1.)).child(actions)
+                };
+                let mut card = col().key(format!("routine-row-{}", routine.id))
+                    .w_full().padding(14.).gap(8.).child(head);
 
                 let mut meta = Vec::new();
                 if let Some(last) = &routine.last_run_status {

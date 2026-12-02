@@ -103,6 +103,8 @@ private struct PairingScannerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
+                        .tint(.white)
+                        .foregroundStyle(.white)
                 }
             }
         }

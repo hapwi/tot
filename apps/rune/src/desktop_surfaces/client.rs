@@ -181,7 +181,7 @@ impl DesktopClient {
             .map_err(|_| "The host returned an unreadable response.".into())
     }
 
-    fn post_json<T: serde::de::DeserializeOwned>(
+    pub(super) fn post_json<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &impl serde::Serialize,
@@ -194,7 +194,7 @@ impl DesktopClient {
         )
     }
 
-    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+    pub(super) fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
         self.execute(self.client.get(self.origin.join(path).unwrap()))
     }
 
@@ -637,6 +637,17 @@ impl DesktopClient {
         model_id: &str,
         use_tot_t3: bool,
     ) -> Result<(), String> {
+        self.write_lead_selection(provider_id, model_id, use_tot_t3, None, None)
+    }
+
+    pub(super) fn write_lead_selection(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        use_tot_t3: bool,
+        options: Option<serde_json::Map<String, Value>>,
+        runtime_mode: Option<&str>,
+    ) -> Result<(), String> {
         if !self.scopes.can_write_settings {
             return Err("Changing the lead model requires settings:write access.".into());
         }
@@ -648,13 +659,14 @@ impl DesktopClient {
         } else {
             "/api/selection"
         };
-        let _: Value = self.post_json(
-            path,
-            &json!({
-                "providerId": provider_id.trim(),
-                "modelId": model_id.trim(),
-            }),
-        )?;
+        let mut body = json!({"providerId": provider_id.trim(), "modelId": model_id.trim()});
+        if let Some(options) = options {
+            body["options"] = Value::Object(options);
+        }
+        if let Some(mode) = runtime_mode {
+            body["runtimeMode"] = Value::String(mode.to_owned());
+        }
+        let _: Value = self.post_json(path, &body)?;
         Ok(())
     }
 

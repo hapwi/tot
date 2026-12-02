@@ -2559,6 +2559,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -4792,8 +4793,17 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 name = "tot-rune"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "flate2",
  "gdkx11",
  "gtk",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-web-kit",
  "raw-window-handle",
  "reqwest",
  "rune",
@@ -4801,6 +4811,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "time",
  "uuid",
  "webkit2gtk",
  "wry",

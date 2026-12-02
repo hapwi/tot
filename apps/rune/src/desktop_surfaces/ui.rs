@@ -47,6 +47,19 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
         .border_gradient(1., c.edge_top, c.edge)
 }
 
+/// A settings row keeps actions at the trailing edge. Text fields move under their labels
+/// when the available column is too narrow to read both at once.
+pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
+    let copy = col().gap(2.)
+        .child(txt(title, LABEL, c.text).wrap())
+        .child(txt(note, META, c.secondary).w_full().wrap());
+    if stacked {
+        col().w_full().gap(8.).child(copy.w_full()).child(control)
+    } else {
+        row().w_full().gap(16.).items_center().child(copy.grow(1.).min_w(0.)).child(control)
+    }
+}
+
 pub fn badge_pill(label_text: &str, bg: Color, fg: Color) -> El {
     row()
         .h(20.)

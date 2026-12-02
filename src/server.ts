@@ -10,6 +10,7 @@ import {
   limitsSnapshot,
 } from "./shared/usage-limits.ts";
 import { stashFile } from "./chat/stash-files.ts";
+import { WorkbenchSimulator } from "./chat/workbench-simulator.ts";
 import { readUsageConfig } from "./chat/usage.ts";
 import { usageLimits } from "./shared/usage.ts";
 import { keepIdleConnections } from "./http-keepalive.ts";
@@ -296,6 +297,7 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const workbenchSimulator = new WorkbenchSimulator(chatProvider.rpc, () => chatProvider.session()?.threadId);
 const hostLinks = new TotHostLinks(store, () => publicOrigin);
 const hostFleet = new TotHostFleet(chatProvider);
 chatProvider.hostLinks = hostLinks;
@@ -890,6 +892,37 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (url.pathname === "/api/workbench/simulator" || url.pathname === "/api/workbench/simulator/media") {
+      const deviceId = access.device?.deviceId;
+      const simulatorAccess = {
+        owner: deviceId ? `device:${deviceId}` : "host",
+        canControl: deviceControls,
+        active: () => {
+          if (!deviceId) return hostControls;
+          const current = pairing.devices().find((device) => device.deviceId === deviceId);
+          return !!current && pairing.active(current) && current.scopes.includes("read") &&
+            (!deviceControls || PAIRING_SCOPES.every((scope) => current.scopes.includes(scope)));
+        },
+      };
+      if (!simulatorAccess.active())
+        return json(res, 403, { error: "This device does not have access to Tot's simulators." });
+      if (req.method === "GET") {
+        if (url.pathname.endsWith("/media")) {
+          const kind = url.searchParams.get("kind");
+          if (kind !== "stream" && kind !== "screenshot")
+            return json(res, 400, { error: "Choose a simulator screen." });
+          await workbenchSimulator.media(res, url.searchParams.get("sessionId"), kind, simulatorAccess);
+          return;
+        }
+        return json(res, 200, await workbenchSimulator.inventory(simulatorAccess));
+      }
+      if (req.method !== "POST" || url.pathname.endsWith("/media"))
+        return json(res, 405, { error: "Choose a supported simulator action." });
+      if (!deviceControls || req.headers["x-tot-request"] !== "1" ||
+          (!access.device && !allowedOrigins.has(req.headers.origin ?? "")))
+        return json(res, 403, { error: "Simulator controls require full control of this Tot host." });
+      return json(res, 200, await workbenchSimulator.operate(await body(req, 8192), simulatorAccess));
+    }
     if (url.pathname === "/api/providers/antigravity") {
       if (!deviceControls)
         return json(res, 403, { error: "Antigravity setup requires full control of this Tot host." });
@@ -1359,10 +1392,13 @@ const server = createServer(async (req, res) => {
           }),
         );
       }
-      if (url.pathname === "/api/act-as/message" || url.pathname === "/api/act-as/photo-message") {
+      const projectConversation = url.pathname === "/api/project-chat/message" || url.pathname === "/api/project-chat/photo-message";
+      if (projectConversation || url.pathname === "/api/act-as/message" || url.pathname === "/api/act-as/photo-message") {
         // A message to a persona: recorded in the conversation for Tot to see, then delivered
         // straight to the persona's thread. Tot takes no turn for it.
         const persona = actAs.recipient(input.id);
+        if (projectConversation && !persona.projectBot)
+          return json(res, 400, { error: "Choose a project conversation." });
         const text = typeof input.text === "string" ? input.text.trim() : "";
         const messageId =
           typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId)
@@ -1406,7 +1442,7 @@ const server = createServer(async (req, res) => {
             });
           context = { version: 1, records: input.context.records };
         }
-        if (url.pathname === "/api/act-as/photo-message") {
+        if (url.pathname.endsWith("/photo-message")) {
           const session = chatProvider.session();
           if (
             !session ||
@@ -1500,6 +1536,7 @@ const server = createServer(async (req, res) => {
             participantIds,
             attachments,
             context,
+            ...(projectConversation ? ["project-chat"] : []),
           ]);
           store.transaction(() => {
             const saved = store.get<string>(key);
@@ -1517,20 +1554,22 @@ const server = createServer(async (req, res) => {
             throw new Error("This message already belongs to a project bot.");
           workArea.bindRequest(messageId, input, access);
         }
-        const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
-          "<",
-          "\\u003c",
-        );
-        const recorded = await chatProvider.recordFact({
-          messageId,
-          text: `${text}\n\n<tot-act-as>${note}</tot-act-as>`,
-          attachments,
-          // Retry context facts without reusing a rejection from the old pre-verification decoder.
-          attempt: context ? 2 : 1,
-          role: "user",
-          ...(context ? { context } : {}),
-        });
-        if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
+        if (!projectConversation) {
+          const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
+            "<",
+            "\\u003c",
+          );
+          const recorded = await chatProvider.recordFact({
+            messageId,
+            text: `${text}\n\n<tot-act-as>${note}</tot-act-as>`,
+            attachments,
+            // Retry context facts without reusing a rejection from the old pre-verification decoder.
+            attempt: context ? 2 : 1,
+            role: "user",
+            ...(context ? { context } : {}),
+          });
+          if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
+        }
         return json(
           res,
           200,
@@ -1538,6 +1577,7 @@ const server = createServer(async (req, res) => {
             context,
             threadId,
             participants,
+            projectConversation,
           }),
         );
       }
@@ -2157,6 +2197,8 @@ const server = createServer(async (req, res) => {
         );
       if (url.pathname === "/api/coordinator/answer")
         return json(res, 200, await provider.answer(answerInput(input)));
+      if (url.pathname === "/api/chat/interrupt")
+        return json(res, 200, await chatProvider.interruptTurn(strings(input, ["sessionId", "epoch", "threadId", "runId"])));
       if (url.pathname === "/api/chat/setup") {
         const result = await chatHandoff.setup();
         await projects.initialize();
@@ -2584,7 +2626,11 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === "/api/agent/native-control") {
         const result = await controlProjectWorker(chatProvider, input);
-        agentsCache = null;
+        if (input.action !== "read" && input.action !== "list") agentsCache = null;
+        if (input.action === "stop" && result.status === "confirmed" &&
+          "threadId" in result && typeof result.threadId === "string" &&
+          "runId" in result && typeof result.runId === "string")
+          personaThreads.refreshWorkerDisposition(result.threadId, result.runId);
         return json(res, 200, result);
       }
       if (url.pathname === "/api/agent/resume") {
@@ -3086,7 +3132,15 @@ const server = createServer(async (req, res) => {
       if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 4000) {
         await refreshAgents();
       }
-      return json(res, 200, { ...agentsCache, agents: currentAgents(store, agentsCache!.agents) });
+      const projectActivity = agentsCache!.projectActivity;
+      const environment = projectActivity.environmentId;
+      return json(res, 200, {
+        ...agentsCache,
+        agents: currentAgents(store, agentsCache!.agents),
+        projectActivity: environment ? {
+          ...projectActivity, latestByProject: savedProjectActivity(store, environment),
+        } : projectActivity,
+      });
     }
     if (url.pathname === "/api/agent") {
       const threadId = url.searchParams.get("threadId");

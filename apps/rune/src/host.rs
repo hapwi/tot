@@ -1,6 +1,7 @@
 mod history;
+pub(crate) mod stash;
 pub use history::{HistoryCursor, HistoryPage};
-use crate::transcript::{Message, ThreadItem};
+use crate::transcript::{Attachment, Message, ThreadItem};
 use reqwest::{
     Url,
     blocking::{Client, RequestBuilder},
@@ -34,6 +35,8 @@ pub struct Channel {
     pub name: String,
     pub thread_id: Option<String>,
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub has_workspace_preview: bool,
     #[serde(default)]
     pub last_activity_at_ms: u64,
     #[serde(default)]
@@ -95,6 +98,16 @@ pub struct Timing {
     start_ms: u64,
     end_ms: Option<u64>,
 }
+impl Channel {
+    /// Old catalogs may omit lastActivityAtMs even when they include verified worker timings.
+    pub fn observed_activity_ms(&self) -> u64 {
+        let from_run = |run: &Run| run.timing.as_ref().map(|t| t.end_ms.unwrap_or(t.start_ms));
+        self.workers.iter().filter_map(|worker| from_run(&worker.run))
+            .chain(self.teams.iter().filter_map(|team| team.owner_run.as_ref().and_then(from_run)))
+            .max().unwrap_or_default().max(self.last_activity_at_ms)
+    }
+}
+
 impl Timing {
     pub fn is_live(&self) -> bool { self.end_ms.is_none() }
     pub fn elapsed(&self, host_now_ms: u64) -> String {
@@ -198,12 +211,15 @@ impl Worker {
 }
 impl Run {
     pub fn display_status(&self) -> &str {
-        self.activity().unwrap_or(match self.status.as_str() {
+        self.activity().unwrap_or_else(|| self.status_label())
+    }
+    pub fn status_label(&self) -> &str {
+        match self.status.as_str() {
             "completed" | "succeeded" => "Finished",
             "failed" => "Failed",
             "cancelled" | "interrupted" | "stopped" => "Stopped",
             status => status,
-        })
+        }
     }
     pub fn activity(&self) -> Option<&'static str> {
         attention(self.attention.as_deref()).or_else(|| self.non_attention_activity())
@@ -286,9 +302,12 @@ pub struct Catalog {
     pub personas: Vec<Persona>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Persona {
     pub id: String,
     pub name: String,
+    pub icon: Option<String>,
+    pub updated_at: Option<String>,
 }
 #[derive(Deserialize)]
 struct PendingInputsEnvelope {
@@ -558,13 +577,35 @@ impl Host {
             .json()
             .map_err(|_| "The host returned an unreadable response.".into())
     }
+    pub(crate) fn changed_projects(&self) -> Result<crate::workspace_view::changes_menu::Inventory, String> {
+        self.execute(self.client.get(self.origin.join("/api/workbench/changed-projects").unwrap()))
+    }
+    pub(crate) fn attachment_bytes(&self, item: &Attachment) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let limit = if item.is_image() { 10 } else { 50 } * 1024 * 1024;
+        if item.size_bytes > limit { return Err("The attachment exceeds the download limit.".into()); }
+        let response = self.response(self.client.get(self.origin.join("/api/photo").unwrap())
+            .query(&[("id", &item.id)]))?;
+        let mut bytes = Vec::new();
+        response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "The attachment download was interrupted.")?;
+        if bytes.is_empty() || bytes.len() as u64 > limit || (item.size_bytes != 0 && bytes.len() as u64 != item.size_bytes) {
+            return Err("The attachment download is incomplete.".into());
+        }
+        Ok(bytes)
+    }
     pub fn project_mark(&self, project: &str) -> Option<rune::Image> {
+        self.artwork("/api/project-icon", "projectId", project)
+    }
+    pub fn persona_mark(&self, id: &str) -> Option<rune::Image> {
+        self.artwork("/api/act-as/picture", "id", id)
+    }
+    fn artwork(&self, path: &str, key: &str, id: &str) -> Option<rune::Image> {
         use std::{io::Read, sync::Arc};
         let response = self
             .response(
                 self.client
-                    .get(self.origin.join("/api/project-icon").ok()?)
-                    .query(&[("projectId", project)]),
+                    .get(self.origin.join(path).ok()?)
+                    .query(&[(key, id)]),
             )
             .ok()?;
         let mime = response
@@ -589,6 +630,14 @@ impl Host {
         image.wait().ok()?;
         Some(image)
     }
+    pub(crate) fn project_visit_identity(&self) -> String {
+        if self.instance.is_empty() {
+            format!("local:{}", self.origin.origin().ascii_serialization())
+        } else {
+            format!("instance:{}", self.instance)
+        }
+    }
+
     pub fn project_opened(&self, id: &str) -> Result<(), String> {
         let _: Value = self.execute(
             self.client.post(self.origin.join("/api/projects/opened").unwrap())
@@ -637,26 +686,133 @@ impl Host {
         Ok(())
     }
     pub fn send(&self, channel: Option<&str>, text: &str, message_id: &str) -> Result<(), String> {
+        self.send_with(channel, text, message_id, &[], None)
+    }
+    /// Sends a message with files already uploaded through [`Host::upload_attachment`], by
+    /// their host ids, as the web and iPhone composers do: Tot chat takes them as `photos` on
+    /// `/api/message`, a project bot on `/api/project-chat/photo-message`. The same message id and
+    /// ids make a retry idempotent on the host.
+    pub fn send_with(
+        &self,
+        channel: Option<&str>,
+        text: &str,
+        message_id: &str,
+        photos: &[String],
+        reply: Option<&str>,
+    ) -> Result<(), String> {
         let (path, body) = match channel {
+            Some(id) if !photos.is_empty() => (
+                "/api/project-chat/photo-message",
+                json!({"id":id,"messageId":message_id,"text":text,"photos":photos,"clientBrowser":"none"}),
+            ),
             Some(id) => (
-                "/api/act-as/message",
+                "/api/project-chat/message",
                 json!({"id":id,"messageId":message_id,"text":text,"clientBrowser":"none"}),
+            ),
+            None if !photos.is_empty() => (
+                "/api/message",
+                json!({"id":message_id,"text":text,"photos":photos,"clientBrowser":"none"}),
             ),
             None => (
                 "/api/message",
                 json!({"id":message_id,"text":text,"clientBrowser":"none"}),
             ),
         };
-        let result: Value = self.execute(
-            self.client
-                .post(self.origin.join(path).unwrap())
-                .header("x-tot-request", "1")
-                .json(&body),
-        )?;
-        if channel.is_some() && result.get("delivered") != Some(&Value::Bool(true)) {
+        self.deliver_message(path, body, photos, reply, channel.is_some())
+    }
+    /// Explicitly address someone in the main transcript. Private project chat intentionally
+    /// continues to use `/api/project-chat`, which does not record a main-thread message.
+    pub fn send_addressed(
+        &self, id: &str, text: &str, message_id: &str, photos: &[String], reply: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = json!({"id":id,"messageId":message_id,"text":text,"clientBrowser":"none"});
+        let path = if photos.is_empty() {
+            "/api/act-as/message"
+        } else {
+            body["photos"] = json!(photos);
+            "/api/act-as/photo-message"
+        };
+        self.deliver_message(path, body, photos, reply, true)
+    }
+    fn deliver_message(
+        &self, path: &str, mut body: Value, photos: &[String], reply: Option<&str>, confirm: bool,
+    ) -> Result<(), String> {
+        if let Some(reply) = reply { body["replyTo"] = json!(reply); }
+        let mut request = self
+            .client
+            .post(self.origin.join(path).unwrap())
+            .header("x-tot-request", "1")
+            .json(&body);
+        if !photos.is_empty() {
+            // The host hands each file to T3 before it answers, which can outlast 15s.
+            request = request.timeout(Duration::from_secs(300));
+        }
+        let result: Value = self.execute(request)?;
+        if confirm && result.get("delivered") != Some(&Value::Bool(true)) {
             return Err("Delivery unconfirmed. Retry this message.".into());
         }
         Ok(())
+    }
+    /// Uploads one local file's bytes to the host's draft attachment store (`/api/photos`, the
+    /// web and iPhone composers' route) and returns its record. Nothing is sent yet.
+    pub fn upload_attachment(&self, path: &std::path::Path) -> Result<Attachment, String> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "file".into());
+        let mime = attachment_mime(&name);
+        let size = std::fs::metadata(path)
+            .map_err(|_| format!("Couldn’t read {name}."))?
+            .len();
+        check_attachment_size(&name, mime, size)?;
+        let bytes = std::fs::read(path).map_err(|_| format!("Couldn’t read {name}."))?;
+        self.upload_attachment_bytes(&name, mime, bytes)
+    }
+    pub(crate) fn upload_attachment_bytes(&self, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Attachment, String> {
+        check_attachment_size(name, mime, bytes.len() as u64)?;
+        let record: Attachment = self.execute(
+            self.client
+                .post(self.origin.join("/api/photos").unwrap())
+                .timeout(Duration::from_secs(300))
+                .header("x-tot-request", "1")
+                .header("content-type", mime)
+                .header("x-tot-file-name", encode_uri_component(name))
+                .body(bytes),
+        )?;
+        if record.id.is_empty() {
+            return Err("The host did not confirm this attachment.".into());
+        }
+        Ok(record)
+    }
+    /// Releases a draft attachment that was removed before sending.
+    pub fn discard_attachment(&self, id: &str) -> Result<(), String> {
+        let _: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/photo/discard").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({ "id": id })),
+        )?;
+        Ok(())
+    }
+    pub(crate) fn worker_control_detail(&self, thread: &str) -> Result<crate::workspace_view::turn_control::WorkerDetail, String> {
+        self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
+            .header("x-tot-request", "1").json(&json!({ "action": "read", "threadId": thread })))
+    }
+    pub(crate) fn interrupt_turn(&self, target: &crate::workspace_view::turn_control::Target) -> Result<bool, String> {
+        let (path, body) = target.request();
+        let result: Value = self.execute(self.client.post(self.origin.join(path).unwrap())
+            .header("x-tot-request", "1").json(&body))?;
+        if path == "/api/agent/native-control" && ["environmentId", "threadId", "runId"]
+            .into_iter().any(|key| result[key] != body[key]) {
+            return Err("The host did not confirm the selected worker and run.".into());
+        }
+        match result["status"].as_str() {
+            Some("confirmed") => Ok(true),
+            Some("pending") => Ok(false),
+            _ if result["ok"] == true => Ok(true),
+            _ => Err("The host did not acknowledge the request.".into()),
+        }
     }
     pub fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
         self.execute::<PendingInputsEnvelope>(
@@ -766,6 +922,52 @@ fn parse_coordinator_receipt(receipt: &Value) -> Result<CoordinatorAnswerReceipt
     Err("The host returned an ambiguous decision receipt. Check status before retrying.".into())
 }
 
+/// The content type the host's attachment store expects for a file name, as a browser's
+/// `File.type` gives it. Unknown kinds upload as plain bytes.
+pub fn attachment_mime(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The host's own limits (10 MiB per image, 50 MiB per file), checked before any bytes move.
+pub fn check_attachment_size(name: &str, mime: &str, size: u64) -> Result<(), String> {
+    const IMAGE: u64 = 10 * 1024 * 1024;
+    const FILE: u64 = 50 * 1024 * 1024;
+    let limit = if mime.starts_with("image/") { IMAGE } else { FILE };
+    if size > limit {
+        return Err(format!(
+            "{name} exceeds T3’s limit (10 MiB per image, 50 MiB per file)."
+        ));
+    }
+    Ok(())
+}
+
+/// JavaScript's `encodeURIComponent`, which the host reverses for `x-tot-file-name`.
+fn encode_uri_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,7 +997,10 @@ mod tests {
                     "/api/agent?threadId=golf&beforePosition=3",
                     r#"{"items":[{"type":"user_message","text":"First"}],"historyBefore":null}"#,
                 ),
+                ("POST", "/api/project-chat/message", r#"{"delivered":true}"#),
                 ("POST", "/api/act-as/message", r#"{"delivered":true}"#),
+                ("POST", "/api/act-as/photo-message", r#"{"delivered":true}"#),
+                ("POST", "/api/act-as/message", r#"{"accepted":true}"#),
                 (
                     "GET",
                     "/api/messages?limit=50",
@@ -833,9 +1038,25 @@ mod tests {
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
                     let payload: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!(payload["id"], "bot-golf");
-                    assert_eq!(payload["text"], "How is the build?");
-                    assert_eq!(payload["messageId"], "fixture-message-id");
+                    assert_eq!(payload["clientBrowser"], "none");
+                    match path {
+                        "/api/project-chat/message" => {
+                            assert_eq!(payload["id"], "bot-golf");
+                            assert_eq!(payload["text"], "How is the build?");
+                            assert_eq!(payload["messageId"], "fixture-message-id");
+                        }
+                        "/api/act-as/photo-message" => {
+                            assert_eq!(payload["id"], "editor");
+                            assert_eq!(payload["photos"], json!(["file-a", "file-b"]));
+                            assert_eq!(payload["replyTo"], "original-reply");
+                            assert_eq!(payload["messageId"], "addressed-photo-id");
+                        }
+                        _ => {
+                            assert_eq!(payload["id"], "bot-golf");
+                            assert_eq!(payload["text"], "How is the build in main?");
+                            assert_eq!(payload["messageId"], "addressed-project-id");
+                        }
+                    }
                 }
                 write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",reply.len(),reply).unwrap();
             }
@@ -863,6 +1084,9 @@ mod tests {
             "fixture-message-id",
         )
         .unwrap();
+        host.send_addressed(&channels[0].id, "How is the build in main?", "addressed-project-id", &[], None).unwrap();
+        host.send_addressed("editor", "Review these attachments.", "addressed-photo-id", &["file-a".into(), "file-b".into()], Some("original-reply")).unwrap();
+        assert!(host.send_addressed(&channels[0].id, "How is the build in main?", "addressed-project-id", &[], None).is_err());
         let recent = host.history_page(None, false, None).unwrap();
         assert_eq!(recent.messages[0].text, "Main thread");
         let earlier = host.history_page(None, false, recent.older.as_ref()).unwrap();

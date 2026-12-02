@@ -11,6 +11,9 @@ export function rememberStoppedAgent(
   stopMode?: "pause" | "stop",
 ) {
   if (!worker.runId || !stopped.has(worker.status)) return;
+  const disposition = store.get(`stopped-run:${worker.runId}`);
+  if (disposition && typeof disposition === "object" && disposition.threadId === worker.threadId &&
+    disposition.retiredEnvironmentId && disposition.retiredEnvironmentId === worker.environmentId) return;
   const previous = store.get("paused-agents", []);
   const prior = previous.find(
     (agent) =>
@@ -81,6 +84,11 @@ export async function stopAgent(
       threadId,
       stopMode: stopMode ?? "pause",
     });
+  if (request && stopMode === "stop" && ["interrupted", "cancelled"].includes(run.status)) {
+    const prior = store.get(`stopped-run:${runId}`);
+    if (prior && typeof prior === "object" && prior.threadId === threadId && prior.stopMode === "pause")
+      store.set(`stopped-run:${runId}`, { ...prior, stopMode: "stop" });
+  }
   const confirmed = await stopRun(store, t3, { threadId, runId }, request);
   const intent = store.get(`stopped-run:${runId}`);
   if (confirmed.status === "confirmed")
@@ -141,6 +149,11 @@ async function resumeAgentOnce(
   { threadId, runId, environmentId }: { threadId: string; runId: string; environmentId?: string },
   assertCurrent = () => {},
 ) {
+  const disposition = store.get(`stopped-run:${runId}`);
+  if (disposition && typeof disposition === "object" && disposition.threadId === threadId &&
+    disposition.retiredEnvironmentId &&
+    disposition.retiredEnvironmentId === (environmentId ?? primary.connection()?.environmentId))
+    throw new Error("This paused worker was stopped and cannot be resumed.");
   const key = `resume-run:${runId}` as const,
     saved = store.get(key);
   if (saved && (saved.threadId !== threadId || saved.runId !== runId))

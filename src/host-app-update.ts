@@ -115,6 +115,8 @@ export class HostAppUpdates {
       !releaseVersion(input.version)
     )
       reject(400, "Invalid host desktop identity.");
+    if (input.instanceId !== undefined && input.instanceId !== this.store.get("pairing:instanceId"))
+      reject(409, "The selected Tot host changed.");
     const state = this.state();
     if (
       state.controller &&

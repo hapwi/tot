@@ -727,4 +727,109 @@ describe("threadHistoryPaging", () => {
       detailInTurnItem: true,
     });
   });
+
+  it("retains pending user_input_request and approval_request turnItems outside the bounded window", () => {
+    const pendingQuestionItem = {
+      ...makeRow(0).item,
+      id: TurnItemId.make("item-pending-question"),
+      ordinal: 0,
+      type: "user_input_request",
+      requestId: "req-pending-q",
+      prompt: "Choose the target branch",
+      questions: [
+        {
+          id: "q-branch",
+          header: "Branch",
+          question: "Which branch should I deploy?",
+          options: [
+            { label: "Main", description: "Release branch" },
+            { label: "Staging", description: "Pre-release" },
+          ],
+        },
+      ],
+    } as unknown as OrchestrationV2TurnItem;
+    const resolvedQuestionItem = {
+      ...makeRow(1).item,
+      id: TurnItemId.make("item-resolved-question"),
+      ordinal: 1,
+      type: "user_input_request",
+      requestId: "req-resolved-q",
+      prompt: "Old resolved prompt",
+      questions: [{ id: "q-old", header: "Old", question: "Old?", options: [] }],
+    } as unknown as OrchestrationV2TurnItem;
+    const pendingApprovalItem = {
+      ...makeRow(2).item,
+      id: TurnItemId.make("item-pending-approval"),
+      ordinal: 2,
+      type: "approval_request",
+      requestId: "req-pending-a",
+      prompt: "Run cargo test in apps/rune",
+    } as unknown as OrchestrationV2TurnItem;
+
+    const leadingRows: OrchestrationV2ProjectedTurnItem[] = [
+      { ...makeRow(0), sourceItemId: pendingQuestionItem.id, item: pendingQuestionItem },
+      { ...makeRow(1), sourceItemId: resolvedQuestionItem.id, item: resolvedQuestionItem },
+      { ...makeRow(2), sourceItemId: pendingApprovalItem.id, item: pendingApprovalItem },
+    ];
+    const recentRows = Array.from({ length: 120 }, (_, i) => makeRow(i + 3));
+    const base = makeProjection([...leadingRows, ...recentRows]);
+    const full = {
+      ...base,
+      runtimeRequests: [
+        {
+          id: "req-pending-q",
+          threadId: THREAD,
+          nodeId: "node-1",
+          kind: "user_input",
+          status: "pending",
+          createdAt: NOW,
+        },
+        {
+          id: "req-resolved-q",
+          threadId: THREAD,
+          nodeId: "node-1",
+          kind: "user_input",
+          status: "resolved",
+          createdAt: NOW,
+        },
+        {
+          id: "req-pending-a",
+          threadId: THREAD,
+          nodeId: "node-1",
+          kind: "command_approval",
+          status: "pending",
+          createdAt: NOW,
+        },
+      ],
+    } as unknown as typeof base;
+
+    const bounded = buildBoundedThreadProjection({
+      projection: full,
+      snapshotSequence: 42,
+      policy: { maxItems: 20, maxEncodedBytes: 1_048_576 },
+    });
+
+    // Visible timeline stays bounded to the recent window.
+    expect(bounded.projection.visibleTurnItems).toHaveLength(20);
+    expect(
+      bounded.projection.visibleTurnItems.some((r) => r.sourceItemId === pendingQuestionItem.id),
+    ).toBe(false);
+
+    // Pending question and approval turnItems are retained in turnItems with full prompts/options,
+    // while the resolved question turnItem is not retained.
+    const retainedQuestion = bounded.projection.turnItems.find(
+      (item) => item.id === pendingQuestionItem.id,
+    );
+    expect(retainedQuestion).toMatchObject({
+      type: "user_input_request",
+      requestId: "req-pending-q",
+      prompt: "Choose the target branch",
+    });
+    expect(
+      bounded.projection.turnItems.some((item) => item.id === pendingApprovalItem.id),
+    ).toBe(true);
+    expect(
+      bounded.projection.turnItems.some((item) => item.id === resolvedQuestionItem.id),
+    ).toBe(false);
+  });
 });

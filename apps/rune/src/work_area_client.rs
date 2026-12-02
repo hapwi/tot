@@ -142,12 +142,22 @@ impl WorkAreaClient {
         Ok(response)
     }
 
-    fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, String> {
+    fn get_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, String> {
         let url = self.url(path, query)?;
         let response = self.response(self.client.get(url).header("accept", "application/json"))?;
         response
             .json()
             .map_err(|_| "The host returned an unreadable workbench response.".into())
+    }
+
+    pub(crate) fn artifact_url(&self, id: &str) -> Option<String> {
+        self.url("/api/artifact", &[("id", id)])
+            .ok()
+            .map(|url| url.to_string())
     }
 
     pub fn capabilities(&self) -> Result<WorkbenchCapabilities, String> {
@@ -162,7 +172,12 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/targets", &[("projectId", project_id)])
     }
 
-    pub fn files(&self, project_id: &str, path: &str, target: &str) -> Result<FilesResponse, String> {
+    pub fn files(
+        &self,
+        project_id: &str,
+        path: &str,
+        target: &str,
+    ) -> Result<FilesResponse, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
@@ -178,17 +193,29 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/file", &query)
     }
 
-    pub fn content_bytes(&self, project_id: &str, path: &str, target: &str) -> Result<Vec<u8>, String> {
+    pub fn content_bytes(
+        &self,
+        project_id: &str,
+        path: &str,
+        target: &str,
+    ) -> Result<Vec<u8>, String> {
         let mut query = vec![("projectId", project_id), ("path", path)];
         if !target.is_empty() {
             query.push(("target", target));
         }
         let url = self.url("/api/workbench/content", &query)?;
         let response = self.response(self.client.get(url))?;
-        let bytes = response
-            .bytes()
+        use std::io::Read;
+        const LIMIT: u64 = 12 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
             .map_err(|_| "Could not read file content from the Tot host.")?;
-        Ok(bytes.to_vec())
+        if bytes.len() > LIMIT as usize {
+            return Err("This image is too large to preview.".into());
+        }
+        Ok(bytes)
     }
 
     pub fn changes(
@@ -220,11 +247,43 @@ impl WorkAreaClient {
         self.get_json("/api/workbench/servers", &[("projectId", project_id)])
     }
 
+    /// For the project views in `work_area_project`, which own their routes and payloads.
+    pub(crate) fn get_value<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, String> {
+        self.get_json(path, query)
+    }
+
+    /// A JSON `POST` with the same origin, credential and host-identity checks as reads.
+    pub(crate) fn post_value<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<T, String> {
+        let url = self.url(path, &[])?;
+        let response = self.response(
+            self.client
+                .post(url)
+                .header("x-tot-request", "1")
+                .header("accept", "application/json")
+                .json(body),
+        )?;
+        response
+            .json()
+            .map_err(|_| "The host returned an unreadable workbench response.".into())
+    }
+
     /// Probes the host's device-hub proxy for simulators, falling back to local macOS `simctl`
     /// when running on a Mac with Xcode installed.
     pub fn simulator_inventory(&self) -> SimulatorInventory {
+        if let Ok(inventory) = self.get_value::<Value>("/api/workbench/simulator", &[]) {
+            return SimulatorInventory::from_host(inventory);
+        }
         if let Ok(url) = self.url("/api/device-hub/api/devices", &[])
-            && let Ok(resp) = self.response(self.client.get(url).header("accept", "application/json"))
+            && let Ok(resp) =
+                self.response(self.client.get(url).header("accept", "application/json"))
             && let Ok(value) = resp.json::<Value>()
         {
             let devices = parse_device_hub_devices(&value);
@@ -232,15 +291,19 @@ impl WorkAreaClient {
                 source: SimulatorSource::DeviceHub,
                 devices,
                 notice: None,
+                native: None,
             };
         }
         #[cfg(target_os = "macos")]
         {
-            if let Some(devices) = list_local_macos_simulators() {
+            if self.token.is_empty()
+                && let Some(devices) = list_local_macos_simulators()
+            {
                 return SimulatorInventory {
                     source: SimulatorSource::LocalMacOs,
                     devices,
                     notice: None,
+                    native: None,
                 };
             }
         }
@@ -251,7 +314,38 @@ impl WorkAreaClient {
                 "Simulators require macOS with Xcode or a Tot host with a connected Mac device host."
                     .into(),
             ),
+            native: None,
         }
+    }
+
+    pub(crate) fn simulator_command<T: DeserializeOwned>(
+        &self,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        let url = self.url("/api/workbench/simulator", &[])?;
+        self.response(
+            self.client
+                .post(url)
+                .timeout(timeout)
+                .header("x-tot-request", "1")
+                .header("accept", "application/json")
+                .json(body),
+        )?
+        .json()
+        .map_err(|_| "The host returned an unreadable simulator response.".into())
+    }
+
+    pub(crate) fn simulator_media(
+        &self,
+        session_id: &str,
+        kind: &str,
+    ) -> Result<reqwest::blocking::Response, String> {
+        let url = self.url(
+            "/api/workbench/simulator/media",
+            &[("sessionId", session_id), ("kind", kind)],
+        )?;
+        self.response(self.client.get(url))
     }
 
     pub fn simulator_screenshot(
@@ -264,7 +358,11 @@ impl WorkAreaClient {
             SimulatorSource::DeviceHub => {
                 let url = self.url(
                     "/api/device-hub/vendor/serve-sim/api/screenshot",
-                    &[("hostId", host_id), ("device", device_id), ("format", "png")],
+                    &[
+                        ("hostId", host_id),
+                        ("device", device_id),
+                        ("format", "png"),
+                    ],
                 )?;
                 let response = self.response(self.client.post(url))?;
                 let bytes = response
@@ -511,6 +609,44 @@ pub struct SimulatorInventory {
     pub source: SimulatorSource,
     pub devices: Vec<SimulatorDevice>,
     pub notice: Option<String>,
+    pub native: Option<SimulatorHostState>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimulatorHostState {
+    #[serde(default)]
+    pub host_status: String,
+    #[serde(default)]
+    pub can_control: bool,
+    #[serde(default)]
+    pub agent_access_enabled: bool,
+    #[serde(default)]
+    pub hosts: Vec<SimulatorHost>,
+    #[serde(default)]
+    pub ios_runtime_setup: Option<std::collections::HashMap<String, String>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SimulatorHost {
+    pub id: String,
+    pub label: String,
+}
+
+impl SimulatorInventory {
+    pub(crate) fn from_host(inventory: Value) -> Self {
+        let devices = parse_device_hub_devices(&inventory);
+        let notice = inventory
+            .get("hostStatusDetail")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Self {
+            source: SimulatorSource::DeviceHub,
+            devices,
+            notice,
+            native: serde_json::from_value(inventory).ok(),
+        }
+    }
 }
 
 pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
@@ -551,6 +687,7 @@ pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
                 .to_owned();
             let runtime = item
                 .get("osVersion")
+                .or_else(|| item.get("version"))
                 .or_else(|| item.get("runtime"))
                 .and_then(Value::as_str)
                 .unwrap_or("iOS")
@@ -599,7 +736,10 @@ fn list_local_macos_simulators() -> Option<Vec<SimulatorDevice>> {
             .replace('-', " ");
         if let Some(arr) = list.as_array() {
             for d in arr {
-                let is_avail = d.get("isAvailable").and_then(Value::as_bool).unwrap_or(true);
+                let is_avail = d
+                    .get("isAvailable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 if !is_avail {
                     continue;
                 }
@@ -632,7 +772,10 @@ fn list_local_macos_simulators() -> Option<Vec<SimulatorDevice>> {
 }
 
 #[cfg(target_os = "macos")]
-fn run_local_macos_simulator_action(device_id: &str, action: SimulatorAction) -> Result<String, String> {
+fn run_local_macos_simulator_action(
+    device_id: &str,
+    action: SimulatorAction,
+) -> Result<String, String> {
     match action {
         SimulatorAction::Boot => {
             let status = std::process::Command::new("xcrun")

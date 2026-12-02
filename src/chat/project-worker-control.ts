@@ -111,12 +111,12 @@ function workerOwner(
     ChatThread,
     "id" | "projectId" | "lineage" | "archivedAt" | "deletedAt" | "settledAt" | "settledOverride"
   >,
-  runId: string,
+  runId: string | null,
   botThreadId?: string,
 ) {
   const { store } = chat;
   const target = { environmentId, threadId: thread.id };
-  const owner = actingFor(store, { ...target, runId }) ?? actingFor(store, target);
+  const owner = (runId ? actingFor(store, { ...target, runId }) : null) ?? actingFor(store, target);
   const parent = thread.lineage.parentThreadId;
   if (
     thread.archivedAt ||
@@ -147,7 +147,9 @@ export async function controlProjectWorker(
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
-  if (!["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
+  const exactControl = action === "cancel-queued" || action === "stop";
+  if (exactControl ? botThreadId !== undefined :
+    !["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
     throw new Error("Choose a supported worker action.");
   const { store, rpc } = chat;
   const session = chat.requireSession();
@@ -157,7 +159,7 @@ export async function controlProjectWorker(
     if (
       chat.session()?.epoch !== session.epoch ||
       rpc.runtime().environmentId !== environmentId ||
-      (input.environmentId != null && input.environmentId !== environmentId)
+      ((exactControl || input.environmentId != null) && input.environmentId !== environmentId)
     )
       throw new Error("Choose a worker on the current Tot host.");
   };
@@ -168,14 +170,15 @@ export async function controlProjectWorker(
     const workers = threads.flatMap((thread) => {
       if (input.projectId != null && input.projectId !== thread.projectId) return [];
       const id = thread.activeRunId ?? thread.latestRunId;
-      if (!id || !workerOwner(chat, environmentId, thread, id, botThreadId)) return [];
-      const stop = store.get(`stopped-run:${id}`);
+      if ((!id && !thread.heldQueueCount) || !workerOwner(chat, environmentId, thread, id, botThreadId)) return [];
+      const stop = id ? store.get(`stopped-run:${id}`) : null;
       const paused =
         typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
       const status = thread.activityRunStatus ?? thread.status;
       if (
         !thread.activeRunId &&
         thread.status !== "queued" &&
+        !thread.heldQueueCount &&
         !(paused && ["interrupted", "cancelled"].includes(status))
       )
         return [];
@@ -185,7 +188,9 @@ export async function controlProjectWorker(
           runId: id,
           title: thread.title,
           projectId: thread.projectId,
-          status: paused ? (thread.activeRunId ? "pausing" : "paused") : status,
+          status: paused ? (thread.activeRunId ? "pausing" : "paused")
+            : thread.heldQueueCount && (status === "idle" || terminalRunStatuses.has(status)) ? "queued" : status,
+          ...(thread.heldQueueCount ? { heldQueueCount: thread.heldQueueCount } : {}),
           modelSelection: thread.modelSelection,
         },
       ];
@@ -197,7 +202,10 @@ export async function controlProjectWorker(
   const projection = await rpc.request("orchestration.getThreadProjection", { threadId });
   current();
   const { thread, runs } = projection;
-  const run = runs.findLast((item) => item.status !== "queued") ?? runs.at(-1);
+  const activeRun = runs.findLast((item) => item.status !== "queued" && !terminalRunStatuses.has(item.status));
+  const run = activeRun ??
+    runs.findLast((item) => item.status !== "queued" && !(item.status === "cancelled" && item.queueHeld)) ??
+    runs.at(-1);
   const target = { environmentId, threadId };
   const owner = run && workerOwner(chat, environmentId, thread, run.id, botThreadId);
   if (thread.id !== threadId || !owner || !run)
@@ -209,17 +217,25 @@ export async function controlProjectWorker(
   const interrupted = ["interrupted", "cancelled"].includes(run.status);
   const queue = runs
     .filter((item) => item.status === "queued")
-    .map((item) => ({
-      runId: item.id,
-      held: item.queueHeld === true,
-      modelSelection: item.modelSelection,
-    }));
+    .sort((left, right) => (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal))
+    .map((item) => {
+      const message = projection.messages.find((candidate) => candidate.id === item.userMessageId);
+      return {
+        runId: item.id,
+        held: item.queueHeld === true,
+        ordinal: item.ordinal,
+        summary: message?.text?.trim().split("\n", 1)[0]?.slice(0, 160),
+        canCancel: Boolean(message && !message.delegatedCompletion),
+        modelSelection: item.modelSelection,
+      };
+    });
   const failure = run.status === "failed" ? rootProviderFailure(projection, run) : null;
   const resetAt = failure?.class === "usage_limit" ? failure.resetAt : null;
   const recovery = thread.limitRecovery?.runId === run.id ? thread.limitRecovery : null;
   const view = {
     ...target,
     runId: run.id,
+    supportsExactControl: true,
     status: paused && active ? "pausing" : paused && interrupted ? "paused" : run.status,
     modelSelection: thread.modelSelection,
     ...(failure?.class === "usage_limit" ? { usageLimit: { resetAt, autoResume: recovery?.autoResume === true } } : {}),
@@ -227,6 +243,44 @@ export async function controlProjectWorker(
   };
   if (action === "read") return view;
   if (typeof runId !== "string" || !runId) throw new Error("Choose the exact worker run.");
+
+  if (action === "cancel-queued") {
+    const selected = queue.find((item) => item.runId === runId);
+    if (!selected) throw new Error("That run is no longer queued. Refresh the worker.");
+    if (!selected.canCancel)
+      throw new Error("This run is not an independently cancellable queued message.");
+    const commandId = "tot-worker-cancel-queued:" +
+      createHash("sha256").update(JSON.stringify([environmentId, threadId, runId])).digest("hex");
+    current();
+    // This native command rechecks the exact run is still queued under the thread lock.
+    const dispatch = await chat.command({ type: "queued-run.cancel", commandId, threadId, runId })
+      .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+    const latest = await rpc.request("orchestration.getThreadProjection", { threadId });
+    current();
+    const cancelled = latest.thread.id === threadId &&
+      latest.runs.some((item) => item.id === runId && item.status === "cancelled");
+    if (!cancelled && !dispatch.ok) throw dispatch.error;
+    chat.notify(["agents", "work"]);
+    return { ...target, runId, status: cancelled ? "confirmed" as const : "pending" as const };
+  }
+
+  if (action === "stop") {
+    if (run.id !== runId || activeRun || !interrupted || (!paused &&
+      !(isRecord(stop) && stop.threadId === threadId && stop.stopMode === "stop")))
+      throw new Error("That run is no longer the worker’s paused run. Refresh the worker.");
+    current();
+    // A paused run is already terminal in the runner. Change its exact Tot disposition,
+    // also dropping the resumable record without touching its held queue or history.
+    store.set(`stopped-run:${runId}`, {
+      ...(isRecord(stop) ? stop : {}), threadId, stopMode: "stop", retiredEnvironmentId: environmentId,
+    });
+    const saved = store.get("paused-agents", []);
+    const remaining = saved.filter((item) =>
+      item.threadId !== threadId || item.runId !== runId || item.environmentId !== environmentId);
+    if (remaining.length !== saved.length) store.set("paused-agents", remaining);
+    chat.notify(["agents", "work"]);
+    return { ...target, runId, status: "confirmed" as const };
+  }
 
   if (action === "wait-for-reset") {
     if (

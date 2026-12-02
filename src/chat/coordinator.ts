@@ -1684,21 +1684,45 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!Number.isSafeInteger(sequence) || sequence < 0) return;
     if (item.kind !== "snapshot" && sequence <= this.store.get(`chat-cursor:${session.id}`, 0))
       return;
+    const normalizedItem =
+      item.kind === "snapshot" &&
+      item.turnItemsOmitLocalVisible === true &&
+      item.projection &&
+      Array.isArray(item.projection.visibleTurnItems)
+        ? {
+            ...item,
+            projection: {
+              ...item.projection,
+              turnItems: [
+                ...item.projection.visibleTurnItems
+                  .filter(
+                    (row: { visibility?: string; sourceThreadId?: string; item?: unknown }) =>
+                      (row.visibility === "local" ||
+                        row.sourceThreadId === item.projection.thread?.id) &&
+                      row.item != null,
+                  )
+                  .map((row: { item: unknown }) => row.item),
+                ...(item.projection.turnItems ?? []),
+              ],
+            },
+          }
+        : item;
     // The browser gets the event first, directly; Tot's durable bookkeeping follows.
     try {
-      this.live.apply(item, session, (id: string | null | undefined) =>
+      this.live.apply(normalizedItem, session, (id: string | null | undefined) =>
         id ? this.store.get(`chat-message-work:${session.id}:${id}`) : null,
       );
     } catch {}
     this.store.transaction(() => {
-      if (item.kind === "snapshot") {
-        if (item.projection?.thread?.id !== session.threadId)
+      if (normalizedItem.kind === "snapshot") {
+        const snapshotProjection = normalizedItem.projection;
+        if (snapshotProjection?.thread?.id !== session.threadId)
           throw new Error("Tot Chat snapshot identity changed.");
-        this.observeNativeSelection(item.projection.thread);
+        this.observeNativeSelection(snapshotProjection.thread);
         const attempts = new Map(
-          (item.projection.attempts ?? []).map((attempt) => [attempt.id, attempt.runId]),
+          (snapshotProjection.attempts ?? []).map((attempt) => [attempt.id, attempt.runId]),
         );
-        for (const turn of item.projection.providerTurns ?? []) {
+        for (const turn of snapshotProjection.providerTurns ?? []) {
           const runId = turn.runAttemptId && attempts.get(turn.runAttemptId);
           if (runId)
             recordProviderTurnUsage(
@@ -1707,8 +1731,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               turn,
             );
         }
-        this.receiveNativeChildren(item.projection.subagents ?? [], true);
-        for (const run of item.projection.runs ?? [])
+        this.receiveNativeChildren(snapshotProjection.subagents ?? [], true);
+        for (const run of snapshotProjection.runs ?? [])
           this.store.set(`chat-run:${session.id}:${run.id}`, {
             id: run.id,
             userMessageId: run.userMessageId,
@@ -1716,18 +1740,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ordinal: run.ordinal,
             delegatedCompletion: run.delegatedCompletion,
           });
-        for (const run of [...(item.projection.runs ?? [])].sort((a, b) => a.ordinal - b.ordinal))
+        for (const run of [...(snapshotProjection.runs ?? [])].sort((a, b) => a.ordinal - b.ordinal))
           adoptRestartedRun(this.store, session.environmentId, run, this.requireSession());
-        for (const request of item.projection.runtimeRequests ?? []) this.receiveRequest(request);
-        for (const turnItem of item.projection.turnItems ?? [])
-          if (turnItem.type === "user_input_request") this.receiveActivity(turnItem, sequence);
-        for (const message of item.projection.messages ?? []) this.adoptNativeMessage(message);
-        for (const run of item.projection.runs ?? []) this.receiveRun(run);
-        for (const message of item.projection.messages ?? []) this.receiveMessage(message);
-        for (const request of item.projection.runtimeRequests ?? []) this.receiveRequest(request);
-        for (const turnItem of item.projection.turnItems ?? [])
+        for (const request of snapshotProjection.runtimeRequests ?? []) this.receiveRequest(request);
+        for (const turnItem of snapshotProjection.turnItems ?? [])
+          if (turnItem.type === "user_input_request" || turnItem.type === "approval_request")
+            this.receiveActivity(turnItem, sequence);
+        for (const message of snapshotProjection.messages ?? []) this.adoptNativeMessage(message);
+        for (const run of snapshotProjection.runs ?? []) this.receiveRun(run);
+        for (const message of snapshotProjection.messages ?? []) this.receiveMessage(message);
+        for (const request of snapshotProjection.runtimeRequests ?? []) this.receiveRequest(request);
+        for (const turnItem of snapshotProjection.turnItems ?? [])
           this.receiveActivity(turnItem, sequence);
-        this.settleProjection(item.projection);
+        this.settleProjection(snapshotProjection);
       } else {
         if (
           item.event.type === "provider-turn.updated" &&
@@ -2661,24 +2686,32 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     }
     if (item.type === "approval_request" || item.type === "user_input_request") {
+      const session = this.requireSession();
+      if (item.threadId && item.threadId !== session.threadId) return;
       const request = this.store.get(`chat-request:${item.requestId}`);
-      if (request)
+      if (request && request.threadId === session.threadId) {
+        const nextPrompt = String(item.prompt ?? "").slice(0, 2000);
+        const nextQuestions =
+          Array.isArray(item.questions) && item.questions.length > 0
+            ? item.questions
+            : request.questions;
         this.store.set(`chat-request:${item.requestId}`, {
           ...request,
-          publicPrompt: String(item.prompt ?? "").slice(0, 2000),
-          questions: item.questions,
+          publicPrompt: nextPrompt || request.publicPrompt,
+          questions: nextQuestions,
           sourceWorkId:
             request.sourceWorkId ??
             (() => {
-              const run = this.store.get(`chat-run:${this.requireSession().id}:${item.runId}`);
+              const run = this.store.get(`chat-run:${session.id}:${item.runId}`);
               const id =
                 run &&
                 this.store.get(
-                  `chat-message-work:${this.requireSession().id}:${run.userMessageId}`,
+                  `chat-message-work:${session.id}:${run.userMessageId}`,
                 );
               return id ? (this.store.get(`work-source:${id}`)?.assignmentWorkId ?? id) : undefined;
             })(),
         });
+      }
       return;
     }
     const session = this.requireSession(),
@@ -2764,17 +2797,31 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       )
       .all(sessionId)
       .map((row) => JSON.parse(String(row.value)) as SavedChatRequest)
-      .map((request) => ({
-        key: request.id,
-        kind: request.kind === "user_input" ? "question" : "permission",
-        schemaHash: chatRequestSchema(request),
-        blocking: blocksChatRun(request),
-        status: this.store.get(`chat-decision:${request.id}`) ? "responding" : "pending",
-        live: Boolean(this.synchronized && request.responseCapability?.type !== "not_resumable"),
-        sessionId: request.sessionId,
-        summary: request.publicPrompt || "Tot Chat is waiting for your decision.",
-        questions: request.questions,
-      }));
+      .map((request) => {
+        const receipt = this.store.get(`chat-decision:${request.id}`) as
+          | { phase?: string }
+          | undefined;
+        const status = !receipt
+          ? "pending"
+          : receipt.phase === "uncertain"
+            ? "uncertain"
+            : receipt.phase === "rejected"
+              ? "rejected"
+              : receipt.phase === "dispatching" || receipt.phase === "accepted"
+                ? "responding"
+                : "uncertain";
+        return {
+          key: request.id,
+          kind: request.kind === "user_input" ? "question" : "permission",
+          schemaHash: chatRequestSchema(request),
+          blocking: blocksChatRun(request),
+          status,
+          live: Boolean(this.synchronized && request.responseCapability?.type !== "not_resumable"),
+          sessionId: request.sessionId,
+          summary: request.publicPrompt || "Tot Chat is waiting for your decision.",
+          questions: request.questions,
+        };
+      });
   }
   blockingPending() {
     return this.pending().filter((request) => request.blocking);
@@ -3589,6 +3636,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     )
       throw new Error("Choose the exact active Tot Chat run.");
     return this.submit(text, clientId);
+  }
+  /** Stop only the displayed chat turn, keeping queued messages on hold just like Mini Chat. */
+  async interruptTurn(input: { sessionId: string; epoch: string; threadId: string; runId: string }) {
+    const session = this.session();
+    if (
+      !this.active() || !session || !this.synchronized ||
+      session.id !== input.sessionId || session.epoch !== input.epoch ||
+      session.threadId !== input.threadId || session.activeRunId !== input.runId ||
+      !["running", "waiting"].includes(session.state)
+    ) throw new Error("The active chat turn changed. Refresh before stopping it.");
+    await this.command({
+      type: "run.interrupt",
+      commandId: `tot-chat-interrupt:${hash(JSON.stringify([session.id, session.epoch, input.runId]))}`,
+      threadId: session.threadId,
+      runId: input.runId,
+      holdQueue: true,
+    });
+    return { ok: true };
   }
   async stop(id: string, runId?: string | null) {
     const original = this.work(id),

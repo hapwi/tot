@@ -1,0 +1,152 @@
+//! Launcher geometry: centred in wide panes, scrolling from the top in short or narrow ones,
+//! one shared glyph/label/trailing column for actions and projects.
+
+use super::{COLUMN_W, GUTTER, NARROW_GUTTER, QUICK_PROJECTS};
+use crate::{
+    appearance::ThemeColors,
+    browser::Browser,
+    host::{Connection, Host},
+    work_area::WorkAreaState,
+    work_area_client::{HostProject, WorkAreaClient},
+};
+use rune::{Cx, El, Env, Runtime, col, runtime::ElementInfo};
+
+pub(crate) struct Fixture {
+    pub wa: WorkAreaState,
+    pub browser: Browser,
+    pub dark: bool,
+}
+
+pub(crate) const NARROW_BELOW: f32 = 560.;
+
+pub(crate) fn fixture(projects: usize, dark: bool) -> Fixture {
+    let host = Host::new(
+        Connection { endpoint: "http://127.0.0.1:1".into(), instance_id: String::new(), access_token: String::new() },
+        None,
+    )
+    .unwrap();
+    let mut wa = WorkAreaState::new(WorkAreaClient::unconfigured(), host);
+    let names = [
+        "agent-skills", "baby", "builtbypete", "Daily Golf", "forever5k", "Hapstack", "Hex Keyboard",
+        "imsg-linux", "Mail Bridge", "Matt-0003", "mix-and-mingle", "mods-for-t3-code",
+    ];
+    wa.catalog_projects = (0..projects)
+        .map(|i| HostProject {
+            id: format!("p{i}"),
+            title: names.get(i).map_or_else(|| format!("project-{i:02}"), |n| n.to_string()),
+            workspace_root: None,
+        })
+        .collect();
+    wa.context_project_id = (projects > 1).then(|| "p1".into());
+    Fixture { wa, browser: Browser::new(), dark }
+}
+
+pub(crate) fn fixture_view(s: &Fixture, cx: &mut Cx<Fixture>) -> El {
+    let c = ThemeColors::new(s.dark);
+    let narrow = cx.window_size().0 < NARROW_BELOW;
+    col().w_full().h_full().fill(c.panel).child(crate::work_area_view::view(
+        s,
+        &c,
+        narrow,
+        false,
+        |s| &s.wa,
+        |s| &mut s.wa,
+        |s| &s.browser,
+        |s| &mut s.browser,
+    ))
+}
+
+pub(crate) fn runtime(projects: usize, dark: bool, size: (f32, f32)) -> Runtime<Fixture> {
+    let mut rt = Runtime::new(fixture(projects, dark), fixture_view, size, Env::new(dark, 1.));
+    for _ in 0..3 {
+        rt.frame(1. / 60.);
+    }
+    rt
+}
+
+fn rect(els: &[ElementInfo], key: &str) -> [f32; 4] {
+    els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing")).rect
+}
+
+fn rects(els: &[ElementInfo], prefix: &str) -> Vec<[f32; 4]> {
+    els.iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix))).map(|e| e.rect).collect()
+}
+
+#[test]
+fn launcher_centres_in_wide_panes_with_equal_gutters() {
+    for dark in [true, false] {
+        for (size, projects) in [((960., 720.), 27), ((1400., 900.), 3), ((960., 720.), 0)] {
+            let rt = runtime(projects, dark, size);
+            let els = rt.elements();
+            let [bx, by, bw, bh] = rect(&els, "work-area-body");
+            let [x, y, w, h] = rect(&els, "work-area-launcher");
+            let (left, right) = (x - bx, bx + bw - x - w);
+            let (top, bottom) = (y - by, by + bh - y - h);
+            assert!((w - (COLUMN_W + 2. * GUTTER)).abs() <= 0.5, "{size:?}: column {w}");
+            assert!((left - right).abs() <= 1., "{size:?}: gutters {left} / {right}");
+            assert!((top - bottom).abs() <= 1. && top > GUTTER, "{size:?} {projects}: top {top} bottom {bottom}");
+        }
+    }
+}
+
+#[test]
+fn short_panes_start_at_the_top_and_scroll_to_the_last_project() {
+    let mut rt = runtime(27, true, (960., 380.));
+    let els = rt.elements();
+    let [_, by, _, bh] = rect(&els, "work-area-body");
+    let [_, y, _, h] = rect(&els, "work-area-launcher");
+    assert!((y - by).abs() <= 0.5 && h > bh, "content {y}+{h} in body {by}+{bh}");
+    let all = rect(&els, "launcher-all-projects");
+    assert!(all[1] > by + bh, "last row starts below the fold");
+    for _ in 0..20 {
+        rt.wheel(480., by + bh / 2., -120.);
+        rt.frame(1. / 60.);
+    }
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    let all = rect(&rt.elements(), "launcher-all-projects");
+    assert!(all[1] >= by && all[1] + all[3] <= by + bh + 0.5, "last row {all:?} visible in {by}+{bh}");
+}
+
+#[test]
+fn narrow_panes_fill_the_width_wrap_details_and_drop_shortcuts() {
+    let rt = runtime(4, false, (260., 760.));
+    let els = rt.elements();
+    let [bx, _, bw, _] = rect(&els, "work-area-body");
+    let [x, _, w, _] = rect(&els, "work-area-launcher");
+    assert!((x - bx).abs() <= 0.5 && (w - bw).abs() <= 0.5);
+    let actions = rect(&els, "work-area-launcher-actions");
+    assert!((actions[0] - (bx + NARROW_GUTTER)).abs() <= 0.5 && (actions[2] - (bw - 2. * NARROW_GUTTER)).abs() <= 0.5);
+    let sim = rect(&els, "launcher-simulator");
+    assert!(sim[3] > 52., "simulator detail wraps onto a second line: {sim:?}");
+    assert!(rects(&els, "launcher-keycap-").is_empty());
+    for r in rects(&els, "launcher-") {
+        assert!(r[0] >= bx && r[0] + r[2] <= bx + bw + 0.5, "{r:?} overflows {bx}+{bw}");
+    }
+}
+
+#[test]
+fn actions_and_projects_share_glyph_and_trailing_columns() {
+    let rt = runtime(27, true, (960., 900.));
+    let els = rt.elements();
+    let rows: Vec<_> = els
+        .iter()
+        .filter(|e| {
+            e.key.as_deref().is_some_and(|k| {
+                ["launcher-project", "launcher-browser", "launcher-agent", "launcher-simulator"].contains(&k)
+                    || k.starts_with("launcher-quick-project-")
+                    || k == "launcher-all-projects"
+            })
+        })
+        .collect();
+    assert_eq!(rows.len(), 4 + QUICK_PROJECTS + 1, "six quick projects then All projects");
+    let x0 = rows[0].rect[0];
+    let w0 = rows[0].rect[2];
+    for r in &rows {
+        assert!((r.rect[0] - x0).abs() <= 0.5 && (r.rect[2] - w0).abs() <= 0.5, "{:?}", r.key);
+        assert!(r.focusable && r.role == "button", "{:?}", r.key);
+    }
+    let wells = [rect(&els, "work-area-launcher-actions"), rect(&els, "work-area-launcher-projects")];
+    assert_eq!((wells[0][0], wells[0][2]), (wells[1][0], wells[1][2]));
+}

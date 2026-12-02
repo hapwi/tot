@@ -2195,6 +2195,8 @@ pid=$1; target=$2; staged=$3; stagedir=$4; backup=$5; result=$6; mode=$7; versio
 note() { printf '%s\n' "$1" > "$result"; }
 waited=0
 while kill -0 "$pid" 2>/dev/null; do
+  # A launcher can retain its exited child until after we reopen the app.
+  case "$(ps -o stat= -p "$pid" 2>/dev/null)" in *Z*) break ;; esac
   if [ "$waited" -ge 600 ]; then
     note "failed Tot did not quit within a minute, so the update was not applied."
     exit 1

@@ -71,7 +71,7 @@ export function ProjectChannel({ bot, environment }: { bot: PersonaSummary; envi
       const messageId = previous?.text === text ? previous.id : crypto.randomUUID();
       sessionStorage.setItem(receiptKey, JSON.stringify({ id: messageId, text }));
       const result = await post<{ delivered: boolean }>(
-        "/api/act-as/message",
+        "/api/project-chat/message",
         {
           id: bot.id,
           text,

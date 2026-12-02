@@ -4,7 +4,7 @@ use super::DesktopSurfacesState;
 use super::models::{AppearanceTarget, MemoryViewTab, valid_bot_name, valid_owner_name};
 use super::ui::{
     BODY, LABEL, META, SECTION_TITLE, badge_pill, banner, card_box, confirm_bar, input_field,
-    primary_button, secondary_button, toggle_pill, txt, well_box,
+    preference_row, primary_button, secondary_button, toggle_pill, txt, well_box,
 };
 use crate::appearance::{AppearanceMode, ThemeColors, bundled_themes};
 use rune::{Cursor, El, col, el, row, text_input};
@@ -267,6 +267,7 @@ pub fn settings_general_body<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     mut body: El,
+    narrow: bool,
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
 
@@ -278,143 +279,78 @@ pub fn settings_general_body<S: 'static>(
         ));
     }
 
-    let owner_row = row()
-        .w_full()
-        .gap(10.)
-        .items_center()
-        .child(
-            col()
-                .w(150.)
-                .gap(2.)
-                .child(txt("Your name", LABEL, c.text))
-                .child(txt("What Tot calls you.", META, c.secondary)),
-        )
-        .child(input_field(
-            "settings-owner-name",
-            &s.owner_name_edit,
-            "Your name",
-            "Your name",
-            c,
-            move |root: &mut S| &mut write(root).owner_name_edit,
-        ))
-        .child(primary_button(
-            "settings-save-owner-name",
-            "Save",
-            !can_write || !valid_owner_name(&s.owner_name_edit.text),
-            c,
-            move |root: &mut S| write(root).save_owner_name_edit(),
-        ));
-
-    let nickname_row = row()
-        .w_full()
-        .gap(10.)
-        .items_center()
-        .child(
-            col()
-                .w(150.)
-                .gap(2.)
-                .child(txt("Assistant name", LABEL, c.text))
-                .child(txt("Up to 32 characters.", META, c.secondary)),
-        )
-        .child(input_field(
-            "settings-nickname",
-            &s.nickname_edit,
-            "Assistant name",
-            "Tot",
-            c,
-            move |root: &mut S| &mut write(root).nickname_edit,
-        ))
-        .child(primary_button(
-            "settings-save-nickname",
-            "Save",
-            !can_write || !valid_bot_name(&s.nickname_edit.text),
-            c,
-            move |root: &mut S| write(root).save_nickname_edit(),
-        ));
-
-    body = body.child(
-        col()
-            .w_full()
-            .gap(8.)
-            .child(txt("IDENTITY", SECTION_TITLE, c.muted))
-            .child(card_box(
-                col()
-                    .w_full()
-                    .padding(12.)
-                    .gap(12.)
-                    .child(owner_row)
-                    .child(el().w_full().h(1.).fill(c.edge_soft))
-                    .child(nickname_row),
-                c,
-                10.,
-            )),
-    );
-
-    let toggle_row = |title: &str,
-                      desc: &str,
-                      key: &'static str,
-                      checked: bool,
-                      on_press: fn(&mut DesktopSurfacesState)| {
-        row()
-            .w_full()
-            .gap(10.)
-            .items_center()
-            .child(
-                col()
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.)
-                    .gap(2.)
-                    .child(txt(title, LABEL, c.text))
-                    .child(txt(desc, META, c.secondary).w_full().wrap()),
-            )
-            .child(toggle_pill(
-                key,
-                title,
-                checked,
-                !can_write,
-                c,
-                move |root: &mut S| on_press(write(root)),
-            ))
+    let field_control = |input: El, save: El| {
+        let group = row().gap(8.).items_center().child(input).child(save);
+        if narrow { group.w_full() } else { group.w(232.) }
     };
-
-    body = body.child(
-        col()
-            .w_full()
-            .gap(8.)
-            .child(txt("CONVERSATION", SECTION_TITLE, c.muted))
-            .child(card_box(
-                col()
-                    .w_full()
-                    .padding(12.)
-                    .gap(12.)
-                    .child(toggle_row(
-                        "Detailed replies",
-                        "Include extra context and reasoning in Tot’s replies.",
-                        "settings-detailed-replies",
-                        s.host_prefs.detailed_replies,
-                        DesktopSurfacesState::toggle_detailed_replies,
-                    ))
-                    .child(el().w_full().h(1.).fill(c.edge_soft))
-                    .child(toggle_row(
-                        "Progress updates",
-                        "Share intermediate status while background work runs.",
-                        "settings-progress-updates",
-                        s.host_prefs.progress_updates,
-                        DesktopSurfacesState::toggle_progress_updates,
-                    ))
-                    .child(el().w_full().h(1.).fill(c.edge_soft))
-                    .child(toggle_row(
-                        "Suggest my next message",
-                        "Show a likely follow-up prompt in an empty composer.",
-                        "settings-prompt-suggestions",
-                        s.host_prefs.prompt_suggestions,
-                        DesktopSurfacesState::toggle_prompt_suggestions,
-                    )),
-                c,
-                10.,
-            )),
+    let owner = preference_row(
+        "Your name",
+        "What Tot calls you.",
+        field_control(
+            input_field(
+                "settings-owner-name", &s.owner_name_edit, "Your name", "Your name", c,
+                move |root: &mut S| &mut write(root).owner_name_edit,
+            ),
+            primary_button(
+                "settings-save-owner-name", "Save", !can_write || !valid_owner_name(&s.owner_name_edit.text), c,
+                move |root: &mut S| write(root).save_owner_name_edit(),
+            ),
+        ),
+        narrow,
+        c,
     );
+    let nickname = preference_row(
+        "Assistant name",
+        "The name shown in your main chat.",
+        field_control(
+            input_field(
+                "settings-nickname", &s.nickname_edit, "Assistant name", "Tot", c,
+                move |root: &mut S| &mut write(root).nickname_edit,
+            ),
+            primary_button(
+                "settings-save-nickname", "Save", !can_write || !valid_bot_name(&s.nickname_edit.text), c,
+                move |root: &mut S| write(root).save_nickname_edit(),
+            ),
+        ),
+        narrow,
+        c,
+    );
+    let separator = || el().w_full().h(1.).fill(c.edge_soft);
+    let group = |title: &str, rows: Vec<El>| {
+        let mut card = col().w_full().padding(14.).gap(13.);
+        for (i, item) in rows.into_iter().enumerate() {
+            if i != 0 { card = card.child(separator()); }
+            card = card.child(item);
+        }
+        col().w_full().gap(8.)
+            .child(txt(title, SECTION_TITLE, c.text))
+            .child(card_box(card, c, 10.))
+    };
+    body = body.child(group("Identity", vec![owner, nickname]));
+
+    let toggle_row = |title: &str, desc: &str, key: &'static str, checked: bool,
+                      on_press: fn(&mut DesktopSurfacesState)| {
+        preference_row(
+            title, desc,
+            toggle_pill(key, title, checked, !can_write, c, move |root: &mut S| on_press(write(root))),
+            false,
+            c,
+        )
+    };
+    body = body.child(group("Conversation", vec![
+        toggle_row(
+            "Detailed replies", "Include extra context and reasoning in Tot’s replies.",
+            "settings-detailed-replies", s.host_prefs.detailed_replies, DesktopSurfacesState::toggle_detailed_replies,
+        ),
+        toggle_row(
+            "Progress updates", "Share intermediate status while background work runs.",
+            "settings-progress-updates", s.host_prefs.progress_updates, DesktopSurfacesState::toggle_progress_updates,
+        ),
+        toggle_row(
+            "Suggest my next message", "Show a likely follow-up prompt in an empty composer.",
+            "settings-prompt-suggestions", s.host_prefs.prompt_suggestions, DesktopSurfacesState::toggle_prompt_suggestions,
+        ),
+    ]));
 
     let instructions_len = s.instructions_edit.text.chars().count();
     let instructions_valid = instructions_len <= 6000;
@@ -422,7 +358,7 @@ pub fn settings_general_body<S: 'static>(
         col()
             .w_full()
             .gap(8.)
-            .child(txt("CUSTOM INSTRUCTIONS", SECTION_TITLE, c.muted))
+            .child(txt("Custom instructions", SECTION_TITLE, c.text))
             .child(card_box(
                 col()
                     .w_full()

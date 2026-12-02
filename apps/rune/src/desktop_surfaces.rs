@@ -5,6 +5,7 @@
 //! Appearance overrides.
 
 mod client;
+pub(crate) mod hosting;
 mod models;
 mod qr;
 pub mod self_update;
@@ -70,6 +71,7 @@ pub struct DesktopSurfacesState {
     pub(crate) active: Option<DesktopSurface>,
     pub(crate) settings_tab: SettingsTab,
     pub(crate) settings_search: TextEdit,
+    pub(crate) settings_directory_open: bool,
     pub(crate) appearance_target: AppearanceTarget,
 
     // General / Appearance / Hapstack
@@ -131,6 +133,13 @@ pub struct DesktopSurfacesState {
     pub(crate) lead_model_data: Option<LeadModelSnapshot>,
     pub(crate) lead_model_picker_open: bool,
     pub(crate) lead_model_search: TextEdit,
+    // The main conversation composer's picker over the same lead model state.
+    pub(crate) composer_model_open: bool,
+    pub(crate) composer_model_search: TextEdit,
+    pub(crate) composer_model_error: Option<String>,
+    pub(crate) composer_model_switching: bool,
+    /// Opened while the cached state said locked: open once the fresh read says it isn't.
+    composer_model_wanted: bool,
     pub(crate) provider_editing_id: Option<String>,
     pub(crate) provider_edit_name: TextEdit,
     pub(crate) provider_edit_binary: TextEdit,
@@ -180,6 +189,7 @@ pub struct DesktopSurfacesState {
     pub(crate) updates_confirm_install: bool,
     pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
     pub(crate) client_update_phase: self_update::ClientUpdatePhase,
+    client_update_install: Latest<Result<(), self_update::ClientUpdatePhase>>,
     pub(crate) client_update_confirm_install: bool,
     pub(crate) client_update_last_notice: Option<String>,
     pub(crate) client_update_progress: self_update::DownloadProgressTracker,
@@ -258,6 +268,7 @@ impl DesktopSurfacesState {
             active: None,
             settings_tab: SettingsTab::General,
             settings_search: TextEdit::new(""),
+            settings_directory_open: false,
             appearance_target,
             host_prefs: HostPreferences::default(),
             owner_name_saved: None,
@@ -304,6 +315,11 @@ impl DesktopSurfacesState {
             lead_model_data: None,
             lead_model_picker_open: false,
             lead_model_search: TextEdit::new(""),
+            composer_model_open: false,
+            composer_model_search: TextEdit::new(""),
+            composer_model_error: None,
+            composer_model_switching: false,
+            composer_model_wanted: false,
             provider_editing_id: None,
             provider_edit_name: TextEdit::new(""),
             provider_edit_binary: TextEdit::new(""),
@@ -371,6 +387,7 @@ impl DesktopSurfacesState {
             updates_load: Latest::default(),
             client_update_check: Latest::default(),
             client_update_download: Latest::default(),
+            client_update_install: Latest::default(),
             mutation: Latest::default(),
             next_sync: 15.0,
         }
@@ -394,6 +411,7 @@ impl DesktopSurfacesState {
         self.updates_load.set_waker(waker.clone());
         self.client_update_check.set_waker(waker.clone());
         self.client_update_download.set_waker(waker.clone());
+        self.client_update_install.set_waker(waker.clone());
         self.mutation.set_waker(waker);
     }
 
@@ -410,6 +428,8 @@ impl DesktopSurfacesState {
 
     pub fn startup_load(&mut self) {
         self.request_settings_load();
+        // The main composer shows the lead model, so it is read once up front.
+        self.request_lead_model_load();
     }
 
     pub fn scopes(&self) -> AccessScopes {
@@ -440,6 +460,8 @@ impl DesktopSurfacesState {
         self.active = Some(surface);
         match surface {
             DesktopSurface::Settings => {
+                self.settings_search = TextEdit::new("");
+                self.settings_directory_open = false;
                 self.settings_error = None;
                 self.settings_notice = None;
                 self.request_settings_load();
@@ -459,6 +481,19 @@ impl DesktopSurfacesState {
         self.open(DesktopSurface::Settings);
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn open_desktop_updates(&mut self) {
+        self.settings_tab = SettingsTab::Updates;
+        self.open(DesktopSurface::Settings);
+        self.request_client_update_check();
+    }
+
+    pub(crate) fn open_persona_creator(&mut self) {
+        self.settings_tab = SettingsTab::Personas;
+        self.reset_persona_form();
+        self.open(DesktopSurface::Settings);
+    }
+
     #[allow(dead_code)]
     pub fn open_usage(&mut self) {
         self.open(DesktopSurface::Usage);
@@ -474,6 +509,8 @@ impl DesktopSurfacesState {
 
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
         self.settings_tab = tab;
+        self.settings_search = TextEdit::new("");
+        self.settings_directory_open = false;
         self.settings_error = None;
         self.settings_notice = None;
         self.load_active_settings_tab();
@@ -665,6 +702,14 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.lead_model_data = Some(data);
+                    if std::mem::take(&mut self.composer_model_wanted) {
+                        if let Some(reason) = self.lead_model_lock() {
+                            self.composer_model_error = Some(reason.to_owned());
+                        } else {
+                            self.composer_model_open = true;
+                            self.composer_model_search = TextEdit::new("");
+                        }
+                    }
                 }
                 Err(error) => {
                     if self.settings_tab == SettingsTab::Providers && self.providers_data.is_some() {
@@ -769,6 +814,14 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
+        if let Some(result) = self.client_update_install.take() {
+            match result {
+                Ok(()) => self.pending_quit = true,
+                Err(phase) => self.client_update_phase = phase,
+            }
+            changed = true;
+        }
+
         if let Some(result) = self.client_update_download.take() {
             let current_offer = match &self.client_update_phase {
                 self_update::ClientUpdatePhase::Downloading { offer, .. } => Some(offer.clone()),
@@ -845,6 +898,10 @@ impl DesktopSurfacesState {
                 Ok(MutationOutcome::LeadModelSelected(msg)) => {
                     self.lead_model_picker_open = false;
                     self.lead_model_search = TextEdit::new("");
+                    self.composer_model_open = false;
+                    self.composer_model_search = TextEdit::new("");
+                    self.composer_model_switching = false;
+                    self.composer_model_error = None;
                     self.settings_notice = Some(msg);
                     self.settings_error = None;
                     self.request_lead_model_load();
@@ -895,6 +952,10 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                 }
                 Err(error) => {
+                    if self.composer_model_switching {
+                        self.composer_model_switching = false;
+                        self.composer_model_error = Some(error.clone());
+                    }
                     self.settings_error = Some(error);
                     self.settings_notice = None;
                 }
@@ -1833,6 +1894,128 @@ impl DesktopSurfacesState {
         });
     }
 
+    /// What the lead model reads as wherever it is shown: Settings › Providers and the main
+    /// conversation's composer. `None` until the host's state has been read.
+    pub(crate) fn lead_model_label(&self) -> Option<String> {
+        let lm = self.lead_model_data.as_ref()?;
+        let ready = lm.ready_providers();
+        Some(if lm.is_coordinator_managed() {
+            if lm.coordinator_backend.as_deref() == Some("paused") {
+                "Coordinator paused".to_owned()
+            } else {
+                lm.coordinator_selection_label
+                    .clone()
+                    .unwrap_or_else(|| "Coordinator choice required".into())
+            }
+        } else if let Some(sel) = &lm.selection {
+            let matched = ready
+                .iter()
+                .find(|p| p.provider_instance_id == sel.provider_id)
+                .and_then(|p| p.models.iter().find(|m| m.id == sel.model_id));
+            if let Some(m) = matched {
+                m.display_label().to_owned()
+            } else {
+                let title = if sel.model_title.is_empty() { &sel.model_id } else { &sel.model_title };
+                format!("{title} (unavailable)")
+            }
+        } else if !ready.is_empty() {
+            "Choose a model".to_owned()
+        } else {
+            "No ready models in Tot".to_owned()
+        })
+    }
+
+    /// Why the lead model can't be changed from here right now, if it can't: the coordinator
+    /// owns it, work is still running, or this connection lacks settings:write.
+    pub(crate) fn lead_model_lock(&self) -> Option<&'static str> {
+        let lm = self.lead_model_data.as_ref()?;
+        if lm.is_coordinator_managed() {
+            Some("Managed by the Tot coordinator in Host & devices.")
+        } else if lm.active_work {
+            Some("Locked while work is running. Finish or reconcile the current work first.")
+        } else if !self.client.scopes().can_write_settings {
+            Some("Changing the lead model requires settings:write access.")
+        } else {
+            None
+        }
+    }
+
+    /// Opens or closes the composer's model list. Opening re-reads the host's state (and, on
+    /// Tot T3, its model catalog) so the list and its lock reflect the moment it opens.
+    pub(crate) fn toggle_composer_model_picker(&mut self) {
+        if self.composer_model_open {
+            self.composer_model_open = false;
+            return;
+        }
+        self.composer_model_error = None;
+        let locked = self.lead_model_data.is_none() || self.lead_model_lock().is_some();
+        if locked {
+            self.composer_model_wanted = true;
+        } else {
+            self.composer_model_open = true;
+            self.composer_model_search = TextEdit::new("");
+        }
+        if self.lead_model_load.is_pending() {
+            return;
+        }
+        let refresh_catalog = self.client.scopes().can_write_settings
+            && self.lead_model_data.as_ref().is_some_and(LeadModelSnapshot::is_tot_t3);
+        let client = self.client.clone();
+        self.lead_model_load.request((), move |_| {
+            if refresh_catalog {
+                let _ = client.refresh_chat_catalog();
+            }
+            client.fetch_lead_model_state()
+        });
+    }
+
+    /// Chooses a lead model from the composer, through the same checks and request as Settings.
+    pub(crate) fn choose_composer_model(&mut self, provider_id: String, model_id: String, label: String) {
+        self.composer_model_error = None;
+        let was_pending = self.mutation.is_pending();
+        let before = self.settings_error.clone();
+        self.choose_lead_model(provider_id, model_id, label);
+        if !was_pending && self.mutation.is_pending() {
+            self.composer_model_switching = true;
+        } else if self.settings_error != before {
+            self.composer_model_error = self.settings_error.clone();
+        } else {
+            // The current model again: nothing to change.
+            self.composer_model_open = false;
+        }
+    }
+
+    pub(crate) fn choose_composer_option(&mut self, id: &str, value: serde_json::Value) {
+        if self.mutation.is_pending() { return; }
+        if let Some(reason) = self.lead_model_lock() {
+            self.composer_model_error = Some(reason.to_owned());
+            return;
+        }
+        let Some(snapshot) = &self.lead_model_data else { return };
+        let Some((selection, model)) = snapshot.current_model() else { return };
+        let Some(setting) = model.options.iter().find(|o| o.id == id && o.accepts(&value)) else { return };
+        let mut options: serde_json::Map<_, _> = model.options.iter().filter_map(|o| {
+            Some((o.id.clone(), o.value(&selection.options)?))
+        }).collect();
+        options.insert(id.to_owned(), value);
+        let selection = selection.clone();
+        let use_tot_t3 = snapshot.is_tot_t3();
+        let label = setting.label.clone();
+        self.composer_model_switching = true;
+        self.composer_model_error = None;
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.write_lead_selection(&selection.provider_id, &selection.model_id, use_tot_t3,
+                Some(options), selection.runtime_mode.as_deref())?;
+            Ok(MutationOutcome::LeadModelSelected(format!("{label} updated.")))
+        });
+    }
+
+    pub(crate) fn close_composer_model_picker(&mut self) {
+        self.composer_model_open = false;
+        self.composer_model_search = TextEdit::new("");
+    }
+
     pub(crate) fn toggle_lead_model_picker(&mut self) {
         if let Some(lm) = &self.lead_model_data
             && (lm.active_work || lm.is_coordinator_managed())
@@ -2422,6 +2605,17 @@ impl DesktopSurfacesState {
         self.client_update_phase = self_update::ClientUpdatePhase::Installing {
             version: version.clone(),
         };
+        if hosting::coordinates_local_host() {
+            self.client_update_install.request((), move |_| {
+                hosting::install_local(staged.clone()).map_err(|message| self_update::ClientUpdatePhase::Error {
+                    context: self_update::ErrorContext::Install,
+                    message,
+                    retained_offer: Some(offer),
+                    retained_staged: Some(staged),
+                })
+            });
+            return;
+        }
         match self_update::start_update_helper(
             &self.client_update_env,
             &staged,

@@ -62,7 +62,8 @@ test("remote update persists through backend restart and completes only for the 
 test("updates reject unavailable owners, stale targets and competing desktop owners", async (t) => {
   const f = await fixture(t);
   await assert.rejects(f.host.request(target), /Open Tot/);
-  f.controller();
+  assert.throws(() => f.controller({ instanceId: "replaced" }), /selected Tot host changed/);
+  f.controller({ instanceId: "same-host" });
   await assert.rejects(f.host.request(old), /offered Tot version changed/);
   assert.throws(() => f.host.controller({ id: "other", version: old }), /Another hosting desktop/);
   f.advance();

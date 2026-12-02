@@ -1,0 +1,546 @@
+//! Stop and cancel requests carry the identity captured from the verified run.
+use super::{Colors, META, label};
+use crate::{Page, State, host::Host};
+use rune::{Cursor, El, Latest, col, el, row};
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Main {
+        session: String,
+        epoch: String,
+        thread: String,
+        run: String,
+    },
+    Worker {
+        thread: String,
+        run: String,
+    },
+    Paused {
+        environment: String,
+        thread: String,
+        run: String,
+    },
+    Queued {
+        environment: String,
+        thread: String,
+        run: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkerDetail {
+    environment_id: String,
+    thread_id: String,
+    run_id: String,
+    status: String,
+    #[serde(default)]
+    supports_exact_control: bool,
+    #[serde(default)]
+    queue: Vec<QueuedRun>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuedRun {
+    run_id: String,
+    held: bool,
+    ordinal: Option<u64>,
+    summary: Option<String>,
+    #[serde(default)]
+    can_cancel: bool,
+}
+
+impl WorkerDetail {
+    fn queued(&self, run_id: &str) -> Option<Target> {
+        (self.supports_exact_control
+            && self
+                .queue
+                .iter()
+                .any(|run| run.run_id == run_id && run.can_cancel))
+        .then(|| Target::Queued {
+            environment: self.environment_id.clone(),
+            thread: self.thread_id.clone(),
+            run: run_id.to_owned(),
+        })
+    }
+}
+
+impl Target {
+    fn current(s: &State) -> Option<Self> {
+        if !s.can_operate {
+            return None;
+        }
+        match &s.page {
+            Page::Main => {
+                let session = s.activity.coordinator_session()?;
+                if !matches!(session.state.as_str(), "running" | "waiting") {
+                    return None;
+                }
+                Some(Self::Main {
+                    session: session.id.clone(),
+                    epoch: session.epoch.clone()?,
+                    thread: session.thread_id.clone()?,
+                    run: session.active_run_id.clone()?,
+                })
+            }
+            Page::Worker { project, thread } => {
+                if let Some(detail) = s.turn_control.detail(s)
+                    && detail.status == "paused"
+                    && detail.supports_exact_control
+                {
+                    return Some(Self::Paused {
+                        environment: detail.environment_id.clone(),
+                        thread: thread.clone(),
+                        run: detail.run_id.clone(),
+                    });
+                }
+                let channel = s.catalog.project_bots.iter().find(|c| c.id == *project)?;
+                let run = &channel.workers.iter().find(|w| w.thread_id == *thread)?.run;
+                if run.paused
+                    || !matches!(
+                        run.status.as_str(),
+                        "running" | "in_progress" | "waiting" | "starting"
+                    )
+                {
+                    return None;
+                }
+                Some(Self::Worker {
+                    thread: thread.clone(),
+                    run: run.active_run_id.as_ref().or(run.run_id.as_ref())?.clone(),
+                })
+            }
+            Page::Project(_) => None,
+        }
+    }
+    pub(crate) fn request(&self) -> (&'static str, serde_json::Value) {
+        match self {
+            Self::Main {
+                session,
+                epoch,
+                thread,
+                run,
+            } => (
+                "/api/chat/interrupt",
+                json!({"sessionId":session,"epoch":epoch,"threadId":thread,"runId":run}),
+            ),
+            Self::Worker { thread, run } => (
+                "/api/agent/stop",
+                json!({"threadId":thread,"runId":run,"stopMode":"stop"}),
+            ),
+            Self::Paused {
+                environment,
+                thread,
+                run,
+            }
+            | Self::Queued {
+                environment,
+                thread,
+                run,
+            } => (
+                "/api/agent/native-control",
+                json!({
+                    "action": if matches!(self, Self::Paused { .. }) { "stop" } else { "cancel-queued" },
+                    "environmentId":environment,"threadId":thread,"runId":run,
+                }),
+            ),
+        }
+    }
+    fn thread(&self) -> Option<&str> {
+        match self {
+            Self::Main { .. } => None,
+            Self::Worker { thread, .. }
+            | Self::Paused { thread, .. }
+            | Self::Queued { thread, .. } => Some(thread),
+        }
+    }
+    fn visible_in(&self, page: &Page) -> bool {
+        match page {
+            Page::Main => self.thread().is_none(),
+            Page::Worker { thread, .. } => self.thread() == Some(thread),
+            Page::Project(_) => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Control {
+    sending: Option<Target>,
+    cooling: Option<(Target, f64)>,
+    error: Option<(Target, String)>,
+    delivery: Latest<Result<bool, String>>,
+    worker_thread: Option<String>,
+    detail: Option<WorkerDetail>,
+    read: Latest<(String, Result<WorkerDetail, String>)>,
+    next_read: f64,
+}
+
+impl Control {
+    fn detail(&self, s: &State) -> Option<&WorkerDetail> {
+        let detail = self.detail.as_ref()?;
+        (s.can_operate
+            && matches!(&s.page, Page::Worker { thread, .. } if *thread == detail.thread_id))
+        .then_some(detail)
+    }
+    fn busy(&self, target: &Target) -> bool {
+        self.sending.is_some() || self.pending_on(target)
+    }
+    fn pending_on(&self, target: &Target) -> bool {
+        self.sending.as_ref() == Some(target)
+            || self
+                .cooling
+                .as_ref()
+                .is_some_and(|(sent, _)| sent == target)
+    }
+    fn stop(&mut self, target: Target, host: Host, wake: Option<&rune::Waker>) {
+        if self.busy(&target) {
+            return;
+        }
+        if let Some(waker) = wake {
+            self.delivery.set_waker(waker.clone());
+        }
+        self.sending = Some(target.clone());
+        self.error = None;
+        self.delivery
+            .request((), move |_| host.interrupt_turn(&target));
+    }
+    fn load_detail(&mut self, thread: String, host: Host, wake: Option<&rune::Waker>) {
+        if let Some(waker) = wake {
+            self.read.set_waker(waker.clone());
+        }
+        self.read.request((), move |_| {
+            let result = host.worker_control_detail(&thread).and_then(|detail| {
+                if detail.thread_id == thread
+                    && !detail.environment_id.is_empty()
+                    && !detail.run_id.is_empty()
+                {
+                    Ok(detail)
+                } else {
+                    Err("The host returned a different worker or run.".into())
+                }
+            });
+            (thread, result)
+        });
+    }
+}
+
+pub(crate) fn poll(s: &mut State, now: f64) -> bool {
+    let current = match &s.page {
+        Page::Worker { thread, .. } if s.can_operate => Some(thread.clone()),
+        _ => None,
+    };
+    let state = &mut s.turn_control;
+    let mut changed = state.worker_thread != current;
+    if changed {
+        state.worker_thread = current.clone();
+        state.detail = None;
+        state.next_read = now;
+        if state
+            .error
+            .as_ref()
+            .is_some_and(|(target, _)| !target.visible_in(&s.page))
+        {
+            state.error = None;
+        }
+    }
+    if let Some((thread, result)) = state.read.take()
+        && current.as_ref() == Some(&thread)
+    {
+        match result {
+            Ok(detail) => state.detail = Some(detail),
+            Err(_) => state.detail = None,
+        }
+        changed = true;
+    }
+    if let Some(result) = state.delivery.take()
+        && let Some(target) = state.sending.take()
+    {
+        match result {
+            Ok(true) => {
+                if let Some(detail) = state.detail.as_mut()
+                    && target.thread() == Some(&detail.thread_id)
+                {
+                    match &target {
+                        Target::Queued { run, .. } => {
+                            detail.queue.retain(|entry| entry.run_id != *run)
+                        }
+                        Target::Paused { .. } => detail.status = "stopped".into(),
+                        _ => {}
+                    }
+                }
+                state.cooling = Some((target, now + 6.));
+            }
+            Ok(false) => {
+                state.cooling = Some((target.clone(), now + 6.));
+                let message = if matches!(target, Target::Queued { .. }) {
+                    "Waiting for the host to confirm cancellation."
+                } else {
+                    "Waiting for the host to confirm the stop."
+                };
+                state.error = Some((target, message.into()));
+            }
+            Err(message) => state.error = Some((target, message)),
+        }
+        // Supersede any read begun before this mutation was acknowledged.
+        if let Some(thread) = current.clone() {
+            state.load_detail(thread, s.host.clone(), s.wake.as_ref());
+            state.next_read = now + 8.;
+        }
+        s.activity.refresh_coordinator_if_idle(&s.host);
+        s.refresh_catalog();
+        changed = true;
+    }
+    let state = &mut s.turn_control;
+    if state
+        .cooling
+        .as_ref()
+        .is_some_and(|(_, deadline)| now >= *deadline)
+    {
+        state.cooling = None;
+        changed = true;
+    }
+    if let Some(thread) = current
+        && now >= state.next_read
+        && (changed || !state.read.is_pending())
+    {
+        state.load_detail(thread, s.host.clone(), s.wake.as_ref());
+        state.next_read = now + 8.;
+    }
+    changed
+}
+
+pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
+    let target = Target::current(s)?;
+    let busy = s.turn_control.busy(&target);
+    let pending = s.turn_control.pending_on(&target);
+    let help = if pending {
+        "Stop requested"
+    } else if matches!(target, Target::Paused { .. }) {
+        "Stop paused worker"
+    } else {
+        "Stop this turn"
+    };
+    Some(
+        row()
+            .key("stop-turn")
+            .min_h(32.)
+            .px(8.)
+            .items_center()
+            .gap(6.)
+            .radius(7.)
+            .role("button")
+            .focusable(true)
+            .disabled(busy)
+            .label(help)
+            .help(help)
+            .cursor(Cursor::Pointer)
+            .hover_fill(c.hover)
+            .child(el().size(9., 9.).radius(2.).fill(c.secondary))
+            .child(label(
+                if pending { "Stopping…" } else { "Stop" },
+                META,
+                c.secondary,
+            ))
+            .on_press(move |s: &mut State| {
+                if Target::current(s).as_ref() == Some(&target) {
+                    s.turn_control
+                        .stop(target.clone(), s.host.clone(), s.wake.as_ref());
+                }
+            }),
+    )
+}
+
+pub(super) fn queue(s: &State, c: &Colors, width: f32) -> Option<El> {
+    let detail = s.turn_control.detail(s)?;
+    if detail.queue.is_empty() {
+        return None;
+    }
+    let mut list = col().gap(2.).w_full().max_h(124.).scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    });
+    for (index, run) in detail.queue.iter().enumerate() {
+        let ordinal = run.ordinal.unwrap_or(index as u64 + 1);
+        let title = format!("Message {ordinal}{}", if run.held { " · Held" } else { "" });
+        let mut text = col()
+            .grow(1.)
+            .min_w(0.)
+            .child(label(&title, META, c.secondary));
+        if let Some(summary) = &run.summary
+            && !summary.is_empty()
+        {
+            text = text.child(label(summary, META, c.muted).w_full().max_lines(1));
+        }
+        let mut line = row().gap(8.).items_center().w_full().child(text);
+        if let Some(target) = detail.queued(&run.run_id) {
+            let busy = s.turn_control.busy(&target);
+            let pending = s.turn_control.pending_on(&target);
+            let run = run.run_id.clone();
+            line = line.child(
+                row()
+                    .key(format!("cancel-queued/{run}"))
+                    .min_h(30.)
+                    .px(8.)
+                    .items_center()
+                    .radius(7.)
+                    .role("button")
+                    .focusable(true)
+                    .disabled(busy)
+                    .label(format!("Cancel queued message {ordinal}"))
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(c.hover)
+                    .child(label(
+                        if pending { "Cancelling…" } else { "Cancel" },
+                        META,
+                        c.secondary,
+                    ))
+                    .on_press(move |s: &mut State| {
+                        if s.turn_control
+                            .detail(s)
+                            .and_then(|detail| detail.queued(&run))
+                            .as_ref()
+                            == Some(&target)
+                        {
+                            s.turn_control
+                                .stop(target.clone(), s.host.clone(), s.wake.as_ref());
+                        }
+                    }),
+            );
+        }
+        list = list.child(line);
+    }
+    Some(
+        col()
+            .key("worker-queue")
+            .role("region")
+            .label("Queued messages")
+            .w(width)
+            .gap(4.)
+            .px(12.)
+            .py(7.)
+            .radius(8.)
+            .fill(c.card)
+            .child(label("Queued messages", META, c.text))
+            .child(list),
+    )
+}
+
+pub(super) fn error(s: &State) -> Option<&str> {
+    if let Some((target, msg)) = &s.turn_control.error
+        && s.can_operate
+    {
+        let current = match target {
+            Target::Queued { run, .. } => {
+                s.turn_control
+                    .detail(s)
+                    .and_then(|detail| detail.queued(run))
+                    .as_ref()
+                    == Some(target)
+            }
+            _ => Target::current(s).as_ref() == Some(target),
+        };
+        if current {
+            return Some(msg.as_str());
+        }
+    }
+    let detail = s.turn_control.detail(s)?;
+    (!detail.supports_exact_control && (detail.status == "paused" || !detail.queue.is_empty()))
+        .then_some("Update the Tot host to stop paused work or cancel queued messages here.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_control_uses_exact_worker_queue_and_pause_bindings() {
+        let mut s = crate::tests::state("http://127.0.0.1:1", false);
+        s.can_operate = true;
+        s.page = Page::Worker {
+            project: "bot".into(),
+            thread: "worker".into(),
+        };
+        let response = json!({
+            "environmentId":"env", "threadId":"worker", "runId":"paused", "status":"paused",
+            "supportsExactControl":true,
+            "queue":[
+                {"runId":"ordinal-3","held":true,"ordinal":3,"canCancel":true},
+                {"runId":"handoff-4","held":true,"ordinal":4,"canCancel":false}
+            ],
+        });
+        s.turn_control.detail = Some(serde_json::from_value(response.clone()).unwrap());
+        assert_eq!(
+            Target::current(&s).unwrap().request(),
+            (
+                "/api/agent/native-control",
+                json!({"action":"stop","environmentId":"env","threadId":"worker","runId":"paused"})
+            )
+        );
+        let detail = s.turn_control.detail(&s).unwrap();
+        assert_eq!(
+            detail.queued("ordinal-3").unwrap().request(),
+            (
+                "/api/agent/native-control",
+                json!({"action":"cancel-queued","environmentId":"env","threadId":"worker","runId":"ordinal-3"})
+            )
+        );
+        assert!(detail.queued("paused").is_none());
+        assert!(detail.queued("handoff-4").is_none());
+        s.page = Page::Worker {
+            project: "bot".into(),
+            thread: "another".into(),
+        };
+        assert!(Target::current(&s).is_none());
+        assert!(s.turn_control.detail(&s).is_none());
+        s.page = Page::Worker {
+            project: "bot".into(),
+            thread: "worker".into(),
+        };
+        let mut old = response.clone();
+        old.as_object_mut().unwrap().remove("supportsExactControl");
+        s.turn_control.detail = Some(serde_json::from_value(old).unwrap());
+        assert!(Target::current(&s).is_none());
+        assert!(
+            s.turn_control
+                .detail(&s)
+                .unwrap()
+                .queued("ordinal-3")
+                .is_none()
+        );
+        assert!(error(&s).unwrap().contains("Update the Tot host"));
+        s.can_operate = false;
+        assert!(error(&s).is_none());
+        assert!(s.turn_control.detail(&s).is_none());
+
+        s.can_operate = true;
+        s.page = Page::Worker {
+            project: "project".into(),
+            thread: "child".into(),
+        };
+        let mut visible = response;
+        visible["threadId"] = json!("child");
+        s.turn_control.detail = Some(serde_json::from_value(visible).unwrap());
+        let mut rt = rune::Runtime::new(s, crate::view, (1180., 760.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        let elements = rt.elements();
+        for (key, label) in [
+            ("worker-queue", "Queued messages"),
+            ("cancel-queued/ordinal-3", "Cancel queued message 3"),
+            ("stop-turn", "Stop paused worker"),
+        ] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|item| item.key.as_deref() == Some(key)
+                        && item.label.as_deref() == Some(label)),
+                "missing {key}"
+            );
+        }
+        assert!(
+            !elements
+                .iter()
+                .any(|item| item.key.as_deref() == Some("cancel-queued/handoff-4"))
+        );
+    }
+}

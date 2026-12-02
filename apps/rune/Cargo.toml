@@ -12,6 +12,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df25959
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740", default-features = false, features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+flate2 = "1"
+base64 = "0.22"
+time = { version = "0.3", features = ["formatting"] }
 
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 sha2 = "0.11"
@@ -19,8 +22,18 @@ uuid = { version = "1", features = ["v4"] }
 
 # Native Work area browser: system WebKit as a child view of the Rune window.
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-wry = { version = "0.58", default-features = false, features = ["os-webview", "x11"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview", "x11", "devtools"] }
 raw-window-handle = "0.6"
+
+# Enable WKWebView clipping and the browser's native Mac controls.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAppearance", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSSavePanel", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGPath"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSSet", "NSString", "NSURL", "block2"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKFindConfiguration", "WKFindResult", "WKSnapshotConfiguration", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "block2"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
