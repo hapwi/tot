@@ -1573,7 +1573,8 @@ fn mac_developer_id_team_identity_and_provenance() {
     verify_mac_release_provenance(&manifest("Developer ID Application: Example Dev (ABCDE12345)", "Notarized and stapled"), &id).unwrap();
     assert!(verify_mac_release_provenance(&manifest("Developer ID Application: Someone Else (ZZZZZ99999)", "Notarized and stapled"), &id).is_err());
     assert!(verify_mac_release_provenance(&manifest("Developer ID Application: Example Dev (ABCDE12345)", "Not performed"), &id).is_err());
-    let requirement = mac_designated_requirement(&id.team_id);
+    let requirement = mac_requirement_argument(&id.team_id);
+    assert!(requirement.starts_with("-R=anchor apple generic "));
     assert!(requirement.contains("identifier \"com.hapwi.tot\""));
     assert!(requirement.contains("certificate leaf[subject.OU] = \"ABCDE12345\""));
 }
