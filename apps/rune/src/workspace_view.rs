@@ -123,7 +123,11 @@ fn status_pill(status: &str, c: &Colors) -> El {
     let (bg, fg, border) = if urgent {
         (c.waiting, c.on_action, c.waiting)
     } else {
-        (c.status_bg(status), c.status(status), c.status(status).alpha(0.24))
+        (
+            c.status_bg(status),
+            c.status(status),
+            c.status(status).alpha(0.24),
+        )
     };
     let mut pill = row()
         .h(22.)
@@ -324,7 +328,11 @@ fn worker_button(
                 .min_w(0.)
                 .gap(3.)
                 .items_start()
-                .child(label(&worker.title, NAV, c.text).w_full().max_lines(2))
+                .child(
+                    label(worker.task_title(), NAV, c.text)
+                        .w_full()
+                        .max_lines(2),
+                )
                 .child(meta),
         )
         .child(status_pill(status, c))
@@ -344,9 +352,18 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .px(10.)
         .pt(if narrow { 8. } else { 6. });
 
+    nav = nav.child(
+        row()
+            .w_full()
+            .min_h(46.)
+            .px(10.)
+            .gap(9.)
+            .items_center()
+            .child(mark(s, None, 24., c))
+            .child(label("Tot", PAGE_TITLE, c.text)),
+    );
     let mut primary = col().w_full().gap(2.);
     if !s.embedded {
-        let main_selected = !s.in_flight && s.page == Page::Main && !s.desktop_navigation;
         let home = if s.desktop_navigation {
             utility("main-chat", "Main chat", c)
         } else {
@@ -356,12 +373,12 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             home.min_h(if narrow { 46. } else { 38. })
                 .py(5.)
                 .gap(10.)
-                .child(mark(s, None, 22., c))
-                .child(label(
-                    "Main chat",
-                    NAV,
-                    if main_selected { c.text } else { c.text },
-                )),
+                .child(
+                    el().size(22., 22.)
+                        .center()
+                        .child(glyph(&icons::CHAT, 16., c.secondary)),
+                )
+                .child(label("Main chat", NAV, c.text)),
         );
     }
 
@@ -411,6 +428,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .focusable(true)
         .on_press(|s: &mut State| {
             s.in_flight = true;
+            s.show_team = false;
             s.sidebar = false;
         })
         .child(
@@ -473,7 +491,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .w_full()
         .h(if narrow { 42. } else { 32. })
         .pl(10.)
-        .pr(if s.project_filter.text.is_empty() { 10. } else { 4. })
+        .pr(if s.project_filter.text.is_empty() {
+            10.
+        } else {
+            4.
+        })
         .gap(7.)
         .items_center()
         .fill(c.search)
@@ -529,7 +551,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         if !p.name.to_lowercase().contains(&filter) {
             continue;
         }
-        let selected = !s.in_flight && s.page == Page::Project(p.id.clone());
+        let selected = !s.in_flight
+            && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
             .min_h(if narrow { 44. } else { 34. })
             .py(4.)
@@ -545,6 +568,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                 .min_w(0.)
                 .max_lines(1),
             );
+        if selected {
+            item = item.fill(c.active);
+        }
         if let Some(state) = p.activity() {
             item = item.child(el().size(6., 6.).radius(3.).fill(c.status(state)));
         } else if p.workers.iter().any(|w| w.run.activity().is_some()) {
@@ -612,15 +638,11 @@ fn utility(route: &'static str, name: &str, c: &Colors) -> El {
 }
 
 fn panel_frame(panel: El, c: &Colors, narrow: bool) -> El {
+    let panel = panel.fill(c.bg);
     if narrow {
-        panel.fill(c.bg)
-    } else {
         panel
-            .fill(c.bg)
-            .radius(14.)
-            .continuous_corners()
-            .border_gradient(1., c.edge_top, c.edge)
-            .shadow(4., 18., c.shadow)
+    } else {
+        panel.border_sides([0., 0., 0., 1.], c.edge_soft)
     }
 }
 
@@ -762,7 +784,6 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             .continuous_corners()
             .clip_rounded(12.)
             .border_gradient(1., c.edge_top, c.edge)
-            .shadow(2., 10., c.shadow)
             .child(lead);
         for (worker, status) in active {
             card = card.child(worker_button(s, p, worker, status, c, narrow));
@@ -845,18 +866,139 @@ fn open_channels(c: &Colors) -> El {
         .on_press(|s: &mut State| s.sidebar = true)
 }
 
+fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -> El {
+    let mut pane = col()
+        .key("project-team")
+        .w(width)
+        .h_full()
+        .fill(c.bg)
+        .border_sides([0., 1., 0., 0.], c.edge_soft);
+    if compact {
+        pane = pane.child(open_channels(c));
+    }
+    pane = pane.child(
+        row()
+            .w_full()
+            .min_h(54.)
+            .px(16.)
+            .gap(9.)
+            .items_center()
+            .border_sides([0., 0., 1., 0.], c.edge_soft)
+            .child(label("Project team", TITLE, c.text)),
+    );
+    let project = Page::Project(p.id.clone());
+    let bot = row()
+        .key("team-chat")
+        .w_full()
+        .min_h(46.)
+        .px(10.)
+        .gap(10.)
+        .items_center()
+        .radius(7.)
+        .fill(if s.page == project { c.active } else { c.bg })
+        .hover_fill(c.hover)
+        .role("button")
+        .label("Open project chat")
+        .focusable(true)
+        .child(mark(s, Some(p), 26., c))
+        .child(
+            col()
+                .gap(2.)
+                .child(label(&p.name, NAV, c.text))
+                .child(label("Project bot", META, c.secondary)),
+        )
+        .on_press(move |s: &mut State| s.open(project.clone()));
+    let mut list = col()
+        .w_full()
+        .grow(1.)
+        .px(8.)
+        .pt(10.)
+        .gap(3.)
+        .scroll(ScrollSpec::default())
+        .child(bot);
+    let section = |name: &str| label(name, SECTION, c.muted).px(10.).pt(17.).pb(5.);
+    for active in [true, false] {
+        let mut added = false;
+        for worker in p
+            .workers
+            .iter()
+            .filter(|w| w.run.activity().is_some() == active)
+        {
+            if !added {
+                list = list.child(section(if active { "In progress" } else { "Recent work" }));
+                added = true;
+            }
+            let page = Page::Worker {
+                project: p.id.clone(),
+                thread: worker.thread_id.clone(),
+            };
+            let state = worker
+                .run
+                .activity()
+                .unwrap_or(match worker.run.status.as_str() {
+                    "completed" | "succeeded" => "Finished",
+                    "failed" => "Failed",
+                    "interrupted" | "cancelled" => "Stopped",
+                    other => other,
+                });
+            let model = worker
+                .run
+                .model
+                .as_deref()
+                .or(worker.run.driver_kind.as_deref());
+            let subtitle = match model {
+                Some(m) if m != worker.task_title() => format!("{state} · {m}"),
+                _ => state.to_owned(),
+            };
+            let title = worker.task_title();
+            list = list.child(
+                row()
+                    .key(format!("team/{}", worker.thread_id))
+                    .w_full()
+                    .min_h(52.)
+                    .px(10.)
+                    .py(7.)
+                    .gap(10.)
+                    .items_center()
+                    .radius(7.)
+                    .fill(if s.page == page { c.active } else { c.bg })
+                    .hover_fill(c.hover)
+                    .role("button")
+                    .label(format!("{title} · {subtitle}"))
+                    .focusable(true)
+                    .child(el().size(24., 24.).center().child(glyph(
+                        &icons::IN_FLIGHT,
+                        17.,
+                        c.status(state),
+                    )))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .shrink()
+                            .min_w(0.)
+                            .gap(3.)
+                            .child(label(title, NAV, c.text).w_full().max_lines(2))
+                            .child(label(&subtitle, META, c.secondary).w_full().max_lines(1)),
+                    )
+                    .on_press(move |s: &mut State| s.open(page.clone())),
+            );
+        }
+    }
+    pane.child(list)
+}
+
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let c = Colors::new(cx.system_dark());
     let width = cx.window_size().0;
     let narrow = s.embedded || width < 720.;
     let [top, right, bottom, left] = cx.safe_area();
-    let rail_width = (width * 0.19).clamp(220., 252.);
-    let inset = if narrow { 0. } else { 10. };
+    let rail_width = (width * 0.17).clamp(190., 224.);
+    let inset = 0.;
     let mut root = row()
         .w_full()
         .h_full()
         .fill(c.side)
-        .gap(if narrow { 0. } else { 6. })
+        .gap(0.)
         .pt(top + inset)
         .pl(left)
         .pr(right + inset)
@@ -886,6 +1028,26 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
     };
+    let split = !narrow && width >= 960. && project.is_some();
+    let team_width = if split {
+        (width * 0.22).clamp(214., 300.)
+    } else {
+        0.
+    };
+    if let Some(p) = project {
+        if !split && s.show_team {
+            return root.child(project_team(
+                s,
+                p,
+                &c,
+                width - left - right - if narrow { 0. } else { rail_width },
+                narrow,
+            ));
+        }
+        if split {
+            root = root.child(project_team(s, p, &c, team_width, false));
+        }
+    }
     let in_worker = matches!(s.page, Page::Worker { .. });
     let worker = match &s.page {
         Page::Worker { thread, .. } => {
@@ -896,11 +1058,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let title = match &s.page {
         Page::Main => "Tot",
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
-        Page::Worker { .. } => worker.map(|w| w.title.as_str()).unwrap_or(&s.worker_title),
+        Page::Worker { .. } => worker.map(|w| w.task_title()).unwrap_or(&s.worker_title),
     };
 
-    let margin = if narrow { 16. } else { 40. };
-    let panel_width = width - left - right - if narrow { 0. } else { rail_width + inset + 6. };
+    let margin = if narrow { 16. } else { 26. };
+    let panel_width = width
+        - left
+        - right
+        - if narrow {
+            0.
+        } else {
+            rail_width + inset + team_width
+        };
     let column = (panel_width - 2. * margin - if narrow { 0. } else { 2. }).clamp(1., 720.);
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
 
@@ -913,7 +1082,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if narrow {
         header_col = header_col.child(open_channels(&c));
     }
-    if in_worker && let Some(p) = project {
+    if !split
+        && in_worker
+        && let Some(p) = project
+    {
         let target = Page::Project(p.id.clone());
         header_col = header_col.child(
             row()
@@ -950,7 +1122,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let role_tag = if in_worker {
-        worker.map(|w| w.name()).unwrap_or("Worker")
+        "Worker"
     } else if project.is_some() {
         "Project bot"
     } else {
@@ -981,15 +1153,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(label(title, TITLE, c.text).shrink().min_w(0.).max_lines(2))
         .child(role_pill(role_tag, &c));
 
-    let mut headings = col()
-        .min_w(0.)
-        .grow(1.)
-        .shrink()
-        .gap(2.)
-        .items_start();
+    let mut headings = col().min_w(0.).grow(1.).shrink().gap(2.).items_start();
 
     if in_worker {
-        let model = worker.and_then(|w| w.run.model.as_deref()).filter(|m| !m.is_empty());
+        let model = worker
+            .and_then(|w| w.run.model.as_deref())
+            .filter(|m| !m.is_empty());
         let mut sub = row().gap(6.).items_center();
         if let Some(st) = live_status {
             sub = sub
@@ -998,14 +1167,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             sub = sub.child(label("Inactive", META, c.muted));
         }
-        if let Some(model_name) = model {
+        if let Some(model_name) = model.filter(|name| *name != title) {
             sub = sub
                 .child(label("·", META, c.muted))
                 .child(label(model_name, CODE_META, c.muted));
         }
-        headings = headings
-            .child(title_line)
-            .child(sub);
+        headings = headings.child(title_line).child(sub);
     } else {
         if let Some(st) = live_status {
             title_line = title_line.child(status_pill(st, &c));
@@ -1030,11 +1197,28 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         headings = headings.child(title_line);
     }
 
+    heading = heading.child(headings);
+    if !split && project.is_some() {
+        heading = heading.child(
+            row()
+                .key("open-team")
+                .min_h(44.)
+                .items_center()
+                .gap(6.)
+                .role("button")
+                .label("Show project team")
+                .focusable(true)
+                .child(glyph(&icons::IN_FLIGHT, 14., c.secondary))
+                .child(label("Team", NAV, c.text))
+                .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted))
+                .on_press(|s: &mut State| s.show_team = true),
+        );
+    }
     let header = col()
         .w_full()
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(header_col.child(heading.child(headings)));
+        .child(header_col.child(heading));
 
     let mut transcript = col()
         .key("transcript")
@@ -1078,7 +1262,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .w(column)
             .gap(6.)
             .items_start();
-        if mine {
+        let handoff = in_worker && message.is_handoff();
+        if mine || handoff {
             let foldable = body.chars().count() > 460 || body.lines().count() > 7;
             let folded = foldable && !s.expanded_messages.contains(body);
             let mut copy = label(body, BUBBLE_BODY, c.text)
@@ -1124,7 +1309,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         }),
                 );
             }
-            item = item.items_end().child(bubble);
+            if handoff {
+                item = item
+                    .child(label(speaker, SECTION, c.secondary))
+                    .child(bubble);
+            } else {
+                item = item.items_end().child(bubble);
+            }
         } else {
             let content = rune_kit::Markdown::new(body)
                 .autolink(true)
@@ -1192,8 +1383,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
-    if !in_worker && (s.page == Page::Main || project.is_some()) {
-        if s.can_chat {
+    if !in_worker && (s.page == Page::Main || project.is_some()) || s.steer_target().is_some() {
+        if s.can_chat || s.steer_target().is_some() {
             let sending = s.deliveries.contains_key(&s.page);
             let ready = !s.editor.text.trim().is_empty()
                 && s.editor.text.trim().chars().count() <= 20000

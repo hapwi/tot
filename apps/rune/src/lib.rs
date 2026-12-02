@@ -30,6 +30,13 @@ enum History {
     Unavailable,
 }
 
+#[derive(Clone)]
+struct DeliveryReceipt {
+    draft: String,
+    id: String,
+    worker: Option<(String, String)>,
+}
+
 struct State {
     host: Host,
     page: Page,
@@ -42,8 +49,10 @@ struct State {
     worker_title: String,
     editor: TextEdit,
     drafts: HashMap<Page, String>,
-    receipts: HashMap<Page, (String, String)>,
+    receipts: HashMap<Page, DeliveryReceipt>,
     sidebar: bool,
+    show_team: bool,
+    can_operate: bool,
     in_flight: bool,
     desktop_navigation: bool,
     project_filter: TextEdit,
@@ -132,6 +141,7 @@ impl State {
     }
     fn open(&mut self, page: Page) {
         self.sidebar = false;
+        self.show_team = false;
         self.in_flight = false;
         if self.page == page {
             return;
@@ -146,7 +156,7 @@ impl State {
                 .iter()
                 .find(|c| &c.id == project)
                 .and_then(|c| c.workers.iter().find(|w| &w.thread_id == thread))
-                .map(|w| w.title.clone())
+                .map(|w| w.task_title().to_owned())
                 .unwrap_or_else(|| "Worker".into());
         }
         if !self.messages.is_empty() {
@@ -169,9 +179,34 @@ impl State {
         self.history_error = None;
         self.load();
     }
+    fn steer_target(&self) -> Option<(&str, &str)> {
+        let Page::Worker { project, thread } = &self.page else {
+            return None;
+        };
+        let channel = self
+            .catalog
+            .project_bots
+            .iter()
+            .find(|p| p.id == *project)?;
+        let worker = channel.workers.iter().find(|w| w.thread_id == *thread)?;
+        let run = &worker.run;
+        if !self.can_operate
+            || run.paused
+            || !matches!(run.status.as_str(), "running" | "in_progress")
+        {
+            return None;
+        }
+        Some((
+            thread,
+            run.active_run_id.as_deref().or(run.run_id.as_deref())?,
+        ))
+    }
     fn send(&mut self) {
         let text = self.editor.text.trim().to_owned();
-        if !self.can_chat
+        let worker = self
+            .steer_target()
+            .map(|(t, r)| (t.to_owned(), r.to_owned()));
+        if (!self.can_chat && worker.is_none())
             || self.deliveries.contains_key(&self.page)
             || text.is_empty()
             || text.chars().count() > 20000
@@ -183,16 +218,20 @@ impl State {
             Page::Project(id) if self.catalog.project_bots.iter().any(|c| c.id == *id) => {
                 Some(id.clone())
             }
+            Page::Worker { .. } if worker.is_some() => None,
             _ => return,
         };
-        let id = self
+        let receipt = self
             .receipts
             .get(&self.page)
-            .filter(|(draft, _)| draft == &text)
-            .map(|(_, id)| id.clone())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.receipts
-            .insert(self.page.clone(), (text.clone(), id.clone()));
+            .filter(|receipt| receipt.draft == text)
+            .cloned()
+            .unwrap_or_else(|| DeliveryReceipt {
+                draft: text.clone(),
+                id: uuid::Uuid::new_v4().to_string(),
+                worker,
+            });
+        self.receipts.insert(self.page.clone(), receipt.clone());
         let host = self.host.clone();
         self.delivery_errors.remove(&self.page);
         let pending = Latest::default();
@@ -200,7 +239,10 @@ impl State {
             pending.set_waker(wake.clone());
         }
         pending.request((), move |_| {
-            let result = host.send(recipient.as_deref(), &text, &id);
+            let result = match receipt.worker {
+                Some((thread, run)) => host.steer(&thread, &run, &text, &receipt.id),
+                None => host.send(recipient.as_deref(), &text, &receipt.id),
+            };
             (text, result)
         });
         self.deliveries.insert(self.page.clone(), pending);
@@ -275,7 +317,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(Duration::from_secs(5));
     changed
 }
-fn workspace(host: Host, embedded: bool, can_chat: bool, desktop_navigation: bool) -> App<State> {
+fn workspace(
+    host: Host,
+    embedded: bool,
+    can_chat: bool,
+    can_operate: bool,
+    desktop_navigation: bool,
+) -> App<State> {
     let spec = AppSpec {
         fonts: &[
             include_bytes!("../../native/Shared/Resources/Fonts/Inter-Regular.ttf"),
@@ -296,6 +344,7 @@ fn workspace(host: Host, embedded: bool, can_chat: bool, desktop_navigation: boo
     };
     App::new(spec).init(move || {
         let mut state = State::new(host, embedded, can_chat);
+        state.can_operate = can_operate;
         state.desktop_navigation = desktop_navigation;
         state
     })
@@ -312,6 +361,8 @@ impl State {
             host,
             embedded,
             can_chat,
+            can_operate: false,
+            show_team: false,
             page: Page::Main,
             catalog: Catalog::default(),
             messages: vec![],
@@ -337,7 +388,7 @@ impl State {
     }
 }
 pub fn run(connection: Connection) -> Result<(), String> {
-    workspace(Host::new(connection, None)?, false, true, false).run();
+    workspace(Host::new(connection, None)?, false, true, true, false).run();
     Ok(())
 }
 
@@ -351,7 +402,7 @@ struct PairedConnection {
     desktop_navigation: bool,
 }
 impl PairedConnection {
-    fn host(self) -> Result<(Host, bool), String> {
+    fn host(self) -> Result<(Host, bool, bool), String> {
         if self
             .scopes
             .as_ref()
@@ -363,9 +414,16 @@ impl PairedConnection {
             .scopes
             .as_ref()
             .is_none_or(|scopes| scopes.iter().any(|s| s == "chat:write"));
+        let can_operate = self
+            .scopes
+            .as_ref()
+            .map_or(self.connection.access_token.is_empty(), |scopes| {
+                scopes.iter().any(|s| s == "agents:operate")
+            });
         Ok((
             Host::new(self.connection, self.origin.as_deref())?,
             can_chat,
+            can_operate,
         ))
     }
 }
@@ -374,8 +432,8 @@ pub fn run_from_reader(reader: impl std::io::Read) -> Result<(), String> {
     let record: PairedConnection =
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
     let navigation = record.desktop_navigation;
-    let (host, can_chat) = record.host()?;
-    workspace(host, false, can_chat, navigation).run();
+    let (host, can_chat, can_operate) = record.host()?;
+    workspace(host, false, can_chat, can_operate, navigation).run();
     Ok(())
 }
 
@@ -390,7 +448,7 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize) -> *mut st
     serde_json::from_slice::<PairedConnection>(bytes)
         .ok()
         .and_then(|record| record.host().ok())
-        .map(|(host, can_chat)| workspace(host, true, can_chat, false))
+        .map(|(host, can_chat, can_operate)| workspace(host, true, can_chat, can_operate, false))
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())
 }

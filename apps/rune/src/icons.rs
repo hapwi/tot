@@ -68,3 +68,9 @@ pub const SENDING: Icon = Icon {
 <circle cx="8" cy="8" r="1.2" fill="currentColor"/>
 <circle cx="11.8" cy="8" r="1.2" fill="currentColor"/>"#,
 };
+
+pub const CHAT: Icon = Icon {
+    name: "chat",
+    view: 16.0,
+    body: r#"<path d="M3 2.8h10a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H7l-3.2 2.4v-2.4H3a1 1 0 0 1-1-1V3.8a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
+};

@@ -71,6 +71,8 @@ pub struct Worker {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    pub active_run_id: Option<String>,
+    pub run_id: Option<String>,
     pub status: String,
     pub title: Option<String>,
     pub attention: Option<String>,
@@ -88,11 +90,25 @@ fn attention(value: Option<&str>) -> Option<&'static str> {
     }
 }
 impl Worker {
+    pub fn task_title(&self) -> &str {
+        const PREFIX: &str = "Act as the implementation sub-agent for this task.";
+        let title = self
+            .title
+            .strip_prefix(PREFIX)
+            .unwrap_or(&self.title)
+            .trim();
+        if self.title.starts_with(PREFIX) && (title.is_empty() || title.ends_with("...")) {
+            return self.run.model.as_deref().unwrap_or("Worker conversation");
+        }
+        title
+    }
     pub fn name(&self) -> &str {
         self.run
             .title
             .as_deref()
-            .filter(|name| !name.is_empty())
+            .filter(|name| {
+                !name.is_empty() && !name.starts_with("Act as the implementation sub-agent")
+            })
             .or(self.run.driver_kind.as_deref())
             .unwrap_or("Worker")
     }
@@ -319,6 +335,17 @@ impl Host {
                 .query(&[("limit", "50")]),
         )
         .map(|m| m.messages)
+    }
+    pub fn steer(&self, thread: &str, run: &str, message: &str, id: &str) -> Result<(), String> {
+        let receipt: Value = self.execute(
+            self.client.post(self.origin.join("/api/agent/native-control").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({"action":"follow-up","mode":"steer","threadId":thread,"runId":run,"message":message,"clientRequestId":id})),
+        )?;
+        if receipt["threadId"].as_str() != Some(thread) || receipt["messageId"].as_str().is_none() {
+            return Err("The host did not confirm delivery to this worker.".into());
+        }
+        Ok(())
     }
     pub fn send(&self, channel: Option<&str>, text: &str, message_id: &str) -> Result<(), String> {
         let (path, body) = match channel {
