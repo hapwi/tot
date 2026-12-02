@@ -577,9 +577,9 @@ pub fn verify_mac_release_provenance(
     Ok(())
 }
 
-pub fn mac_designated_requirement(team_id: &str) -> String {
+pub fn mac_requirement_argument(team_id: &str) -> String {
     format!(
-        "=anchor apple generic and identifier \"{BUNDLE_ID}\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team_id}\""
+        "-R=anchor apple generic and identifier \"{BUNDLE_ID}\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team_id}\""
     )
 }
 
@@ -1782,10 +1782,10 @@ fn verify_mac_bundle(
                     .into(),
             );
         }
-        let requirement = mac_designated_requirement(&installed.team_id);
+        let requirement = mac_requirement_argument(&installed.team_id);
         run_cmd_capture(
             "/usr/bin/codesign",
-            &["--verify", "--deep", "--strict", &format!("-R={requirement}"), &app_str],
+            &["--verify", "--deep", "--strict", &requirement, &app_str],
         )
         .map_err(|_| "The downloaded Mac app does not satisfy Tot's code signing requirement.".to_owned())?;
         run_cmd_capture("/usr/sbin/spctl", &["--assess", "--type", "execute", &app_str])
