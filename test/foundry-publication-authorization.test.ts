@@ -1281,3 +1281,76 @@ test("a scoped ship instruction names exact work and never a condition", () => {
     "don't ship the dialog fix", "ship the dialog fix?", "ship everything and leave Live Voice alone",
   ]) assert.equal(scopedShipmentIntent(text), null, text);
 });
+
+test("a signed project reset clears active drafts, preserves other projects, and reopens from local main", async (t) => {
+  const f = fixture(t), w = f.workspace("a"), other = f.workspace("b", "unrelated");
+  const { resetFoundry } = await import("../foundry/reset.ts");
+  const { resolveResetAuthority } = await import("../src/chat/foundry-publication-authority.ts");
+  const { snapshotRecord, readTextVersion } = await import("../foundry/snapshots.ts");
+  for (const work of [w, other]) await runProjectWork(f.store, work.actor, { action: "open" });
+  w.propose("changes", { "base.txt": "unique saved change", "removed.txt": null }, "Work");
+  w.decide("assign", { id: "pending", title: "Pending", brief: "More", paths: ["new.txt"], self: true });
+  w.decide("write", { id: "pending", version: null, path: "new.txt", text: "unsubmitted" });
+  const gw = await signedGateway(f, w);
+  const bot = w.actor.parentId!;
+  const authority = () => resolveResetAuthority(gw.chat,
+    projectBotBinding(f.store, w.actor.environmentId, gw.projectBot, gw.botRun.id), gw.projectBot, gw.botRun);
+  gw.recordUserRequest("How would I reset Foundry to main?", true);
+  await assert.rejects(authority(), /Specify whether/);
+  gw.recordUserRequest("Reset Foundry to main", true);
+  const verified = await authority();
+  const before = f.registeredState(), head = w.board().head, otherHead = other.board().head;
+  const removed = snapshotRecord(f.store, head).files.find((file) => file.path === "base.txt")!.blob;
+  const orphan = join(w.actor.managedRoot!, "e".repeat(64));
+  mkdirSync(orphan);
+  writeFileSync(join(orphan, "orphaned-draft.txt"), "unrecorded draft");
+  const reset = () => resetFoundry(f.store, verified.key, { ...w.actor, managedRoot: w.actor.managedRoot! },
+    verified.assertCurrent, async (paths, owners) => { assert.deepEqual(paths, [w.checkout, orphan]); assert.ok(owners.includes(w.actor.threadId)); });
+  const result = await reset();
+  assert.deepEqual(result.retained, []);
+  assert.equal(result.workspaces, 2);
+  assert.equal(existsSync(orphan), false);
+  assert.ok(result.snapshots >= 2 && result.bytes > 0);
+  assert.equal(existsSync(w.checkout), false);
+  assert.throws(() => snapshotRecord(f.store, head), /Unknown/);
+  assert.throws(() => readTextVersion(f.store, removed, 100), /Missing/);
+  const shared = snapshotRecord(f.store, otherHead).files.find((file) => file.path === "base.txt")!;
+  assert.equal(readTextVersion(f.store, shared.blob, 100), "base\n");
+  assert.deepEqual(f.registeredState(), before);
+  f.advanceRemote({ "base.txt": "different upstream head" });
+  const next = f.workspace("c");
+  await runProjectWork(f.store, next.actor, { action: "open" });
+  assert.equal(next.board().source?.commit, git(f.root, "rev-parse", "refs/heads/main"));
+  assert.deepEqual(await reset(), result);
+  assert.ok(existsSync(next.checkout));
+});
+
+test("Git cleanup removes dirty locked linked trees while branch deletion is separately scoped", async (t) => {
+  const { resetGit } = await import("../src/chat/git-reset.ts");
+  const { projectResetIntent } = await import("../src/chat/project-reset-intent.ts");
+  const f = fixture(t);
+  const linked = join(f.dir, "dirty tree"), registered = join(f.dir, "registered");
+  git(f.root, "worktree", "add", "-qb", "unfinished", linked);
+  git(linked, "commit", "-qm", "Unmerged", "--allow-empty");
+  writeFileSync(join(linked, "draft"), "unsaved");
+  git(f.root, "worktree", "lock", linked);
+  git(f.root, "worktree", "add", "-qb", "registered", registered);
+  const index = git(f.root, "status", "--porcelain"), remote = git(f.root, "rev-parse", "refs/remotes/origin/main");
+  const cleanup = await resetGit(f.store, "test:trees", f.root, "worktrees", [registered], () => {},
+    async (paths) => assert.deepEqual(paths, [linked]));
+  assert.deepEqual(cleanup, { worktrees: 1, branches: 0, retained: [{ target: registered, reason: "This checkout is registered, or its identity or HEAD changed." }] });
+  assert.ok(existsSync(registered));
+  assert.equal(existsSync(linked), false);
+  assert.ok(git(f.root, "rev-parse", "--verify", "refs/heads/unfinished"));
+  const refs = await resetGit(f.store, "test:refs", f.root, "branches", [registered], () => {}, async () => {});
+  assert.deepEqual(refs, { worktrees: 0, branches: 1, retained: [{ target: "registered", reason: "Git could not delete this branch. A checkout may still be using it." }] });
+  assert.equal(git(f.root, "branch", "--list", "unfinished"), "");
+  assert.equal(git(f.root, "status", "--porcelain"), index);
+  assert.equal(git(f.root, "rev-parse", "refs/remotes/origin/main"), remote);
+  assert.equal(projectResetIntent("Please remove all Git worktrees and local branches except main."), "worktrees-and-branches");
+  assert.equal(projectResetIntent("Clean up all work trees"), "worktrees");
+  assert.equal(projectResetIntent("Sync Foundry with main"), null);
+  assert.equal(projectResetIntent("I want Foundry in sync with main, no other workspaces or snapshots at all."), "foundry");
+  assert.equal(projectResetIntent("Show how to delete all branches except main"), null);
+  assert.equal(projectResetIntent("Delete all branches except my feature"), null);
+});

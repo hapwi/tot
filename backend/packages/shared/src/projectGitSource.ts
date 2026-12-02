@@ -67,3 +67,9 @@ export async function freshProjectCommit(root: string) {
   }
   return target.commit;
 }
+
+export async function localMain(root: string) {
+  const sha = (await projectGit(root, ["rev-parse", "--verify", "refs/heads/main^{commit}"], "")).trim();
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) throw new Error("Local main is unavailable.");
+  return sha;
+}

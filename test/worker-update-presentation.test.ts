@@ -174,3 +174,10 @@ test("collapsed prose keeps a short preview link clickable and leaves rich resul
   assert.equal(workerResultPreview(report), lead);
   assert.equal(workerResultPreview({ ...report, result: report.result + '\n\n```tot-result\n{}\n```' }), null);
 });
+
+test("short successful results put command and revision details in the disclosure", () => {
+  const report = workerUpdate(id, text.replace("This test thread is ready.", "The logo now appears.\n\nChecks: icon fixture passed."))!;
+  assert.equal(workerResultPreview(report), "The logo now appears.");
+  assert.match(report.result, /fixture passed/);
+  assert.equal(workerResultPreview({ ...report, blocked: true }), null);
+});
