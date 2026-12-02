@@ -68,24 +68,11 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Update the app from inside Tot
 
-Open **Settings → Updates** in the Rune desktop app to check for a release. The desktop update applies to the computer running that window. Host updates have a separate control. Users on 0.79.0 start the transition from their existing updater.
+From Tot chat, press **⌘,** on macOS or **Ctrl+,** on Linux to open Settings, including when the sidebar is hidden. Select **Updates → This desktop app → Check for updates**. Download the offered version, then choose **Install & relaunch**. The 0.79.0 Electron client starts the transition using its existing updater.
 
-The Tot backend runs as a separate background service on the host computer. Closing a desktop client window does not stop that host service; remote clients still require the host computer and service to stay running. The hosting desktop must be open to carry out a remote coordinated update.
+Rune downloads the exact release assets using short-lived URLs from the connected host, verifies their sizes and checksums, and stages them beside the installed app. On Mac it also checks the bundle identifier, architecture and version. A Developer ID installation requires the expected team signature and a successful Gatekeeper assessment. Linux installs using the managed launcher update the original AppImage. If the app reports a manual installation is required, use the matching installer from the stable release.
 
-On the hosting computer, an explicit app update also authorizes its matching backend update across relaunch. Tot waits for active work, preserves rollback protection, and verifies the matching pair. Opening Tot alone never authorizes an update. A full-control connected client can request the same operation from Settings → Host & devices while the hosting desktop is open. Hosts predating coordinated updates need one initial update on the hosting computer.
-
-App files download directly from GitHub on each computer. For private releases, the selected host authorizes short-lived download URLs without relaying the app files. Linux uses the exact-version AppImage feed and differential downloads when available. Mac reuses a verified ZIP/block-map cache for changed ranges, falling back to a direct full ZIP when reuse is unavailable. The first update from an older app still uses that app's existing downloader. Verification and unpacking have separate status labels.
-
-Mac release verification covers the following items.
-
-- the checksum file lists exactly the archive and manifest, and both digests match;
-- the manifest names this version, `darwin-arm64`, bundle `com.hapwi.tot`, channel `release`, source `hapwi/tot` at tag `v` plus the version, and an exact commit;
-- every archive path stays inside `Tot.app`, the file and unpacked sizes are within limits, and no link leaves the app or file has set-user/group-ID permissions;
-- the bundle's identifier, version, executable, arm64 architecture and minimum macOS match, and `codesign --verify` finds the bundle's own signature intact.
-
-The verified app is unpacked next to the installed app. On the second click a small helper waits for Tot's exact process to exit, renames the old app to `Tot.app.update-backup-…`, renames the new one into place and reopens it. If any step fails the old app is restored and reopened, and Tot reports what happened on its next start. Settings, the selected host, device pairing and the browser profile live in `~/Library/Application Support/tot-desktop` and are untouched. Previous app backups are retained.
-
-Limits. The in-app update never signs, notarizes, removes quarantine or other attributes, or changes Gatekeeper or system settings. Files Tot writes are not downloaded by a browser, so macOS does not add a quarantine mark to them. This is not a Developer ID signature or notarization, and the update cannot prove one. Each build has a different ad hoc signature, so macOS may ask again before letting the new app read items it stored in Keychain; this was not observed. If Tot runs from a disk image or a translocated location, or cannot write to its folder, the button opens the release page and explains why. Move Tot.app to Applications and reopen it to use in-app updates.
+A paired desktop updates its own app. On a hosting Rune desktop from 0.81.0 onward, installation also updates the bundled host and verifies its version, instance and origin. Closing its window keeps hosting active. Choose **Quit Tot** in the tray or press **⌘Q** on Mac or **Ctrl+Q** on Linux to stop it. Keep the hosting app running while a paired iPhone requests an update from **Settings → System → Host updates**. Update older hosting desktops locally first. Device builds for the iPhone follow their own version sequence.
 
 ## Choose a host or connect to an existing Tot
 

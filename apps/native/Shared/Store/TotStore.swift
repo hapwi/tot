@@ -308,6 +308,26 @@ final class TotStore {
     }
     var personaActivity: [PersonaActivity] { phase == "Connected" ? activePersonas : [] }
     var personaEnvironment: String? { state?.coordinator?.session?.environmentId }
+    struct DrawerProjectChannel: Identifiable {
+        let id: String
+        let title: String
+        let thread: WorkerReference?
+    }
+
+    func drawerProjectChannels(folders: [ProjectFolder]) -> [DrawerProjectChannel] {
+        var titles = Dictionary(folders.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        for (id, bot) in projectBotActivities { titles[id] = bot.name }
+        return titles.map { id, title in
+            let thread = personaEnvironment.flatMap { environment in
+                projectBotActivities[id]?.mainProjectThread?.reference(title: title, environment: environment)
+            }
+            return DrawerProjectChannel(id: id, title: title, thread: thread)
+        }.sorted {
+            let order = $0.title.localizedStandardCompare($1.title)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
     func projectBot(for group: ProjectActivity) -> PersonaActivity? {
         guard phase == "Connected", let projectId = group.projectId, let environment = personaEnvironment,
               group.environmentId == environment else { return nil }

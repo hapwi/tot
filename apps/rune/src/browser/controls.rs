@@ -1,0 +1,474 @@
+use super::{Browser, PendingAnnotation, FIELD, GLOBE, HEADING, META, NOTE, Page, ROW, ThemeColors, Tx, HOME, host_of};
+use crate::browser_engine::{AnnotationMode, Cmd, SiteData, TabId, next_tab_id};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::browser_engine::PageAppearance;
+use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, col, el, icon, row, text, text_input};
+
+pub(super) const MORE: Icon = Icon {
+    name: "browser-more",
+    view: 16.,
+    body: r#"<circle cx="4" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12" cy="8" r="1.2" fill="currentColor"/>"#,
+};
+const STAR: Icon = Icon {
+    name: "browser-favorite",
+    view: 16.,
+    body: r#"<path d="m8 2 1.85 3.74 4.13.6-2.99 2.91.71 4.11L8 11.42l-3.7 1.94.71-4.11-2.99-2.91 4.13-.6L8 2z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+};
+const STAR_FILLED: Icon = Icon {
+    name: "browser-favorited",
+    view: 16.,
+    body: r#"<path d="m8 2 1.85 3.74 4.13.6-2.99 2.91.71 4.11L8 11.42l-3.7 1.94.71-4.11-2.99-2.91 4.13-.6L8 2z" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>"#,
+};
+const CLOSE: Icon = Icon {
+    name: "browser-dismiss",
+    view: 16.,
+    body: r#"<path d="m4.5 4.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+const CAMERA: Icon = Icon {
+    name: "browser-camera", view: 16.,
+    body: r#"<path d="M2.5 5h2.25l.9-1.45h4.7l.9 1.45h2.25v7.3h-11z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8.6" r="1.85" fill="none" stroke="currentColor" stroke-width="1.2"/>"#,
+};
+const EXTERNAL: Icon = Icon {
+    name: "browser-external", view: 16.,
+    body: r#"<path d="M7 3H3v10h10V9M9 3h4v4m0-4-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub(super) const ZOOM: [f64; 11] = [0.5, 0.67, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 3.];
+pub(super) const DEFAULT_ZOOM: usize = 4;
+const ANNOTATION_KEY: &str = "browser-annotation-comment";
+const FIND_KEY: &str = "browser-find-field";
+const FAVORITE_KEY: &str = "browser-favorite-name";
+const WIDTH_KEY: &str = "browser-viewport-width";
+const HEIGHT_KEY: &str = "browser-viewport-height";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Panel { Menu, Favorite, Find, Viewport, Annotate }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Viewport { Fit, Phone, Tablet, Desktop, Custom(u16, u16) }
+impl Viewport {
+    const ALL: [Self; 4] = [Self::Fit, Self::Phone, Self::Tablet, Self::Desktop];
+    fn label(self) -> &'static str {
+        match self { Self::Fit => "Fit", Self::Phone => "Phone", Self::Tablet => "Tablet", Self::Desktop => "Desktop", Self::Custom(..) => "Custom" }
+    }
+    pub fn dimensions(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Fit => None,
+            Self::Phone => Some((390., 844.)),
+            Self::Tablet => Some((768., 1024.)),
+            Self::Desktop => Some((1280., 800.)),
+            Self::Custom(w, h) => Some((f32::from(w), f32::from(h))),
+        }
+    }
+}
+
+impl Browser {
+    pub(super) fn current_page(&self) -> Option<Page> {
+        let tab = self.tab()?;
+        Page::new(&tab.url, &tab.title)
+    }
+    pub(super) fn save_library(&mut self) {
+        if let Err(error) = self.library.save() {
+            self.notice = Some(format!("Browser history and favorites couldn’t be saved. {error}"));
+        }
+    }
+    pub(super) fn dismiss_panel(&mut self) {
+        if self.panel == Some(Panel::Find) {
+            self.on_active(|id| Cmd::Find { id, query: String::new(), backwards: false });
+            self.find_query.clear();
+        }
+        if self.panel == Some(Panel::Annotate) {
+            self.on_active(|id| Cmd::Annotate { id, mode: AnnotationMode::Off });
+        }
+        self.menu_rect = None;
+        self.panel = None;
+    }
+    pub(super) fn toggle_menu(&mut self) {
+        let open = self.panel != Some(Panel::Menu);
+        self.dismiss_panel();
+        self.send(Cmd::FocusParent);
+        self.panel = open.then_some(Panel::Menu);
+    }
+    pub(super) fn open_favorite(&mut self, tx: &mut Tx) {
+        let Some(page) = self.current_page() else { return };
+        let name = self.library.favorites.iter().find(|item| item.url == page.url).map_or(&page.title, |item| &item.title);
+        self.favorite_name = TextEdit::new(name);
+        self.dismiss_panel();
+        self.send(Cmd::FocusParent);
+        self.panel = Some(Panel::Favorite);
+        tx.focus(FAVORITE_KEY, true);
+    }
+    fn save_favorite(&mut self) {
+        let Some(mut page) = self.current_page() else { return };
+        let title = self.favorite_name.text.trim();
+        if !title.is_empty() {
+            page.title = title.chars().take(160).collect();
+        }
+        self.library.favorite(page);
+        self.save_library();
+        self.dismiss_panel();
+    }
+    fn remove_favorite(&mut self, url: &str) {
+        self.library.remove(url);
+        self.save_library();
+    }
+    pub(super) fn open_find(&mut self, tx: &mut Tx) {
+        if !self.tab().is_some_and(|t| !t.blank()) { return }
+        self.send(Cmd::FocusParent);
+        self.panel = Some(Panel::Find);
+        tx.focus(FIND_KEY, true);
+    }
+    fn annotation_address(&self) -> Option<String> {
+        let mut url = reqwest::Url::parse(&self.current_page()?.url).ok()?;
+        // Include the origin and path, never URL tokens in query parameters or fragments.
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url.to_string())
+    }
+    fn begin_annotation(&mut self) {
+        if self.current_page().is_none() || self.engine.is_none() { return; }
+        self.dismiss_panel();
+        self.panel = Some(Panel::Annotate);
+        self.annotation_comment = TextEdit::new("");
+        self.annotation_tool(AnnotationMode::Element);
+    }
+    fn annotation_tool(&mut self, mode: AnnotationMode) {
+        if mode != AnnotationMode::Clear { self.annotation_mode = mode; }
+        self.on_active(|id| Cmd::Annotate { id, mode });
+    }
+    fn attach_annotation(&mut self) {
+        if self.annotation_pending.is_some() { return; }
+        let (Some(target), Some(tab), Some(address)) = (self.annotation_target.clone(), self.tab(), self.annotation_address()) else { return; };
+        let (id, url) = (tab.id, tab.url.clone());
+        let request = next_tab_id();
+        let mut context = format!("Browser annotation from {address}");
+        let comment: String = self.annotation_comment.text.trim().chars().take(2000).collect();
+        if !comment.is_empty() {
+            context.push(char::from(10));
+            context.push_str(&comment);
+        }
+        self.annotation_pending = Some(PendingAnnotation { request, tab: id, target, context });
+        self.send(Cmd::AttachAnnotation { id, url, request });
+    }
+    pub(super) fn find(&mut self, backwards: bool) {
+        if let Some(id) = self.tab().map(|t| t.id) {
+            self.find_query = self.find_text.text.clone();
+            self.send(Cmd::Find { id, query: self.find_query.clone(), backwards });
+        }
+    }
+    pub(super) fn adjust_zoom(&mut self, delta: isize) {
+        if let Some(tab) = self.tab() {
+            self.set_zoom(tab.zoom.saturating_add_signed(delta).min(ZOOM.len() - 1));
+        }
+    }
+    pub(super) fn set_zoom(&mut self, zoom: usize) {
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|tab| !tab.blank()) {
+            tab.zoom = zoom;
+            let id = tab.id;
+            self.send(Cmd::Zoom { id, factor: ZOOM[zoom] });
+        }
+    }
+    fn set_viewport(&mut self, viewport: Viewport) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.viewport = viewport;
+        }
+    }
+    fn open_custom_viewport(&mut self, tx: &mut Tx) {
+        let size = self.tab().and_then(|tab| tab.viewport.dimensions())
+            .or_else(|| self.rect.map(|[_, _, w, h]| (w, h))).unwrap_or((1024., 768.));
+        self.viewport_width = TextEdit::new(&format!("{:.0}", size.0));
+        self.viewport_height = TextEdit::new(&format!("{:.0}", size.1));
+        self.panel = Some(Panel::Viewport);
+        tx.focus(WIDTH_KEY, true);
+    }
+    fn save_custom_viewport(&mut self) {
+        let (Ok(w), Ok(h)) = (self.viewport_width.text.trim().parse::<u16>(), self.viewport_height.text.trim().parse::<u16>()) else {
+            self.notice = Some("Enter valid width and height in pixels.".into());
+            return;
+        };
+        if !(100..=3840).contains(&w) || !(100..=3840).contains(&h) {
+            self.notice = Some("Preview dimensions must be between 100 and 3840 pixels.".into());
+            return;
+        }
+        self.notice = None;
+        self.set_viewport(Viewport::Custom(w, h));
+        self.dismiss_panel();
+    }
+    #[cfg(target_os = "macos")]
+    fn set_appearance(&mut self, appearance: PageAppearance) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.appearance = appearance;
+            let id = tab.id;
+            self.send(Cmd::Appearance { id, appearance });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn set_appearance(&mut self, appearance: PageAppearance) {
+        self.library.appearance = appearance;
+        self.save_library();
+        self.send(Cmd::Appearance { id: 0, appearance });
+    }
+    pub(super) fn apply_blocker(&self, reload: Option<TabId>) {
+        self.send(Cmd::AdBlocking {
+            enabled: !self.library.disable_ad_blocking,
+            sites: self.library.allow_ads_on.clone(),
+            reload,
+        });
+    }
+    fn toggle_blocker(&mut self) {
+        self.library.disable_ad_blocking = !self.library.disable_ad_blocking;
+        self.save_library();
+        self.apply_blocker(self.tab().filter(|tab| !tab.blank()).map(|tab| tab.id));
+        self.dismiss_panel();
+    }
+    fn toggle_site_blocker(&mut self) {
+        let Some(tab) = self.tab() else { return };
+        let Some(host) = super::library::site_host(&tab.url) else { return };
+        let id = tab.id;
+        let list = &mut self.library.allow_ads_on;
+        let position = list.binary_search(&host);
+        match position {
+            Ok(index) => { list.remove(index); }
+            Err(index) if list.len() < super::library::SITE_LIMIT => list.insert(index, host),
+            Err(_) => {
+                self.notice = Some("Remove a site exception before adding another one.".into());
+                self.dismiss_panel();
+                return;
+            }
+        }
+        self.save_library();
+        self.apply_blocker(Some(id));
+        self.dismiss_panel();
+    }
+    fn clear_site(&mut self, kind: SiteData) {
+        let Some(tab) = self.tab() else { return };
+        let Ok(url) = reqwest::Url::parse(&tab.url) else { return };
+        let Some(host) = url.host_str().map(str::to_owned) else { return };
+        self.send(Cmd::ClearSiteData { id: tab.id, host, kind });
+        self.dismiss_panel();
+    }
+    pub(super) fn retry(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.error = None;
+        }
+        self.reload();
+    }
+}
+
+pub(super) fn button<S: 'static>(key: &str, label: &str, enabled: bool, c: &ThemeColors, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    let base = row().key(key).min_h(28.).px(8.).items_center().radius(7.).continuous_corners()
+        .role("button").label(label).child(text(label).font(FIELD).color(if enabled { c.text } else { c.muted.alpha(0.5) }).single_line());
+    if enabled { base.cursor(Cursor::Pointer).focusable(true).hover_fill(c.well_hover).on_press_tx(action) } else { base }
+}
+
+pub(super) fn favorite_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let filled = b.tab().is_some_and(|t| b.library.favorites.iter().any(|p| p.url == t.url));
+    let (label, glyph) = if filled { ("Edit favorite", &STAR_FILLED) } else { ("Add favorite", &STAR) };
+    el().key("browser-favorite-toggle").size(24., 24.).center().radius(7.).child(icon(glyph, 14.).color(c.secondary))
+        .role("button").label(label).help(label).cursor(Cursor::Pointer).hover_fill(c.well_hover).focusable(true)
+        .on_press_tx(move |s: &mut S, tx| get(s).open_favorite(tx))
+}
+
+pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> impl IntoIterator<Item = El> {
+    b.current_page().map(|page| {
+        let external = el().key("browser-toolbar-external").size(28., 28.).center().radius(8.).continuous_corners()
+            .role("button").label("Open externally").help("Open externally").cursor(Cursor::Pointer).focusable(true)
+            .hover_fill(c.well_hover).child(icon(&EXTERNAL, 15.).color(c.secondary))
+            .on_press_tx(move |s: &mut S, tx| {
+                if let Err(error) = tx.open_url(&page.url) { get(s).notice = Some(error.to_string()); }
+            });
+        [super::tool("browser-toolbar-screenshot", "Save page screenshot", &CAMERA, b.tab().is_some_and(|tab| tab.error.is_none()), c,
+            move |s: &mut S| get(s).on_active(|id| Cmd::Screenshot { id })), external]
+    }).into_iter().flatten()
+}
+
+fn page_row<S: 'static>(page: &Page, removable: bool, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let url = page.url.clone();
+    let open = url.clone();
+    let label = if removable { format!("Remove {} from favorites", page.title) } else { String::new() };
+    row().key(&url).w_full().min_h(42.).items_center().gap(4.).pr(4.)
+        .child(row().grow(1.).min_w(0.).min_h(40.).gap(10.).px(9.).items_center().radius(8.).continuous_corners()
+            .role("button").label(&page.title).help(&url).focusable(true).cursor(Cursor::Pointer).hover_fill(c.well_hover)
+            .on_press(move |s: &mut S| get(s).navigate(&open))
+            .child(icon(if removable { &STAR_FILLED } else { &GLOBE }, 14.).color(c.muted))
+            .child(col().grow(1.).min_w(0.).child(text(&page.title).font(ROW).color(c.text).single_line())
+                .child(text(host_of(&page.url)).font(META).color(c.muted).single_line())))
+        .children(removable.then(|| super::tool("browser-remove-favorite", &label, &CLOSE, true, c, move |s: &mut S| get(s).remove_favorite(&url))))
+}
+
+fn page_list<S: 'static>(id: &str, title: &str, pages: &[Page], removable: bool, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    col().key(id).w_full().gap(8.)
+        .child(text(title).font(HEADING).color(c.secondary).px(4.))
+        .child(col().w_full().gap(1.).padding(4.).radius(12.).continuous_corners().fill(c.well)
+            .children(pages.iter().map(|page| page_row(page, removable, get, c))))
+}
+
+pub(super) fn favorites<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    page_list("browser-favorites", "Favorites", &b.library.favorites, true, get, c)
+}
+
+pub(super) fn recent<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    page_list("browser-recent", "Recent pages", &b.library.recent, false, get, c)
+}
+
+fn bar(c: &ThemeColors) -> El {
+    row().w_full().min_h(34.).px(8.).py(3.).gap(4.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
+}
+
+pub(super) fn inline_panel<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let close = super::tool("browser-panel-close", "Close", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel());
+    if b.panel == Some(Panel::Annotate) {
+        let tools = [
+            (AnnotationMode::Element, "Element"), (AnnotationMode::Region, "Region"), (AnnotationMode::Draw, "Draw")
+        ];
+        return col().child(bar(c)
+            .children(tools.into_iter().map(|(mode, label)| {
+                button(&format!("annotate-{label}"), label, true, c, move |s: &mut S, _| get(s).annotation_tool(mode))
+                    .fill(if b.annotation_mode == mode { c.active } else { c.card })
+            }))
+            .child(button("annotation-clear", "Clear", true, c, move |s: &mut S, _| get(s).annotation_tool(AnnotationMode::Clear)))
+            .child(el().grow(1.).min_w(0.))
+            .child(close))
+            .child(bar(c).child(text_input(&b.annotation_comment, FIELD).single_line().key(ANNOTATION_KEY)
+                .grow(1.).min_w(0.).color(c.text).label("Annotation comment")
+                .placeholder("Add a comment (optional)", c.muted)
+                .on_edit(move |s: &mut S| &mut get(s).annotation_comment)))
+            .child(bar(c)
+                .child(button("annotation-save", "Save image", true, c, move |s: &mut S, _| get(s).on_active(|id| Cmd::Screenshot { id })))
+                .child(button("annotation-attach", if b.annotation_pending.is_some() { "Capturing…" } else { "Attach to draft" },
+                    b.annotation_target.is_some() && b.annotation_pending.is_none(), c,
+                    move |s: &mut S, _| get(s).attach_annotation()))
+                .children(b.annotation_address().map(|address| text(&address).font(META).color(c.muted)
+                    .grow(1.).min_w(0.).single_line())));
+    }
+    if b.panel == Some(Panel::Viewport) {
+        return bar(c).child(text("Preview size").font(HEADING).color(c.muted))
+            .child(text_input(&b.viewport_width, FIELD).single_line().key(WIDTH_KEY).w(60.).min_w(0.).color(c.text)
+                .label("Width in pixels").on_edit(move |s: &mut S| &mut get(s).viewport_width)
+                .on_submit(move |s: &mut S, _| get(s).save_custom_viewport()))
+            .child(text("×").font(META).color(c.muted))
+            .child(text_input(&b.viewport_height, FIELD).single_line().key(HEIGHT_KEY).w(60.).min_w(0.).color(c.text)
+                .label("Height in pixels").on_edit(move |s: &mut S| &mut get(s).viewport_height)
+                .on_submit(move |s: &mut S, _| get(s).save_custom_viewport()))
+            .child(button("browser-viewport-apply", "Apply", true, c, move |s: &mut S, _| get(s).save_custom_viewport()))
+            .child(el().grow(1.).min_w(0.)).child(close);
+    }
+    if b.panel == Some(Panel::Find) {
+        bar(c).child(text_input(&b.find_text, FIELD).single_line().key(FIND_KEY).grow(1.).min_w(0.).color(c.text)
+            .label("Find in page").placeholder("Find in page", c.muted).on_edit(move |s: &mut S| &mut get(s).find_text)
+            .on_submit(move |s: &mut S, _| get(s).find(false)))
+            .child(button("browser-find-prev", "Previous", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(true)))
+            .child(button("browser-find-next", "Next", !b.find_text.text.is_empty(), c, move |s: &mut S, _| get(s).find(false)))
+            .child(close)
+    } else {
+        let existing = b.current_page().filter(|page| b.library.favorites.iter().any(|p| p.url == page.url));
+        bar(c).child(text_input(&b.favorite_name, FIELD).single_line().key(FAVORITE_KEY).grow(1.).min_w(0.).color(c.text)
+            .label("Favorite name").placeholder("Favorite name", c.muted).on_edit(move |s: &mut S| &mut get(s).favorite_name)
+            .on_submit(move |s: &mut S, _| get(s).save_favorite()))
+            .child(button("browser-favorite-save", "Save favorite", true, c, move |s: &mut S, _| get(s).save_favorite()))
+            .children(existing.map(|page| button("browser-favorite-remove", "Remove", true, c, move |s: &mut S, _| {
+                get(s).remove_favorite(&page.url);
+                get(s).dismiss_panel();
+            })))
+            .child(close)
+    }
+}
+
+pub(super) fn notice<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    bar(c).child(text(b.notice.as_deref().unwrap_or_default()).font(NOTE).color(c.secondary).grow(1.).min_w(0.).single_line())
+        .child(super::tool("browser-notice-close", "Dismiss notice", &CLOSE, true, c, move |s: &mut S| get(s).notice = None))
+}
+
+pub(super) fn viewport_bar<S: 'static>(viewport: Viewport, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let (width, height) = viewport.dimensions().unwrap_or_default();
+    bar(c).child(text(&format!("{} · {width:.0} × {height:.0} max", viewport.label())).font(META).color(c.muted).grow(1.).min_w(0.).single_line())
+        .child(button("browser-viewport-fit", "Fit work area", true, c, move |s: &mut S, _| get(s).set_viewport(Viewport::Fit)))
+}
+
+pub(super) fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {
+    let web = b.current_page().is_some();
+    let tab = b.tab();
+    let zoom = tab.map_or(DEFAULT_ZOOM, |t| t.zoom);
+    let viewport = tab.map_or(Viewport::Fit, |t| t.viewport);
+    let floating = tab.is_some_and(|tab| tab.floating);
+    let site = tab.and_then(|tab| super::library::site_host(&tab.url));
+    let bypassed = site.as_ref().is_some_and(|site| b.library.allow_ads_on.binary_search(site).is_ok());
+    let header = |title: &str| text(title).font(HEADING).color(c.secondary).px(8.);
+    let mut controls = col().key("browser-menu").w(223.).min_w(156.).shrink().h_full().min_h(0.).padding(8.).gap(5.).fill(c.card)
+        .border_sides([0., 0., 0., 1.], c.edge_soft).scroll(ScrollSpec::default())
+        .child(row().w_full().items_center().child(text("Browser controls").font(ROW).color(c.text).grow(1.).min_w(0.).px(8.).single_line())
+            .child(super::tool("browser-menu-close", "Close browser controls", &CLOSE, true, c, move |s: &mut S| get(s).dismiss_panel())))
+        .child(button("browser-home", "Start page", web, c, move |s: &mut S, _| { get(s).dismiss_panel(); get(s).navigate(HOME); }))
+        .child(button("browser-float", if floating { "Return page to tab" } else { "Float page" },
+            web && b.engine.is_some(), c, move |s: &mut S, _| {
+                get(s).on_active(|id| Cmd::Float { id, active: !floating });
+                get(s).dismiss_panel();
+            }))
+        .child(button("browser-picture-in-picture", "Video picture-in-picture", web && b.engine.is_some(), c, move |s: &mut S, _| {
+            get(s).on_active(|id| Cmd::VideoPictureInPicture { id });
+            get(s).dismiss_panel();
+        }))
+        .child(button("browser-float-current-video", "Float current video", web && !floating && b.engine.is_some(), c, move |s: &mut S, _| {
+            get(s).on_active(|id| Cmd::PrepareFloatVideo { id });
+            get(s).dismiss_panel();
+        }))
+        .child(button("browser-annotate", "Annotate page", web && !floating && b.engine.is_some(), c, move |s: &mut S, _| get(s).begin_annotation()))
+        .child(button("browser-menu-find", "Find in page", web, c, move |s: &mut S, tx| get(s).open_find(tx)))
+        .child(button("browser-copy-link", "Copy page address", web, c, move |s: &mut S, tx| {
+            if let Some(page) = get(s).current_page() { tx.copy(page.url); }
+            get(s).dismiss_panel();
+        }))
+        .child(button("browser-edit-custom-viewport", "Custom size…", web, c, move |s: &mut S, tx| get(s).open_custom_viewport(tx)))
+        .child(header("Page zoom"))
+        .child(row().w_full().gap(4.).items_center()
+            .child(button("browser-zoom-out", "−", web && zoom > 0, c, move |s: &mut S, _| get(s).adjust_zoom(-1)))
+            .child(button("browser-zoom-reset", &format!("{:.0}%", ZOOM[zoom] * 100.), web && zoom != DEFAULT_ZOOM, c, move |s: &mut S, _| get(s).set_zoom(DEFAULT_ZOOM)))
+            .child(button("browser-zoom-in", "+", web && zoom < ZOOM.len() - 1, c, move |s: &mut S, _| get(s).adjust_zoom(1))))
+        .child(header("Preview size"));
+    controls = controls
+        .children(Viewport::ALL.into_iter().map(|size| {
+            let title = match size.dimensions() {
+                Some((width, height)) => format!("{} · {width:.0} × {height:.0}", size.label()),
+                None => "Fit work area".into(),
+            };
+            let selected = size == viewport;
+            button(&format!("browser-viewport-{}", size.label()), &title, web, c, move |s: &mut S, _| {
+                let browser = get(s);
+                browser.set_viewport(size);
+                browser.dismiss_panel();
+            }).fill(if selected { c.well } else { c.card })
+        }));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        let appearance = tab.map_or(PageAppearance::System, |tab| tab.appearance);
+        #[cfg(target_os = "linux")]
+        let appearance = b.library.appearance;
+        controls = controls.child(header(if cfg!(target_os = "linux") { "Browser appearance" } else { "Page appearance" }))
+            .children([(PageAppearance::System, "System"), (PageAppearance::Light, "Light"), (PageAppearance::Dark, "Dark")].map(|(value, name)| {
+                button(&format!("browser-appearance-{name}"), name, web || cfg!(target_os = "linux"), c, move |s: &mut S, _| get(s).set_appearance(value))
+                    .fill(if value == appearance { c.well } else { c.card })
+            }));
+    }
+    controls
+        .child(header("Privacy"))
+        .child(button("browser-block-ads", if b.library.disable_ad_blocking { "Block ads and trackers by default" } else { "Allow ads and trackers globally" },
+            b.engine.is_some(), c, move |s: &mut S, _| get(s).toggle_blocker()))
+        .children(site.as_ref().map(|host| {
+            button("browser-site-allow-ads", if bypassed { "Remove this site exception" } else { "Allow ads on this site" },
+                b.engine.is_some() && (!b.library.disable_ad_blocking || bypassed), c,
+                move |s: &mut S, _| get(s).toggle_site_blocker()).help(host)
+        }))
+        .child(header("Site data"))
+        .child(button("browser-clear-cookies", "Clear site cookies", web, c, move |s: &mut S, _| get(s).clear_site(SiteData::Cookies)))
+        .child(button("browser-clear-cache", "Clear site cache", web, c, move |s: &mut S, _| get(s).clear_site(SiteData::Cache)))
+        .child(header("Advanced"))
+        .child(button("browser-hard-reload", "Hard reload", web, c, move |s: &mut S, _| {
+            get(s).on_active(|id| Cmd::Reload { id, hard: true });
+            get(s).dismiss_panel();
+        }))
+        .child(button("browser-devtools", "Developer tools", web, c, move |s: &mut S, _| {
+            get(s).on_active(|id| Cmd::DevTools { id });
+            get(s).dismiss_panel();
+        }))
+}

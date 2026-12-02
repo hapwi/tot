@@ -77,3 +77,86 @@ extension ProtocolChecks {
         print("Settings cache, connection isolation and stable first-message and follow-up bubbles passed")
     }
 }
+
+
+private final class HostUpdateFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "phone-update-fixture.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let body: Data
+        let status: Int
+        let fixtureHost = request.value(forHTTPHeaderField: "Origin") == "https://phone-update-fixture.invalid"
+            && request.value(forHTTPHeaderField: "X-Tot-Instance") == "update-fixture"
+            && request.value(forHTTPHeaderField: "Authorization") == "Bearer mock-only"
+        if fixtureHost, request.url?.path == "/api/host-app-update", request.httpMethod == "GET" {
+            status = 200
+            body = Data(#"{"instanceId":"update-fixture","backendVersion":"0.79.0","appVersion":"0.79.0","available":true,"request":null}"#.utf8)
+        } else if fixtureHost, request.url?.path == "/api/desktop-updates", request.httpMethod == "GET",
+                  request.url?.query() == "current=0.79.0&refresh=1" {
+            status = 200
+            body = Data(#"{"available":true,"version":"0.80.0"}"#.utf8)
+        } else if fixtureHost, request.url?.path == "/api/host-app-update", request.httpMethod == "POST",
+                  request.value(forHTTPHeaderField: "X-Tot-Request") == "1",
+                  let requestBody = (request.httpBody ?? readStreamBody()),
+                  let update = try? JSONDecoder().decode([String: String].self, from: requestBody),
+                  update == ["version": "0.80.0", "instanceId": "update-fixture"] {
+            status = 200
+            body = Data(#"{"instanceId":"update-fixture","backendVersion":"0.79.0","appVersion":"0.79.0","available":true,"request":{"id":"mock-only","version":"0.80.0","phase":"queued"}}"#.utf8)
+        } else {
+            status = 400
+            body = Data(#"{"error":"Unexpected fixture request"}"#.utf8)
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["X-Tot-Instance": "update-fixture", "Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func readStreamBody() -> Data? {
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var buffer = [UInt8](repeating: 0, count: 256)
+        var result = Data()
+        while result.count < 4096 {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count < 0 { return nil }
+            if count == 0 { return result }
+            result.append(contentsOf: buffer.prefix(count))
+        }
+        return nil
+    }
+
+    override func stopLoading() {}
+}
+
+extension ProtocolChecks {
+    @MainActor static func phoneHostUpdates() async throws {
+        struct Update: Decodable, Sendable {
+            let instanceId, backendVersion: String
+            let available: Bool
+            let request: BackendClient.HostUpdateNotice.Request?
+        }
+        struct Release: Decodable, Sendable { let available: Bool; let version: String }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HostUpdateFixture.self]
+        let base = "https://phone-update-fixture.invalid"
+        let record = ConnectionRecord(endpoint: base, instanceId: "update-fixture",
+            origin: base, deviceId: "mock-device", accessToken: "mock-only", expiresAt: nil,
+            scopes: ["read", "chat:write", "settings:write", "agents:operate", "approvals:answer", "t3:connect", "work:manage"])
+        check(record.fullControl)
+        let api = BackendClient(record: record, configuration: config)
+        defer { api.close() }
+        let installed: Update = try await api.setting("/api/host-app-update")
+        check(installed.available && installed.request == nil)
+        let release: Release = try await api.get("/api/desktop-updates?current=\(installed.backendVersion)&refresh=1")
+        check(release.available && release.version == "0.80.0")
+        let accepted: Update = try await api.postResult("/api/host-app-update", [
+            "version": release.version, "instanceId": installed.instanceId,
+        ])
+        check(accepted.request?.version == release.version && accepted.request?.phase == .queued)
+        print("Isolated phone update connection, release check and mocked versioned request passed")
+    }
+}

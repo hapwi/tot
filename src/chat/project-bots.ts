@@ -81,26 +81,30 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
   if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
   const closed = thread.deletedAt || thread.archivedAt || thread.settledAt || thread.settledOverride === "settled";
   const status = closed ? "closed" : thread.activityRunStatus ?? thread.status;
-  const request = !closed && thread.pendingRuntimeRequest?.kind;
+  const terminal = ["closed", "completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(status);
+  const request = !terminal && thread.pendingRuntimeRequest?.kind;
   const attention = request === "user_input" ? "question" as const :
     request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" as const : undefined;
   const stop = thread.latestRunId && (status === "cancelled" || status === "interrupted")
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
+  const paused = typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause";
+  const heldQueueCount = !closed ? thread.heldQueueCount ?? 0 : 0;
   const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;
   const driver = store.get("discovery")?.providers?.find((provider) => provider.providerInstanceId === instance)?.driverKind;
-  const model = thread.modelSelection?.model;
+  const model = typeof thread.modelSelection?.model === "string" ? thread.modelSelection.model : undefined;
   return {
     projectId: thread.projectId, parent,
     run: {
-      status, title: thread.title?.slice(0, 200), activeRunId: closed ? null : thread.activeRunId,
+      status: heldQueueCount > 0 && !paused && (status === "idle" || terminal) ? "queued" : status,
+      title: thread.title?.slice(0, 200), activeRunId: closed ? null : thread.activeRunId,
       startedAt: closed ? null : thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
       ...workerTiming(status,
         thread.activityRunStartedAt ?? thread.latestRunStartedAt, thread.latestRunCompletedAt),
       ...(driver ? { driverKind: driver } : {}),
       ...(model ? { model } : {}),
       ...(attention ? { attention } : {}),
-      ...(typeof stop === "object" && stop?.threadId === thread.id && stop.stopMode === "pause"
-        ? { paused: true } : {}),
+      ...(heldQueueCount ? { heldQueueCount } : {}),
+      ...(paused ? { paused: true, runId: thread.latestRunId } : {}),
     },
   };
 }

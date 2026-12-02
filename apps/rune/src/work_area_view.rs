@@ -9,10 +9,17 @@ use crate::{
         WorkAreaState, WorkTabKind,
     },
     work_area_client::{SimulatorAction, SimulatorSource},
+    work_area_project::view as project_tools,
 };
 use rune::{
     Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text, text_input,
 };
+
+mod chrome;
+mod launcher;
+mod simulator;
+pub use chrome::{CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button};
+use launcher::launcher_view;
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const SECTION: TextStyle = TextStyle::new(12., 600.).lh(16.);
@@ -34,11 +41,6 @@ const ICON_FILE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M4 2.3H9.3L12.3 5.3V13.7H4Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.1 2.4V5.5H12.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
 };
-const ICON_GLOBE: Icon = Icon {
-    name: "wa-globe",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2.6 8H13.4M8 2.4C9.7 4.2 9.7 11.8 8 13.6M8 2.4C6.3 4.2 6.3 11.8 8 13.6" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
-};
 const ICON_PHONE: Icon = Icon {
     name: "wa-phone",
     view: 16.0,
@@ -49,10 +51,29 @@ const ICON_BRANCH: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="5" cy="4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="5" cy="12" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="11.2" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5 5.5V10.5M11.2 7.5C11.2 9.4 9.5 10 5 10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
 };
-const ICON_PLUS: Icon = Icon {
+pub(crate) const ICON_PLUS: Icon = Icon {
     name: "wa-plus",
     view: 16.0,
     body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+const ICON_CHAT: Icon = Icon {
+    name: "wa-chat",
+    view: 16.0,
+    body: r#"<path d="M3 4.4A1.6 1.6 0 0 1 4.6 2.8H11.4A1.6 1.6 0 0 1 13 4.4V9.4A1.6 1.6 0 0 1 11.4 11H7L4.2 13.2V11H4.6A1.6 1.6 0 0 1 3 9.4Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M5.6 5.9H10.4M5.6 8H8.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+const ICON_TOOLS: Icon = Icon {
+    name: "wa-tools", view: 16.,
+    body: r#"<rect x="2.4" y="3" width="11.2" height="10" rx="1.7" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.7 6.5h10.6M6.1 6.7v6.1" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+const ICON_EXPAND: Icon = Icon {
+    name: "wa-expand",
+    view: 16.0,
+    body: r#"<path d="M9.5 2.8H13.2V6.5M13.2 2.8L9 7M6.5 13.2H2.8V9.5M2.8 13.2L7 9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const ICON_RESTORE: Icon = Icon {
+    name: "wa-restore",
+    view: 16.0,
+    body: r#"<path d="M13.2 6.5H9.5V2.8M9.5 6.5L13.7 2.3M2.8 9.5H6.5V13.2M6.5 9.5L2.3 13.7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 const ICON_REFRESH: Icon = Icon {
     name: "wa-refresh",
@@ -141,18 +162,21 @@ fn action_button<S: 'static>(
     }
 }
 
-/// Top-level Work area view rendered inside the main Rune inset panel.
+/// Top-level Work area view rendered inside the main Rune inset panel. With `chrome_tabs` its
+/// tab bar is drawn in the window's chrome band instead ([`chrome_tab_bar`]), never in both.
+#[allow(clippy::too_many_arguments)]
 pub fn view<S: 'static>(
     state: &S,
     c: &ThemeColors,
     narrow: bool,
+    chrome_tabs: bool,
     get: fn(&S) -> &WorkAreaState,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
     get_browser: fn(&S) -> &browser::Browser,
     get_browser_mut: fn(&mut S) -> &mut browser::Browser,
 ) -> El {
     let wa = get(state);
-    let tab_bar = top_tab_bar(wa, c, narrow, get_mut);
+    let tab_bar = (!chrome_tabs).then(|| top_tab_bar(wa, get_browser(state), c, narrow, false, get_mut, get_browser_mut));
 
     let body = if let Some(picker) = wa.picker {
         picker_view(wa, picker, c, narrow, get_mut)
@@ -161,19 +185,12 @@ pub fn view<S: 'static>(
             None => launcher_view(wa, c, narrow, get_mut),
             Some(tab) => match &tab.kind {
                 WorkTabKind::Browser => {
-                    let palette = browser::Palette {
-                        text: c.text,
-                        muted: c.muted,
-                        field: c.search,
-                        hover: c.hover,
-                        selected: c.active,
-                        edge: c.edge_soft,
-                    };
-                    browser::view(get_browser(state), get_browser_mut, &palette)
+                    browser::view(get_browser(state), get_browser_mut, &live_pages(wa), c)
                 }
                 WorkTabKind::Project(project) => {
-                    project_view(tab.id, project, c, narrow, get_mut)
+                    project_view(wa, tab.id, project, c, narrow, get_mut)
                 }
+                WorkTabKind::File(file) => file_viewer_pane(tab.id, file, c, false, true, get_mut),
                 WorkTabKind::Agent(agent) => agent_view(tab.id, agent, c, narrow, get_mut),
                 WorkTabKind::Simulator(sim) => simulator_view(tab.id, sim, c, narrow, get_mut),
             },
@@ -186,7 +203,7 @@ pub fn view<S: 'static>(
         .h_full()
         .min_w(0.)
         .min_h(0.)
-        .child(tab_bar)
+        .children(tab_bar)
         .child(
             el().key("work-area-body")
                 .w_full()
@@ -197,332 +214,282 @@ pub fn view<S: 'static>(
         )
 }
 
-fn top_tab_bar<S: 'static>(
-    wa: &WorkAreaState,
-    c: &ThemeColors,
-    narrow: bool,
-    get_mut: fn(&mut S) -> &mut WorkAreaState,
-) -> El {
-    let mut bar = row()
-        .key("work-area-tabs")
-        .w_full()
-        .min_h(38.)
-        .px(8.)
-        .py(5.)
-        .gap(4.)
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft);
-
-    let launcher_selected = wa.active.is_none() && wa.picker.is_none();
-    let mut launcher_btn = row()
-        .key("work-area-launcher-tab")
-        .h(28.)
-        .px(8.)
-        .gap(5.)
-        .items_center()
-        .radius(7.)
-        .continuous_corners()
-        .role("button")
-        .label("Work area launcher")
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .on_press(move |s: &mut S| get_mut(s).show_launcher())
-        .child(icon(&ICON_PLUS, 13.).color(if launcher_selected { c.text } else { c.muted }));
-    if !narrow {
-        launcher_btn = launcher_btn.child(txt(
-            "New",
-            TAB_FONT,
-            if launcher_selected { c.text } else { c.secondary },
-        ));
-    }
-    launcher_btn = if launcher_selected {
-        launcher_btn.fill(c.active)
-    } else {
-        launcher_btn.hover_fill(c.hover)
-    };
-    bar = bar.child(launcher_btn);
-
-    let mut strip = row().grow(1.).min_w(0.).gap(4.).items_center();
-    for (i, tab) in wa.tabs.iter().enumerate() {
-        let selected = wa.active == Some(i) && wa.picker.is_none();
-        let glyph = match &tab.kind {
-            WorkTabKind::Browser => &ICON_GLOBE,
-            WorkTabKind::Project(_) => &ICON_FOLDER,
-            WorkTabKind::Agent(_) => &icons::IN_FLIGHT,
-            WorkTabKind::Simulator(_) => &ICON_PHONE,
-        };
-        let title = tab.title();
-        let mut pill = row()
-            .key(&format!("work-area-tab-{}", tab.id))
-            .min_w(0.)
-            .max_w(if narrow { 130. } else { 190. })
-            .shrink()
-            .h(28.)
-            .pl(8.)
-            .pr(4.)
-            .gap(5.)
-            .items_center()
-            .radius(7.)
-            .continuous_corners()
-            .role("tab")
-            .label(&title)
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .on_press(move |s: &mut S| get_mut(s).select_tab(i))
-            .child(icon(glyph, 12.5).color(if selected { c.text } else { c.muted }))
-            .child(
-                txt(&title, TAB_FONT, if selected { c.text } else { c.secondary })
-                    .single_line()
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.),
-            )
-            .child(
-                el().key(&format!("work-area-tab-close-{}", tab.id))
-                    .size(18., 18.)
-                    .center()
-                    .radius(5.)
-                    .role("button")
-                    .label("Close tab")
-                    .hover_fill(c.hover)
-                    .on_press(move |s: &mut S| get_mut(s).close_tab(i))
-                    .child(icon(&icons::CLEAR, 9.5).color(c.muted)),
-            );
-        pill = if selected {
-            pill.fill(c.active).border(1., c.edge_soft)
-        } else {
-            pill.hover_fill(c.hover)
-        };
-        strip = strip.child(pill);
-    }
-    bar = bar.child(strip);
-
-    // Quick Browser toggle button if no Browser tab is open yet.
-    if !wa
-        .tabs
-        .iter()
-        .any(|t| matches!(t.kind, WorkTabKind::Browser))
-    {
-        bar = bar.child(
-            row()
-                .key("work-area-quick-browser")
-                .h(28.)
-                .px(8.)
-                .gap(5.)
-                .items_center()
-                .radius(7.)
-                .role("button")
-                .label("Open browser")
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .hover_fill(c.hover)
-                .on_press(move |s: &mut S| get_mut(s).open_browser())
-                .child(icon(&ICON_GLOBE, 13.).color(c.secondary))
-                .child(if narrow {
-                    el()
-                } else {
-                    txt("Browser", TAB_FONT, c.secondary)
-                }),
-        );
-    }
-
-    bar
+/// Whether the mini chat floats over the Work area (desktop layouts only, as on the web).
+pub fn mini_chat_shown(wa: &WorkAreaState, narrow: bool) -> bool {
+    wa.mini_chat.open && !narrow && wa.bench.overlay()
 }
 
-fn launcher_view<S: 'static>(
-    wa: &WorkAreaState,
-    c: &ThemeColors,
-    narrow: bool,
-    get_mut: fn(&mut S) -> &mut WorkAreaState,
-) -> El {
-    let projects = wa.available_projects();
-    let agent_count = wa.catalog_agents.len();
-    let project_detail = if projects.is_empty() {
-        wa.projects_error
-            .clone()
-            .unwrap_or_else(|| "No authorized projects found yet".into())
-    } else if projects.len() == 1 {
-        format!("Open {} files, changes & changelog", projects[0].title)
-    } else {
-        format!("Choose from {} projects", projects.len())
-    };
-    let agent_detail = if agent_count == 0 {
-        "No project workers running yet".into()
-    } else if agent_count == 1 {
-        "Inspect 1 project worker thread".into()
-    } else {
-        format!("Inspect {} project worker threads", agent_count)
-    };
-
-    let mut cards = col()
-        .key("work-area-launcher-actions")
-        .w_full()
-        .gap(6.)
-        .padding(6.)
-        .radius(12.)
-        .continuous_corners()
-        .fill(c.search)
-        .border(1., c.edge_soft);
-
-    let single_project = (projects.len() == 1).then(|| (projects[0].id.clone(), projects[0].title.clone()));
-    cards = cards.child(launcher_row(
-        "launcher-project",
-        "Open project",
-        &project_detail,
-        "P",
-        &ICON_FOLDER,
-        narrow,
-        c,
-        move |s: &mut S| {
-            let wa = get_mut(s);
-            if let Some((id, title)) = &single_project {
-                wa.open_project(id, title);
-            } else {
-                wa.open_picker(PickerKind::Project);
+/// Dev servers detected for open projects, offered on a blank browser page.
+fn live_pages(wa: &WorkAreaState) -> Vec<browser::LivePage> {
+    let mut pages: Vec<browser::LivePage> = wa.project_jobs.live_pages.iter()
+        .filter(|page| reqwest::Url::parse(&page.url).ok().is_some_and(|url| matches!(url.scheme(), "http" | "https")))
+        .map(|page| browser::LivePage { title: page.name.clone(), url: page.url.clone() })
+        .collect();
+    for tab in &wa.tabs {
+        if let WorkTabKind::Project(p) = &tab.kind {
+            for srv in &p.servers {
+                if !pages.iter().any(|l| l.url == srv.url) {
+                    let title = if srv.title.trim().is_empty() {
+                        format!("{} :{}", p.project_title, srv.port)
+                    } else {
+                        srv.title.clone()
+                    };
+                    pages.push(browser::LivePage { title, url: srv.url.clone() });
+                }
             }
-        },
-    ));
-    cards = cards.child(launcher_row(
-        "launcher-browser",
-        "Browser",
-        "Search and open websites in the native webview",
-        "B",
-        &ICON_GLOBE,
-        narrow,
-        c,
-        move |s: &mut S| get_mut(s).open_browser(),
-    ));
-    cards = cards.child(launcher_row(
-        "launcher-agent",
-        "Agent tabs",
-        &agent_detail,
-        "A",
-        &icons::IN_FLIGHT,
-        narrow,
-        c,
-        move |s: &mut S| get_mut(s).open_picker(PickerKind::Agent),
-    ));
-    cards = cards.child(launcher_row(
-        "launcher-simulator",
-        "Simulator",
-        "Inspect and control iOS simulators on supported setups",
-        "S",
-        &ICON_PHONE,
-        narrow,
-        c,
-        move |s: &mut S| get_mut(s).open_simulator(),
-    ));
-
-    let mut content = col()
-        .key("work-area-launcher")
-        .w_full()
-        .max_w(460.)
-        .gap(12.)
-        .px(if narrow { 12. } else { 24. })
-        .py(24.)
-        .child(txt("Work area", TITLE, c.text))
-        .child(cards);
-
-    if !projects.is_empty() {
-        let mut quick = col().gap(6.).w_full().child(txt("Projects", SECTION, c.muted));
-        let mut grid = col().gap(4.).w_full();
-        for p in projects.into_iter().take(5) {
-            let pid = p.id.clone();
-            let title = p.title.clone();
-            let title_for_press = title.clone();
-            grid = grid.child(
-                row()
-                    .key(&format!("launcher-quick-project-{}", p.id))
-                    .w_full()
-                    .min_h(34.)
-                    .px(10.)
-                    .gap(8.)
-                    .items_center()
-                    .radius(8.)
-                    .role("button")
-                    .label(&title)
-                    .cursor(Cursor::Pointer)
-                    .focusable(true)
-                    .hover_fill(c.hover)
-                    .on_press(move |s: &mut S| get_mut(s).open_project(&pid, &title_for_press))
-                    .child(icon(&ICON_FOLDER, 13.5).color(c.secondary))
-                    .child(
-                        txt(&title, LABEL, c.text)
-                            .single_line()
-                            .grow(1.)
-                            .min_w(0.),
-                    )
-                    .child(icon(&icons::CHEVRON_RIGHT, 12.).color(c.muted)),
-            );
         }
-        quick = quick.child(grid);
-        content = content.child(quick);
     }
-
-    col()
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec::default())
-        .items_center()
-        .child(content)
+    pages
 }
 
 #[allow(clippy::too_many_arguments)]
-fn launcher_row<S: 'static>(
-    key: &str,
+fn strip_tab<S: 'static>(
+    key: String,
     title: &str,
-    detail: &str,
-    shortcut: &str,
     glyph: &'static Icon,
+    selected: bool,
+    busy: bool,
     narrow: bool,
+    height: f32,
     c: &ThemeColors,
-    on_press: impl Fn(&mut S) + 'static,
+    select: impl Fn(&mut S) + 'static,
+    close: impl Fn(&mut S) + 'static,
 ) -> El {
-    let mut r = row()
-        .key(key)
-        .w_full()
-        .min_h(48.)
-        .px(10.)
-        .py(8.)
-        .gap(10.)
+    let fg = if selected { c.text } else { c.secondary };
+    let close = std::rc::Rc::new(close);
+    let close_from_key = close.clone();
+    let pill = row()
+        .key(&key)
+        .min_w(0.)
+        .max_w(if narrow { 136. } else { 200. })
+        .h(height)
+        .pl(9.)
+        .pr(4.)
+        .gap(6.)
         .items_center()
         .radius(8.)
         .continuous_corners()
-        .role("button")
+        .role("tab")
         .label(title)
+        .help(title)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .hover_fill(c.hover)
-        .on_press(on_press)
+        .no_window_drag()
+        .focus_ring(1., 0., c.secondary)
+        .on_press(select)
+        .on_key(move |s: &mut S, ev, _| {
+            if ev.key != rune::Key::Delete {
+                return false;
+            }
+            close_from_key(s);
+            true
+        })
+        .child(icon(glyph, 13.).color(if busy { c.working } else if selected { c.text } else { c.muted }))
+        .child(txt(title, TAB_FONT, fg).truncate().grow(1.).shrink().min_w(0.))
         .child(
-            el().size(30., 30.)
+            el().key(&format!("{key}-close"))
+                .size(20., 20.)
                 .center()
-                .radius(8.)
-                .fill(c.panel)
-                .border(1., c.edge_soft)
-                .child(icon(glyph, 14.).color(c.text)),
-        )
-        .child(
-            col()
-                .grow(1.)
-                .min_w(0.)
-                .gap(2.)
-                .child(txt(title, LABEL, c.text))
-                .child(txt(detail, META, c.muted)),
+                .radius(6.)
+                .role("button")
+                .label("Close tab")
+                .cursor(Cursor::Pointer)
+                .hover_fill(c.well_hover)
+                .on_press(move |s: &mut S| close(s))
+                .child(icon(&icons::CLEAR, 10.).color(c.muted)),
         );
-    if !narrow {
-        r = r.child(
-            el().min_w(22.)
-                .h(22.)
-                .px(6.)
-                .center()
-                .radius(5.)
-                .fill(c.panel)
-                .border(1., c.edge_soft)
-                .child(txt(shortcut, BADGE, c.muted)),
-        );
+    if selected {
+        pill.fill(c.raised).border_gradient(1., c.edge_top, c.edge_soft)
+    } else {
+        pill.hover_fill(c.hover)
     }
-    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn header_action<S: 'static>(
+    key: &str,
+    label: &str,
+    help: String,
+    glyph: &'static Icon,
+    pressed: Option<bool>,
+    size: f32,
+    c: &ThemeColors,
+    press: impl Fn(&mut S) + 'static,
+) -> El {
+    let on = pressed == Some(true);
+    let mut b = el()
+        .key(key)
+        .size(size, size)
+        .center()
+        .radius(8.)
+        .continuous_corners()
+        .role("button")
+        .label(label)
+        .help(help)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .no_window_drag()
+        .focus_ring(1., 0., c.secondary)
+        .on_press(press)
+        .child(icon(glyph, 15.).color(if on { c.text } else { c.secondary }));
+    if let Some(p) = pressed {
+        b = b.expanded(p);
+    }
+    if on { b.fill(c.active) } else { b.hover_fill(c.hover) }
+}
+
+/// The Work area's tab bar sized for the window's chrome band, where it shares the traffic
+/// lights' centreline; the workspace frame places it and passes `chrome_tabs` to [`view`].
+pub fn chrome_tab_bar<S: 'static>(
+    state: &S,
+    c: &ThemeColors,
+    narrow: bool,
+    get: fn(&S) -> &WorkAreaState,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+    get_browser: fn(&S) -> &browser::Browser,
+    get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+) -> El {
+    top_tab_bar(get(state), get_browser(state), c, narrow, true, get_mut, get_browser_mut)
+}
+
+/// One chronological strip for both pages and tools, with a dedicated trailing browser add button.
+fn top_tab_bar<S: 'static>(
+    wa: &WorkAreaState,
+    b: &browser::Browser,
+    c: &ThemeColors,
+    narrow: bool,
+    chrome: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+    get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+) -> El {
+    let height = if chrome { CHROME_TAB_H } else { 30. };
+    let pill_height = height - 4.;
+    let mut strip = row()
+        .role("tablist")
+        .gap(2.)
+        .items_center();
+    for stop in super::work_area::stops(wa, b) {
+        match stop {
+            super::work_area::Stop::Page(i, p) => {
+                let (pages, active) = b.pages();
+                if let Some(page) = pages.get(p) {
+                    strip = strip.child(strip_tab(
+                        format!("work-area-page-{}", page.id),
+                        &page.label(),
+                        &browser::GLOBE,
+                        wa.active == Some(i) && wa.picker.is_none() && p == active,
+                        page.loading && !page.blank(),
+                        narrow,
+                        pill_height,
+                        c,
+                        move |s: &mut S| {
+                            get_browser_mut(s).select(p);
+                            get_mut(s).show_browser();
+                        },
+                        move |s: &mut S| {
+                            let browser = get_browser_mut(s);
+                            browser.close_tab(p);
+                            if browser.pages().0.is_empty() {
+                                browser::take_emptied();
+                                let wa = get_mut(s);
+                                if let Some(slot) = wa.browser_slot() {
+                                    wa.close_tab(slot);
+                                }
+                            }
+                        },
+                    ));
+                }
+            }
+            super::work_area::Stop::Tab(i) => {
+                let tab = &wa.tabs[i];
+                let glyph = match &tab.kind {
+                    WorkTabKind::Project(_) => &ICON_FOLDER,
+                    WorkTabKind::File(_) => &ICON_FILE,
+                    WorkTabKind::Agent(_) => &icons::IN_FLIGHT,
+                    WorkTabKind::Simulator(_) => &ICON_PHONE,
+                    WorkTabKind::Browser => continue,
+                };
+                strip = strip.child(strip_tab(
+                    format!("work-area-tab-{}", tab.id), &tab.title(), glyph,
+                    wa.active == Some(i) && wa.picker.is_none(), false, narrow, pill_height, c,
+                    move |s: &mut S| get_mut(s).select_tab(i),
+                    move |s: &mut S| get_mut(s).close_tab(i),
+                ));
+            }
+        }
+    }
+
+    let launcher_selected = wa.active.is_none() && wa.picker.is_none();
+    let add = el()
+        .key("work-area-add")
+        .size(pill_height, pill_height)
+        .center()
+        .radius(8.)
+        .continuous_corners()
+        .role("button")
+        .label("New browser tab")
+        .help("New browser tab")
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .no_window_drag()
+        .focus_ring(1., 0., c.secondary)
+        .on_press(move |s: &mut S| get_mut(s).open_browser())
+        .hover_fill(c.hover)
+        .child(icon(&ICON_PLUS, 14.).color(c.secondary));
+
+    let reveal = super::work_area::active_strip_key(wa, b).map(|key| {
+        el().key(format!("reveal-{key}")).size(0., 0.).absolute(0., 0.)
+            .on_mount(move |_: &mut S, tx| tx.scroll_into_view_in("work-area-strip", &key))
+    });
+    let tabs = row().grow(1.).min_w(0.).items_center()
+        .child(row().h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center().radius(10.)
+            .continuous_corners().fill(c.well).border_gradient(1., c.well_top, c.well_rim)
+            .child(el().key("work-area-strip").h(pill_height).min_w(0.).shrink().scroll_x().child(strip).children(reveal))
+            .child(add));
+    let bar = row().key("work-area-tabs").w_full().gap(6.).items_center().child(tabs);
+    let bar = if chrome {
+        bar
+    } else {
+        bar.min_h(44.).px(8.).py(7.).border_sides([0., 0., 1., 0.], c.edge_soft)
+    };
+    let mut actions = row().key("work-area-actions").gap(2.).items_center();
+    actions = actions.child(header_action("work-area-tools", "Open tools", "Open Project, Agent tabs, or Simulator".into(),
+        &ICON_TOOLS, Some(launcher_selected), height, c, move |s: &mut S| get_mut(s).show_launcher()));
+    // Shown while the Work area fills the panel, as the web header's message toggle.
+    if !narrow && wa.bench.overlay() {
+        let open = wa.mini_chat.open;
+        let label = if open { "Hide mini chat" } else { "Show mini chat" };
+        let shortcut = if cfg!(target_os = "macos") { "⌘M" } else { "Ctrl+M" };
+        actions = actions.child(header_action(
+            "work-area-mini-chat-toggle",
+            label,
+            format!("{label} ({shortcut})"),
+            &ICON_CHAT,
+            Some(open),
+            height,
+            c,
+            move |s: &mut S| get_mut(s).mini_chat.toggle(),
+        ));
+    }
+    if wa.bench.wide.get() {
+        let expanded = wa.bench.expanded;
+        let label = if expanded { "Restore beside the conversation" } else { "Expand over the conversation" };
+        let verb = if expanded { "Restore" } else { "Expand" };
+        let shortcut = if cfg!(target_os = "macos") { "⌘⇧B" } else { "Ctrl+Shift+B" };
+        actions = actions.child(header_action(
+            "work-area-size-toggle",
+            label,
+            format!("{verb} work area ({shortcut})"),
+            if expanded { &ICON_RESTORE } else { &ICON_EXPAND },
+            None,
+            height,
+            c,
+            move |s: &mut S| {
+                get_mut(s).bench.toggle_expanded();
+            },
+        ));
+    }
+    bar.child(actions)
 }
 
 fn picker_view<S: 'static>(
@@ -801,102 +768,29 @@ fn picker_view<S: 'static>(
 }
 
 fn project_view<S: 'static>(
+    wa: &WorkAreaState,
     tab_id: u64,
     p: &ProjectTab,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
-    // Top project toolbar: project switcher, sub-views (Files / Changes / Changelog), branch picker, dev links.
-    let project_btn = row()
-        .key("work-area-project-picker-btn")
-        .h(26.)
-        .px(8.)
-        .gap(5.)
-        .items_center()
-        .radius(7.)
-        .fill(c.search)
-        .border(1., c.edge_soft)
-        .role("button")
-        .label(&format!("Project: {}", p.project_title))
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .hover_fill(c.hover)
-        .on_press(move |s: &mut S| get_mut(s).open_picker(PickerKind::Project))
-        .child(icon(&ICON_FOLDER, 12.5).color(c.secondary))
-        .child(txt(&p.project_title, TAB_FONT, c.text).single_line());
+    let mut project_info = row().w_full().flex_wrap().gap(6.).items_center()
+        .child(chip_button("work-area-project-picker-btn", &p.project_title, false, c,
+            move |s: &mut S| get_mut(s).open_picker(PickerKind::Project))
+            .label(format!("Project: {}", p.project_title)));
 
-    let branch_label = p.active_target_label();
-    let branch_btn = row()
-        .key("work-area-branch-picker-btn")
-        .h(26.)
-        .px(8.)
-        .gap(5.)
-        .items_center()
-        .radius(7.)
-        .fill(c.search)
-        .border(1., c.edge_soft)
-        .role("button")
-        .label(&format!("Branch: {branch_label}"))
-        .cursor(Cursor::Pointer)
-        .focusable(true)
-        .hover_fill(c.hover)
-        .on_press(move |s: &mut S| get_mut(s).open_picker(PickerKind::Branch))
-        .child(icon(&ICON_BRANCH, 12.5).color(c.secondary))
-        .child(txt(&branch_label, TAB_FONT, c.secondary).single_line());
-
-    let sub_tabs = row()
-        .key("work-area-project-subtabs")
-        .gap(4.)
-        .items_center()
-        .child(chip_button(
-            "subtab-files",
-            ProjectSubView::Files.label(),
-            p.view == ProjectSubView::Files,
-            c,
-            move |s: &mut S| get_mut(s).set_project_view(tab_id, ProjectSubView::Files),
-        ))
-        .child(chip_button(
-            "subtab-changes",
-            ProjectSubView::Changes.label(),
-            p.view == ProjectSubView::Changes,
-            c,
-            move |s: &mut S| get_mut(s).set_project_view(tab_id, ProjectSubView::Changes),
-        ))
-        .child(chip_button(
-            "subtab-changelog",
-            ProjectSubView::Changelog.label(),
-            p.view == ProjectSubView::Changelog,
-            c,
-            move |s: &mut S| get_mut(s).set_project_view(tab_id, ProjectSubView::Changelog),
-        ));
-
-    let header = if narrow {
-        col()
-            .key("work-area-project-header")
-            .w_full()
-            .px(8.)
-            .py(6.)
-            .gap(6.)
-            .border_sides([0., 0., 1., 0.], c.edge_soft)
-            .child(row().w_full().gap(6.).items_center().child(project_btn).child(branch_btn))
-            .child(sub_tabs)
-    } else {
-        let mut h = row()
-            .key("work-area-project-header")
-            .w_full()
-            .px(10.)
-            .py(6.)
-            .gap(8.)
-            .items_center()
-            .border_sides([0., 0., 1., 0.], c.edge_soft)
-            .child(project_btn)
-            .child(sub_tabs)
-            .child(el().grow(1.))
-            .child(branch_btn);
-        for srv in p.servers.iter().take(2) {
+    if matches!(p.view, ProjectSubView::Files | ProjectSubView::Changes | ProjectSubView::Changelog) {
+        let branch = p.active_target_label();
+        project_info = project_info.child(chip_button("work-area-branch-picker-btn", &branch, false, c,
+            move |s: &mut S| get_mut(s).open_picker(PickerKind::Branch))
+            .label(format!("Workspace: {branch}")));
+    }
+    let dev_links = project_tools::dev_link_buttons(wa, &p.project_id, c, get_mut);
+    if dev_links.is_empty() {
+        for srv in &p.servers {
             let url = srv.url.clone();
-            h = h.child(chip_button(
+            project_info = project_info.child(chip_button(
                 &format!("dev-server-{}", srv.port),
                 &format!(":{}", srv.port),
                 false,
@@ -904,13 +798,41 @@ fn project_view<S: 'static>(
                 move |s: &mut S| get_mut(s).request_open_url_in_browser(url.clone()),
             ));
         }
-        h
-    };
+    } else {
+        for link in dev_links {
+            project_info = project_info.child(link);
+        }
+    }
+
+    let mut sub_tabs = row().key("work-area-project-subtabs").w_full().flex_wrap().gap(4.).items_center();
+    for (view, key) in [
+        (ProjectSubView::Brief, "subtab-brief"),
+        (ProjectSubView::Files, "subtab-files"),
+        (ProjectSubView::Changes, "subtab-changes"),
+        (ProjectSubView::Workspace, "subtab-workspace"),
+        (ProjectSubView::Changelog, "subtab-changelog"),
+        (ProjectSubView::PullRequests, "subtab-pull-requests"),
+    ] {
+        if view == ProjectSubView::Workspace && p.view != view
+            && !wa.workspace_preview_projects.contains(&p.project_id)
+        {
+            continue;
+        }
+        sub_tabs = sub_tabs.child(chip_button(key, view.label(), p.view == view, c,
+            move |s: &mut S| get_mut(s).set_project_view(tab_id, view)));
+    }
+    let header = col().key("work-area-project-header").w_full().px(8.).py(6.).gap(6.)
+        .border_sides([0., 0., 1., 0.], c.edge_soft).child(project_info).child(sub_tabs);
 
     let body = match p.view {
+        ProjectSubView::Brief => project_tools::brief_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::Files => files_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::Changes => changes_view(tab_id, p, c, narrow, get_mut),
+        ProjectSubView::Workspace => project_tools::workspace::workspace_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::Changelog => changelog_view(tab_id, p, c, narrow, get_mut),
+        ProjectSubView::PullRequests => project_tools::pull_requests_view(
+            tab_id, p, wa.capabilities.as_ref().is_none_or(|caps| caps.pull_requests), c, narrow, get_mut,
+        ),
     };
 
     col()
@@ -931,7 +853,7 @@ fn files_view<S: 'static>(
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let list_pane = files_list_pane(tab_id, p, c, narrow, get_mut);
-    let viewer_pane = file_viewer_pane(tab_id, p, c, narrow, get_mut);
+    let viewer_pane = file_viewer_pane(tab_id, p, c, narrow, false, get_mut);
 
     if narrow {
         if p.selected_file.is_some() {
@@ -1091,6 +1013,7 @@ fn file_viewer_pane<S: 'static>(
     p: &ProjectTab,
     c: &ThemeColors,
     narrow: bool,
+    standalone: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let Some(selected_path) = &p.selected_file else {
@@ -1107,13 +1030,14 @@ fn file_viewer_pane<S: 'static>(
     let mut header = row()
         .key("file-viewer-header")
         .w_full()
+        .flex_wrap()
         .px(10.)
         .py(6.)
         .gap(6.)
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
 
-    if narrow {
+    if narrow && !standalone {
         header = header.child(chip_button(
             "file-back-to-list",
             "← Files",
@@ -1146,6 +1070,21 @@ fn file_viewer_pane<S: 'static>(
             c,
             move |s: &mut S| get_mut(s).toggle_wrap(tab_id),
         ));
+    }
+
+    let reload_path = selected_path.clone();
+    header = header.child(chip_button("file-viewer-refresh", "Refresh", false, c,
+        move |s: &mut S| get_mut(s).open_file(tab_id, &reload_path)));
+    if !standalone {
+        let path = selected_path.clone();
+        header = header.child(chip_button("file-open-new-tab", "Open in new tab", false, c,
+            move |s: &mut S| get_mut(s).open_file_tab(tab_id, &path)));
+    }
+    header = header.child(project_tools::reference_button(
+        "file-reference", selected_path, &p.project_title, c, get_mut
+    ));
+    if let Some(content) = p.file_content.as_ref().and_then(|file| file.text.clone()) {
+        header = header.child(project_tools::copy_button::<S>("file-copy", "Copy file", content, c));
     }
 
     let mut body = col()
@@ -1205,12 +1144,14 @@ fn file_viewer_pane<S: 'static>(
                 }
             }
             "image" => {
-                if let Some(pixels) = &p.file_image {
+                if let Some(image) = &p.file_image {
                     body = body.child(
-                        el().size(480., 320.)
+                        el().w_full().max_w(640.).h(320.)
                             .radius(8.)
-                            .pixels_fit(pixels, rune::SurfaceFit::Fit),
+                            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
                     );
+                } else if let Some(error) = &p.file_image_error {
+                    body = body.child(txt(error, BODY, c.muted));
                 } else {
                     body = body.child(txt(
                         format!(
@@ -1294,7 +1235,7 @@ fn changes_view<S: 'static>(
             .cursor(Cursor::Pointer)
             .focusable(true)
             .hover_fill(c.hover)
-            .on_press(move |s: &mut S| get_mut(s).load_changes(tab_id))
+            .on_press(move |s: &mut S| get_mut(s).refresh_changes(tab_id))
             .child(icon(&ICON_REFRESH, 12.5).color(c.muted)),
     );
 
@@ -1430,6 +1371,7 @@ fn diff_viewer_pane<S: 'static>(
     let mut header = row()
         .key("diff-viewer-header")
         .w_full()
+        .flex_wrap()
         .px(10.)
         .py(6.)
         .gap(6.)
@@ -1444,15 +1386,20 @@ fn diff_viewer_pane<S: 'static>(
             move |s: &mut S| get_mut(s).clear_selected_change(tab_id),
         ));
     }
+    let can_open = !p.changes_files.iter().any(|file| file.path == *path && file.status == "deleted");
     header = header
         .child(txt(path, LABEL, c.text).single_line().grow(1.).min_w(0.))
-        .child(chip_button(
+        .child(if can_open { chip_button(
             "diff-open-file",
             "Open file",
             false,
             c,
-            move |s: &mut S| get_mut(s).open_file(tab_id, &open_path),
-        ));
+            move |s: &mut S| get_mut(s).open_change_file(tab_id, &open_path),
+        ) } else { el() })
+        .child(project_tools::reference_button("diff-reference", path, &p.project_title, c, get_mut));
+    if let Some(diff) = &p.change_diff {
+        header = header.child(project_tools::copy_button::<S>("diff-copy", "Copy diff", diff.clone(), c));
+    }
 
     let mut body = col()
         .key("diff-viewer-body")
@@ -1512,6 +1459,7 @@ fn changelog_view<S: 'static>(
     let mut header = row()
         .key("changelog-header")
         .w_full()
+        .flex_wrap()
         .px(10.)
         .py(6.)
         .gap(6.)
@@ -1521,17 +1469,10 @@ fn changelog_view<S: 'static>(
     if p.changelogs.is_empty() {
         header = header.child(txt("Changelog", LABEL, c.text).grow(1.));
     } else {
-        for path in p.changelogs.iter().take(4) {
-            let selected = p.selected_changelog.as_deref() == Some(path.as_str());
-            let target = path.clone();
-            header = header.child(chip_button(
-                &format!("changelog-pick-{path}"),
-                path,
-                selected,
-                c,
-                move |s: &mut S| get_mut(s).select_changelog(tab_id, &target),
-            ));
-        }
+        let title = p.selected_changelog.as_deref().unwrap_or("Choose changelog");
+        header = header.child(chip_button("changelog-choose", title, p.changelog_picker_open, c,
+            move |s: &mut S| get_mut(s).toggle_changelog_picker(tab_id))
+            .label(format!("Changelog file: {title}")));
         header = header.child(el().grow(1.));
     }
 
@@ -1549,6 +1490,19 @@ fn changelog_view<S: 'static>(
             .child(icon(&ICON_REFRESH, 12.5).color(c.muted)),
     );
 
+    let choices = if p.changelog_picker_open {
+        let mut choices = col().key("changelog-choices").w_full().max_h(184.).min_h(0.)
+            .px(8.).py(4.).gap(2.).scroll(ScrollSpec::default());
+        for path in &p.changelogs {
+            let selected = p.selected_changelog.as_deref() == Some(path);
+            let file = path.clone();
+            choices = choices.child(chip_button(&format!("changelog-pick-{path}"), path, selected, c,
+                move |s: &mut S| get_mut(s).select_changelog(tab_id, &file)));
+        }
+        choices
+    } else {
+        el()
+    };
     let mut body = col()
         .key("changelog-body")
         .w_full()
@@ -1587,6 +1541,7 @@ fn changelog_view<S: 'static>(
         .min_w(0.)
         .min_h(0.)
         .child(header)
+        .child(choices)
         .child(body)
 }
 
@@ -1698,6 +1653,9 @@ fn simulator_view<S: 'static>(
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
+    if sim.remote.host.is_some() {
+        return simulator::remote_simulator_view(tab_id, sim, c, get_mut);
+    }
     let source_label = match sim.source {
         SimulatorSource::DeviceHub => "Host Device Hub",
         SimulatorSource::LocalMacOs => "Local Xcode Simulator",
@@ -1820,8 +1778,8 @@ fn simulator_view<S: 'static>(
         } else {
             let mut list = col().w_full().gap(4.).child(txt("Devices", SECTION, c.muted));
             for dev in &sim.devices {
-                let selected = sim.selected_device_id.as_deref() == Some(dev.id.as_str());
-                let did = dev.id.clone();
+                let did = crate::work_area::simulator_key(dev);
+                let selected = sim.selected_device_id.as_deref() == Some(did.as_str());
                 let meta = format!("{} · {}", dev.runtime, dev.state);
                 let mut item = row()
                     .key(&format!("sim-device-{}", dev.id))

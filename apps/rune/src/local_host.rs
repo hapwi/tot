@@ -292,6 +292,21 @@ pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
         ),
     }
 }
+/// Only an exact on-host coordinated update may activate a different bundled release.
+pub fn install_update(bundle: &Path, version: &str, instance: &str) -> Result<(), String> {
+    let current = receipt()?.ok_or("The local host installation was removed.")?;
+    if current.instance_id != instance { return Err("The local host identity changed.".into()); }
+    let metadata: serde_json::Value = std::fs::read(bundle.join("tot-host-release.json")).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Missing host release metadata.")?;
+    if metadata["version"] != version { return Err("The bundled host version does not match the requested update.".into()); }
+    set_up(bundle, &current.base.join("supervisor/host-update.log"))?;
+    let installed: serde_json::Value = std::fs::read(current.base.join("installation.json")).ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Could not verify the updated host receipt.")?;
+    if installed["version"] != version || installed["instanceId"] != instance || installed["origin"] != current.origin {
+        return Err("The host did not activate this release. Check for a pending turn or decision and retry.".into());
+    }
+    Ok(())
+}
 fn open_private(path: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {

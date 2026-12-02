@@ -88,8 +88,8 @@ impl SettingsTab {
             Self::Memory => "memory learn learned remember preferences decisions facts forget direction",
             Self::Appearance => "motion animation theme themes dark light system mode palette colors colours grove ocean ember iris",
             Self::Projects => "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
-            Self::Personas => "personas bots commands act as",
-            Self::Routines => "schedule scheduled automation recurring once one time",
+            Self::Personas => "new create personas profiles bots slash commands act as",
+            Self::Routines => "schedule scheduled scheduler automations recurring reminders repeat once one time",
             Self::Hapstack => "workflows engineering bundle skills playbooks principles",
             Self::Providers => "models lead model codex claude gemini update sign in",
             Self::Apps => "plugins tools skills mcp integrations connections",
@@ -842,9 +842,66 @@ impl ProviderRow {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeadModelOption {
+    #[serde(default)]
+    pub options: Vec<ModelSetting>,
     pub id: String,
     #[serde(default)]
     pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSetting {
+    pub id: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub options: Vec<ModelSettingChoice>,
+    pub current_value: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSettingChoice {
+    pub id: String,
+    pub label: String,
+    pub is_default: Option<bool>,
+}
+
+impl ModelSetting {
+    pub fn accepts(&self, value: &Value) -> bool {
+        match self.kind.as_str() {
+            "boolean" => value.is_boolean(),
+            "select" => self.options.iter().any(|choice| Some(choice.id.as_str()) == value.as_str()),
+            _ => false,
+        }
+    }
+
+    // Same fallback order as the web composer's selectionValues.
+    pub fn value(&self, saved: &serde_json::Map<String, Value>) -> Option<Value> {
+        if let Some(value) = saved.get(&self.id).filter(|v| self.accepts(v)) {
+            return Some(value.clone());
+        }
+        let name = format!("{} {}", self.id, self.label).to_lowercase();
+        if self.kind == "boolean" && name.contains("fast") {
+            return Some(Value::Bool(false));
+        }
+        let preferred: &[&str] = if name.contains("effort") || name.contains("reason") {
+            &["high"]
+        } else if name.contains("tier") || name.contains("speed") || name.contains("fast") {
+            &["standard", "default"]
+        } else {
+            &[]
+        };
+        let policy = self.options.iter().find(|c| preferred.iter().any(|id| {
+            c.id.eq_ignore_ascii_case(id) || c.label.eq_ignore_ascii_case(id)
+        }));
+        policy.map(|c| Value::String(c.id.clone()))
+            .or_else(|| self.current_value.clone().filter(|v| self.accepts(v)))
+            .or_else(|| self.options.iter().find(|c| c.is_default == Some(true))
+                .map(|c| Value::String(c.id.clone())))
+    }
 }
 
 impl LeadModelOption {
@@ -887,6 +944,9 @@ impl LeadModelProvider {
 #[serde(rename_all = "camelCase")]
 pub struct LeadModelSelection {
     #[serde(default)]
+    pub options: serde_json::Map<String, Value>,
+    pub runtime_mode: Option<String>,
+    #[serde(default)]
     pub provider_id: String,
     #[serde(default)]
     pub provider_title: String,
@@ -906,6 +966,14 @@ pub struct LeadModelSnapshot {
 }
 
 impl LeadModelSnapshot {
+    pub fn current_model(&self) -> Option<(&LeadModelSelection, &LeadModelOption)> {
+        let selection = self.selection.as_ref()?;
+        let provider = self.providers.iter()
+            .find(|p| p.provider_instance_id == selection.provider_id && p.is_ready())?;
+        let model = provider.models.iter().find(|m| m.id == selection.model_id)?;
+        Some((selection, model))
+    }
+
     pub fn is_tot_t3(&self) -> bool {
         self.coordinator_backend.as_deref() == Some("tot-t3")
     }

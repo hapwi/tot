@@ -8,11 +8,12 @@
 //! shown or written to logs.
 use crate::{connection, local_host};
 use rune::{
-    App, AppSpec, Color, Cursor, El, TextEdit, TextStyle, Tx, col, oklch, oklcha, row, text,
-    text_input,
+    Align, App, AppSpec, Color, Cursor, El, ScrollSpec, Shadow, TextEdit, TextStyle, Tx, col, el,
+    row, text, text_input,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tot_rune::{SetupOrb, ThemeColors};
 
 const TITLE: TextStyle = TextStyle::new(20., 600.).lh(26.);
 const HEADING: TextStyle = TextStyle::new(13., 600.).lh(18.);
@@ -67,6 +68,7 @@ pub struct Setup {
     error: Option<String>,
     outcome: Outcome,
     wake: Option<rune::Waker>,
+    orb: SetupOrb,
 }
 
 impl Setup {
@@ -79,6 +81,7 @@ impl Setup {
             error: None,
             outcome: Arc::default(),
             wake: None,
+            orb: SetupOrb::default(),
         }
     }
 
@@ -146,15 +149,20 @@ impl Setup {
     }
 }
 
-fn poll(s: &mut Setup, _now: f64, tx: &mut Tx) -> bool {
-    match s.settle() {
+fn poll(s: &mut Setup, now: f64, tx: &mut Tx) -> bool {
+    let changed = match s.settle() {
         Some(true) => {
             relaunch(tx);
-            true
+            return true;
         }
         Some(false) => true,
         None => false,
+    };
+    // The orb moves while a choice is being opened, set up or paired, and rests otherwise.
+    if let Some(wait) = s.orb.poll(now, s.busy.is_some(), tx.scale()) {
+        tx.wake_after(wait);
     }
+    changed
 }
 
 /// Starts the app again so it opens the workspace. An AppImage runs from a mount that goes away
@@ -176,53 +184,23 @@ fn relaunch(tx: &mut Tx) {
     tx.relaunch();
 }
 
-struct Palette {
-    background: Color,
-    card: Color,
-    edge: Color,
-    text: Color,
-    muted: Color,
-    action: Color,
-    on_action: Color,
-    disabled: Color,
-    error: Color,
-    notice: Color,
-}
-fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            background: oklch(0.21, 0.0, 0.),
-            card: oklch(0.25, 0.0, 0.),
-            edge: oklcha(1., 0., 0., 0.1),
-            text: oklch(0.95, 0.0, 0.),
-            muted: oklch(0.7, 0.0, 0.),
-            action: oklch(0.93, 0.0, 0.),
-            on_action: oklch(0.2, 0.0, 0.),
-            disabled: oklch(0.32, 0.0, 0.),
-            error: oklch(0.74, 0.14, 25.),
-            notice: oklcha(0.74, 0.14, 25., 0.12),
-        }
-    } else {
-        Palette {
-            background: oklch(0.97, 0.0, 0.),
-            card: oklch(1., 0.0, 0.),
-            edge: oklcha(0., 0., 0., 0.1),
-            text: oklch(0.2, 0.0, 0.),
-            muted: oklch(0.48, 0.0, 0.),
-            action: oklch(0.22, 0.0, 0.),
-            on_action: oklch(0.98, 0.0, 0.),
-            disabled: oklch(0.9, 0.0, 0.),
-            error: oklch(0.5, 0.17, 25.),
-            notice: oklcha(0.6, 0.17, 25., 0.1),
-        }
-    }
-}
+/// The workspace's outer gap between the window chrome and its inset panel.
+const INSET: f32 = 8.;
+/// Room for the macOS traffic lights (14pt buttons at y 6) above the inset panel.
+const LIGHTS_BAND: f32 = 30.;
+const PANEL_RADIUS: f32 = 12.;
+const ORB: f32 = 72.;
 
 fn words(value: &str, font: TextStyle, color: Color) -> El {
     text(value.to_owned()).font(font).color(color).wrap()
 }
 
-fn button(key: &str, label: &str, enabled: bool, p: &Palette, task: Task) -> El {
+fn centered(value: &str, font: TextStyle, color: Color) -> El {
+    words(value, font, color).w_full().align(Align::Center)
+}
+
+/// The workspace's primary action: lit top edge on a raised fill.
+fn button(key: &str, label: &str, enabled: bool, c: &ThemeColors, task: Task) -> El {
     row()
         .key(key.to_owned())
         .h(32.)
@@ -230,7 +208,13 @@ fn button(key: &str, label: &str, enabled: bool, p: &Palette, task: Task) -> El 
         .items_center()
         .justify_center()
         .radius(8.)
-        .fill(if enabled { p.action } else { p.disabled })
+        .continuous_corners()
+        .fill(if enabled { c.action } else { c.pill })
+        .border_gradient(
+            1.,
+            if enabled { c.action_top } else { c.edge_soft },
+            if enabled { c.action } else { c.edge },
+        )
         .role("button")
         .label(label)
         .focusable(true)
@@ -241,131 +225,212 @@ fn button(key: &str, label: &str, enabled: bool, p: &Palette, task: Task) -> El 
             Cursor::Default
         })
         .child(text(label.to_owned()).font(LABEL).color(if enabled {
-            p.on_action
+            c.on_action
         } else {
-            p.muted
+            c.muted
         }))
         .on_press(move |s: &mut Setup| s.begin(task))
 }
 
-fn card(p: &Palette, children: Vec<El>) -> El {
+/// A raised card inside the inset panel, as Settings draws its groups.
+fn card(key: &str, c: &ThemeColors, children: Vec<El>) -> El {
     col()
+        .key(key.to_owned())
         .w_full()
         .gap(10.)
         .px(16.)
         .py(16.)
-        .radius(12.)
-        .fill(p.card)
-        .border(1., p.edge)
+        .radius(10.)
+        .continuous_corners()
+        .fill(c.card)
+        .border_gradient(1., c.edge_top, c.edge)
         .children(children)
 }
 
+/// A recessed well, as the workspace draws its fields.
+fn well(node: El, c: &ThemeColors) -> El {
+    node.fill(c.well)
+        .radius(8.)
+        .continuous_corners()
+        .border_gradient(1., c.well_top, c.well_rim)
+        .box_shadow(Shadow {
+            x: 0.,
+            y: 1.5,
+            blur: 3.,
+            spread: 0.,
+            color: c.well_shade,
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: 0.,
+            y: 0.,
+            blur: 2.,
+            spread: 0.,
+            color: c.well_side,
+            inset: true,
+        })
+}
+
 pub fn view(s: &Setup, cx: &mut rune::Cx<Setup>) -> El {
-    let p = palette(cx.system_dark());
+    s.orb.begin_view(cx.system_reduced_motion());
+    let c = tot_rune::device_theme_colors(cx.system_dark());
     let idle = s.busy.is_none();
+
     let mut body = vec![
-        words("Set up Tot", TITLE, p.text),
-        words(
-            "Choose where Tot runs. Your conversations, projects and settings stay on that host.",
-            BODY,
-            p.muted,
-        ),
+        col()
+            .key("intro")
+            .w_full()
+            .gap(10.)
+            .items_center()
+            .child(s.orb.view(ORB).key("orb").role("img").label("Tot"))
+            .child(centered("Set up Tot", TITLE, c.text).pt(4.))
+            .child(centered(
+                "Choose where Tot runs. Your conversations, projects and settings stay on that host.",
+                BODY,
+                c.secondary,
+            )),
     ];
     if let Some(reason) = &s.reason {
         body.push(
-            col()
+            row()
                 .key("reason")
                 .w_full()
-                .px(12.)
+                .gap(10.)
+                .items_start()
+                .px(14.)
                 .py(12.)
                 .radius(10.)
-                .fill(p.notice)
+                .continuous_corners()
+                .fill(c.waiting_bg)
                 .role("status")
-                .child(words(reason, BODY, p.text)),
+                .child(el().size(6., 6.).mt(7.).radius(3.).fill(c.waiting))
+                .child(words(reason, BODY, c.text).grow(1.).min_w(0.)),
         );
     }
 
-    let mut here = vec![words("This computer", HEADING, p.text)];
+    let mut here = vec![words("This computer", HEADING, c.text)];
     match &s.local {
         Local::Installed => {
-            here.push(words("Use the Tot host installed for you on this computer.", BODY, p.muted));
-            here.push(row().child(button("use-host", "Use this computer", idle, &p, Task::UseHost)));
+            here.push(words("Use the Tot host installed for you on this computer.", BODY, c.secondary));
+            here.push(row().child(button("use-host", "Use this computer", idle, &c, Task::UseHost)));
         }
         Local::Bundled(_) => {
             here.push(words(
                 "Set up Tot’s host for you on this computer. It runs while Tot is open. Existing Tot data here is kept.",
                 BODY,
-                p.muted,
+                c.secondary,
             ));
-            here.push(row().child(button("set-up-host", "Set up this computer", idle, &p, Task::SetUp)));
+            here.push(row().child(button("set-up-host", "Set up this computer", idle, &c, Task::SetUp)));
         }
         Local::Unavailable => here.push(words(
             "No Tot host is installed here. Install Tot with its host on this computer, or pair with a computer that runs one.",
             BODY,
-            p.muted,
+            c.secondary,
         )),
-        Local::Unreadable(error) => here.push(words(error, BODY, p.error)),
+        Local::Unreadable(error) => here.push(words(error, BODY, c.error)),
     }
-    body.push(card(&p, here));
+    body.push(card("this-computer", &c, here));
 
     let can_pair = idle && !s.link.text.trim().is_empty();
     body.push(card(
-        &p,
+        "another-computer",
+        &c,
         vec![
-            words("Another computer", HEADING, p.text),
+            words("Another computer", HEADING, c.text),
             words(
                 "On the computer that runs Tot, open Settings › Host & devices and create a pairing link. Each link works once and expires after five minutes.",
                 BODY,
-                p.muted,
+                c.secondary,
             ),
             row()
                 .w_full()
                 .gap(8.)
                 .items_center()
-                .child(
-                    row()
-                        .grow(1.)
-                        .min_w(0.)
-                        .h(32.)
-                        .px(10.)
-                        .items_center()
-                        .radius(8.)
-                        .border(1., p.edge)
-                        .child(
-                            text_input(&s.link, BODY)
-                                .key("pairing-link")
-                                .w_full()
-                                .color(p.text)
-                                .label("Pairing link")
-                                .placeholder("Paste the pairing link", p.muted)
-                                .secure()
-                                .on_edit(|s: &mut Setup| &mut s.link)
-                                .on_submit(|s: &mut Setup, _tx| s.begin(Task::Pair)),
-                        ),
+                .child(well(
+                    row().grow(1.).min_w(0.).h(32.).px(10.).items_center(),
+                    &c,
                 )
-                .child(button("pair", "Pair", can_pair, &p, Task::Pair)),
+                .child(
+                    text_input(&s.link, BODY)
+                        .key("pairing-link")
+                        .w_full()
+                        .color(c.text)
+                        .label("Pairing link")
+                        .placeholder("Paste the pairing link", c.muted)
+                        .secure()
+                        .on_edit(|s: &mut Setup| &mut s.link)
+                        .on_submit(|s: &mut Setup, _tx| s.begin(Task::Pair)),
+                ))
+                .child(button("pair", "Pair", can_pair, &c, Task::Pair)),
         ],
     ));
 
     if let Some(task) = s.busy {
         body.push(
-            words(task.progress(), BODY, p.muted)
+            centered(task.progress(), BODY, c.secondary)
                 .key("progress")
                 .role("status"),
         );
     }
     if let Some(error) = &s.error {
-        body.push(words(error, BODY, p.error).key("error").role("alert"));
+        body.push(centered(error, BODY, c.error).key("error").role("alert"));
     }
 
+    // The workspace's frame: window chrome, and one lit inset panel inside it. On macOS the
+    // traffic lights sit over the content, so a draggable band keeps the panel below them.
+    let (_, height) = cx.window_size();
+    let [top, right, bottom, left] = cx.safe_area();
+    let lights = cx.titlebar_inset().max(cx.chrome_insets().leading);
+    let band = top + cx.chrome_insets().top + if lights > 0. { LIGHTS_BAND } else { INSET };
+    let panel_h = (height - band - bottom - INSET).max(0.);
+    // The content fills the panel's height so it centers when it fits and scrolls whole
+    // when the window is shorter than it.
+    let content = col()
+        .key("setup-content")
+        .w_full()
+        .min_h((panel_h - 2.).max(0.))
+        .items_center()
+        .justify_center()
+        .px(24.)
+        .py(32.)
+        .child(col().w_full().max_w(460.).gap(18.).children(body));
+    let panel = col()
+        .key("setup-panel")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .fill(c.panel)
+        .radius(PANEL_RADIUS)
+        .continuous_corners()
+        .clip_rounded(PANEL_RADIUS)
+        .border_gradient(1., c.edge_top, c.edge)
+        .shadow(1., 3., c.shadow)
+        .child(
+            col()
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .clip_fade_linear(0., 8., 0., 8.)
+                .scroll(ScrollSpec::default())
+                .child(content),
+        );
     col()
         .w_full()
         .h_full()
-        .fill(p.background)
-        .items_center()
-        .px(28.)
-        .py(28.)
-        .child(col().w_full().max_w(520.).gap(16.).children(body))
+        .fill(c.chrome)
+        .pt(band)
+        .pl(left + INSET)
+        .pr(right + INSET)
+        .pb(bottom + INSET)
+        .child(panel)
+        // Drawn last so the band stays window chrome over content scrolled beneath it.
+        .child(
+            el().key("setup-titlebar")
+                .pin(Some(0.), Some(0.), Some(0.), None)
+                .h(band)
+                .fill(c.chrome)
+                .window_drag(),
+        )
 }
 
 /// Rune's capture and replay flags for this window, in debug builds only: the app's own command
@@ -386,11 +451,15 @@ pub fn run(reason: Option<String>) -> Result<(), String> {
         setup: Some(|s: &mut Setup, w| s.wake = Some(w)),
         poll: Some(poll),
         min_size: Some((420., 460.)),
-        ..AppSpec::new("Tot", (560., 600.), || unreachable!(), view)
+        fonts: tot_rune::APP_FONTS,
+        families: tot_rune::APP_FAMILIES,
+        ..AppSpec::new("Tot", (600., 680.), || unreachable!(), view)
     };
     App::new(spec)
         .args(tooling_args())
         .init(move || Setup::new(reason, local))
+        .on_focus(|s, focused, tx| s.orb.set_focused(focused, tx))
+        .on_visibility(|s, visible, tx| s.orb.set_visible(visible, tx))
         .run();
     Ok(())
 }

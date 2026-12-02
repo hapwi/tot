@@ -1,0 +1,361 @@
+//! The selected local host's desktop executes version-specific update requests from its devices.
+use super::{DesktopClient, models::HostUpdateView, self_update::*};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+static ON_RELAUNCH: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+pub(crate) fn on_relaunch(handler: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_RELAUNCH.set(Box::new(handler));
+}
+
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
+pub(crate) fn relaunch_requested() -> bool {
+    RELAUNCH.load(Ordering::Acquire)
+}
+
+struct LocalInstall {
+    staged: StagedUpdate,
+    reply: mpsc::Sender<Result<(), String>>,
+}
+static LOCAL_INSTALL: OnceLock<mpsc::Sender<LocalInstall>> = OnceLock::new();
+
+pub(super) fn coordinates_local_host() -> bool {
+    LOCAL_INSTALL.get().is_some()
+}
+
+pub(super) fn install_local(staged: StagedUpdate) -> Result<(), String> {
+    let (reply, result) = mpsc::channel();
+    let stopped = || "The hosting desktop updater stopped. Reopen Tot to retry.".to_owned();
+    LOCAL_INSTALL
+        .get()
+        .ok_or_else(stopped)?
+        .send(LocalInstall { staged, reply })
+        .map_err(|_| stopped())?;
+    result.recv().map_err(|_| stopped())?
+}
+
+#[derive(Clone)]
+struct Controller {
+    client: DesktopClient,
+    instance: String,
+    id: String,
+    env: ClientUpdateEnvironment,
+}
+
+impl Controller {
+    fn report(&self, fields: Value) -> Result<HostUpdateView, String> {
+        let path = "/api/host-app-update";
+        let before: HostUpdateView = self.client.get_json(path)?;
+        if before.instance_id != self.instance {
+            return Err("The local Tot host changed.".into());
+        }
+        let mut body = json!({"action":"controller","instanceId":self.instance,"id":self.id,"version":self.env.app_version});
+        if let Some(fields) = fields.as_object() {
+            for (key, value) in fields {
+                body[key] = value.clone();
+            }
+        }
+        let view: HostUpdateView = self.client.post_json(path, &body)?;
+        if view.instance_id != self.instance {
+            return Err("The local Tot host changed.".into());
+        }
+        Ok(view)
+    }
+    fn phase(&self, id: &str, version: &str, phase: &str) -> Result<(), String> {
+        let view = self.report(json!({"requestId":id,"phase":phase}))?;
+        if !view.request.is_some_and(|r| {
+            r.id == id
+                && r.version == version
+                && (r.phase == phase
+                    || (r.phase == "completed"
+                        && view.backend_version == version
+                        && self.env.app_version == version))
+        }) {
+            return Err("The hosting computer's update request changed.".into());
+        }
+        Ok(())
+    }
+    fn apply(
+        &self,
+        id: &str,
+        version: &str,
+        bundle: &Path,
+        progress: &DownloadProgressTracker,
+        install: &impl Fn(&Path, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.phase(id, version, "downloading")?;
+        if self.env.app_version == version {
+            self.phase(id, version, "installing")?;
+            return install(bundle, version);
+        }
+        let offer = check_client_update(&self.client, &self.env.app_version, true)?;
+        if !offer.is_some_and(|offer| offer.version == version) {
+            return Err("The requested Tot release is no longer offered.".into());
+        }
+        let staged = stage_client_update(&self.client, &self.env, version, progress)?;
+        let result = self.activate(id, &staged, install);
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staged.stage_dir);
+        }
+        result
+    }
+    fn activate(
+        &self,
+        id: &str,
+        staged: &StagedUpdate,
+        install: &impl Fn(&Path, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let version = &staged.version;
+        let new_bundle = match &self.env.target {
+            InstallTarget::MacApp { .. } => {
+                staged.staged_payload.join("Contents/Resources/app/host")
+            }
+            InstallTarget::LinuxBundleDir { .. } => {
+                staged.staged_payload.join("resources/app/host")
+            }
+            InstallTarget::LinuxAppImage { .. } => {
+                // Extract the host from the exact verified AppImage into its private staging folder.
+                let status = std::process::Command::new(&staged.staged_payload)
+                    .args(["--appimage-extract"])
+                    .env_remove("APPIMAGE_EXTRACT_AND_RUN")
+                    .env_remove("APPIMAGE")
+                    .env_remove("APPDIR")
+                    .current_dir(&staged.stage_dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .map_err(|_| "Could not open the verified AppImage.")?;
+                if !status.success() {
+                    return Err("Could not extract the verified host files.".into());
+                }
+                staged.stage_dir.join("squashfs-root/resources/app/host")
+            }
+            _ => return Err("This desktop installation cannot update its bundled host.".into()),
+        };
+        self.phase(id, version, "installing")?;
+        install(&new_bundle, version)?;
+        start_update_helper(&self.env, staged, std::process::id())?;
+        RELAUNCH.store(true, Ordering::Release);
+        if let Some(quit) = ON_RELAUNCH.get() {
+            quit();
+        }
+        Ok(())
+    }
+}
+
+pub fn start_host_update_controller(
+    endpoint: String,
+    instance: String,
+    bundle: PathBuf,
+    install: impl Fn(&Path, &str) -> Result<(), String> + Send + Sync + 'static,
+) {
+    let env = ClientUpdateEnvironment::detect();
+    if env.manual_reason.is_some()
+        || !matches!(
+            env.target,
+            InstallTarget::MacApp { .. }
+                | InstallTarget::LinuxAppImage { .. }
+                | InstallTarget::LinuxBundleDir { .. }
+        )
+    {
+        return;
+    }
+    let Ok(url) = reqwest::Url::parse(&endpoint) else {
+        return;
+    };
+    if url.scheme() != "http"
+        || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+        || instance.is_empty()
+    {
+        return;
+    }
+    let Ok(client) = DesktopClient::new(&endpoint, "", "", None, None) else {
+        return;
+    };
+    let controller = Controller {
+        client,
+        instance,
+        id: uuid::Uuid::new_v4().to_string(),
+        env,
+    };
+    let (local, incoming) = mpsc::channel();
+    if LOCAL_INSTALL.set(local).is_err() {
+        return;
+    }
+    let install = Arc::new(install);
+    thread::spawn(move || {
+        let (done, rx) = mpsc::channel::<Result<(), String>>();
+        let mut active: Option<(String, DownloadProgressTracker)> = None;
+        let mut last_error: Option<(String, String)> = None;
+        loop {
+            if let Ok(result) = rx.try_recv() {
+                if let Some((id, _)) = active.take() {
+                    last_error = result.err().map(|e| (id, e));
+                }
+            }
+            let report = if let Some((id, error)) = &last_error {
+                json!({"requestId":id,"phase":"error","error":error})
+            } else if let Some((id, progress)) = &active {
+                let (percent, stage) = progress.snapshot();
+                json!({"requestId":id,"progress":percent,"detail":stage.label()})
+            } else {
+                json!({})
+            };
+            if let Ok(view) = controller.report(report) {
+                last_error = None;
+                if active.is_none()
+                    && !relaunch_requested()
+                    && let Some(request) = view.request.filter(|r| {
+                        r.phase == "queued"
+                            || (r.phase == "installing"
+                                && r.version == controller.env.app_version
+                                && view.backend_version != r.version)
+                    })
+                {
+                    let progress = DownloadProgressTracker::default();
+                    active = Some((request.id.clone(), progress.clone()));
+                    let (owner, install, bundle, done) = (
+                        controller.clone(),
+                        install.clone(),
+                        bundle.clone(),
+                        done.clone(),
+                    );
+                    thread::spawn(move || {
+                        let result = if request.phase == "installing" {
+                            // A verified desktop reopened before its matching backend finished.
+                            owner
+                                .phase(&request.id, &request.version, "installing")
+                                .and_then(|()| install(&bundle, &request.version))
+                        } else {
+                            owner.apply(
+                                &request.id,
+                                &request.version,
+                                &bundle,
+                                &progress,
+                                &*install,
+                            )
+                        };
+                        let _ = done.send(result);
+                    });
+                }
+            }
+            if let Ok(local) = incoming.recv_timeout(Duration::from_secs(4)) {
+                if active.is_some() || last_error.is_some() || relaunch_requested() {
+                    let _ = local.reply.send(Err(
+                        "A host update is already in progress. Check Host updates for its status."
+                            .into(),
+                    ));
+                    continue;
+                }
+                let version = &local.staged.version;
+                let claimed = controller
+                    .report(json!({"localTarget":version}))
+                    .and_then(|view| {
+                        view.request
+                            .filter(|r| r.version == *version && r.phase == "installing")
+                            .ok_or_else(|| {
+                                "The host did not accept this desktop update.".to_owned()
+                            })
+                    });
+                match claimed {
+                    Ok(request) => {
+                        active = Some((request.id.clone(), DownloadProgressTracker::default()));
+                        let (owner, install, done) =
+                            (controller.clone(), install.clone(), done.clone());
+                        thread::spawn(move || {
+                            let result = owner.activate(&request.id, &local.staged, &*install);
+                            let _ = done.send(result.clone());
+                            let _ = local.reply.send(result);
+                        });
+                    }
+                    Err(error) => {
+                        let _ = local.reply.send(Err(error));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_surfaces::tests::spawn_disposable_http;
+    use std::sync::Mutex;
+
+    #[test]
+    fn phone_requested_backend_update_installs_only_the_pinned_release_and_instance() {
+        let operations = Arc::new(Mutex::new(Vec::<String>::new()));
+        let http_ops = operations.clone();
+        let (url, server) = spawn_disposable_http(move |method, path, data| {
+            if path == "/__shutdown" {
+                return (200, "{}".into());
+            }
+            assert_eq!(path, "/api/host-app-update");
+            let mut phases = http_ops.lock().unwrap();
+            if method == "POST" {
+                let body: Value = serde_json::from_str(data).unwrap();
+                assert_eq!(body["instanceId"], "phone-host");
+                assert_eq!(body["action"], "controller");
+                assert_eq!(body["requestId"], "phone-request");
+                phases.push(body["phase"].as_str().unwrap().to_owned());
+            }
+            (
+                200,
+                json!({"instanceId":"phone-host","backendVersion":"0.79.0",
+                "available":true,"request":{"id":"phone-request","version":"0.81.0",
+                    "phase":phases.last().map(String::as_str).unwrap_or("queued")}})
+                .to_string(),
+            )
+        });
+        let mut owner = Controller {
+            client: DesktopClient::new(&url, "", "", None, None).unwrap(),
+            env: ClientUpdateEnvironment::detect(),
+            instance: "phone-host".into(),
+            id: "local-window".into(),
+        };
+        owner.env.app_version = "0.81.0".into();
+        let bundle = Path::new("/fixture/host");
+        owner
+            .apply(
+                "phone-request",
+                "0.81.0",
+                bundle,
+                &Default::default(),
+                &|path, version| {
+                    assert_eq!(path, bundle);
+                    assert_eq!(version, "0.81.0");
+                    operations.lock().unwrap().push("install host".into());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        owner.instance = "replacement".into();
+        assert!(
+            owner
+                .apply(
+                    "phone-request",
+                    "0.81.0",
+                    bundle,
+                    &Default::default(),
+                    &|_, _| panic!()
+                )
+                .is_err()
+        );
+        assert_eq!(
+            *operations.lock().unwrap(),
+            ["downloading", "installing", "install host"]
+        );
+        reqwest::blocking::get(format!("{url}/__shutdown")).unwrap();
+        server.join().unwrap();
+    }
+}

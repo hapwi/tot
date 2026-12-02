@@ -1,12 +1,22 @@
 import SwiftUI
 
-/// Shared first-run experience: Tot identity and one secure pairing-link field.
 struct OnboardingView: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(TotStore.self) private var store
     @State private var link = ""
-    @State private var pairing = false
-    @State private var error: String?
+    @State private var submission: Submission = .idle
     @FocusState private var fieldFocused: Bool
+
+    private enum Submission {
+        case idle
+        case connecting
+        case failed(String)
+    }
+
+    private var connecting: Bool {
+        if case .connecting = submission { true } else { false }
+    }
 
     private var preview: Result<PairingInvitation, TotError>? { PairingLink.preview(link) }
 
@@ -15,151 +25,193 @@ struct OnboardingView: View {
     }
 
     private var problem: String? {
-        if let error { return error }
+        if case .failed(let message) = submission { return message }
         if case .failure(let problem) = preview { return problem.localizedDescription }
         return nil
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(spacing: 32) {
                 identity
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Pairing link").font(.headline)
-                    field
-                    status
+                VStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Pairing link")
+                            .font(.tot(.subheadline, weight: .medium))
+                            .accessibilityHidden(true)
+                        field
+                        status
+                    }
+                    connectButton
+                    alternateMethods
                 }
-                connectButton
             }
-            .frame(maxWidth: 440, alignment: .leading)
-            .padding(24)
+            .frame(maxWidth: 400)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center, for: .alignment)
-        .background { TotPalette.background.ignoresSafeArea() }
-        #if os(macOS)
-        .toolbar(removing: .title)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        #endif
-
-        .onChange(of: link) { error = nil }
-    }
-
-    private var identity: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            CompanionView(working: pairing)
-                .frame(width: 78, height: 78)
-            Text(store.connection == nil ? "Connect to Tot" : "Reconnect to Tot")
-                .font(.tot(.largeTitle, weight: .medium))
-            Text("On the computer running Tot, open Settings → Connect my phone, then choose Create pairing code. Scan that code here or paste the pairing link.")
-                .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        .scrollDismissesKeyboard(.interactively)
+        .background { theme.background.ignoresSafeArea() }
+        .onChange(of: link) {
+            if case .failed = submission { submission = .idle }
         }
     }
 
+    private var identity: some View {
+        VStack(spacing: 18) {
+            CompanionView(working: connecting)
+                .frame(width: 96, height: 96)
+            VStack(spacing: 10) {
+                Text(store.connection == nil ? "Connect to Tot" : "Reconnect to Tot")
+                    .font(.tot(.largeTitle, weight: .medium))
+                    .accessibilityAddTraits(.isHeader)
+                Text("On your Tot host, open **Settings → Host & devices → Pair device**.")
+                    .font(.tot(.body))
+                    .foregroundStyle(theme.mutedForeground)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var field: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "link")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.mutedForeground)
                 .accessibilityHidden(true)
-            SecureField("Pairing link", text: $link)
+            SecureField("Pairing link", text: $link, prompt: Text("Enter a pairing link").foregroundStyle(theme.mutedForeground))
                 .textFieldStyle(.plain)
                 .secretEntry()
                 .accessibilityIdentifier("tot.pairing-link")
                 .focused($fieldFocused)
-                .onSubmit(connect)
-                .disabled(pairing)
-            if link.isEmpty {
-                #if os(iOS)
-                ScanPairingCodeButton(compact: true, disabled: pairing) { scanned in
-                    link = scanned
-                    connect()
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.primary)
-                #endif
-                PasteButton(payloadType: String.self) { strings in
-                    Task { @MainActor in
-                        if let pasted = strings.first { link = pasted }
-                    }
-                }
-                .labelStyle(.iconOnly)
-                .accessibilityIdentifier("tot.paste")
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
-            } else {
-                Button("Clear", systemImage: "xmark.circle.fill") { link = "" }
+                .submitLabel(.go)
+                .onSubmit { connect(using: link) }
+                .disabled(connecting)
+            if !link.isEmpty {
+                Button("Clear pairing link", systemImage: "xmark.circle.fill") { link = "" }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
-                    .foregroundStyle(.tertiary)
-                    .disabled(pairing)
+                    .foregroundStyle(theme.mutedForeground)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .disabled(connecting)
             }
         }
         .font(.tot(.body))
         .padding(.horizontal, 12)
-        .frame(minHeight: 48)
-        .background(.background.secondary, in: .rect(cornerRadius: 10))
+        .frame(minHeight: 54)
+        .background(theme.card, in: .rect(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(fieldBorder, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(fieldBorder, lineWidth: fieldFocused ? 2 : 1)
+                .allowsHitTesting(false)
         }
-        .animation(.default, value: link.isEmpty)
     }
 
     private var fieldBorder: Color {
-        if problem != nil { return .red.opacity(0.7) }
-        if fieldFocused { return Color.primary.opacity(0.8) }
-        return .primary.opacity(0.12)
+        if problem != nil { return theme.destructive }
+        if fieldFocused { return theme.foreground }
+        return theme.border
     }
 
     private var status: some View {
         Group {
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(theme.destructive)
             } else if let invitation {
                 Label {
                     Text("Ready to connect to **\(invitation.host)**")
                 } icon: {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle")
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.mutedForeground)
             } else {
-                Label("Each link works once, within five minutes.", systemImage: "clock")
-                    .foregroundStyle(.tertiary)
+                Text("A link works once and expires after five minutes.")
+                    .foregroundStyle(theme.mutedForeground)
             }
         }
-        .font(.tot(.callout))
+        .font(.tot(.footnote))
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-        .padding(.horizontal, 4)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("tot.pairing-status")
     }
 
     private var connectButton: some View {
-        Button(action: connect) {
+        Button(action: { connect(using: link) }) {
             HStack(spacing: 8) {
-                if pairing { ProgressView().controlSize(.small) }
-                Text(pairing ? "Connecting…" : "Connect")
+                if connecting { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                Text(connecting ? "Connecting…" : "Connect")
             }
+            .font(.tot(.body, weight: .medium))
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glassProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground))
-        .controlSize(.extraLarge)
+        .buttonStyle(.glassProminent)
+        .tint(theme.foreground)
+        .foregroundStyle(theme.background)
+        .controlSize(.large)
         .keyboardShortcut(.defaultAction)
         .accessibilityIdentifier("tot.connect")
-        .disabled(pairing || store.busy || invitation == nil)
+        .disabled(connecting || store.busy || invitation == nil)
     }
 
-    private func connect() {
-        guard invitation != nil, !pairing, !store.busy else { return }
-        pairing = true
-        error = nil
+    private var alternateMethods: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            ScanPairingCodeButton(disabled: connecting || store.busy) { scanned in
+                link = scanned
+                connect(using: scanned)
+            }
+            .buttonStyle(.glass)
+            .controlSize(.large)
+            PasteButton(payloadType: String.self) { strings in
+                Task { @MainActor in
+                    guard let pasted = strings.first else { return }
+                    link = pasted
+                    fieldFocused = false
+                    if case .failure(let issue) = PairingLink.preview(pasted) {
+                        AccessibilityNotification.Announcement(issue.localizedDescription).post()
+                    }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .buttonBorderShape(.capsule)
+            .tint(theme.foreground)
+            .controlSize(.large)
+            .accessibilityIdentifier("tot.paste")
+            .disabled(connecting || store.busy)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func connect(using candidate: String) {
+        guard !connecting, !store.busy else { return }
+        switch PairingLink.preview(candidate) {
+        case .success: break
+        case .failure(let issue):
+            AccessibilityNotification.Announcement(issue.localizedDescription).post()
+            return
+        case nil:
+            return
+        }
+        submission = .connecting
+        fieldFocused = false
         Task {
-            defer { pairing = false }
             do {
-                try await store.pair(link: link)
+                try await store.pair(link: candidate)
                 link = ""
-            } catch { self.error = error.localizedDescription }
+                submission = .idle
+            } catch {
+                let message = error.localizedDescription
+                submission = .failed(message)
+                AccessibilityNotification.Announcement(message).post()
+            }
         }
     }
 }

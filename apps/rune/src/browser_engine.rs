@@ -10,7 +10,58 @@
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "browser_engine/filter.rs"]
+mod filter;
+#[cfg(target_os = "linux")]
+#[path = "browser_engine/linux_filter.rs"]
+mod linux_filter;
+#[cfg(target_os = "macos")]
+#[path = "browser_engine/mac_filter.rs"]
+mod mac_filter;
+#[cfg(target_os = "macos")]
+#[path = "browser_engine/mac_overlay.rs"]
+mod mac_overlay;
+
 pub(crate) type TabId = u64;
+
+pub(crate) fn next_tab_id() -> TabId {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SiteData { Cookies, Cache }
+impl SiteData {
+    fn label(self) -> &'static str {
+        match self { Self::Cookies => "cookies", Self::Cache => "cache" }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PageAppearance { #[default] System, Light, Dark }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnnotationMode { Element, Region, Draw, Clear, Off }
+impl AnnotationMode {
+    fn script(self) -> String {
+        let mode = match self {
+            Self::Element => "element", Self::Region => "region", Self::Draw => "draw", Self::Clear => "clear", Self::Off => "off",
+        };
+        include_str!("browser_engine/annotation.js").replace("const mode = MODE;", &format!("const mode = '{mode}';"))
+    }
+}
+
+/// WebKit reports website data grouped by its public-suffix-list site name. Only use that
+/// site's record (or an exact hostname record), never a textual suffix without a dot boundary.
+fn site_matches(host: &str, record: &str) -> bool {
+    let record = record.trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !record.is_empty() && (host == record || (record.contains('.') && host.strip_suffix(&record).is_some_and(|prefix| prefix.ends_with('.'))))
+}
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Cmd {
@@ -19,10 +70,23 @@ pub(crate) enum Cmd {
     Load { id: TabId, url: String },
     Back { id: TabId },
     Forward { id: TabId },
-    Reload { id: TabId },
+    Reload { id: TabId, hard: bool },
     Stop { id: TabId },
-    /// Show only `id` at `rect` (`[x, y, w, h]` physical pixels); `None` hides every tab.
-    Show { id: Option<TabId>, rect: [i32; 4] },
+    Zoom { id: TabId, factor: f64 },
+    Find { id: TabId, query: String, backwards: bool },
+    DevTools { id: TabId },
+    Screenshot { id: TabId },
+    Annotate { id: TabId, mode: AnnotationMode },
+    AttachAnnotation { id: TabId, url: String, request: u64 },
+    ClearSiteData { id: TabId, host: String, kind: SiteData },
+    Appearance { id: TabId, appearance: PageAppearance },
+    AdBlocking { enabled: bool, sites: Vec<String>, reload: Option<TabId> },
+    Float { id: TabId, active: bool },
+    VideoPictureInPicture { id: TabId },
+    PrepareFloatVideo { id: TabId },
+    ClearFloatVideo { id: TabId },
+    /// Physical bounds and cutouts (Mini Chat and menu) relative to the child.
+    Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 2] },
     Focus { id: TabId },
     /// Return keyboard focus from web content to the Rune window.
     FocusParent,
@@ -36,6 +100,14 @@ pub(crate) enum Shortcut {
     NewTab,
     CloseTab,
     Reload,
+    HardReload,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    Find,
+    Favorite,
+    MiniChat,
+    ExpandWorkArea,
     Back,
     Forward,
     NextTab,
@@ -47,17 +119,90 @@ pub(crate) enum Event {
     Url { id: TabId, url: String },
     Title { id: TabId, title: String },
     Loading { id: TabId, loading: bool },
+    Visited { id: TabId },
     History { id: TabId, back: bool, forward: bool },
-    OpenTab { url: String },
+    OpenTab { id: TabId, url: String },
+    CloseTab { id: TabId },
+    Floated { id: TabId, active: bool },
+    ReturnFloat { id: TabId },
+    AnnotationImage { request: u64, bytes: Result<Vec<u8>, String> },
+    FloatVideoReady { id: TabId },
     Shortcut(Shortcut),
     Failed { id: TabId, error: String },
+    Notice(String),
     /// The engine can't run; the browser shows why.
     Stopped(String),
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn video_pip(view: &wry::WebView, out: &Outbox) {
+    let notice = out.clone();
+    // Use only platform media presentation APIs. This doesn't copy, expose, or record a feed.
+    let script = r#"(() => {
+        if (document.pictureInPictureElement && document.exitPictureInPicture) {
+            document.exitPictureInPicture().catch(() => {});
+            return 'requested';
+        }
+        const videos = [...document.querySelectorAll('video')];
+        const floating = videos.find(v => v.webkitPresentationMode === 'picture-in-picture');
+        if (floating) {
+            floating.webkitSetPresentationMode('inline');
+            return 'requested';
+        }
+        const v = videos.find(v => !v.paused && !v.ended && v.readyState > 1);
+        if (!v) return 'play-video';
+        try {
+            if (v.webkitSupportsPresentationMode?.('picture-in-picture')) {
+                v.webkitSetPresentationMode('picture-in-picture');
+                return v.webkitPresentationMode === 'picture-in-picture' ? 'requested' : 'unsupported';
+            }
+            if (document.pictureInPictureEnabled && v.requestPictureInPicture) {
+                if (navigator.userActivation && !navigator.userActivation.isActive) return 'gesture';
+                v.requestPictureInPicture().catch(() => {});
+                return 'requested';
+            }
+        } catch {}
+        return 'unsupported';
+    })()"#;
+    if view.evaluate_script_with_callback(script, move |result| {
+        let status = serde_json::from_str::<String>(&result).unwrap_or(result);
+        let text = match status.as_str() {
+            "requested" => return,
+            "play-video" => "Play a video in this page before using picture-in-picture.",
+            "gesture" => "Use the video player’s picture-in-picture button, or choose Float page.",
+            _ => "This WebKit video doesn’t support picture-in-picture. You can still float the whole page.",
+        };
+        notice.post(Event::Notice(text.into()));
+    }).is_err() {
+        out.post(Event::Notice("Couldn’t open picture-in-picture for this page.".into()));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn prepare_float_video(view: &wry::WebView, id: TabId, out: &Outbox) {
+    let callback = out.clone();
+    if view.evaluate_script_with_callback(include_str!("browser_engine/float_video.js"), move |result| {
+        let status = serde_json::from_str::<String>(&result).unwrap_or(result);
+        match status.as_str() {
+            "ready" => callback.post(Event::FloatVideoReady { id }),
+            "play-video" => callback.post(Event::Notice("Play a video on this page first.".into())),
+            _ => callback.post(Event::Notice("This player can’t be separated from its page. Try Float page instead.".into())),
+        }
+    }).is_err() {
+        out.post(Event::Notice("Couldn’t float this video.".into()));
+    }
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn clear_float_video(view: &wry::WebView) {
+    let _ = view.evaluate_script("window.__tot_floating_video__?.()");
+}
+
 pub(crate) fn allowed(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://") || lower == "about:blank"
+    let url = url.trim();
+    if url.eq_ignore_ascii_case("about:blank") { return true; }
+    let Some((scheme, _)) = url.split_once("://") else { return false; };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && reqwest::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
 }
 
 #[derive(Clone)]
@@ -87,15 +232,32 @@ impl Engine {
         self.imp.send(cmd);
     }
     pub(crate) fn drain(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+        let events: Vec<_> = self.events.try_iter().collect();
+        #[cfg(target_os = "macos")]
+        if !events.is_empty() {
+            return events.into_iter().chain(self.imp.history()).collect();
+        }
+        events
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: &str, out: &Outbox) -> wry::WebViewBuilder<'a> {
-    let (load, title, open, nav) = (out.clone(), out.clone(), out.clone(), out.clone());
+fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out: &Outbox,
+    popup: impl Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse + 'static,
+) -> wry::WebViewBuilder<'a> {
+    let (load, title, nav) = (out.clone(), out.clone(), out.clone());
+    let base = if let Some(url) = url { base.with_url(url) } else { base };
+    #[cfg(target_os = "linux")]
+    let base = base.with_download_started_handler(|_, path| linux_actions::download_destination(path));
+    #[cfg(target_os = "macos")]
+    let base = {
+        let downloads = out.clone();
+        base.with_download_started_handler(|_, path| mac_actions::download_destination(path))
+            .with_download_completed_handler(move |_, _, ok| {
+                if ok { downloads.post(Event::Notice("Download complete.".into())); }
+            })
+    };
     base
-        .with_url(url)
         // Linux parks hidden views outside the window instead (see `Cmd::Show`).
         .with_visible(cfg!(target_os = "linux"))
         .with_devtools(false)
@@ -106,7 +268,7 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: &str, out: &Outbox
         .with_navigation_handler(move |url| {
             let ok = allowed(&url);
             if !ok {
-                nav.post(Event::Failed { id, error: format!("Blocked navigation to {url}") });
+                nav.post(Event::Notice("This browser can only open web addresses.".into()));
             }
             ok
         })
@@ -114,19 +276,22 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: &str, out: &Outbox
             let loading = matches!(event, wry::PageLoadEvent::Started);
             load.post(Event::Url { id, url });
             load.post(Event::Loading { id, loading });
+            if !loading {
+                load.post(Event::Visited { id });
+            }
         })
         .with_document_title_changed_handler(move |text| title.post(Event::Title { id, title: text }))
-        .with_new_window_req_handler(move |url, _| {
-            if allowed(&url) {
-                open.post(Event::OpenTab { url });
-            }
-            wry::NewWindowResponse::Deny
+        .with_new_window_req_handler(move |url, features| {
+            if allowed(&url) { popup(url, features) } else { wry::NewWindowResponse::Deny }
         })
 }
 
 /// Outside any window: X11 clips a child there, so it stays mapped and keeps rendering state.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const PARKED: [i32; 4] = [-20000, -20000, 800, 600];
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const VIEWPORT_RADIUS: i32 = 11; // 12pt panel corner, inside its 1pt border.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
@@ -137,8 +302,13 @@ fn bounds([x, y, w, h]: [i32; 4]) -> wry::Rect {
 }
 
 #[cfg(target_os = "linux")]
+#[path = "browser_engine/linux_actions.rs"]
+mod linux_actions;
+
+#[cfg(target_os = "linux")]
 mod imp {
-    use super::{Cmd, Event, Outbox, PARKED, Shortcut, TabId, bounds, builder};
+    use super::{Cmd, Event, Outbox, PARKED, PageAppearance, Shortcut, TabId, bounds, builder, clear_float_video, filter, linux_filter, next_tab_id, prepare_float_video, video_pip};
+    use super::linux_actions as actions;
     use gtk::prelude::*;
     use raw_window_handle::{
         HandleError, HasWindowHandle, RawWindowHandle, WindowHandle, XlibWindowHandle,
@@ -146,10 +316,11 @@ mod imp {
     use std::{
         cell::RefCell,
         collections::HashMap,
+        rc::{Rc, Weak},
         sync::{Mutex, mpsc::{Receiver, Sender, channel}},
     };
     use webkit2gtk::WebViewExt;
-    use wry::WebViewExtUnix;
+    use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
 
     enum Msg {
         Attach(std::ffi::c_ulong, Outbox),
@@ -161,6 +332,7 @@ mod imp {
         out: Outbox,
     }
 
+    #[derive(Clone, Copy)]
     struct XParent(std::ffi::c_ulong);
     impl HasWindowHandle for XParent {
         fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
@@ -172,10 +344,18 @@ mod imp {
     }
 
     /// Web views of the current Rune window.
+    type SharedViews = RefCell<HashMap<TabId, wry::WebView>>;
     struct Thread {
         parent: XParent,
         out: Outbox,
         views: HashMap<TabId, wry::WebView>,
+        popups: Rc<SharedViews>,
+        blocking: filter::Preferences<linux_filter::Rule>,
+        floating: Option<Floating>,
+    }
+    struct Floating { id: TabId, window: gtk::Window, home: gtk::Container }
+    impl Drop for Thread {
+        fn drop(&mut self) { dock(self); }
     }
     /// GTK-thread state; GTK initializes once per process, so the thread outlives engines.
     struct Gtk {
@@ -267,7 +447,11 @@ mod imp {
             while let Ok(msg) = g.inbox.try_recv() {
                 match msg {
                     Msg::Attach(window, out) => {
-                        g.current = Some(Thread { parent: XParent(window), out, views: HashMap::new() })
+                        g.current = Some(Thread {
+                            parent: XParent(window), out, views: HashMap::new(), popups: Default::default(),
+                            blocking: Default::default(),
+                            floating: None,
+                        });
                     }
                     Msg::Run(Cmd::Shutdown) => g.current = None,
                     Msg::Run(cmd) => {
@@ -291,57 +475,238 @@ mod imp {
         let shift = mods.contains(ModifierType::SHIFT_MASK);
         let alt = mods.contains(ModifierType::MOD1_MASK);
         let v = key.keyval();
+        let primary = ctrl && !alt;
         Some(match () {
-            _ if ctrl && (v == k::l || v == k::L) => Shortcut::Address,
-            _ if ctrl && (v == k::t || v == k::T) => Shortcut::NewTab,
-            _ if ctrl && (v == k::w || v == k::W) => Shortcut::CloseTab,
-            _ if (ctrl && (v == k::r || v == k::R)) || v == k::F5 => Shortcut::Reload,
-            _ if ctrl && (v == k::Tab || v == k::ISO_Left_Tab) && shift => Shortcut::PreviousTab,
-            _ if ctrl && v == k::ISO_Left_Tab => Shortcut::PreviousTab,
-            _ if ctrl && v == k::Tab => Shortcut::NextTab,
+            _ if primary && (v == k::l || v == k::L) => Shortcut::Address,
+            _ if primary && (v == k::t || v == k::T) => Shortcut::NewTab,
+            _ if primary && (v == k::w || v == k::W) => Shortcut::CloseTab,
+            _ if shift && ((primary && (v == k::r || v == k::R)) || v == k::F5) => Shortcut::HardReload,
+            _ if (primary && (v == k::r || v == k::R)) || v == k::F5 => Shortcut::Reload,
+            _ if primary && !shift && (v == k::f || v == k::F) => Shortcut::Find,
+            _ if primary && !shift && (v == k::d || v == k::D) => Shortcut::Favorite,
+            _ if primary && (v == k::equal || v == k::plus || v == k::KP_Add) => Shortcut::ZoomIn,
+            _ if primary && (v == k::minus || v == k::KP_Subtract) => Shortcut::ZoomOut,
+            _ if primary && (v == k::_0 || v == k::KP_0) => Shortcut::ResetZoom,
+            _ if primary && !shift && (v == k::m || v == k::M) => Shortcut::MiniChat,
+            _ if primary && shift && (v == k::b || v == k::B) => Shortcut::ExpandWorkArea,
+            _ if primary && (v == k::Tab || v == k::ISO_Left_Tab) && shift => Shortcut::PreviousTab,
+            _ if primary && v == k::ISO_Left_Tab => Shortcut::PreviousTab,
+            _ if primary && v == k::Tab => Shortcut::NextTab,
+            _ if primary && v == k::bracketleft => Shortcut::Back,
+            _ if primary && v == k::bracketright => Shortcut::Forward,
             _ if alt && v == k::Left => Shortcut::Back,
             _ if alt && v == k::Right => Shortcut::Forward,
             _ => return None,
         })
     }
 
+    // The X11 child paints above the Rune panel. Shape its own window so the panel
+    // is visible around the corners and pointer hits there fall through as well.
+    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: [Option<[i32; 4]>; 2]) {
+        use x11_dl::xfixes;
+        let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
+        let Ok(display) = window.display().downcast::<gdkx11::X11Display>() else { return };
+        let Ok(window) = window.downcast::<gdkx11::X11Window>() else { return };
+        let Ok(fixes) = xfixes::Xlib::open() else { return };
+        let width = rect[2].clamp(1, i16::MAX.into());
+        let height = rect[3].clamp(1, i16::MAX.into());
+        let scale = view.scale_factor();
+        let mut rows = rounded_bands([0, 0, width, height], super::VIEWPORT_RADIUS * scale);
+        // GDK does not apply widget shapes to wry's foreign X window. Set its
+        // bounding region on the owning GTK thread, in X11 physical pixels.
+        unsafe {
+            let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
+            let mask = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
+            for (hole, radius) in cuts.into_iter().zip([16, 11]) {
+                if let Some(hole) = hole {
+                    let mut inner = rounded_bands(hole, radius * scale);
+                    let cut = (fixes.XFixesCreateRegion)(dpy, inner.as_mut_ptr(), inner.len() as i32);
+                    (fixes.XFixesSubtractRegion)(dpy, mask, mask, cut);
+                    (fixes.XFixesDestroyRegion)(dpy, cut);
+                }
+            }
+            (fixes.XFixesSetWindowShapeRegion)(dpy, window.xid(), 0, 0, 0, mask);
+            (fixes.XFixesDestroyRegion)(dpy, mask);
+        }
+    }
+
+    fn rounded_bands([x, y, width, height]: [i32; 4], radius: i32) -> Vec<x11_dl::xlib::XRectangle> {
+        use x11_dl::xlib::XRectangle;
+        let radius = radius.min(width / 2).min(height / 2);
+        let mut rows = Vec::with_capacity((2 * radius + 1) as usize);
+        let mut band = |inset: i32, row: i32, h: i32| rows.push(XRectangle {
+            x: (x + inset) as i16, y: (y + row) as i16, width: (width - 2 * inset) as u16, height: h as u16,
+        });
+        if height > 2 * radius { band(0, radius, height - 2 * radius); }
+        for row in 0..radius {
+            let dy = f64::from(radius - row) - 0.5;
+            let inset = (f64::from(radius) - (f64::from(radius * radius) - dy * dy).sqrt()).round() as i32;
+            band(inset, row, 1);
+            band(inset, height - 1 - row, 1);
+        }
+        rows
+    }
+
+    fn popup_handler(parent: XParent, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<linux_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+        Box::new(move |url, features| {
+            let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
+            let id = next_tab_id();
+            let base = wry::WebViewBuilder::new().with_related_view(features.opener.webview);
+            let built = builder(base, id, None, &out, popup_handler(parent, out.clone(), popups.clone(), blocking.clone())).build_as_child(&parent);
+            match built {
+                Ok(view) => {
+                    let webview = view.webview();
+                    bind_view(id, &webview, &out);
+                    configure_filter(&blocking, &out, &webview, |_| {});
+                    pending.borrow_mut().insert(id, view);
+                    out.post(Event::OpenTab { id, url });
+                    wry::NewWindowResponse::Create { webview }
+                }
+                Err(error) => {
+                    out.post(Event::Notice(format!("Couldn’t open popup tab. {error}")));
+                    wry::NewWindowResponse::Deny
+                }
+            }
+        })
+    }
+
+    fn bind_view(id: TabId, view: &webkit2gtk::WebView, out: &Outbox) {
+        let observer = out.clone();
+        view.connect_uri_notify(move |v| {
+            if let Some(uri) = v.uri() {
+                observer.post(Event::Url { id, url: uri.to_string() });
+            }
+            history(id, v, &observer);
+        });
+        let observer = out.clone();
+        view.connect_load_changed(move |v, kind| {
+            history(id, v, &observer);
+            if kind == webkit2gtk::LoadEvent::Started {
+                observer.post(Event::Loading { id, loading: true });
+            }
+        });
+        let observer = out.clone();
+        view.connect_load_failed(move |_, _, _, error| {
+            if error.matches(webkit2gtk::NetworkError::Cancelled)
+                || error.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange) {
+                observer.post(Event::Loading { id, loading: false });
+            } else {
+                observer.post(Event::Failed { id, error: error.message().to_string() });
+            }
+            true
+        });
+        let observer = out.clone();
+        view.connect_key_press_event(move |view, key| {
+            let Some(shortcut) = shortcut(key) else { return gtk::glib::Propagation::Proceed };
+            if view.toplevel().is_some_and(|window| window.widget_name() == "tot-floating-browser") {
+                // A standalone window must not close or navigate whichever tab happens to
+                // be selected in the separate Rune window.
+                if shortcut != Shortcut::CloseTab { return gtk::glib::Propagation::Proceed; }
+                observer.post(Event::ReturnFloat { id });
+            } else {
+                observer.post(Event::Shortcut(shortcut));
+            }
+            gtk::glib::Propagation::Stop
+        });
+        let observer = out.clone();
+        view.connect_destroy(move |_| observer.post(Event::CloseTab { id }));
+    }
+
+    fn configure_filter(blocking: &filter::Preferences<linux_filter::Rule>, out: &Outbox, view: &webkit2gtk::WebView, done: impl FnOnce(&webkit2gtk::WebView) + 'static) {
+        let (view, out) = (view.downgrade(), out.clone());
+        blocking.resolve(
+            |sites, complete| linux_filter::load(&data_dir().join("content-filters"), sites, complete),
+            Box::new(move |result| {
+                let Some(view) = view.upgrade() else { return };
+                match result {
+                    Ok(rule) => linux_filter::bind(&view, rule),
+                    Err(error) => out.post(Event::Notice(format!("Ad and tracker blocking is unavailable. {error}"))),
+                }
+                done(&view);
+            }),
+        );
+    }
+
+    fn appearance(mode: PageAppearance) {
+        let Some(settings) = gtk::Settings::default() else { return };
+        match mode {
+            PageAppearance::System => settings.reset_property("gtk-application-prefer-dark-theme"),
+            PageAppearance::Light => settings.set_gtk_application_prefer_dark_theme(false),
+            PageAppearance::Dark => settings.set_gtk_application_prefer_dark_theme(true),
+        }
+    }
+
+    fn dock(t: &mut Thread) {
+        let Some(Floating {id, window, home}) = t.floating.take() else { return };
+        if let Some(view) = t.views.get(&id) {
+            clear_float_video(view);
+            let _ = view.reparent(&home);
+            let _ = view.set_bounds(bounds(PARKED));
+        }
+        window.hide();
+        // The web view has already been reparented out of this top-level window.
+        unsafe { window.destroy(); }
+        t.out.post(Event::Floated { id, active: false });
+    }
+
+    fn float(t: &mut Thread, id: TabId) {
+        if t.floating.as_ref().is_some_and(|window| window.id == id) { return; }
+        dock(t);
+        let Some(view) = t.views.get(&id) else { return };
+        let web = view.webview();
+        let Some(home) = web.parent().and_then(|widget| widget.downcast::<gtk::Container>().ok()) else {
+            t.out.post(Event::Notice("This page couldn’t be moved into a native window.".into()));
+            return;
+        };
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        window.set_widget_name("tot-floating-browser");
+        window.set_title(&web.title().unwrap_or_else(|| "Tot browser".into()));
+        window.set_default_size(646, 476);
+        window.set_keep_above(true);
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        window.add(&panel);
+        if let Err(err) = view.reparent(&panel) {
+            clear_float_video(view);
+            t.out.post(Event::Notice(format!("Couldn’t float this page. {err}")));
+            return;
+        }
+        let out = t.out.clone();
+        window.connect_delete_event(move |_, _| {
+            out.post(Event::ReturnFloat { id });
+            gtk::glib::Propagation::Stop
+        });
+        window.show_all();
+        window.present();
+        web.grab_focus();
+        t.floating = Some(Floating { id, window, home });
+        t.out.post(Event::Floated { id, active: true });
+    }
+
     fn apply(t: &mut Thread, context: &mut wry::WebContext, cmd: Cmd) {
+        t.views.extend(t.popups.borrow_mut().drain());
         let gtk_view = |t: &Thread, id| t.views.get(&id).map(|v| v.webview());
         match cmd {
             Cmd::Open { id, url } => {
-                let built = builder(wry::WebViewBuilder::new_with_web_context(context), id, &url, &t.out)
+                let popup = popup_handler(t.parent, t.out.clone(), Rc::downgrade(&t.popups), t.blocking.clone());
+                let built = builder(wry::WebViewBuilder::new_with_web_context(context), id, None, &t.out, popup)
                     .build_as_child(&t.parent);
                 match built {
                     Ok(view) => {
                         let gv = view.webview();
-                        let out = t.out.clone();
-                        gv.connect_uri_notify(move |v| {
-                            if let Some(uri) = v.uri() {
-                                out.post(Event::Url { id, url: uri.to_string() });
-                            }
-                            history(id, v, &out);
-                        });
-                        let out = t.out.clone();
-                        gv.connect_load_changed(move |v, _| history(id, v, &out));
-                        let out = t.out.clone();
-                        gv.connect_key_press_event(move |_, key| match shortcut(key) {
-                            Some(s) => {
-                                out.post(Event::Shortcut(s));
-                                gtk::glib::Propagation::Stop
-                            }
-                            None => gtk::glib::Propagation::Proceed,
-                        });
+                        bind_view(id, &gv, &t.out);
+                        configure_filter(&t.blocking, &t.out, &gv, move |v| v.load_uri(&url));
                         t.views.insert(id, view);
                     }
                     Err(e) => t.out.post(Event::Failed { id, error: e.to_string() }),
                 }
             }
             Cmd::Close { id } => {
+                if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
                 t.views.remove(&id);
             }
             Cmd::Load { id, url } => {
-                if let Some(v) = t.views.get(&id) {
-                    let _ = v.load_url(&url);
+                if let Some(v) = gtk_view(t, id) {
+                    configure_filter(&t.blocking, &t.out, &v, move |v| v.load_uri(&url));
                 }
             }
             Cmd::Back { id } => {
@@ -354,22 +719,70 @@ mod imp {
                     v.go_forward();
                 }
             }
-            Cmd::Reload { id } => {
+            Cmd::Reload { id, hard } => {
                 if let Some(v) = gtk_view(t, id) {
-                    v.reload();
+                    if hard { v.reload_bypass_cache(); } else { v.reload(); }
                 }
             }
             Cmd::Stop { id } => {
                 if let Some(v) = gtk_view(t, id) {
                     v.stop_loading();
                 }
+                t.out.post(Event::Loading { id, loading: false });
             }
-            Cmd::Show { id, rect } => {
+            Cmd::Zoom { id, factor } => {
+                if let Some(v) = t.views.get(&id) { let _ = v.zoom(factor); }
+            }
+            Cmd::Find { id, query, backwards } => {
+                if let Some(v) = gtk_view(t, id) { actions::find(&v, &query, backwards); }
+            }
+            Cmd::DevTools { id } => {
+                if let Some(v) = gtk_view(t, id) { actions::inspector(&v); }
+            }
+            Cmd::Screenshot { id } => {
+                if let Some(v) = gtk_view(t, id) { actions::screenshot(v, &t.out, None); }
+            }
+            Cmd::Annotate { id, mode } => {
+                if let Some(v) = t.views.get(&id) { let _ = v.evaluate_script(&mode.script()); }
+            }
+            Cmd::AttachAnnotation { id, url, request } => {
+                if let Some(v) = gtk_view(t, id) { actions::screenshot(v, &t.out, Some((request, url))); }
+                else { t.out.post(Event::AnnotationImage { request, bytes: Err("This page is no longer open.".into()) }); }
+            }
+            Cmd::VideoPictureInPicture { id } => {
+                if let Some(v) = t.views.get(&id) { video_pip(v, &t.out); }
+            }
+            Cmd::PrepareFloatVideo { id } => {
+                if let Some(v) = t.views.get(&id) { prepare_float_video(v, id, &t.out); }
+            }
+            Cmd::ClearFloatVideo { id } => {
+                if let Some(v) = t.views.get(&id) { clear_float_video(v); }
+            }
+            Cmd::ClearSiteData { id, host, kind } => {
+                if let Some(v) = gtk_view(t, id) { actions::clear_site_data(&v, host, kind, &t.out); }
+            }
+            Cmd::Appearance { appearance: mode, .. } => appearance(mode),
+            Cmd::AdBlocking { enabled, sites, reload } => {
+                t.blocking.update(enabled, sites);
+                for (id, view) in &t.views {
+                    let reload = Some(*id) == reload;
+                    configure_filter(&t.blocking, &t.out, &view.webview(), move |view| if reload { view.reload(); });
+                }
+            }
+            Cmd::Float { id, active } => {
+                if active { float(t, id); }
+                else if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
+            }
+            Cmd::Show { id, rect, cuts } => {
                 // WebKitGTK views in X11 children don't reliably repaint after wry's
                 // hide/show, so inactive ones stay mapped and move outside the window.
                 for (tab, v) in &t.views {
+                    if t.floating.as_ref().is_some_and(|float| float.id == *tab) { continue; }
                     let place = if Some(*tab) == id { rect } else { PARKED };
                     let _ = v.set_bounds(bounds(place));
+                    if Some(*tab) == id {
+                        clip_viewport(&v.webview(), rect, cuts);
+                    }
                 }
             }
             Cmd::Focus { id } => {
@@ -397,34 +810,117 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
+#[path = "browser_engine/mac_actions.rs"]
+mod mac_actions;
+
+#[cfg(target_os = "macos")]
 mod imp {
-    use super::{Cmd, Outbox, TabId, bounds, builder};
-    use std::{cell::RefCell, collections::HashMap};
+    use super::{Cmd, Event, Outbox, TabId, bounds, builder, clear_float_video, filter, mac_actions as actions, mac_filter, mac_overlay, next_tab_id, prepare_float_video, video_pip};
+    use std::{cell::RefCell, collections::HashMap, rc::{Rc, Weak}};
+    use wry::{WebViewBuilderExtMacos, WebViewExtMacOS};
+    use objc2_foundation::{NSURL, NSURLRequest};
+
+    type SharedViews = RefCell<HashMap<TabId, wry::WebView>>;
 
     pub(super) struct Engine {
         parent: rune::WindowHandle,
         out: Outbox,
-        views: RefCell<HashMap<TabId, wry::WebView>>,
+        views: SharedViews,
+        popups: Rc<SharedViews>,
+        blocking: filter::Preferences<mac_filter::Rule>,
+        floating: RefCell<Option<actions::Floating>>,
+        overlay: RefCell<mac_overlay::Overlay>,
+    }
+
+    fn clip_viewport(view: &wry::WebView) {
+        let web = view.webview();
+        web.setWantsLayer(true);
+        if let Some(layer) = web.layer() {
+            layer.setCornerRadius(f64::from(super::VIEWPORT_RADIUS));
+            layer.setMasksToBounds(true);
+        }
+    }
+
+    fn popup_handler(parent: rune::WindowHandle, out: Outbox, popups: Weak<SharedViews>, blocking: filter::Preferences<mac_filter::Rule>) -> Box<dyn Fn(String, wry::NewWindowFeatures) -> wry::NewWindowResponse> {
+        Box::new(move |url, features| {
+            let Some(pending) = popups.upgrade() else { return wry::NewWindowResponse::Deny };
+            let id = next_tab_id();
+            let base = wry::WebViewBuilder::new().with_webview_configuration(features.opener.target_configuration);
+            let popup = popup_handler(parent.clone(), out.clone(), popups.clone(), blocking.clone());
+            let built = parent.with_raw_handle(|raw| builder(base, id, None, &out, popup).build_as_child(&raw));
+            match built {
+                Ok(Ok(view)) => {
+                    clip_viewport(&view);
+                    let webview = view.webview().into_super();
+                    configure_filter(&blocking, &out, &webview, |_| {});
+                    pending.borrow_mut().insert(id, view);
+                    out.post(Event::OpenTab { id, url });
+                    wry::NewWindowResponse::Create { webview }
+                }
+                Ok(Err(error)) => {
+                    out.post(Event::Notice(format!("Couldn’t open popup tab. {error}")));
+                    wry::NewWindowResponse::Deny
+                }
+                Err(error) => {
+                    out.post(Event::Notice(format!("Couldn’t open popup tab. {error}")));
+                    wry::NewWindowResponse::Deny
+                }
+            }
+        })
+    }
+    fn configure_filter(blocking: &filter::Preferences<mac_filter::Rule>, out: &Outbox, view: &objc2_web_kit::WKWebView, done: impl FnOnce(&objc2_web_kit::WKWebView) + 'static) {
+        let (view, out) = (objc2::rc::Weak::new(view), out.clone());
+        blocking.resolve(mac_filter::load, Box::new(move |result| {
+            let Some(view) = view.load() else { return };
+            match result {
+                Ok(rule) => mac_filter::bind(&view, rule),
+                Err(error) => out.post(Event::Notice(format!("Ad and tracker blocking is unavailable. {error}"))),
+            }
+            done(&view);
+        }));
     }
     impl Engine {
         pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
             parent.with_raw_handle(|_| ())?;
-            Ok(Self { parent: parent.clone(), out, views: RefCell::default() })
+            Ok(Self {
+                parent: parent.clone(), out, views: Default::default(), popups: Default::default(),
+                blocking: Default::default(), floating: Default::default(), overlay: Default::default(),
+            })
+        }
+        fn dock(&self, views: &HashMap<TabId, wry::WebView>) {
+            let Some(floating) = self.floating.borrow_mut().take() else { return };
+            let id = floating.id;
+            if let Some(view) = views.get(&id) { clear_float_video(view); }
+            floating.dock(views.get(&id));
+            self.out.post(Event::Floated { id, active: false });
+        }
+        fn load_page(&self, view: &wry::WebView, url: String) {
+            configure_filter(&self.blocking, &self.out, &view.webview(), move |view| {
+                if let Some(url) = NSURL::URLWithString(&objc2_foundation::NSString::from_str(&url)) {
+                    unsafe { view.loadRequest(&NSURLRequest::requestWithURL(&url)); }
+                }
+            });
+        }
+        pub(super) fn history(&self) -> Vec<Event> {
+            self.views.borrow().iter().map(|(&id, view)| {
+                let web = view.webview();
+                // These main-thread queries do not mutate the WKWebView or its navigation.
+                unsafe { Event::History { id, back: web.canGoBack(), forward: web.canGoForward() } }
+            }).collect()
         }
         pub(super) fn send(&self, cmd: Cmd) {
             let mut views = self.views.borrow_mut();
-            let script = |id, js: &str| {
-                if let Some(v) = views.get(&id) {
-                    let _ = v.evaluate_script(js);
-                }
-            };
+            views.extend(self.popups.borrow_mut().drain());
             match cmd {
                 Cmd::Open { id, url } => {
+                    let popup = popup_handler(self.parent.clone(), self.out.clone(), Rc::downgrade(&self.popups), self.blocking.clone());
                     let built = self
                         .parent
-                        .with_raw_handle(|raw| builder(wry::WebViewBuilder::new(), id, &url, &self.out).build_as_child(&raw));
+                        .with_raw_handle(|raw| builder(wry::WebViewBuilder::new(), id, None, &self.out, popup).build_as_child(&raw));
                     match built {
                         Ok(Ok(view)) => {
+                            clip_viewport(&view);
+                            self.load_page(&view, url);
                             views.insert(id, view);
                         }
                         Ok(Err(e)) => self.out.post(super::Event::Failed { id, error: e.to_string() }),
@@ -432,25 +928,105 @@ mod imp {
                     }
                 }
                 Cmd::Close { id } => {
+                    if self.floating.borrow().as_ref().is_some_and(|window| window.id == id) { self.dock(&views); }
                     views.remove(&id);
                 }
                 Cmd::Load { id, url } => {
                     if let Some(v) = views.get(&id) {
-                        let _ = v.load_url(&url);
+                        self.load_page(v, url);
                     }
                 }
-                Cmd::Back { id } => script(id, "history.back()"),
-                Cmd::Forward { id } => script(id, "history.forward()"),
-                Cmd::Reload { id } => {
+                Cmd::Back { id } => {
                     if let Some(v) = views.get(&id) {
-                        let _ = v.reload();
+                        // WKWebView's own history also traverses back to the start page.
+                        unsafe { v.webview().goBack(); }
                     }
                 }
-                Cmd::Stop { id } => script(id, "window.stop()"),
-                Cmd::Show { id, rect } => {
+                Cmd::Forward { id } => {
+                    if let Some(v) = views.get(&id) { unsafe { v.webview().goForward(); } }
+                }
+                Cmd::Reload { id, hard } => {
+                    if let Some(v) = views.get(&id) {
+                        if hard { unsafe { v.webview().reloadFromOrigin(); } } else { let _ = v.reload(); }
+                    }
+                }
+                Cmd::Stop { id } => {
+                    if let Some(v) = views.get(&id) { unsafe { v.webview().stopLoading(); } }
+                    self.out.post(Event::Loading { id, loading: false });
+                }
+                Cmd::Zoom { id, factor } => {
+                    if let Some(v) = views.get(&id) { let _ = v.zoom(factor); }
+                }
+                Cmd::Find { id, query, backwards } => {
+                    if let Some(v) = views.get(&id) { actions::find(v, &query, backwards); }
+                }
+                Cmd::DevTools { id } => {
+                    if let Some(v) = views.get(&id) { actions::inspector(v); }
+                }
+                Cmd::Screenshot { id } => {
+                    if let Some(v) = views.get(&id) { actions::screenshot(&v.webview(), &self.out, None); }
+                }
+                Cmd::Annotate { id, mode } => {
+                    if let Some(v) = views.get(&id) { let _ = v.evaluate_script(&mode.script()); }
+                }
+                Cmd::AttachAnnotation { id, url, request } => {
+                    if let Some(v) = views.get(&id) { actions::screenshot(&v.webview(), &self.out, Some((request, url))); }
+                    else { self.out.post(Event::AnnotationImage { request, bytes: Err("This page is no longer open.".into()) }); }
+                }
+                Cmd::VideoPictureInPicture { id } => {
+                    if let Some(v) = views.get(&id) { video_pip(v, &self.out); }
+                }
+                Cmd::PrepareFloatVideo { id } => {
+                    if let Some(v) = views.get(&id) { prepare_float_video(v, id, &self.out); }
+                }
+                Cmd::ClearFloatVideo { id } => {
+                    if let Some(v) = views.get(&id) { clear_float_video(v); }
+                }
+                Cmd::ClearSiteData { id, host, kind } => {
+                    if let Some(v) = views.get(&id) { actions::clear_site_data(&v.webview(), host, kind, &self.out); }
+                }
+                Cmd::Appearance { id, appearance } => {
+                    if let Some(v) = views.get(&id) { actions::set_appearance(&v.webview(), appearance); }
+                }
+                Cmd::AdBlocking { enabled, sites, reload } => {
+                    self.blocking.update(enabled, sites);
+                    for (id, view) in views.iter() {
+                        let reload = Some(*id) == reload;
+                        configure_filter(&self.blocking, &self.out, &view.webview(), move |view| {
+                            if reload { unsafe { view.reload(); } }
+                        });
+                    }
+                }
+                Cmd::Float { id, active } => {
+                    let already_floating = self.floating.borrow().as_ref().is_some_and(|window| window.id == id);
+                    if !active {
+                        if already_floating { self.dock(&views); }
+                    } else if !already_floating {
+                        self.dock(&views);
+                        if let Some(view) = views.get(&id) {
+                            self.overlay.borrow_mut().update(view, [0; 4], [None; 2]);
+                            match actions::Floating::start(id, view, self.out.clone()) {
+                                Ok(window) => {
+                                    *self.floating.borrow_mut() = Some(window);
+                                    self.out.post(Event::Floated { id, active: true });
+                                }
+                                Err(error) => {
+                                    clear_float_video(view);
+                                    self.out.post(Event::Notice(error));
+                                },
+                            }
+                        }
+                    }
+                }
+                Cmd::Show { id, rect, cuts } => {
+                    let floating = self.floating.borrow().as_ref().map(|window| window.id);
+                    let mut overlay = self.overlay.borrow_mut();
+                    overlay.clear();
                     for (tab, v) in views.iter() {
+                        if Some(*tab) == floating { continue; }
                         if Some(*tab) == id {
                             let _ = v.set_bounds(bounds(rect));
+                            overlay.update(v, rect, cuts);
                             let _ = v.set_visible(true);
                         } else {
                             let _ = v.set_visible(false);
@@ -467,9 +1043,16 @@ mod imp {
                         let _ = v.focus_parent();
                     }
                 }
-                Cmd::Shutdown => views.clear(),
+                Cmd::Shutdown => {
+                    self.dock(&views);
+                    self.overlay.borrow_mut().clear();
+                    views.clear();
+                }
             }
         }
+    }
+    impl Drop for Engine {
+        fn drop(&mut self) { self.dock(&self.views.borrow()); }
     }
 }
 

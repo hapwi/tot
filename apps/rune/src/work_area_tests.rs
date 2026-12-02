@@ -10,7 +10,7 @@ use crate::{
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::json;
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     sync::{
         Arc,
@@ -37,6 +37,10 @@ struct MockWorkbenchServer {
 
 impl MockWorkbenchServer {
     fn start(simulator_supported: bool) -> Self {
+        Self::start_with_bridge(simulator_supported, false)
+    }
+
+    fn start_with_bridge(simulator_supported: bool, native_simulator: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind disposable mock server");
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
@@ -53,18 +57,29 @@ impl MockWorkbenchServer {
                         if reader.read_line(&mut request_line).is_err() {
                             continue;
                         }
-                        // Drain headers.
+                        let mut content_length = 0;
+                        let mut request_guard = false;
                         loop {
                             let mut line = String::new();
                             if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
                                 break;
                             }
+                            if let Some((header, value)) = line.split_once(':') {
+                                if header.eq_ignore_ascii_case("content-length") {
+                                    content_length = value.trim().parse::<usize>().unwrap_or(0).min(16384);
+                                } else if header.eq_ignore_ascii_case("x-tot-request") {
+                                    request_guard = value.trim() == "1";
+                                }
+                            }
                         }
+                        let mut input = vec![0; content_length];
+                        if reader.read_exact(&mut input).is_err() { continue; }
+                        let input = serde_json::from_slice(&input).unwrap_or_default();
                         let mut parts = request_line.split_whitespace();
                         let method = parts.next().unwrap_or("GET");
                         let target = parts.next().unwrap_or("/");
                         let (status, content_type, body): (&str, &str, Vec<u8>) =
-                            route_mock(method, target, simulator_supported);
+                            route_mock(method, target, simulator_supported, native_simulator, &input, request_guard);
                         let header = format!(
                             "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
@@ -98,7 +113,7 @@ impl Drop for MockWorkbenchServer {
     }
 }
 
-fn route_mock(method: &str, target: &str, simulator_supported: bool) -> (&'static str, &'static str, Vec<u8>) {
+fn route_mock(method: &str, target: &str, simulator_supported: bool, native_simulator: bool, input: &serde_json::Value, request_guard: bool) -> (&'static str, &'static str, Vec<u8>) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let json_ok = |val: serde_json::Value| ("200 OK", "application/json", val.to_string().into_bytes());
     match (method, path) {
@@ -117,6 +132,61 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool) -> (&'stati
                 { "id": "proj-second", "title": "Second Repo", "workspaceRoot": "/tmp/disposable-second" }
             ]
         })),
+        ("GET", "/api/workbench/brief") => json_ok(json!({
+            "projectId": if query.contains("proj-second") { "proj-second" } else { "proj-demo" },
+            "title": "Demo App",
+            "direction": [{"key":"release","value":"Keep review local","updatedAt":"2026-12-01T02:00:00Z","fromUser":true}],
+            "goals": [{"title":"Improve the header", "stage":"local-review","next":["Review the new header"]}],
+            "suggestions": ["Review the new header"]
+        })),
+        ("GET", "/api/workbench/live-pages") => json_ok(json!([
+            {"projectId":"proj-demo","name":"Native dev server","url":"http://localhost:5555/"}
+        ])),
+        ("GET", "/api/workbench/github/pull-requests") => json_ok(json!({
+            "repository": "tot-fixture/demo",
+            "pullRequests": if query.contains("state=merged") || query.contains("search=absent") {
+                vec![]
+            } else {
+                vec![fixture_pr("open")]
+            },
+            "hasMore": false
+        })),
+        ("GET", "/api/workbench/github/pull-request") if query.contains("number=17") =>
+            json_ok(fixture_pr("open")),
+        ("GET", "/api/workbench/github/pull-request/diff") if query.contains("number=17") =>
+            json_ok(json!({"patch":"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1 @@
+-old
++new
+"})),
+        ("POST", "/api/workbench/github/pull-request/action") if request_guard
+            && input["projectId"] == "proj-demo" && input["number"] == 17 =>
+        {
+            if input["action"] == "comment" && input["body"] == "Verified locally" {
+                let mut detail = fixture_pr("open");
+                detail["timeline"][0]["body"] = json!("Verified locally");
+                json_ok(detail)
+            } else if input["action"] == "merge" && input["method"] == "squash"
+                && input["headSha"] == FIXTURE_HEAD
+            {
+                json_ok(fixture_pr("merged"))
+            } else {
+                ("400 Bad Request", "application/json", br#"{"error":"Unexpected fixture action"}"#.to_vec())
+            }
+        }
+        ("POST", "/api/project-work/preview") if request_guard
+            && input["projectId"] == "proj-demo" && input["action"] == "list" => json_ok(json!({"workspaces": [{
+                "owner": "current", "title": "Header work", "workspaceRef": "WORK123",
+                "preview":{"version":3,"current":{"whole":false,"ids":["header"]}},
+                "assignments":[{"id":"header","title":"Header handoff","paths":["src/lib.rs"]}],
+                "commands":[{"id":"script:dev","name":"Development server"}],
+                "services":[{"name":"script:dev","state":"running","command":"bun run dev",
+                    "url":"http://localhost:5317/","output":"Preview is ready","exit":null}]
+            }, {
+                "owner": "old", "title":"Old workspace", "workspaceRef":"WORK321","reviewed":true
+            }]})),
         ("GET", "/api/workbench/targets") => json_ok(json!({
             "targets": [
                 { "id": "checkout", "kind": "checkout", "title": "Project checkout", "branch": "main", "baseRef": "origin/main" },
@@ -216,6 +286,31 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool) -> (&'stati
                 { "id": "m2", "type": "assistant_message", "text": "Updated the header spacing and verified." }
             ]
         })),
+        ("GET", "/api/workbench/simulator") if native_simulator => json_ok(json!({
+            "devices":[{"hostId":"mac-fixture","id":"sim-fixture","platform":"ios","physical":false,
+                "name":"iPhone fixture","version":"18.3","booted":true}],
+            "hosts":[{"id":"mac-fixture","label":"Fixture Mac"}],
+            "hostStatus":"ready", "canControl":true, "agentAccessEnabled":false
+        })),
+        ("POST", "/api/workbench/simulator") if native_simulator && request_guard
+            && input["action"] == "open" && input["hostId"] == "mac-fixture"
+            && input["deviceId"] == "sim-fixture" => json_ok(json!({ "sessionId":"fixture-live-session" })),
+        ("POST", "/api/workbench/simulator") if native_simulator && request_guard
+            && input["sessionId"] == "fixture-live-session" && input["action"] == "input"
+            && input["type"] == "home" => json_ok(json!({ "accepted":true })),
+        ("POST", "/api/workbench/simulator") if native_simulator && request_guard
+            && input["sessionId"] == "fixture-live-session" && input["action"] == "close" =>
+                json_ok(json!({ "closed":true })),
+        ("GET", "/api/workbench/simulator/media") if native_simulator
+            && query.contains("sessionId=fixture-live-session") && query.contains("kind=stream") => {
+            let mut multipart = format!("--frame\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n", TINY_PNG.len()).into_bytes();
+            multipart.extend_from_slice(TINY_PNG);
+            multipart.extend_from_slice(b"\r\n");
+            ("200 OK", "multipart/x-mixed-replace; boundary=frame", multipart)
+        }
+        ("GET", "/api/workbench/simulator/media") if native_simulator
+            && query.contains("sessionId=fixture-live-session") && query.contains("kind=screenshot") =>
+                ("200 OK", "image/png", TINY_PNG.to_vec()),
         ("GET", "/api/device-hub/api/devices") if simulator_supported => json_ok(json!({
             "devices": [
                 {
@@ -236,12 +331,30 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool) -> (&'stati
     }
 }
 
+const FIXTURE_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn fixture_pr(status: &str) -> serde_json::Value {
+    json!({
+        "number":17,"title":"Improve the header","url":"https://github.com/tot-fixture/demo/pull/17",
+        "repository":"tot-fixture/demo","status":status,"body":"Keep the header compact.",
+        "author":{"login":"developer","name":"Developer","bot":false},"headBranch":"fix/header","baseBranch":"main",
+        "headSha":FIXTURE_HEAD,"changedFiles":1,"additions":1,"deletions":1,
+        "files":[{"path":"src/lib.rs","additions":1,"deletions":1}],
+        "checks":{"total":1,"passed":1,"failed":0,"pending":0},
+        "checkRuns":[{"name":"Build","status":"success"}],
+        "commits":[{"sha":FIXTURE_HEAD,"headline":"Refine header","author":"developer"}],
+        "timeline":[{"kind":"comment","id":"review","body":"Looks good","author":{"login":"reviewer"}}],
+        "mergeable":"mergeable","canWrite":true,"mergeMethods":["squash","merge"]
+    })
+}
+
 fn sample_catalog() -> Catalog {
     serde_json::from_value(json!({
         "projectBots": [{
             "id": "bot-demo",
             "name": "Demo App",
             "projectId": "proj-demo",
+            "hasWorkspacePreview": true,
             "threadId": "bot-thread-1",
             "working": true,
             "workers": [{
@@ -388,6 +501,7 @@ fn browser_webview_visibility_and_shortcuts_preserved() {
     let mut wa = make_state(&server.endpoint);
     wa.on_open(Some("proj-demo".into()), &catalog);
     let mut tx = Tx::default();
+    let mut browser = Browser::new();
 
     // Initially on Launcher -> browser webview MUST be hidden.
     assert!(!wa.is_browser_visible());
@@ -398,6 +512,7 @@ fn browser_webview_visibility_and_shortcuts_preserved() {
         mods: Mods::default(),
     };
     assert!(wa.on_key(&b_key, &mut tx));
+    browser.new_tab("about:blank");
     assert!(wa.is_browser_visible());
 
     // Opening a picker over Browser MUST hide browser webview so it doesn't overlap Rune UI.
@@ -416,7 +531,7 @@ fn browser_webview_visibility_and_shortcuts_preserved() {
     wa.select_tab(0);
     assert!(wa.is_browser_visible());
 
-    // Ctrl+Tab cycles to Project tab (hiding Browser).
+    // Ctrl+Tab from Project restores the Browser via the shared strip.
     let ctrl_tab = KeyEvent {
         key: Key::Tab,
         mods: Mods {
@@ -425,7 +540,7 @@ fn browser_webview_visibility_and_shortcuts_preserved() {
         },
     };
     wa.select_tab(1);
-    assert!(wa.on_key(&ctrl_tab, &mut tx));
+    assert!(crate::work_area::on_key(&mut wa, &mut browser, &ctrl_tab));
     assert!(wa.is_browser_visible());
 }
 
@@ -459,6 +574,7 @@ fn narrow_and_desktop_layouts_render_all_work_area_surfaces() {
                 h,
                 &c,
                 h.narrow,
+                false,
                 |h| &h.wa,
                 |h| &mut h.wa,
                 |h| &h.browser,
@@ -521,6 +637,7 @@ fn narrow_and_desktop_layouts_render_all_work_area_surfaces() {
                 h,
                 &c,
                 h.narrow,
+                false,
                 |h| &h.wa,
                 |h| &mut h.wa,
                 |h| &h.browser,
@@ -593,4 +710,535 @@ fn dev_server_link_routes_to_browser_tab_and_preserves_state() {
         Some("http://127.0.0.1:5173/")
     );
     assert!(wa.take_open_url().is_none());
+}
+
+fn harness_runtime(h: Harness, size: (f32, f32)) -> Runtime<Harness> {
+    Runtime::new(
+        h,
+        |h: &Harness, _cx| {
+            let c = ThemeColors::new(true);
+            work_area_view(h, &c, h.narrow, false, |h| &h.wa, |h| &mut h.wa, |h| &h.browser, |h| &mut h.browser)
+        },
+        size,
+        Env::new(true, 1.),
+    )
+}
+
+/// Present and not animating out.
+fn shown(rt: &Runtime<Harness>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn click(rt: &mut Runtime<Harness>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.);
+}
+
+#[test]
+fn workbench_project_brief_pulls_and_workspace_use_host_contracts() {
+    use crate::work_area_project::{models::{PullRequestAction, PullRequestFilter}, state::PullRequestTab};
+
+    let server = MockWorkbenchServer::start(false);
+    let catalog = sample_catalog();
+    let mut wa = make_state(&server.endpoint);
+    wa.on_open(None, &catalog);
+    wa.open_project("proj-demo", "Demo App");
+    let id = wa.active_tab().unwrap().id;
+    let mut ui = harness_runtime(Harness { wa, browser: Browser::new(), narrow: true }, (390., 844.));
+    ui.frame(0.);
+
+    assert!(shown(&ui, "subtab-workspace"));
+    click(&mut ui, "subtab-brief");
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.brief.as_ref().is_some_and(|brief| brief.direction[0].value == "Keep review local"))
+    });
+    ui.invalidate();
+    ui.frame(0.);
+    click(&mut ui, "brief-ask-0");
+    assert_eq!(ui.state.wa.take_reference().as_deref(), Some("In Demo App: Review the new header"));
+
+    // A project switch cannot cancel the outstanding Brief request from another tab.
+    ui.state.wa.load_brief(id);
+    ui.state.wa.open_project("proj-second", "Second Repo");
+    let second = ui.state.wa.active_tab().unwrap().id;
+    ui.state.wa.set_project_view(second, ProjectSubView::Brief);
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        s.tabs.iter().filter(|t| matches!(&t.kind, WorkTabKind::Project(p)
+            if !p.extra.brief_loading && p.extra.brief.is_some())).count() == 2
+    });
+    ui.state.wa.select_tab(0);
+    ui.invalidate();
+    ui.frame(0.);
+    click(&mut ui, "subtab-pull-requests");
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pulls.shown().is_some_and(|l| l.pull_requests.len() == 1))
+    });
+    ui.state.wa.set_pull_request_filter(id, PullRequestFilter::Merged);
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pulls.shown().is_some_and(|l| l.pull_requests.is_empty()))
+    });
+    ui.state.wa.set_pull_request_filter(id, PullRequestFilter::Open);
+    ui.state.wa.pull_search_edit(id).insert("absent");
+    ui.state.wa.pull_request_search_edited(id);
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pulls.applied_search == "absent" && p.extra.pulls.shown().is_some_and(|l| l.pull_requests.is_empty()))
+    });
+    ui.state.wa.clear_pull_request_search(id);
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pulls.shown().is_some_and(|l| l.pull_requests.len() == 1))
+    });
+    ui.invalidate();
+    ui.frame(0.);
+    click(&mut ui, "pull-17");
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pull.as_ref().and_then(|r| r.detail.as_ref()).is_some_and(|pr|
+                pr.head_sha == FIXTURE_HEAD && pr.check_runs.len() == 1 && pr.commits.len() == 1))
+    });
+    ui.state.wa.set_pull_request_tab(id, PullRequestTab::Files);
+    ui.state.wa.open_pull_request_file(id, Some("src/lib.rs".into()));
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pull.as_ref().and_then(|r| r.patch_for("src/lib.rs")).is_some_and(|patch| patch.contains("+new")))
+    });
+    ui.state.wa.set_pull_request_tab(id, PullRequestTab::Conversation);
+    ui.state.wa.act_on_pull_request(id, PullRequestAction::Comment("Verified locally".into()));
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pull.as_ref().and_then(|r| r.notice.as_deref()) == Some("Comment posted."))
+    });
+    let merge = PullRequestAction::Merge { method: "squash".into(), head_sha: FIXTURE_HEAD.into() };
+    ui.state.wa.act_on_pull_request(id, merge.clone());
+    assert!(ui.state.wa.project_tab_mut(id).unwrap().extra.pull.as_ref().unwrap().busy.is_none());
+    ui.state.wa.confirm_merge(id, true);
+    ui.state.wa.act_on_pull_request(id, merge);
+    wait_until(&mut ui.state.wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.extra.pull.as_ref().and_then(|r| r.notice.as_deref()) == Some("Merged."))
+    });
+
+    ui.invalidate();
+    ui.frame(0.);
+    click(&mut ui, "subtab-workspace");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        ui.state.wa.poll(&catalog, true);
+        ui.invalidate();
+        ui.frame(0.);
+        if shown(&ui, "workspace-open-app") { break; }
+        assert!(Instant::now() < deadline, "Workspace did not load");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(shown(&ui, "workspace-handoff-header"));
+    assert!(shown(&ui, "workspace-terminal-script:dev"));
+    ui.state.browser.new_tab("about:blank");
+    click(&mut ui, "workspace-open-app");
+    assert_eq!(ui.state.wa.take_open_url().as_deref(), Some("http://localhost:5317/"));
+}
+
+#[test]
+fn workbench_project_file_tabs_preserve_workspace_target_and_back_path() {
+    let server = MockWorkbenchServer::start(false);
+    let catalog = sample_catalog();
+    let mut wa = make_state(&server.endpoint);
+    wa.open_project("proj-demo", "Demo App");
+    let id = wa.active_tab().unwrap().id;
+    wa.select_target("thread:thr-worker-1");
+    wa.set_project_view(id, ProjectSubView::Changes);
+    wa.open_change_file(id, "src/lib.rs");
+    wa.open_file_tab(id, "src/lib.rs");
+    assert_eq!(wa.active_tab().unwrap().title(), "lib.rs");
+    wait_until(&mut wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::File(p))
+            if p.target == "thread:thr-worker-1" && p.file_content.is_some())
+    });
+    let file_id = wa.active_tab().unwrap().id;
+    wa.select_tab(0);
+    wait_until(&mut wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
+            if p.path == "src" && p.file_content.is_some() && p.entries.first().is_some_and(|entry| entry.path == "src/lib.rs"))
+    });
+    wa.open_file_tab(id, "src/lib.rs");
+    assert_eq!(wa.active_tab().unwrap().id, file_id);
+    assert_eq!(wa.tabs.len(), 2);
+}
+
+#[test]
+fn workbench_simulator_disposable_live_session_streams_and_attaches_a_capture() {
+    let server = MockWorkbenchServer::start_with_bridge(false, true);
+    let catalog = sample_catalog();
+    let mut wa = make_state(&server.endpoint);
+    wa.open_simulator();
+    let tab = wa.active_tab().unwrap().id;
+    wait_until(&mut wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Simulator(sim))
+            if sim.remote.host.is_some() && sim.selected_device_id.as_deref() == Some("mac-fixture:sim-fixture"))
+    });
+    wa.simulator_open_remote(tab);
+    wait_until(&mut wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Simulator(sim)) if sim.remote.screen.is_some())
+    });
+    wa.simulator_input(tab, json!({"type":"home"}));
+    wa.capture_simulator_screenshot(tab);
+    wait_until(&mut wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Simulator(sim))
+            if sim.screenshot.is_some() && sim.action_error.is_none())
+    });
+    wa.attach_simulator_capture(tab);
+    assert_eq!(wa.take_simulator_capture().as_deref(), Some(TINY_PNG));
+    wa.simulator_close_remote(tab);
+    wait_until(&mut wa, &catalog, |s| {
+        matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Simulator(sim)) if sim.remote.session.is_none())
+    });
+}
+
+#[test]
+fn browser_pages_share_the_single_work_area_strip() {
+    let server = MockWorkbenchServer::start(false);
+    let catalog = sample_catalog();
+    let mut wa = make_state(&server.endpoint);
+    wa.open_project("proj-demo", "Demo App");
+    let project_key = format!("work-area-tab-{}", wa.tabs[0].id);
+
+    // Launcher "New tab" adds the browser after the project and asks the app for a blank page.
+    wa.show_launcher();
+    wa.open_browser();
+    assert!(wa.is_browser_visible());
+    assert_eq!(wa.take_open_url().as_deref(), Some("about:blank"));
+    let mut browser = Browser::new();
+    browser.new_tab("about:blank");
+    browser.new_tab("https://www.google.com/");
+    browser.tabs[1].title = "Google".into();
+    // A popup or dev-server link opens another page in the same slot.
+    browser.new_tab("http://127.0.0.1:5173/");
+    browser.select(1);
+
+    for (narrow, size) in [(false, (960., 680.)), (true, (390., 844.))] {
+        let mut rt = harness_runtime(Harness { wa: make_state(&server.endpoint), browser: Browser::new(), narrow }, size);
+        std::mem::swap(&mut rt.state.wa, &mut wa);
+        std::mem::swap(&mut rt.state.browser, &mut browser);
+        rt.invalidate();
+        rt.frame(0.);
+
+        // One strip: the project and every page in it, no nested browser strip.
+        assert!(shown(&rt, "work-area-tabs") && shown(&rt, "work-area-add"));
+        assert!(!shown(&rt, "browser-tabs") && !shown(&rt, "work-area-launcher-tab"));
+        let tabs: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "tab").filter_map(|e| e.label).collect();
+        assert_eq!(tabs, ["Demo App", "New tab", "Google", "127.0.0.1:5173"]);
+        assert!(shown(&rt, "browser-toolbar") && shown(&rt, "browser-viewport"));
+        assert!(!shown(&rt, "browser-start-page"));
+
+        // Switching to the blank page shows the start page instead of the native view.
+        let first = format!("work-area-page-{}", rt.state.browser.tabs[0].id);
+        let second = format!("work-area-page-{}", rt.state.browser.tabs[1].id);
+        click(&mut rt, &first);
+        assert_eq!(rt.state.browser.pages().1, 0);
+        assert!(shown(&rt, "browser-start-page") && shown(&rt, "browser-start-field"));
+        assert!(!shown(&rt, "browser-viewport"));
+
+        // A tool tab hides the browser; a page pill brings it back on that page.
+        click(&mut rt, &project_key);
+        assert!(!rt.state.wa.is_browser_visible());
+        click(&mut rt, &second);
+        assert!(rt.state.wa.is_browser_visible());
+        assert_eq!(rt.state.browser.pages().1, 1);
+
+        std::mem::swap(&mut rt.state.wa, &mut wa);
+        std::mem::swap(&mut rt.state.browser, &mut browser);
+    }
+
+    // Closing pages from the strip keeps the rest live; the last close drops the browser slot.
+    let mut rt = harness_runtime(Harness { wa, browser, narrow: false }, (960., 680.));
+    rt.frame(0.);
+    let ids: Vec<_> = rt.state.browser.tabs.iter().rev().map(|tab| tab.id).collect();
+    for id in ids {
+        click(&mut rt, &format!("work-area-page-{id}-close"));
+    }
+    assert!(rt.state.browser.pages().0.is_empty());
+    assert!(rt.state.wa.browser_slot().is_none());
+    assert!(!rt.state.wa.is_browser_visible());
+    assert!(shown(&rt, &project_key));
+
+    // ⌘W on the last page (browser path) is picked up by the Work area's poll.
+    rt.state.wa.open_browser();
+    rt.state.browser.new_tab("about:blank");
+    rt.state.browser.close_tab(0);
+    rt.state.wa.poll(&catalog, true);
+    assert!(rt.state.wa.browser_slot().is_none());
+}
+
+#[test]
+fn newly_added_browser_page_follows_interleaved_tools_and_cycles_in_order() {
+    use crate::work_area::{Stop, cycle, stops};
+    let server = MockWorkbenchServer::start(false);
+    let mut wa = make_state(&server.endpoint);
+    let mut browser = Browser::new();
+    wa.show_browser();
+    browser.new_tab("https://first.example/");
+    wa.open_project("proj-demo", "Demo App");
+    wa.open_browser();
+    let url = wa.take_open_url().unwrap();
+    browser.new_tab(&url);
+    assert_eq!(browser.tabs[1].label(), "New tab");
+    assert_eq!(stops(&wa, &browser), [Stop::Page(0, 0), Stop::Tab(1), Stop::Page(0, 1)]);
+    assert!(cycle(&mut wa, &mut browser, false));
+    assert_eq!(wa.active, Some(1));
+    assert!(cycle(&mut wa, &mut browser, false));
+    assert_eq!(browser.active, 0);
+}
+
+#[test]
+fn mini_chat_frame_and_split_widths_stay_in_bounds() {
+    use crate::work_area::{Bench, MiniChat};
+    use rune::Phase;
+    let area = [900., 640.];
+    let mut m = MiniChat::default();
+    assert!(m.open, "full Work area shows the mini chat until hidden");
+    // Bottom-right by default, 384 × 460, 10pt from the edges.
+    assert_eq!(m.frame(area), [506., 170., 384., 460.]);
+    // A drag moves it and stays inside, below the tab strip.
+    m.drag(area, Phase::Down, 0., 0., false);
+    m.drag(area, Phase::Move, -2000., -2000., false);
+    m.drag(area, Phase::Up, -2000., -2000., false);
+    assert_eq!(m.frame(area), [10., 58., 384., 460.]);
+    m.nudge(area, 64., 16.);
+    assert_eq!(m.frame(area)[..2], [74., 74.]);
+    // A cancelled drag returns it.
+    m.drag(area, Phase::Down, 0., 0., false);
+    m.drag(area, Phase::Move, 300., 0., false);
+    m.drag(area, Phase::Up, 300., 0., true);
+    assert_eq!(m.frame(area)[..2], [74., 74.]);
+    // A smaller Work area clamps both size and place.
+    assert_eq!(m.frame([300., 300.]), [10., 58., 280., 232.]);
+
+    // Web Workbench widths: 70% of the row at most, leaving the conversation 360.
+    assert_eq!(Bench::max_width(1400.), 980.);
+    assert_eq!(Bench::min_width(1400.), 420.);
+    assert_eq!(Bench::max_width(800.), 440.);
+    let mut b = Bench::default();
+    assert!(!b.expanded && b.shown_width(1400.) == 520.);
+    assert_eq!(b.shown_width(800.), 440., "a narrower window clamps without overwriting");
+    assert_eq!(b.width, 520.);
+    b.resize(1400., Phase::Down, 0., false);
+    b.resize(1400., Phase::Move, -100., false);
+    assert_eq!(b.width, 620.);
+    b.resize(1400., Phase::Move, -5000., false);
+    assert_eq!(b.width, 980.);
+    b.resize(1400., Phase::Up, 0., true);
+    assert_eq!(b.width, 520., "a cancelled drag restores the saved width");
+    b.resize(800., Phase::Down, 0., false);
+    b.resize(800., Phase::Up, 0., true);
+    assert_eq!(b.width, 520., "cancelling while clamped does not replace the saved width");
+    // Expand needs a wide window.
+    assert!(!b.toggle_expanded() && !b.expanded);
+    b.wide.set(true);
+    assert!(b.split() && b.toggle_expanded() && b.overlay());
+}
+
+#[test]
+fn ctrl_tab_cycles_the_whole_strip_and_picker_close_ends_the_browser() {
+    use crate::work_area::{close_browser, cycle, on_key};
+    let server = MockWorkbenchServer::start(false);
+    let mut wa = make_state(&server.endpoint);
+    let mut browser = Browser::new();
+    wa.open_project("proj-demo", "Demo App");
+    wa.show_browser();
+    browser.new_tab("about:blank");
+    browser.new_tab("https://example.com/");
+    wa.select_tab(0);
+
+    let mut seen = vec![];
+    for _ in 0..4 {
+        assert!(cycle(&mut wa, &mut browser, true));
+        seen.push((wa.active, wa.is_browser_visible().then(|| browser.pages().1)));
+    }
+    assert_eq!(seen, [(Some(1), Some(0)), (Some(1), Some(1)), (Some(0), None), (Some(1), Some(0))]);
+    assert!(cycle(&mut wa, &mut browser, false));
+    assert_eq!((wa.active, wa.is_browser_visible()), (Some(0), false));
+    let mut switch = KeyEvent { key: Key::Tab, mods: Mods { ctrl: true, cmd: !cfg!(target_os = "macos"), ..Default::default() } };
+    assert!(on_key(&mut wa, &mut browser, &switch) && wa.is_browser_visible());
+    switch.mods.shift = true;
+    assert!(on_key(&mut wa, &mut browser, &switch) && !wa.is_browser_visible());
+
+    // ⌘W with a picker over the browser closes its pages too, so none come back on reopen.
+    wa.select_tab(1);
+    wa.open_picker(PickerKind::Project);
+    let close = KeyEvent { key: Key::Command('w'), mods: Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Default::default() } };
+    assert!(on_key(&mut wa, &mut browser, &close));
+    assert!(browser.pages().0.is_empty() && wa.browser_slot().is_none());
+    assert!(!crate::browser::take_emptied());
+    wa.open_browser();
+    assert_eq!(wa.take_open_url().as_deref(), Some("about:blank"));
+    assert!(browser.pages().0.is_empty(), "only the requested blank page will open");
+    close_browser(&mut wa, &mut browser);
+    assert!(wa.browser_slot().is_none());
+}
+
+fn app(width: f32) -> Runtime<crate::State> {
+    let host = Host::new(
+        Connection { endpoint: "http://127.0.0.1:1".into(), instance_id: String::new(), access_token: String::new() },
+        None,
+    )
+    .unwrap();
+    let client = crate::desktop_surfaces::DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
+    let mut rt = Runtime::new(crate::State::new(host, client, false, true), crate::workspace_view::view, (width, 820.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    settle_app(&mut rt);
+    rt
+}
+
+fn settle_app(rt: &mut Runtime<crate::State>) {
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
+}
+
+fn on(rt: &Runtime<crate::State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn chord(c: char, shift: bool) -> KeyEvent {
+    KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, shift, ..Default::default() } }
+}
+
+#[test]
+fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
+    let mut rt = app(1400.);
+    rt.state.editor = rune::TextEdit::new("half-written reply");
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+
+    // Wide: beside the conversation, with expand in the strip and no mini chat.
+    assert!(rt.state.work_area && on(&rt, "work-area-page") && on(&rt, "conversation-pane"));
+    assert!(on(&rt, "message") && on(&rt, "work-area-size-toggle") && on(&rt, "work-area-resize"));
+    assert!(!on(&rt, "mini-chat") && !on(&rt, "work-area-mini-chat-toggle"));
+    let conversation = crate::tests::find(&rt, "conversation-pane").unwrap();
+    let bench = crate::tests::find(&rt, "work-area-page").unwrap();
+    assert!(conversation[0] + conversation[2] <= bench[0] && bench[0] + bench[2] <= 1400.,
+        "visible side-by-side panes, conversation {conversation:?}, Work area {bench:?}");
+    let handle = crate::tests::find(&rt, "work-area-resize").unwrap();
+    assert!((handle[0] - conversation[0] - conversation[2]).abs() <= 1.
+        && (handle[0] + handle[2] - bench[0]).abs() <= 1.,
+        "resizing stays in the gutter: {handle:?} between {conversation:?} and {bench:?}");
+
+    // ⌘⇧B expands: the Work area fills the panel and the same conversation floats over it.
+    rt.key(chord('b', true));
+    settle_app(&mut rt);
+    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
+    assert!(on(&rt, "mini-chat-header") && on(&rt, "transcript") && on(&rt, "message"));
+    assert_eq!(rt.state.editor.text, "half-written reply");
+    let [x, y, w, h] = rt.state.browser.occluder().expect("the page makes room for the chat");
+    assert!(w == 384. && h > 100. && x > 0. && y > 0.);
+
+    // Compact keeps only the draft; expand brings the history back.
+    click_app(&mut rt, "mini-chat-size");
+    assert!(on(&rt, "message") && !on(&rt, "transcript"));
+    let compact = crate::tests::find(&rt, "mini-chat").unwrap();
+    assert!(compact[3] > 92. && compact[3] < h && (compact[1] + compact[3] - y - h).abs() < 1., "compact frame {compact:?}");
+    click_app(&mut rt, "mini-chat-size");
+    assert!(on(&rt, "transcript"));
+
+    // Hide and ⌘M back, without leaving the Work area.
+    click_app(&mut rt, "mini-chat-close");
+    assert!(!on(&rt, "mini-chat") && rt.state.work_area);
+    assert_eq!(rt.state.browser.occluder(), None);
+    rt.key(chord('m', false));
+    settle_app(&mut rt);
+    assert!(on(&rt, "mini-chat"));
+
+    // Restore returns to the same split with the draft intact.
+    click_app(&mut rt, "work-area-size-toggle");
+    assert!(!rt.state.work_area_state.bench.expanded && on(&rt, "conversation-pane") && !on(&rt, "mini-chat"));
+    assert_eq!(rt.state.editor.text, "half-written reply");
+}
+
+#[test]
+fn mini_chat_uses_the_main_thread_and_restores_the_project_draft() {
+    let mut rt = app(1400.);
+    rt.state.catalog = sample_catalog();
+    let project = crate::Page::Project(rt.state.catalog.project_bots[0].id.clone());
+    rt.state.editor = rune::TextEdit::new("main draft");
+    rt.state.open(project.clone());
+    rt.state.editor = rune::TextEdit::new("project draft");
+    rt.state.open_work_area();
+    rt.invalidate();
+    settle_app(&mut rt);
+    assert_eq!(rt.state.page, project);
+
+    click_app(&mut rt, "work-area-size-toggle");
+    assert!(on(&rt, "mini-chat"));
+    assert_eq!(rt.state.page, crate::Page::Main);
+    assert_eq!(rt.state.editor.text, "main draft");
+    rt.state.editor = rune::TextEdit::new("updated main draft");
+
+    click_app(&mut rt, "work-area-size-toggle");
+    assert_eq!(rt.state.page, project);
+    assert_eq!(rt.state.editor.text, "project draft");
+    assert_eq!(rt.state.drafts.get(&crate::Page::Main).map(String::as_str), Some("updated main draft"));
+}
+
+#[test]
+fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
+    let mut rt = app(1400.);
+    rt.set_titlebar_inset(76.);
+    rt.state.open_work_area();
+    rt.state.work_area_state.open_simulator();
+    rt.invalidate();
+    settle_app(&mut rt);
+    let inspect = |rt: &Runtime<crate::State>| {
+        let nodes = rt.elements();
+        let strips: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some("work-area-tabs") && !e.exiting).collect();
+        assert_eq!(strips.len(), 1);
+        for key in ["sidebar-toggle", "work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes", "chrome-usage"] {
+            let [x, y, _, h] = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            assert!(x >= 76. && (y + h / 2. - 26.).abs() < 0.5, "{key} is at {x}, {y} with height {h}");
+        }
+    };
+    inspect(&rt);
+    click_app(&mut rt, "work-area-size-toggle");
+    inspect(&rt);
+    click_app(&mut rt, "chrome-usage");
+    assert!(on(&rt, "usage-overlay-panel") && on(&rt, "work-area-page"));
+    click_app(&mut rt, "usage-close");
+    assert!(!on(&rt, "usage-overlay-panel") && rt.state.work_area);
+    click_app(&mut rt, "chrome-usage");
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle_app(&mut rt);
+    assert!(!on(&rt, "usage-overlay-panel") && rt.state.work_area);
+    click_app(&mut rt, "chrome-project-changes");
+    assert!(on(&rt, "changes-menu"));
+    click_app(&mut rt, "chrome-project-changes");
+    assert!(!on(&rt, "changes-menu") && rt.state.work_area);
+}
+
+fn click_app(rt: &mut Runtime<crate::State>, key: &str) {
+    let [x, y, w, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    settle_app(rt);
+}
+
+#[test]
+fn narrower_windows_show_one_view_at_a_time() {
+    // Below the split width the Work area fills the panel with the mini chat; no expand control.
+    let mut rt = app(900.);
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    assert!(on(&rt, "work-area-page") && on(&rt, "mini-chat") && !on(&rt, "work-area-size-toggle"));
+    rt.key(chord('b', true));
+    assert!(!rt.state.work_area_state.bench.expanded);
+
+    // Phone width: the Work area alone, no mini chat or its toggle.
+    let mut rt = app(600.);
+    rt.key(chord('e', false));
+    settle_app(&mut rt);
+    assert!(on(&rt, "work-area-page") && !on(&rt, "mini-chat") && !on(&rt, "conversation-pane"));
+    assert!(!on(&rt, "work-area-mini-chat-toggle"));
 }

@@ -1,0 +1,121 @@
+import SwiftUI
+
+/// The fallback navigation when the embedded workspace cannot open. Its parent keeps
+/// the current chat, draft and keyboard scroll position mounted beneath this inset panel.
+struct ChannelsDrawer: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let workspaceUnavailable: Bool
+    let close: () -> Void
+    let retry: () -> Void
+    let main: () -> Void
+    let usage: () -> Void
+    let settings: () -> Void
+    let openChannel: (WorkerReference) -> Void
+    @State private var folders: [ProjectFolder] = []
+
+    private var offline: Bool {
+        store.api == nil || store.phase != "Connected" || store.restoredSnapshot
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("Channels")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("Close channels", systemImage: "xmark", action: close)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("tot.channels.close")
+            }
+            if offline || workspaceUnavailable {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(store.hostUpdateTitle ?? (offline ? "Reconnecting to your Tot host" : "Channels couldn’t open"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(store.connectionIssue?.guidance ?? (offline
+                        ? "Your saved chat and draft stay on this iPhone. Check that your hosting computer is online, then retry."
+                        : "You can still use your saved chat and Settings. Retry to reopen Channels."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Retry connection", systemImage: "arrow.clockwise", action: retry)
+                        .font(.subheadline)
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("tot.channels.retry")
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.card, in: .rect(cornerRadius: 12))
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    let channels = store.drawerProjectChannels(folders: folders)
+                    if !channels.isEmpty {
+                        Text("Projects")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                        ForEach(channels) { channel in
+                            if let thread = channel.thread, !offline {
+                                drawerRow(channel.title, symbol: "folder", id: "tot.channels.project.\(channel.id)") {
+                                    openChannel(thread)
+                                }
+                            } else {
+                                Label(channel.title, systemImage: "folder")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .padding(8)
+                            }
+                        }
+                    } else if !offline {
+                        Text("No project channels yet.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.hidden)
+            Divider()
+            VStack(alignment: .leading, spacing: 1) {
+                drawerRow("Main chat", symbol: "bubble.left", id: "tot.channels.main", action: main)
+                drawerRow("Usage", symbol: "chart.bar", id: "tot.channels.usage", action: usage)
+                drawerRow("Settings", symbol: "gearshape", id: "tot.channels.settings", action: settings)
+            }
+        }
+        .padding(12)
+        .background(theme.background, in: .rect(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(theme.foreground.opacity(0.12), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tot.channels.drawer")
+        .accessibilityAction(.escape) { close() }
+        .task(id: store.api.map(ObjectIdentifier.init)) {
+            guard let api = store.api else { return }
+            folders = api.projectFolders.rows ?? []
+            await api.warmProjectFolders()
+            guard store.api === api else { return }
+            folders = api.projectFolders.rows ?? []
+        }
+    }
+
+    private func drawerRow(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+}

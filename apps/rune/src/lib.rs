@@ -1,4 +1,5 @@
 mod activity;
+mod attachments;
 mod appearance;
 mod browser;
 mod browser_engine;
@@ -9,12 +10,16 @@ mod icons;
 mod orb;
 mod outbox;
 mod project_pin;
+mod project_visits;
 mod provider_icons;
 mod transcript;
 mod work_area;
 mod work_area_client;
+mod work_area_project;
+mod work_area_simulator;
 mod work_area_view;
 pub use host::Connection;
+pub use desktop_surfaces::hosting::start_host_update_controller;
 /// Packaged Tot desktop version (from `TOT_APP_VERSION` or root `package.json`).
 pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
@@ -47,6 +52,18 @@ enum History {
     Unavailable,
 }
 
+struct CachedHistory {
+    target: History,
+    messages: Vec<Message>,
+    earlier: Vec<Message>,
+    cursor: Option<HistoryCursor>,
+}
+
+enum Artwork {
+    Project(String),
+    Persona(String, Option<String>),
+}
+
 struct State {
     host: Host,
     page: Page,
@@ -59,18 +76,26 @@ struct State {
     last_system_dark: std::cell::Cell<bool>,
     antigravity: rune::Pixels,
     marks: HashMap<String, Option<rune::Image>>,
-    loading_marks: HashMap<String, Latest<Option<rune::Image>>>,
+    persona_marks: HashMap<String, (Option<String>, Option<rune::Image>)>,
+    loading_mark: Latest<(Artwork, Option<rune::Image>)>,
     messages: Vec<Message>,
     /// Pages loaded with Load earlier, oldest first, shown before `messages`.
     older_messages: Vec<Message>,
     /// Where the next Load earlier starts; None at the start of the conversation.
     older: Option<HistoryCursor>,
     earlier: Latest<Result<HistoryPage, String>>,
-    recent: VecDeque<(History, Vec<Message>)>,
+    recent: VecDeque<CachedHistory>,
+    history_prefetch_remaining: usize,
     worker_title: String,
     editor: TextEdit,
+    composer_commands: workspace_view::composer_commands::Commands,
     drafts: HashMap<Page, String>,
     outbox: outbox::Outbox<Page>,
+    /// Files attached to each conversation's unsent draft.
+    attachments: attachments::Drafts<Page>,
+    /// Why some picked or dropped files were left out, shown above the composer.
+    attachment_note: Option<(Page, String)>,
+    file_hover: Option<(Page, usize)>,
     sidebar: bool,
     /// Desktop only: the user collapsed the navigation rail.
     rail_hidden: bool,
@@ -84,8 +109,17 @@ struct State {
     desktop_navigation: bool,
     project_filter: TextEdit,
     visits: HashMap<String, u64>,
+    visit_storage: Option<project_visits::ProjectVisits>,
     visit_sender: Option<std::sync::mpsc::Sender<String>>,
     pins: project_pin::ProjectPinState,
+    changes_menu: workspace_view::changes_menu::ChangesMenu,
+    terminals_menu: workspace_view::terminals_menu::TerminalsMenu,
+    stash: workspace_view::composer_stash::Stash,
+    turn_control: workspace_view::turn_control::Control,
+    media: workspace_view::chat_media::Media,
+    reply_drafts: HashMap<Page, workspace_view::message_actions::Reply>,
+    message_actions: Option<(Page,String)>,
+    usage_overlay: bool,
     refresh_epoch: u64,
     expanded_messages: HashSet<String>,
     embedded: bool,
@@ -102,6 +136,8 @@ struct State {
     decisions: decisions::DecisionState,
     /// The native Work area (project tools, agent tabs, launcher, simulator & browser).
     work_area: bool,
+    /// Conversation to restore after the full-width Work area borrowed the main thread for Mini Chat.
+    work_area_chat_return: Option<Page>,
     work_area_state: work_area::WorkAreaState,
     browser: browser::Browser,
 }
@@ -204,6 +240,18 @@ impl State {
         self.older_messages = rows;
         self.older = page.older;
     }
+    // Project timelines contain tool events as well as chat. Fill the first screenful of
+    // conversation in the background, without delaying the first response from the host.
+    fn prefetch_history(&mut self) {
+        if self.history_prefetch_remaining > 0
+            && self.older.is_some()
+            && self.messages.len() + self.older_messages.len() < 100
+            && !self.earlier.is_pending()
+        {
+            self.history_prefetch_remaining -= 1;
+            self.load_earlier();
+        }
+    }
     fn refresh_catalog(&mut self) {
         self.refresh_epoch = self.pins.on_refresh_started();
         let host = self.host.clone();
@@ -217,41 +265,89 @@ impl State {
                 self.catalog_loaded = true;
                 self.catalog_received = std::time::Instant::now();
                 self.order_visited_projects();
-                for channel in &self.catalog.project_bots {
-                    if let Some(id) = &channel.project_id
-                        && !self.marks.contains_key(id)
-                        && !self.loading_marks.contains_key(id)
-                    {
-                        let job = Latest::default();
-                        if let Some(wake) = &self.wake {
-                            job.set_waker(wake.clone());
-                        }
-                        let host = self.host.clone();
-                        job.request(id.clone(), move |id| host.project_mark(&id));
-                        self.loading_marks.insert(id.clone(), job);
-                    }
-                }
                 self.catalog_error = None;
                 if self.target() != previous {
                     self.messages.clear();
                     self.forget_earlier();
                     self.load();
                 }
+                self.load_next_mark();
             }
             Err(error) => self.catalog_error = Some(format!("Couldn’t refresh channels. {error}")),
         }
     }
-    fn order_visited_projects(&mut self) {
-        // Drop local visits once the host has incorporated them. A read-only device
-        // keeps its own visits in this window while still following newer host work.
-        self.visits.retain(|id, at| self.catalog.project_bots.iter()
-            .any(|c| c.id == *id && c.last_activity_at_ms < *at));
-        self.pins.apply_catalog(
-            self.refresh_epoch,
-            &mut self.catalog.project_bots,
-            &self.visits,
-        );
+    // Latest shares four workers with foreground history, sends and decisions. Queue only
+    // one decorative icon at a time, even when the catalog contains dozens of projects.
+    fn load_next_mark(&mut self) {
+        if self.loading_mark.is_pending() {
+            return;
+        }
+        if let Some((owner, image)) = self.loading_mark.take() {
+            self.cache_mark(owner, image);
+        }
+        let next = self.catalog.personas.iter()
+            .find(|p| !self.embedded && p.icon.as_deref().is_some_and(|icon| icon.starts_with("file:"))
+                && !self.persona_marks.get(&p.id).is_some_and(|(version, _)| version == &p.updated_at))
+            .map(|p| Artwork::Persona(p.id.clone(), p.updated_at.clone()))
+            .or_else(|| self.catalog.project_bots.iter()
+            .filter_map(|channel| channel.project_id.as_ref())
+            .find(|id| !self.marks.contains_key(*id)).map(|id| Artwork::Project(id.clone())));
+        if let Some(owner) = next {
+            let host = self.host.clone();
+            self.loading_mark.request(owner, move |owner| {
+                let image = match &owner {
+                    Artwork::Project(id) => host.project_mark(id),
+                    Artwork::Persona(id, _) => host.persona_mark(id),
+                };
+                (owner, image)
+            });
+        }
     }
+    fn cache_mark(&mut self, owner: Artwork, image: Option<rune::Image>) {
+        match owner {
+            Artwork::Project(id) => { self.marks.insert(id, image); }
+            Artwork::Persona(id, version) => { self.persona_marks.insert(id, (version, image)); }
+        }
+    }
+    fn order_visited_projects(&mut self) {
+        let changed = project_visits::merge(&mut self.visits, self.catalog.project_bots.iter()
+            .map(|channel| (channel.id.as_str(), channel.observed_activity_ms())));
+        if changed {
+            self.persist_project_order();
+        }
+        self.pins.apply_catalog(self.refresh_epoch, &mut self.catalog.project_bots, &self.visits);
+    }
+
+    fn persist_project_order(&self) {
+        if let Some(storage) = &self.visit_storage {
+            let _ = storage.save(&self.visits);
+        }
+    }
+
+    fn visit_project(&mut self, bot_id: &str) {
+        if !self.catalog.project_bots.iter().any(|channel| channel.id == bot_id) {
+            return;
+        }
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis() as u64;
+        if project_visits::merge(&mut self.visits, [(bot_id, at)]) {
+            self.persist_project_order();
+        }
+        // This is not a new catalog response and must not overwrite an in-flight pin baseline.
+        project_pin::sort_projects(&mut self.catalog.project_bots, &self.visits);
+        if let Some(sender) = &self.visit_sender {
+            let _ = sender.send(bot_id.to_owned());
+        }
+    }
+
+    fn visit_work_area_project(&mut self, project_id: &str) -> bool {
+        let Some(bot_id) = self.catalog.project_bots.iter().find(|channel|
+            channel.project_id.as_deref() == Some(project_id)).map(|channel| channel.id.clone())
+        else { return false; };
+        self.visit_project(&bot_id);
+        true
+    }
+
     fn set_project_pinned(&mut self, project_id: &str, pinned: bool) -> bool {
         self.pins.set_pin(
             &self.host,
@@ -273,29 +369,29 @@ impl State {
         )
     }
     fn open(&mut self, page: Page) {
-        if let Page::Project(id) | Page::Worker { project: id, .. } = &page
-            && self.catalog.project_bots.iter().any(|c| &c.id == id)
-        {
-            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default().as_millis() as u64;
-            self.visits.insert(id.clone(), at);
-            self.order_visited_projects();
-            if let Some(sender) = &self.visit_sender {
-                let _ = sender.send(id.clone());
-            }
+        if let Page::Project(id) | Page::Worker { project: id, .. } = &page {
+            self.visit_project(id);
         }
         self.pins.close_menu();
         self.sidebar = false;
         self.show_team = false;
         self.in_flight = false;
         self.work_area = false;
+        self.work_area_chat_return = None;
+        self.usage_overlay = false;
+        self.changes_menu.open = false;
+        self.terminals_menu.open = false;
         self.surfaces.close();
+        self.switch_conversation(page);
+    }
+    fn switch_conversation(&mut self, page: Page) {
         if self.page == page {
             return;
         }
         self.away_from_latest = false;
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
+        self.composer_commands.reset_picker();
         self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
         if let Page::Worker { project, thread } = &page {
             self.worker_title = self
@@ -307,24 +403,34 @@ impl State {
                 .map(|w| w.task_title().to_owned())
                 .unwrap_or_else(|| "Worker".into());
         }
-        if !self.messages.is_empty() {
-            self.recent
-                .push_back((self.target(), std::mem::take(&mut self.messages)));
+        if !self.messages.is_empty() || !self.older_messages.is_empty() {
+            self.recent.push_back(CachedHistory {
+                target: self.target(),
+                messages: std::mem::take(&mut self.messages),
+                earlier: std::mem::take(&mut self.older_messages),
+                cursor: self.older.take(),
+            });
             if self.recent.len() > 8 {
                 self.recent.pop_front();
             }
         }
+        self.message_actions = None;
+        self.file_hover = None;
         self.expanded_messages.clear();
         self.forget_earlier();
         self.page = page;
         let target = self.target();
-        self.messages = self
+        let cached = self
             .recent
             .iter()
-            .position(|(route, _)| *route == target)
-            .and_then(|i| self.recent.remove(i))
-            .map(|(_, messages)| messages)
-            .unwrap_or_default();
+            .position(|cached| cached.target == target)
+            .and_then(|i| self.recent.remove(i));
+        self.history_prefetch_remaining = if cached.is_some() { 0 } else { 3 };
+        if let Some(cached) = cached {
+            self.messages = cached.messages;
+            self.older_messages = cached.earlier;
+            self.older = cached.cursor;
+        }
         self.history_error = None;
         self.reconcile();
         self.load();
@@ -355,11 +461,23 @@ impl State {
     /// and dispatches in FIFO order per thread. Returns whether a message was enqueued.
     fn send(&mut self) -> bool {
         let text = self.editor.text.trim().to_owned();
+        if self.page == Page::Main && !self.embedded && self.can_chat
+            && matches!(text.to_ascii_lowercase().as_str(), "/actas" | "/act-as")
+        {
+            self.editor.replace_text("");
+            self.composer_commands.reset_picker();
+            workspace_view::composer_commands::open_creator(self);
+            return false;
+        }
         if !self.deliver(text) {
             return false;
         }
         self.editor = TextEdit::new("");
         self.drafts.remove(&self.page);
+        if self.page == Page::Main {
+            self.composer_commands.selected = None;
+            self.composer_commands.reset_picker();
+        }
         self.away_from_latest = false;
         true
     }
@@ -378,22 +496,74 @@ impl State {
         self.discard_failed_entry(None);
     }
     fn discard_failed_entry(&mut self, id: Option<&str>) {
-        if let Some(draft) =
+        let Some(entry) =
             self.outbox
-                .discard_failed(&self.page, id, &self.host, self.wake.as_ref())
-            && self.editor.text.trim().is_empty()
-        {
-            self.editor = TextEdit::new(&draft);
+                .discard_failed_entry(&self.page, id, &self.host, self.wake.as_ref())
+        else {
+            return;
+        };
+        // Its files go back to the draft with their host ids, so a resend reuses the uploads.
+        self.attachments.restore(self.page.clone(), entry.attachments);
+        if let Some(reply) = entry.reply { self.reply_drafts.entry(self.page.clone()).or_insert(reply); }
+        if self.editor.text.trim().is_empty() {
+            self.editor = TextEdit::new(&entry.text);
+            if self.page == Page::Main {
+                self.composer_commands.selected = match entry.target {
+                    outbox::DeliveryTarget::Addressed(to) => Some(to),
+                    _ => None,
+                };
+                self.composer_commands.reset_picker();
+            }
         }
     }
-    fn deliver(&mut self, text: String) -> bool {
+    /// Whether this conversation takes attachments: Tot chat and project bots do; a worker
+    /// follow-up has no attachment field on the host.
+    fn accepts_attachments(&self) -> bool {
+        self.can_chat
+            && match &self.page {
+                Page::Main => true,
+                Page::Project(id) => self.catalog.project_bots.iter().any(|c| c.id == *id),
+                Page::Worker { .. } => false,
+            }
+    }
+    /// Adds picked or dropped files to `page`'s draft and starts their uploads.
+    fn attach(&mut self, page: Page, paths: &[std::path::PathBuf]) {
+        self.attachment_note = self
+            .attachments
+            .add(page.clone(), paths, &self.host, self.wake.as_ref())
+            .map(|note| (page, note));
+    }
+    fn deliver(&mut self, mut text: String) -> bool {
         let worker = self
             .steer_target()
             .map(|(t, r)| (t.to_owned(), r.to_owned()));
-        if (!self.can_chat && worker.is_none()) || text.is_empty() || text.chars().count() > 20000 {
+        let with_files = self.accepts_attachments() && !self.attachments.entries(&self.page).is_empty();
+        // A file still uploading or failed holds the whole message, so nothing goes without it.
+        if with_files && !self.attachments.all_ready(&self.page) {
+            return false;
+        }
+        if (!self.can_chat && worker.is_none())
+            || (text.is_empty() && !with_files)
+            || text.chars().count() > 20000
+        {
             return false;
         }
         let target = match &self.page {
+            Page::Main if !self.embedded => {
+                let to = if let Some((to, body)) = workspace_view::composer_commands::leading_address(&text, &self.catalog) {
+                    text = body;
+                    Some(to)
+                } else {
+                    self.composer_commands.selected.clone().or_else(|| {
+                        let id = self.reply_drafts.get(&self.page)?.recipient.as_deref()?;
+                        Some(workspace_view::composer_commands::Recipient::lookup(&self.catalog, id).unwrap_or_else(|| workspace_view::composer_commands::Recipient {
+                            id: id.to_owned(), name: id.to_owned(), project: id.starts_with("project-bot-"),
+                        }))
+                    })
+                };
+                if text.is_empty() && !with_files { return false; }
+                to.map_or(outbox::DeliveryTarget::Main, outbox::DeliveryTarget::Addressed)
+            }
             Page::Main => outbox::DeliveryTarget::Main,
             Page::Project(id) if self.catalog.project_bots.iter().any(|c| c.id == *id) => {
                 outbox::DeliveryTarget::Project(id.clone())
@@ -406,15 +576,29 @@ impl State {
             }
             _ => return false,
         };
+        let files = if with_files {
+            self.attachments.take_ready(&self.page)
+        } else {
+            Vec::new()
+        };
+        // A project bot needs words with its files; the iPhone app sends this same line.
+        let text = if text.is_empty() && matches!(target, outbox::DeliveryTarget::Project(_) | outbox::DeliveryTarget::Addressed(_)) {
+            "Review these attachments.".to_owned()
+        } else {
+            text
+        };
         let baseline = self.matching(&text);
-        self.outbox.enqueue(
+        self.outbox.enqueue_with(
             self.page.clone(),
             target,
             text,
+            files,
+            self.reply_drafts.remove(&self.page),
             baseline,
             &self.host,
             self.wake.as_ref(),
         );
+        self.attachment_note = None;
         true
     }
     /// User messages in the loaded history with this text.
@@ -445,7 +629,10 @@ impl State {
         {
             return true;
         }
-        if self.work_area || self.surfaces.is_open() {
+        if (self.work_area && self.work_area_state.bench.overlay()
+            && !work_area_view::mini_chat_shown(&self.work_area_state, self.narrow.get()))
+            || self.surfaces.is_open()
+        {
             return false;
         }
         if self.in_flight {
@@ -505,21 +692,58 @@ impl State {
     }
     /// Shows Settings or Usage in place of the conversation.
     fn open_surface(&mut self, surface: desktop_surfaces::DesktopSurface) {
-        self.work_area = false;
+        self.leave_for_surface();
+        self.surfaces.open(surface);
+    }
+    fn leave_for_surface(&mut self) {
+        self.close_work_area();
+        self.usage_overlay = false;
+        self.changes_menu.open = false;
+        self.terminals_menu.open = false;
         self.in_flight = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
-        self.surfaces.open(surface);
     }
-    /// Shows the Work area in place of the conversation.
+    fn open_project_changes(&mut self) {
+        self.terminals_menu.open = false;
+        self.close_usage_overlay();
+        self.pins.close_menu();
+        self.changes_menu.toggle(&self.host, self.wake.as_ref());
+    }
+    fn toggle_agent_terminals(&mut self) {
+        self.close_usage_overlay();
+        self.changes_menu.open = false;
+        self.pins.close_menu();
+        self.terminals_menu.toggle(self.work_area_state.client(), self.wake.as_ref());
+    }
+    fn toggle_usage_overlay(&mut self) {
+        if !self.close_usage_overlay() {
+            self.terminals_menu.open = false;
+            self.changes_menu.open = false;
+            self.pins.close_menu();
+            self.surfaces.open(desktop_surfaces::DesktopSurface::Usage);
+            self.usage_overlay = true;
+        }
+    }
+    fn close_usage_overlay(&mut self) -> bool {
+        if !std::mem::take(&mut self.usage_overlay) || self.surfaces.active() != Some(desktop_surfaces::DesktopSurface::Usage) {
+            return false;
+        }
+        self.surfaces.close();
+        true
+    }
+    fn usage_overlay_open(&self) -> bool {
+        self.usage_overlay && self.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Usage)
+    }
     fn open_work_area(&mut self) {
+        self.usage_overlay = false;
         self.surfaces.close();
         self.in_flight = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
-        let current_project_id = match &self.page {
+        let current_project_id = match self.work_area_chat_return.as_ref().unwrap_or(&self.page) {
             Page::Project(id) | Page::Worker { project: id, .. } => self
                 .catalog
                 .project_bots
@@ -531,20 +755,43 @@ impl State {
         self.work_area_state.on_open(current_project_id, &self.catalog);
         self.work_area = true;
     }
+    fn close_work_area(&mut self) {
+        self.work_area = false;
+        self.sync_work_area_chat();
+    }
+    /// The expanded Work area floats the main Tot thread. Restoring the split brings back
+    /// whichever conversation was next to it, with the two drafts kept apart.
+    fn sync_work_area_chat(&mut self) {
+        if self.work_area && !self.narrow.get() && self.work_area_state.bench.overlay() {
+            if self.page != Page::Main {
+                self.work_area_chat_return = Some(self.page.clone());
+                self.switch_conversation(Page::Main);
+            }
+        } else if let Some(page) = self.work_area_chat_return.take() {
+            self.switch_conversation(page);
+        }
+    }
     fn back(&mut self) -> bool {
-        if self.pins.close_menu() {
+        if self.message_actions.take().is_some() { return true; }
+        if self.stash.open { self.stash.open = false; return true; }
+        if self.surfaces.composer_model_open { self.surfaces.close_composer_model_picker(); return true; }
+        if self.terminals_menu.open {
+            self.terminals_menu.open = false;
+        } else if self.changes_menu.open {
+            self.changes_menu.open = false;
+        } else if self.close_usage_overlay() {
+        } else if self.pins.close_menu() {
         } else if self.surfaces.close() {
+        } else if self.narrow.get() && self.sidebar {
+            self.sidebar = false;
         } else if self.work_area {
             if !self.work_area_state.on_escape() {
-                self.work_area = false;
+                self.close_work_area();
             }
         } else if self.in_flight {
             self.in_flight = false;
         } else if self.show_team {
             self.show_team = false;
-        } else if self.narrow.get() && self.sidebar {
-            self.pins.close_menu();
-            self.sidebar = false;
         } else if !self.project_filter.text.is_empty() {
             self.project_filter = TextEdit::new("");
         } else if let Page::Worker { project, .. } = &self.page {
@@ -558,6 +805,30 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
+        tx.quit();
+        return true;
+    }
+    if !s.embedded && ev.is_command(',') && !ev.mods.shift && !ev.mods.alt {
+        s.open_surface(desktop_surfaces::DesktopSurface::Settings);
+        return true;
+    }
+    if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && (s.changes_menu.open || s.terminals_menu.open || s.usage_overlay_open()) {
+        return s.back();
+    }
+    if s.changes_menu.open || s.terminals_menu.open || s.usage_overlay_open() {
+        return false;
+    }
+    if s.work_area && !(ev.is_command('m') && s.narrow.get())
+        && work_area::on_key(&mut s.work_area_state, &mut s.browser, ev)
+    {
+        if ev.is_command('m') {
+            tx.focus_when_shown(if s.work_area_state.mini_chat.open { "message" } else { "work-area-mini-chat-toggle" }, false);
+        } else if ev.key == Key::Tab && let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
+            tx.scroll_into_view_in("work-area-strip", key);
+        }
+        return true;
+    }
     if s.work_area && s.work_area_state.is_browser_visible() && s.browser.on_key(ev, tx) {
         return true;
     }
@@ -579,11 +850,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.rail_hidden = false;
         }
         tx.focus_when_shown("project-search", true);
-    } else if ev.is_command(',') && !s.embedded {
-        s.open_surface(desktop_surfaces::DesktopSurface::Settings);
     } else if ev.is_command('e') && !s.embedded {
         if s.work_area {
-            s.work_area = false;
+            s.close_work_area();
         } else {
             s.open_work_area();
         }
@@ -610,6 +879,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         match result {
             Ok(page) => {
                 s.recent_loaded(page);
+                s.prefetch_history();
                 s.history_error = None;
                 s.reconcile();
             }
@@ -619,28 +889,70 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some(result) = s.earlier.take() {
         match result {
-            Ok(page) => s.earlier_loaded(page, tx),
+            Ok(page) => {
+                s.earlier_loaded(page, tx);
+                s.prefetch_history();
+            }
             Err(error) => s.history_error = Some(format!("Couldn’t load earlier messages. {error}")),
         }
         changed = true;
     }
-    s.loading_marks.retain(|id, job| {
-        if let Some(mark) = job.take() {
-            s.marks.insert(id.clone(), mark);
-            changed = true;
-            return false;
-        }
-        true
-    });
+    if let Some((owner, mark)) = s.loading_mark.take() {
+        s.cache_mark(owner, mark);
+        s.load_next_mark();
+        changed = true;
+    }
+    changed |= workspace_view::composer_stash::poll(s);
+    changed |= workspace_view::turn_control::poll(s, now);
+    changed |= s.changes_menu.poll();
+    changed |= s.terminals_menu.poll(s.work_area_state.client(), s.wake.as_ref(), !s.embedded);
     changed |= s.surfaces.poll(now);
-    if s.surfaces.take_pending_quit() {
+    if s.surfaces.take_pending_quit() || desktop_surfaces::hosting::relaunch_requested() {
         tx.quit();
         return true;
     }
     changed |= s.decisions.poll(&s.catalog);
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
+    for project_id in s.work_area_state.take_project_visits() {
+        changed |= s.visit_work_area_project(&project_id);
+    }
+    if let Some(reference) = s.work_area_state.take_reference() {
+        let start = s.editor.anchor.min(s.editor.focus);
+        let before = s.editor.text.get(..start).unwrap_or_default();
+        let prefix = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
+        s.editor.insert(&format!("{prefix}{reference}"));
+        if s.work_area_state.bench.overlay() && !s.narrow.get() {
+            s.work_area_state.mini_chat.open = true;
+        } else if s.narrow.get() {
+            s.close_work_area();
+        }
+        tx.focus_when_shown("message", false);
+        changed = true;
+    }
+    if let Some(image) = s.work_area_state.take_simulator_capture() {
+        if s.accepts_attachments() {
+            let page = s.page.clone();
+            s.attachment_note = s.attachments.add_simulator_capture(page.clone(), image, &s.host, s.wake.as_ref())
+                .map(|note| (page, note));
+            if s.work_area_state.bench.overlay() && !s.narrow.get() {
+                s.work_area_state.mini_chat.open = true;
+            } else if s.narrow.get() {
+                s.close_work_area();
+            }
+            tx.focus_when_shown("message", false);
+        } else if s.can_chat {
+            s.open(Page::Main);
+            s.attachment_note = s.attachments.add_simulator_capture(Page::Main, image, &s.host, s.wake.as_ref())
+                .map(|note| (Page::Main, note));
+            tx.focus_when_shown("message", false);
+        }
+        changed = true;
+    }
     if let Some(url) = s.work_area_state.take_open_url() {
         s.browser.new_tab(&url);
+        if url == browser::HOME {
+            s.browser.focus_start(tx);
+        }
         changed = true;
     }
     if let Some(target) = s.work_area_state.take_open_page() {
@@ -650,17 +962,75 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         });
         changed = true;
     }
-    let browser_visible = s.work_area && s.work_area_state.is_browser_visible();
+    let browser_visible = !s.changes_menu.open && !s.terminals_menu.open && !s.usage_overlay_open() && s.work_area && s.work_area_state.is_browser_visible();
+    s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
-    if browser_visible {
-        changed |= s.browser.take_shortcut(tx);
-    }
-    let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
-    for outcome in outcomes {
-        if outcome.ok && outcome.page == s.page {
-            s.load();
+    if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
+        let note = s.attachments.add_png(page.clone(), "Browser annotation.png", bytes, &s.host, s.wake.as_ref());
+        if note.is_none() {
+            if s.page == page {
+                let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
+                s.editor.set_caret(s.editor.text.len());
+                s.editor.insert(&format!("{prefix}{context}"));
+            } else {
+                let draft = s.drafts.entry(page.clone()).or_default();
+                if !draft.trim().is_empty() { draft.push_str("\n\n"); }
+                draft.push_str(&context);
+            }
+        }
+        s.attachment_note = note.map(|note| (page.clone(), note));
+        if s.page == page {
+            if s.work_area_state.bench.overlay() && !s.narrow.get() {
+                s.work_area_state.mini_chat.open = true;
+            } else if s.narrow.get() {
+                s.close_work_area();
+            }
+            tx.focus_when_shown("message", false);
         }
         changed = true;
+    }
+    if browser_visible {
+        changed |= s.browser.take_shortcut(tx);
+        if let Some(ev) = s.browser.take_workspace_shortcut() {
+            changed |= on_key(s, &ev, tx);
+        }
+        if let Some(forward) = s.browser.take_cycle() {
+            if work_area::cycle(&mut s.work_area_state, &mut s.browser, forward) {
+                changed = true;
+                if let Some(key) = work_area::active_strip_key(&s.work_area_state, &s.browser) {
+                    tx.scroll_into_view_in("work-area-strip", key);
+                }
+            }
+        }
+    }
+    changed |= s.attachments.poll(&s.host);
+    changed |= workspace_view::chat_media::poll(s);
+    if changed { workspace_view::chat_media::load_visible(s); }
+    let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
+    for outcome in outcomes {
+        if outcome.ok {
+            // The host has the message: read that page's run state now and briefly often, so
+            // Working shows as soon as the run is confirmed rather than on the next 5s read.
+            s.activity.watch_startup(outcome.page.clone(), now);
+            if outcome.page == s.page {
+                s.load();
+            }
+        }
+        changed = true;
+    }
+    let startup_working = s.activity.startup_page().is_some_and(|page| {
+        activity::active_thread_working(page, &s.catalog, &s.decisions, s.activity.coordinator_session())
+    });
+    if let Some(page) = s.activity.startup_read_due(now, startup_working) {
+        match page {
+            Page::Main => s.activity.refresh_coordinator_if_idle(&s.host),
+            Page::Project(_) | Page::Worker { .. } => {
+                if !s.refresh.is_pending() {
+                    s.refresh_catalog();
+                }
+            }
+        }
+        s.decisions.refresh_if_idle();
     }
     if now >= s.next_read {
         if !s.refresh.is_pending() {
@@ -711,6 +1081,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(d) = activity_wake {
         next_wake = next_wake.min(d);
     }
+    if let Some(d) = s.activity.startup_wake(now) {
+        next_wake = next_wake.min(d);
+    }
     tx.wake_after(next_wake);
     changed
 }
@@ -725,13 +1098,8 @@ fn workspace(
     desktop_navigation: bool,
 ) -> App<State> {
     let spec = AppSpec {
-        fonts: &[
-            include_bytes!("../../native/Shared/Resources/Fonts/Inter-Regular.ttf"),
-            include_bytes!("../../native/Shared/Resources/Fonts/Inter-Medium.ttf"),
-            include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Regular.ttf"),
-            include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Medium.ttf"),
-        ],
-        families: ("Inter", "OpenMono"),
+        fonts: APP_FONTS,
+        families: APP_FAMILIES,
         setup: Some(|s: &mut State, w| {
             if s.can_chat {
                 let host = s.host.clone();
@@ -745,6 +1113,7 @@ fn workspace(
             }
             s.refresh.set_waker(w.clone());
             s.history.set_waker(w.clone());
+            s.loading_mark.set_waker(w.clone());
             s.earlier.set_waker(w.clone());
             s.surfaces.set_waker(w.clone());
             s.surfaces.startup_load();
@@ -761,8 +1130,15 @@ fn workspace(
         on_key: Some(on_key),
         ..AppSpec::new("Tot", (960., 680.), || unreachable!(), view)
     };
-    App::new(spec).init(move || {
+    let app = App::new(spec).init(move || {
+        let visit_storage = if embedded { None } else {
+            project_visits::ProjectVisits::for_host(&host.project_visit_identity())
+        };
         let mut state = State::new(host, client, embedded, can_chat);
+        if let Some(storage) = visit_storage {
+            state.visits = storage.read();
+            state.visit_storage = Some(storage);
+        }
         state.work_area_state.set_client(work_area_client);
         state.decisions.can_answer = can_answer;
         state.can_operate = can_operate;
@@ -776,7 +1152,20 @@ fn workspace(
     .on_visibility(|s, visible, tx| {
         s.orb.set_visible(visible, tx);
         s.activity.set_visible(visible, tx);
-    })
+    });
+    if embedded {
+        return app;
+    }
+    #[cfg(target_os = "macos")]
+    let app = app
+        .menu_item(rune::MenuItem::new("Settings…", |s: &mut State, _| {
+            s.open_surface(desktop_surfaces::DesktopSurface::Settings);
+        }).id("tot-settings").key_equivalent("cmd+comma".parse().expect("Settings shortcut")))
+        .menu_item(rune::MenuItem::new("Check for Updates…", |s: &mut State, _| {
+            s.leave_for_surface();
+            s.surfaces.open_desktop_updates();
+        }).id("tot-check-updates").after("tot-settings"));
+    app.titlebar(workspace_view::desktop_titlebar())
 }
 impl State {
     fn new(host: Host, client: desktop_surfaces::DesktopClient, embedded: bool, can_chat: bool) -> Self {
@@ -792,7 +1181,8 @@ impl State {
             last_system_dark: std::cell::Cell::new(true),
             antigravity: rune::Pixels::from_rgba(mark_width, mark_height, mark_rgba),
             marks: HashMap::new(),
-            loading_marks: HashMap::new(),
+            persona_marks: HashMap::new(),
+            loading_mark: Latest::default(),
             host,
             embedded,
             can_chat,
@@ -808,10 +1198,15 @@ impl State {
             older: None,
             earlier: Latest::default(),
             recent: VecDeque::new(),
+            history_prefetch_remaining: 3,
             worker_title: String::new(),
             editor: TextEdit::new(""),
+            composer_commands: Default::default(),
             drafts: HashMap::new(),
             outbox: outbox::Outbox::default(),
+            attachments: attachments::Drafts::default(),
+            attachment_note: None,
+            file_hover: None,
             sidebar: false,
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
@@ -820,8 +1215,17 @@ impl State {
             desktop_navigation: false,
             project_filter: TextEdit::new(""),
             visits: HashMap::new(),
+            visit_storage: None,
             visit_sender: None,
             pins: project_pin::ProjectPinState::default(),
+            changes_menu: Default::default(),
+            terminals_menu: Default::default(),
+            stash: Default::default(),
+            turn_control: Default::default(),
+            media: Default::default(),
+            reply_drafts: HashMap::new(),
+            message_actions: None,
+            usage_overlay: false,
             refresh_epoch: 0,
             expanded_messages: HashSet::new(),
             catalog_error: None,
@@ -833,6 +1237,7 @@ impl State {
             surfaces: desktop_surfaces::DesktopSurfacesState::new(client),
             decisions,
             work_area: false,
+            work_area_chat_return: None,
             work_area_state,
             browser: browser::Browser::new(),
         }
@@ -914,12 +1319,107 @@ impl PairedConnection {
 }
 /// Starts the desktop workspace using the connection supplied by its launcher.
 pub fn run_from_reader(reader: impl std::io::Read) -> Result<(), String> {
+    run_desktop(reader, false)
+}
+
+pub fn run_desktop(reader: impl std::io::Read, hosting_here: bool) -> Result<(), String> {
     let record: PairedConnection =
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
     let navigation = record.desktop_navigation;
     let (host, client, work_area_client, can_answer, can_chat, can_operate) = record.host()?;
-    workspace(host, client, work_area_client, can_answer, false, can_chat, can_operate, navigation).run();
+    let app = workspace(host, client, work_area_client, can_answer, false, can_chat, can_operate, navigation);
+    if hosting_here && !rune::is_headless() {
+        run_hosting_window(app);
+    } else {
+        app.run();
+    }
     Ok(())
+}
+
+// Closing the host window must keep the service reachable from paired devices. Quit is explicit.
+fn run_hosting_window(app: App<State>) {
+    use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+    let quit = app.handle();
+    desktop_surfaces::hosting::on_relaunch(move || quit.quit());
+    let window = app.handle();
+    let (width, height, pixels) = rune::image::png_rgba_bytes(include_bytes!("../../../public/favicon.png"))
+        .expect("bundled Tot tray icon");
+    let spec = TraySpec::new("com.hapwi.tot", "Tot", TrayIcon::rgba(width, height, pixels))
+        .tooltip("Tot is hosting on this computer")
+        .menu(vec![TrayItem::action("open", "Open Tot"), TrayItem::Separator, TrayItem::action("quit", "Quit Tot")]);
+    let tray = Tray::new(spec, move |event| match event {
+        TrayEvent::Activate { token: Some(token) } => window.activate(token),
+        TrayEvent::Activate { token: None } => window.open(),
+        TrayEvent::Menu(id) if id == "open" => window.open(),
+        TrayEvent::Menu(id) if id == "quit" => window.quit(),
+        _ => {}
+    });
+    if tray.is_ok() && cfg!(target_os = "macos") {
+        app.keep_running().run();
+    } else {
+        // A Linux session may not have a tray host. Keep the app reachable from the task switcher.
+        app.on_close_request(|_, tx| {
+            tx.minimize();
+            rune::CloseResponse::Defer
+        }).run();
+    }
+}
+
+/// The fonts every Tot window uses, the setup window included.
+pub const APP_FONTS: &[&[u8]] = &[
+    include_bytes!("../../native/Shared/Resources/Fonts/Inter-Regular.ttf"),
+    include_bytes!("../../native/Shared/Resources/Fonts/Inter-Medium.ttf"),
+    include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Regular.ttf"),
+    include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Medium.ttf"),
+];
+pub const APP_FAMILIES: (&str, &str) = ("Inter", "OpenMono");
+
+pub use appearance::ThemeColors;
+
+/// This device's Tot theme colors, as the workspace resolves them before a host answers: the
+/// device's own appearance choice when it has one, otherwise Tot's default theme.
+pub fn device_theme_colors(system_dark: bool) -> ThemeColors {
+    static STORE: std::sync::OnceLock<appearance::AppearanceStore> = std::sync::OnceLock::new();
+    STORE
+        .get_or_init(appearance::AppearanceStore::load_default)
+        .resolve_colors(system_dark)
+}
+
+/// Tot's canonical animated orb for a window without a workspace (the setup window). It
+/// follows the same reduced-motion and active-window rules, and shows work only while the
+/// window is doing some.
+pub struct SetupOrb(orb::OrbController);
+impl Default for SetupOrb {
+    fn default() -> Self {
+        Self(orb::OrbController::new())
+    }
+}
+impl SetupOrb {
+    /// Call at the start of the view with Rune's system reduced-motion setting.
+    pub fn begin_view(&self, system_reduced_motion: bool) {
+        self.0.begin_view(system_reduced_motion);
+    }
+    /// The orb at `size` points.
+    pub fn view(&self, size: f32) -> rune::El {
+        self.0.observe_display_pt(size);
+        rune::el()
+            .size(size, size)
+            .pixels_fit(self.0.pixels(), rune::SurfaceFit::Fit)
+    }
+    pub fn set_focused(&mut self, focused: bool, tx: &mut rune::Tx) {
+        self.0.set_focused(focused, tx);
+    }
+    pub fn set_visible(&mut self, visible: bool, tx: &mut rune::Tx) {
+        self.0.set_visible(visible, tx);
+    }
+    /// Advances the orb; the next wake it needs, or `None` while it rests.
+    pub fn poll(&mut self, now: f64, working: bool, scale: f32) -> Option<std::time::Duration> {
+        let evidence = orb::OrbEvidence {
+            working,
+            ..Default::default()
+        };
+        self.0.poll(now, &evidence, true, scale)
+    }
 }
 
 /// The UIKit host passes its paired connection over this in-process call on the main thread.

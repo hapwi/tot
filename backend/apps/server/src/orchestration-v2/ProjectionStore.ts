@@ -1038,6 +1038,7 @@ type ShellThreadRow = {
   readonly latest_run_started_at: string | null;
   readonly latest_run_completed_at: string | null;
   readonly active_run_id: string | null;
+  readonly held_queue_count: number;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
   readonly last_error: string | null;
@@ -1474,6 +1475,9 @@ export function threadShellFromProjection(
     projection.runs
       .filter(isInterruptibleRunForShell)
       .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
+  const heldQueueCount = projection.runs.filter(
+    (run) => run.status === "queued" && run.queueHeld === true,
+  ).length;
   const activityRun =
     projection.runs
       .filter(isActivityRunForShell)
@@ -1548,6 +1552,7 @@ export function threadShellFromProjection(
     latestRunStartedAt: latestRun?.startedAt ?? null,
     latestRunCompletedAt: latestRun?.completedAt ?? null,
     activeRunId: activeRun?.id ?? null,
+    ...(heldQueueCount ? { heldQueueCount } : {}),
     activityRunStatus: activityRun?.status ?? null,
     activityRunStartedAt:
       activityRun === null ? null : orchestrationV2RunWorkStartedAt(activityRun),
@@ -1655,6 +1660,7 @@ type ShellThreadState = {
   readonly latestRunStartedAt: DateTime.Utc | null;
   readonly latestRunCompletedAt: DateTime.Utc | null;
   readonly activeRunId: RunId | null;
+  readonly heldQueueCount: number;
   readonly activityRunStatus: ShellActivityRunStatus | null;
   readonly activityRunStartedAt: DateTime.Utc | null;
   readonly lastError: string | null;
@@ -1807,6 +1813,7 @@ function shellFromState(input: {
     latestRunStartedAt: input.state.latestRunStartedAt,
     latestRunCompletedAt: input.state.latestRunCompletedAt,
     activeRunId: input.state.activeRunId,
+    ...(input.state.heldQueueCount ? { heldQueueCount: input.state.heldQueueCount } : {}),
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
@@ -3047,6 +3054,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       WHERE type = 'run_interrupt_result' AND run_id IS NOT NULL
                     )
                     AND request.type = 'run_interrupt_request'
+                  UNION
+                  SELECT req_item.rowid AS item_rowid, req_item.ordinal, req_item.turn_item_id
+                  FROM orchestration_v2_projection_runtime_requests AS pending_req
+                  CROSS JOIN orchestration_v2_projection_turn_items AS req_item
+                    ON req_item.node_id = pending_req.node_id
+                  WHERE pending_req.thread_id = ${threadId}
+                    AND pending_req.status = 'pending'
+                    AND req_item.thread_id = ${threadId}
+                    AND req_item.type IN ('approval_request', 'user_input_request')
+                    AND json_extract(req_item.payload_json, '$.requestId') = pending_req.runtime_request_id
+                    AND ${window.rowLimit} > 0
+                    AND ${window.anchorItemId ?? null} IS NULL
+                    AND ${window.requiredRunId ?? null} IS NULL
                   UNION
                   SELECT latest.item_rowid, latest.ordinal, latest.turn_item_id
                   FROM (
@@ -5454,6 +5474,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 LIMIT 1
               ) AS active_run_id,
               (
+                SELECT COUNT(*)
+                FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                WHERE r.thread_id = t.thread_id
+                  AND r.status = 'queued'
+                  AND json_extract(r.payload_json, '$.queueHeld') = 1
+              ) AS held_queue_count,
+              (
                 SELECT r.status
                 FROM orchestration_v2_projection_runs r
                   INDEXED BY orchestration_v2_projection_runs_thread_status_idx
@@ -6013,6 +6041,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           latestRunStartedAt,
           latestRunCompletedAt,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
+          heldQueueCount: row.held_queue_count,
           activityRunStartedAt:
             row.activity_run_started_at === null
               ? null

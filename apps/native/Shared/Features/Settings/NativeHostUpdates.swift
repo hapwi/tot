@@ -106,7 +106,17 @@ struct NativeHostUpdates: View {
             .progressViewStyle(.linear)
             .tint(theme.foreground)
         } else if installing {
-            if connectionError == nil || transportInterrupted {
+            if let view, !view.available, !transportInterrupted, connectionError == nil {
+                Button {
+                    Task { await refreshStatus() }
+                } label: {
+                    Label("Refresh host status", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(checkingManually)
+                .accessibilityIdentifier("tot.host-updates.refresh-status")
+            } else if connectionError == nil || transportInterrupted {
                 ProgressView().accessibilityHidden(true)
             }
         } else if let version = installOffer {
@@ -218,9 +228,10 @@ struct NativeHostUpdates: View {
     private var headline: String {
         if store.restoringHostUpdate { return "Restoring your conversation" }
         if let request = view?.activeRequest {
-            if transportInterrupted || (waitingForHost && request.phase == "installing") { return "Restarting your Tot host" }
+            if transportInterrupted { return "Restarting your Tot host" }
             if connectionError != nil { return "Can’t reach the host" }
-            if view?.available != true { return request.phase == "installing" ? "Restarting Tot" : "Waiting for the host" }
+            if view?.available != true { return "Waiting for the hosting app" }
+            if waitingForHost && request.phase == "installing" { return "Restarting your Tot host" }
             return switch request.phase {
             case "queued": "Preparing the update"
             case "downloading": "Downloading update"
@@ -240,10 +251,16 @@ struct NativeHostUpdates: View {
     private var explanation: String {
         if store.restoringHostUpdate { return "The host is back. Tot is syncing your conversation and keeping your draft." }
         if installing {
-            if transportInterrupted || (waitingForHost && view?.activeRequest?.phase == "installing") {
+            if transportInterrupted {
                 return "The host is updating. Tot will reconnect and restore your conversation automatically."
             }
             if let connectionError { return connectionError }
+            if view?.available == false {
+                return "This host still has your update request, but the hosting app isn’t responding. Open Tot on that computer, then refresh this status."
+            }
+            if waitingForHost && view?.activeRequest?.phase == "installing" {
+                return "The host is updating. Tot will reconnect and restore your conversation automatically."
+            }
             if let request = view?.activeRequest, request.phase == "installing",
                let detail = request.detail, !detail.isEmpty {
                 return detail
@@ -349,6 +366,13 @@ struct NativeHostUpdates: View {
                 transportInterrupted = true
             }
         }
+    }
+
+    private func refreshStatus() async {
+        guard !checkingManually else { return }
+        checkingManually = true
+        defer { checkingManually = false }
+        await load()
     }
 
     private func refresh() async {

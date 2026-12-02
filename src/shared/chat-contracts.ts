@@ -4556,6 +4556,7 @@ type ChatRecord275 = {
   latestRunStartedAt?: (string | null) | null;
   latestRunCompletedAt?: (string | null) | null;
   activeRunId: string | null;
+  heldQueueCount?: number;
   activityRunStartedAt?: (string | null) | null;
   activityRunStatus?: ("preparing" | "starting" | "running" | "waiting" | null) | null;
   status:

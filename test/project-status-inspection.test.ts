@@ -48,11 +48,17 @@ test("project activity verifies native lineage and keeps recorded reviews visibl
     worker("finished", "owner", "completed"), worker("foreign", "another-owner", "running"),
     worker("moved", "owner", "running", "other"), worker("independent", current, "queued"),
     worker("outsider", "superseded", "running"),
+    { ...worker("held", current, "completed"), heldQueueCount: 3,
+      pendingRuntimeRequest: { id: "old-question", kind: "user_input" as const, createdAt: "2026-12-01T00:00:00Z" } },
+    { ...worker("stale", current, "completed"),
+      pendingRuntimeRequest: { id: "prior-question", kind: "user_input" as const, createdAt: "2026-12-01T00:00:00Z" } },
   ];
   const read = (environmentId = "env") => projectActivity(store, registry, environmentId,
     { id: current, projectId: "p" }, rows);
   const value = read();
-  assert.deepEqual(value.workers.map(worker => worker.threadId), ["independent"]);
+  assert.deepEqual(value.workers.map(worker => worker.threadId), ["independent", "held"]);
+  assert.equal(value.workers.find(worker => worker.threadId === "held")?.status, "queued");
+  assert.equal(value.workers.find(worker => worker.threadId === "held")?.attention, undefined);
   assert.equal(value.workspaces.length, 12);
   assert.equal(value.omittedWorkspaces, 2);
   const first = value.workspaces[0]!;

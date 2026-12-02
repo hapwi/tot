@@ -20,6 +20,8 @@ const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
 export const isNativeRequest = (path: string) =>
   ![
     "/api/projects",
+    "/api/projects/opened",
+    "/api/projects/pin",
     "/api/projects/add",
     "/api/projects/browse",
     "/api/projects/import",

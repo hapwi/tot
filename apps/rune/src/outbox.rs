@@ -1,24 +1,29 @@
 //! Per-thread optimistic message outbox with immediate display, FIFO dispatch,
 //! idempotent retries, and delayed-history-safe reconciliation.
 
-use crate::{host::Host, transcript::Message};
-use rune::{Latest, Waker};
+use crate::{
+    host::Host,
+    transcript::{Attachment, Message},
+};
+use rune::Waker;
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
+    sync::mpsc::{Receiver, TryRecvError, channel},
 };
 
 /// Where an outgoing message is routed on the Tot host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryTarget {
     Main,
+    Addressed(crate::workspace_view::composer_commands::Recipient),
     Project(String),
     Worker { thread: String, run: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryStatus {
-    /// Waiting behind an earlier in-flight or failed message on the same thread.
+    /// Waiting behind an earlier in-flight message on the same thread.
     Queued,
     /// HTTP request is currently in flight to the host.
     Sending,
@@ -33,6 +38,9 @@ pub struct OutboxEntry {
     pub id: String,
     pub text: String,
     pub target: DeliveryTarget,
+    /// Files uploaded with the draft, sent by their host ids under this message's id.
+    pub attachments: Vec<Attachment>,
+    pub reply: Option<crate::workspace_view::message_actions::Reply>,
     /// Matching user messages already in history plus earlier pending entries with the same text.
     pub baseline: usize,
     pub status: EntryStatus,
@@ -57,11 +65,33 @@ impl OutboxEntry {
     pub fn is_failed(&self) -> bool {
         matches!(self.status, EntryStatus::Failed(_))
     }
+
+    /// The host accepted it; history has not shown it yet.
+    pub fn is_confirmed(&self) -> bool {
+        matches!(self.status, EntryStatus::Confirmed)
+    }
 }
 
+/// One message being delivered on its own thread, outside Rune's shared `Latest` workers, so
+/// background reads (catalog, history, icons) can never queue the user's send behind them.
+/// Each page has at most one, which keeps delivery FIFO; the thread ends with its request.
 struct InFlight {
     id: String,
-    job: Latest<Result<(), String>>,
+    result: Receiver<Result<(), String>>,
+}
+
+impl InFlight {
+    /// The delivery's outcome once it has one. A delivery thread that ended without answering
+    /// reports that honestly rather than leaving the message Sending.
+    fn take(&self) -> Option<Result<(), String>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("Delivery was interrupted. Retry this message.".into()))
+            }
+        }
+    }
 }
 
 struct PageOutbox {
@@ -127,7 +157,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     }
 
     /// Appends a new message for `page` and dispatches immediately if this thread has no
-    /// earlier message still in flight or waiting on retry. Returns the stable message id.
+    /// earlier message still in flight. Returns the stable message id.
     pub fn enqueue(
         &mut self,
         page: P,
@@ -137,13 +167,31 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         host: &Host,
         wake: Option<&Waker>,
     ) -> String {
+        self.enqueue_with(page, target, text, Vec::new(), None, history_matching, host, wake)
+    }
+
+    /// [`Outbox::enqueue`] for a message with attachments already uploaded to the host.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_with(
+        &mut self,
+        page: P,
+        target: DeliveryTarget,
+        text: String,
+        attachments: Vec<Attachment>,
+        reply: Option<crate::workspace_view::message_actions::Reply>,
+        history_matching: usize,
+        host: &Host,
+        wake: Option<&Waker>,
+    ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let queue = self.pages.entry(page.clone()).or_default();
-        let earlier_same = queue.entries.iter().filter(|e| e.text == text).count();
+        let earlier_same = queue.entries.iter().filter(|e| e.text == text && !matches!(e.target, DeliveryTarget::Addressed(_))).count();
         queue.entries.push(OutboxEntry {
             id: id.clone(),
             text,
             target,
+            attachments,
+            reply,
             baseline: history_matching + earlier_same,
             status: EntryStatus::Queued,
         });
@@ -181,13 +229,25 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         host: &Host,
         wake: Option<&Waker>,
     ) -> Option<String> {
+        self.discard_failed_entry(page, id, host, wake).map(|entry| entry.text)
+    }
+
+    /// [`Outbox::discard_failed`], returning the whole message so its attachments can go back
+    /// to the draft with its text.
+    pub fn discard_failed_entry(
+        &mut self,
+        page: &P,
+        id: Option<&str>,
+        host: &Host,
+        wake: Option<&Waker>,
+    ) -> Option<OutboxEntry> {
         let queue = self.pages.get_mut(page)?;
         let index = queue.entries.iter().position(|e| {
             e.is_failed() && id.is_none_or(|wanted| e.id == wanted)
         })?;
         let removed = queue.entries.remove(index);
         for later in &mut queue.entries[index..] {
-            if later.text == removed.text {
+            if !matches!(removed.target, DeliveryTarget::Addressed(_)) && later.text == removed.text {
                 later.baseline = later.baseline.saturating_sub(1);
             }
         }
@@ -196,7 +256,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         } else {
             self.dispatch_next(page, host, wake);
         }
-        Some(removed.text)
+        Some(removed)
     }
 
     /// Polls all in-flight deliveries across every thread, advancing each thread's FIFO queue.
@@ -207,7 +267,6 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             .filter_map(|(page, queue)| {
                 let in_flight = queue.in_flight.as_ref()?;
                 in_flight
-                    .job
                     .take()
                     .map(|result| (page.clone(), in_flight.id.clone(), result))
             })
@@ -242,9 +301,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 };
             }
         }
-        if ok {
-            self.dispatch_next(page, host, wake);
-        }
+        self.dispatch_next(page, host, wake);
         ok
     }
 
@@ -281,6 +338,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 EntryStatus::Sending | EntryStatus::Confirmed
             );
             if sent_or_confirmed
+                && !matches!(entry.target, DeliveryTarget::Addressed(_))
                 && user_counts.get(entry.text.as_str()).copied().unwrap_or(0) > entry.baseline
             {
                 return false;
@@ -299,19 +357,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         if queue.in_flight.is_some() {
             return;
         }
-        // Strict FIFO per thread: do not skip past an earlier failed message.
-        let mut next_index = None;
-        for (i, entry) in queue.entries.iter().enumerate() {
-            match entry.status {
-                EntryStatus::Confirmed => continue,
-                EntryStatus::Queued => {
-                    next_index = Some(i);
-                    break;
-                }
-                EntryStatus::Sending | EntryStatus::Failed(_) => break,
-            }
-        }
-        let Some(index) = next_index else {
+        let Some(index) = queue.entries.iter().position(OutboxEntry::is_queued) else {
             return;
         };
         let entry = &mut queue.entries[index];
@@ -319,18 +365,39 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let id = entry.id.clone();
         let text = entry.text.clone();
         let target = entry.target.clone();
+        let photos: Vec<String> = entry.attachments.iter().map(|a| a.id.clone()).collect();
         let host = host.clone();
-        let job = Latest::default();
-        if let Some(w) = wake {
-            job.set_waker(w.clone());
-        }
+        let wake = wake.cloned();
         let req_id = id.clone();
-        job.request((), move |_| match target {
-            DeliveryTarget::Main => host.send(None, &text, &req_id),
-            DeliveryTarget::Project(channel) => host.send(Some(&channel), &text, &req_id),
-            DeliveryTarget::Worker { thread, run } => host.steer(&thread, &run, &text, &req_id),
-        });
-        queue.in_flight = Some(InFlight { id, job });
+        let reply = entry.reply.clone();
+        let (answer, result) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("tot-send".into())
+            .spawn(move || {
+                let reply_id = reply.as_ref().map(|r| r.id.as_str());
+                let outcome = match target {
+                    DeliveryTarget::Main => host.send_with(None, &text, &req_id, &photos, reply_id),
+                    DeliveryTarget::Addressed(to) => {
+                        let reply = reply.as_ref().filter(|r| r.recipient.as_deref() == Some(&to.id));
+                        host.send_addressed(&to.id, &text, &req_id, &photos, reply.map(|r| r.id.as_str()))
+                    }
+                    DeliveryTarget::Project(channel) => {
+                        host.send_with(Some(&channel), &text, &req_id, &photos, reply_id)
+                    }
+                    DeliveryTarget::Worker { thread, run } => {
+                        host.steer(&thread, &run, &text, &req_id)
+                    }
+                };
+                let _ = answer.send(outcome);
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if spawned.is_err() {
+            entry.status = EntryStatus::Failed("Couldn’t start sending. Retry this message.".into());
+            return;
+        }
+        queue.in_flight = Some(InFlight { id, result });
     }
 
     #[cfg(test)]
@@ -345,7 +412,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let in_flight = self.pages.get(page)?.in_flight.as_ref()?;
         let start = std::time::Instant::now();
         loop {
-            if let Some(res) = in_flight.job.take() {
+            if let Some(res) = in_flight.take() {
                 return Some(res);
             }
             assert!(start.elapsed() < std::time::Duration::from_secs(5));
@@ -428,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_head_blocks_queue_until_idempotent_retry_or_discard() {
+    fn failed_head_allows_later_messages_and_retains_id_for_explicit_retry() {
         let host = dummy_host();
         let mut outbox = Outbox::<&'static str>::default();
         let id1 = outbox.enqueue("main", DeliveryTarget::Main, "one".into(), 0, &host, None);
@@ -436,20 +503,37 @@ mod tests {
         outbox.clear_in_flight(&"main");
         outbox.apply_result(&"main", &id1, Err("offline".into()), &host, None);
         assert!(outbox.entries(&"main")[0].is_failed());
-        assert!(outbox.entries(&"main")[1].is_queued());
-        assert!(!outbox.is_sending(&"main"));
+        assert!(outbox.entries(&"main")[1].is_sending());
+        outbox.apply_result(&"main", &id2, Ok(()), &host, None);
 
         // Retry keeps the exact same id.
         assert!(outbox.retry(&"main", Some(&id1), &host, None));
         assert_eq!(outbox.entries(&"main")[0].id, id1);
         assert!(outbox.entries(&"main")[0].is_sending());
 
-        // If it fails again and user discards it, second message dispatches immediately.
+        // Discarding the retry leaves the accepted second message intact.
         outbox.clear_in_flight(&"main");
         outbox.apply_result(&"main", &id1, Err("offline".into()), &host, None);
         assert_eq!(outbox.discard_failed(&"main", Some(&id1), &host, None).as_deref(), Some("one"));
         assert_eq!(outbox.entries(&"main").len(), 1);
         assert_eq!(outbox.entries(&"main")[0].id, id2);
-        assert!(outbox.entries(&"main")[0].is_sending());
+        assert!(outbox.entries(&"main")[0].is_confirmed());
+    }
+
+    #[test]
+    fn addressed_main_entry_only_reconciles_by_its_original_message_id() {
+        let host = dummy_host();
+        let mut outbox = Outbox::<&'static str>::default();
+        let target = DeliveryTarget::Addressed(crate::workspace_view::composer_commands::Recipient {
+            id: "editor".into(), name: "Editor".into(), project: false,
+        });
+        let id = outbox.enqueue("main", target.clone(), "same words".into(), 0, &host, None);
+        outbox.clear_in_flight(&"main");
+        outbox.apply_result(&"main", &id, Ok(()), &host, None);
+        outbox.reconcile(&"main", [&user_msg("same words", Some("other-recipient"))]);
+        assert_eq!(outbox.entries(&"main")[0].target, target);
+        let recorded = "same words\n\n<tot-act-as>{\"invoke\":\"editor\",\"name\":\"Editor\"}</tot-act-as>";
+        outbox.reconcile(&"main", [&user_msg(recorded, Some(&id))]);
+        assert!(outbox.entries(&"main").is_empty());
     }
 }

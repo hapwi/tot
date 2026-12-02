@@ -2428,6 +2428,102 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       assert.isTrue(
         agentWindow.projection.visibleTurnItems.some((row) => row.sourceItemId === agentPromptId),
       );
+
+      // Verify an older pending user_input_request outside the recent SQL window is still retained
+      // by exact (thread_id, node_id, requestId), while a resolved one is not retained.
+      const pendingReqId = RuntimeRequestId.make("req:bounded-sql-history:pending-q");
+      const resolvedReqId = RuntimeRequestId.make("req:bounded-sql-history:resolved-q");
+      const pendingItemId = TurnItemId.make("turn-item:bounded-sql-history:pending-q");
+      const resolvedItemId = TurnItemId.make("turn-item:bounded-sql-history:resolved-q");
+      const reqNodeId = NodeId.make("node:bounded-sql-history:interrupt");
+      const reqRunId = RunId.make("run:bounded-sql-history:interrupt");
+      for (const [reqId, status, itemId, ordinal, prompt] of [
+        [pendingReqId, "pending", pendingItemId, 1, "Choose release channel"],
+        [resolvedReqId, "resolved", resolvedItemId, 2, "Old resolved prompt"],
+      ] as const) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runtime_requests (
+            runtime_request_id, thread_id, node_id, provider_turn_id, kind, status, created_at, resolved_at, payload_json
+          ) VALUES (
+            ${reqId}, ${threadId}, ${reqNodeId}, NULL, 'user_input', ${status}, ${nowIso}, NULL,
+            ${JSON.stringify({
+              id: reqId,
+              nodeId: reqNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status,
+              responseCapability: { type: "message" },
+              createdAt: nowIso,
+              resolvedAt: null,
+            })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items (
+            turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+            parent_item_id, ordinal, type, status, updated_at, payload_json
+          ) VALUES (
+            ${itemId}, ${threadId}, ${reqRunId}, ${reqNodeId}, NULL, NULL,
+            NULL, ${ordinal}, 'user_input_request', 'waiting', ${nowIso},
+            ${JSON.stringify({
+              id: itemId,
+              threadId,
+              runId: reqRunId,
+              nodeId: reqNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              parentItemId: null,
+              ordinal,
+              type: "user_input_request",
+              status: "waiting",
+              title: prompt,
+              nativeItemRef: null,
+              requestId: reqId,
+              questions: [
+                {
+                  id: "q-channel",
+                  header: "Channel",
+                  question: "Stable or beta?",
+                  options: [
+                    { label: "Stable", description: "Stable release" },
+                    { label: "Beta", description: "Beta release" },
+                  ],
+                },
+              ],
+              startedAt: nowIso,
+              completedAt: null,
+              updatedAt: nowIso,
+            })}
+          )
+        `;
+      }
+      const pendingReqSnapshot = yield* projectionStore.getThreadSnapshotWindow(threadId, {
+        rowLimit: sqlPageLimit,
+      });
+      assert.isTrue(
+        pendingReqSnapshot.projection.turnItems.some(
+          (item) =>
+            item.id === pendingItemId &&
+            item.type === "user_input_request" &&
+            item.questions.length === 1,
+        ),
+      );
+      assert.isFalse(
+        pendingReqSnapshot.projection.turnItems.some((item) => item.id === resolvedItemId),
+      );
+      const boundedPending = buildBoundedThreadProjection({
+        projection: pendingReqSnapshot.projection,
+        snapshotSequence: pendingReqSnapshot.snapshotSequence,
+      });
+      assert.isTrue(
+        boundedPending.projection.turnItems.some(
+          (item) =>
+            item.id === pendingItemId &&
+            item.type === "user_input_request" &&
+            item.questions[0]?.question === "Stable or beta?",
+        ),
+      );
     }),
   );
 
@@ -3270,6 +3366,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       ]) {
         assert.equal(heldShell.latestRunId, runId);
         assert.equal(heldShell.status, "completed");
+        assert.equal(heldShell.heldQueueCount, 1);
       }
 
       yield* projectionStore.apply({
@@ -3292,6 +3389,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       ]) {
         assert.isNull(onlyHeldShell.latestRunId);
         assert.equal(onlyHeldShell.status, "idle");
+        assert.equal(onlyHeldShell.heldQueueCount, 2);
       }
 
       yield* projectionStore.apply({

@@ -281,6 +281,54 @@ export class T3ChatClient {
       throw new Error("Tot Code browser authorization failed.");
     return { cookies: response.headers.getSetCookie(), expiresAt: value.expiresAt };
   }
+  /** Native simulator media uses fixed owned-backend routes, with no credential on the client. */
+  async simulatorMedia(
+    hostId: string,
+    deviceId: string,
+    kind: "stream" | "screenshot",
+    signal: AbortSignal,
+  ) {
+    const runtime = this.runtime();
+    const auth = this.store.get("chat-t3-auth");
+    if (!auth || !this.authorized() || auth.endpoint !== runtime.endpoint)
+      throw new Error("Authorize the Tot host before viewing the simulator.");
+    const device = encodeURIComponent(deviceId);
+    const path = kind === "stream"
+      ? `/api/device-hub/vendor/serve-sim/helper/${device}/stream.mjpeg`
+      : "/api/device-hub/vendor/serve-sim/api/screenshot";
+    const url = new URL(path, auth.endpoint);
+    url.searchParams.set("hostId", hostId);
+    if (kind === "screenshot") {
+      url.searchParams.set("device", deviceId);
+      url.searchParams.set("format", "png");
+    }
+    return fetch(url, {
+      method: kind === "screenshot" ? "POST" : "GET",
+      redirect: "error",
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+      signal,
+    });
+  }
+
+  async simulatorInput(hostId: string, deviceId: string) {
+    const runtime = this.runtime();
+    const auth = this.store.get("chat-t3-auth");
+    if (!auth || !this.authorized() || auth.endpoint !== runtime.endpoint)
+      throw new Error("Authorize the Tot host before controlling the simulator.");
+    const response = await fetch(new URL("/api/auth/websocket-ticket", auth.endpoint), {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+      headers: { Authorization: `Bearer ${auth.accessToken}` },
+    });
+    const ticket = response.ok && (await response.json());
+    if (!ticket?.ticket) throw new Error("The Tot host did not authorize simulator input.");
+    const url = new URL("/api/device-hub/vendor/serve-sim/helper/ws", auth.endpoint);
+    url.protocol = "ws:";
+    url.search = new URLSearchParams({ hostId, device: deviceId, wsTicket: ticket.ticket }).toString();
+    return new WebSocket(url);
+  }
+
   async open() {
     await this.descriptor();
     if (!this.authorized())

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+Candidate: 0.81.0
+
+- Closing the hosting desktop window keeps Tot available to paired devices. Use Quit Tot to stop hosting.
+- On Mac, the Tot menu opens Settings or checks for updates even with the sidebar closed.
+- The hosting desktop can execute a host update requested from a paired iPhone. Settings on that desktop uses the same coordinated installer for its bundled host. Paired desktop clients update their own app independently.
+
+- The iPhone connection screen centers the Tot orb and puts scanning, pasting and pairing feedback beside the link field.
+- iPhone Channels opens from the left and keeps the current chat and draft in place. Retry, Usage and Settings remain accessible during reconnection.
+- In Tot chat, type `/` to address a project or persona or create a persona. Sender pictures identify replies in main chat. Messages sent directly to a project bot stay in its project conversation.
+- Weather and other supported results render as native cards in the conversation. Wrapped drafts grow above the composer and dropping files shows the destination before attaching them.
+- Tot remembers project visits and combines them with project activity on the host to order the sidebar after restart.
+
+- The desktop sidebar keeps the same margin on both sides of the project list. Settings and Usage remain reachable when the list scrolls. Project names, role badges and status icons share one line in the conversation header.
+- Desktop chat gives the last reply room above the composer. Reopening a conversation uses cached history while it refreshes, and project icon downloads no longer hold up a send. A delivery receipt appears as soon as the host accepts the message.
+- Question cards show the question and its choices. The host preserves unanswered questions outside the recent history window, and Rune distinguishes an uncertain answer from one that is currently being sent.
+- Desktop Work area puts browser pages and project tools on one inset tab strip. Wider windows can show chat alongside Work area, expand it, or keep the main conversation in Mini Chat. Usage and changed projects are available from the titlebar.
+- The desktop composer supports attaching photos and files, choosing the lead model and its reasoning options, replying to a message, and saving a prompt for later.
+
+- The desktop setup and recovery window now uses the workspace's look and your theme. Tot's animated orb sits above the choices, which stay centered in the window and below the macOS window buttons. In a short window, the choices scroll instead of being cut off. The orb shows activity while Tot connects, sets up or pairs. It pauses when the window is in the background and stays still when the system asks for reduced motion.
+
 - A paired iPhone opens directly in Rune Tot chat. Attachments and dictation are available from the More menu.
 
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.

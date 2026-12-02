@@ -138,9 +138,10 @@ pub const WORK_AREA: Icon = Icon {
 /// Window with a leading pane, for the sidebar toggle.
 pub const SIDEBAR: Icon = Icon {
     name: "sidebar",
-    view: 16.0,
-    body: r#"<rect x="2.2" y="3" width="11.6" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.35"/>
-<path d="M6.2 3.2V12.8" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
+    view: 20.0,
+    body: r#"<rect x="2.6" y="4" width="14.8" height="12" rx="2.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+<path d="M8 4.4V15.6" fill="none" stroke="currentColor" stroke-width="1.4"/>
+<path d="M4.6 7.3H6.1M4.6 9.5H6.1M4.6 11.7H6.1" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#,
 };
 
 /// Downward arrow for Jump to latest.
@@ -167,4 +168,11 @@ pub const PIN: Icon = Icon {
     name: "pin",
     view: 16.0,
     body: r#"<path d="M9.8 2.4L13.6 6.2M10.4 3.4L7.7 6.1C6.5 5.8 5.2 6.1 4.3 7.0L9.0 11.7C9.9 10.8 10.2 9.5 9.9 8.3L12.6 5.6M6.6 9.4L2.8 13.2" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// A four-point spark for the composer's model control.
+pub const SPARK: Icon = Icon {
+    name: "spark",
+    view: 16.0,
+    body: r#"<path d="M8 2.2C8.5 5.4 10.6 7.5 13.8 8C10.6 8.5 8.5 10.6 8 13.8C7.5 10.6 5.4 8.5 2.2 8C5.4 7.5 7.5 5.4 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
 };

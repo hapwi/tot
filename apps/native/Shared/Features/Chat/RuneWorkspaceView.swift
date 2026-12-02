@@ -12,6 +12,7 @@ private func destroyRuneWorkspace(_ view: UnsafeMutableRawPointer)
 
 struct RuneWorkspaceView: UIViewRepresentable {
     let connection: ConnectionRecord
+    var onUnavailable: (@MainActor () -> Void)? = nil
 
     @MainActor final class Coordinator {
         // Keep Rune's original +1 until dismantle. SwiftUI holds its own reference to the UIView.
@@ -75,8 +76,13 @@ struct RuneWorkspaceView: UIViewRepresentable {
             context.coordinator.observeKeyboard(for: view)
             return view
         }
+        if let onUnavailable {
+            // Do not mutate SwiftUI state during UIView construction. The chat and
+            // native navigation can take over on the next main-thread turn.
+            DispatchQueue.main.async { onUnavailable() }
+        }
         let label = UILabel()
-        label.text = "Reconnect to your Tot host to open chat and channels."
+        label.text = "Reconnecting to your Tot host…"
         label.font = TotTypography.uiFont(.body, size: 17)
         label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center

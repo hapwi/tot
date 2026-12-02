@@ -733,7 +733,7 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
     assert!(!rt.state.surfaces.mutation.is_pending());
 }
 
-fn spawn_disposable_http(
+pub(super) fn spawn_disposable_http(
     handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
 ) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -1,27 +1,59 @@
 //! The Work area browser: tabs, history, address entry and shortcuts over native WebKit child
 //! views placed inside the Rune window (see `browser_engine`).
 
-use crate::browser_engine::{Cmd, Engine, Event, Shortcut, TabId, allowed};
+use crate::appearance::ThemeColors;
+use crate::browser_engine::{AnnotationMode, Cmd, Engine, Event, Shortcut, TabId, allowed, next_tab_id};
+#[cfg(target_os = "macos")]
+use crate::browser_engine::PageAppearance;
 use crate::icons;
-use rune::{Color, El, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, el, icon, row, text, text_input};
-use std::cell::RefCell;
+use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use std::cell::{Cell, RefCell};
+
+mod controls;
+mod library;
+use controls::{Panel, Viewport};
+use library::{Library, Page};
 
 pub(crate) const WAYLAND_REASON: &str = "The browser needs Tot to run on X11 (XWayland); Wayland can’t host an embedded web view.";
-const HOME: &str = "about:blank";
+pub(crate) const HOME: &str = "about:blank";
 const ADDRESS_KEY: &str = "browser-address";
-const TAB: TextStyle = TextStyle::new(12., 500.).lh(16.);
+const START_KEY: &str = "browser-start-search";
 const FIELD: TextStyle = TextStyle::new(13., 400.).lh(18.);
+const START_FIELD: TextStyle = TextStyle::new(14., 400.).lh(20.);
 const NOTE: TextStyle = TextStyle::new(13., 400.).lh(19.);
+const HEADING: TextStyle = TextStyle::new(12., 500.).lh(16.);
+const ROW: TextStyle = TextStyle::new(13., 500.).lh(18.);
+const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
 
 const RELOAD: Icon = Icon {
     name: "browser-reload",
     view: 16.0,
     body: r#"<path d="M12.6 6.2A5 5 0 1 0 13 9.4M12.8 2.9V6.4H9.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
-const PLUS: Icon = Icon {
-    name: "browser-plus",
+const BACK: Icon = Icon {
+    name: "browser-back",
     view: 16.0,
-    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+    body: r#"<path d="M12.5 8H3.5M7.5 4L3.5 8L7.5 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const FORWARD: Icon = Icon {
+    name: "browser-forward",
+    view: 16.0,
+    body: r#"<path d="M3.5 8H12.5M8.5 4L12.5 8L8.5 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const STOP: Icon = Icon {
+    name: "browser-stop",
+    view: 16.0,
+    body: r#"<rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+const GO: Icon = Icon {
+    name: "browser-go",
+    view: 16.0,
+    body: r#"<path d="M5 11L11 5M6 5H11V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub(crate) const GLOBE: Icon = Icon {
+    name: "browser-globe",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2.6 8H13.4M8 2.4C9.7 4.2 9.7 11.8 8 13.6M8 2.4C6.3 4.2 6.3 11.8 8 13.6" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
 };
 
 /// Whether this process can embed the browser in its window.
@@ -50,7 +82,17 @@ pub fn detach_window(_: &rune::WindowHandle) {
     });
     DETACHED.with(|d| d.set(true));
 }
-thread_local! { static DETACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static DETACHED: Cell<bool> = const { Cell::new(false) };
+    /// Set when the last page closes, so the Work area drops its browser slot (see `take_emptied`).
+    static EMPTIED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the browser's last page closed since the last call. The Work area reads this from its
+/// `poll` to remove the browser from its tab strip, whichever path closed the page (⌘W, tab ×).
+pub(crate) fn take_emptied() -> bool {
+    EMPTIED.with(|e| e.replace(false))
+}
 
 /// Embedding support given how this process was started.
 pub fn capability() -> Capability {
@@ -96,28 +138,123 @@ pub(crate) struct Tab {
     pub loading: bool,
     pub back: bool,
     pub forward: bool,
+    floating: bool,
+    zoom: usize,
+    viewport: Viewport,
+    #[cfg(target_os = "macos")]
+    appearance: PageAppearance,
+    error: Option<String>,
+}
+
+impl Tab {
+    /// Whether this page shows Tot's start page instead of a website.
+    pub(crate) fn blank(&self) -> bool {
+        self.url == HOME || self.url.is_empty()
+    }
+    /// The strip label: the page's own title, else its host, else "New tab".
+    pub(crate) fn label(&self) -> String {
+        let title = self.title.trim();
+        if !title.is_empty() {
+            return title.to_owned();
+        }
+        if self.blank() {
+            return "New tab".into();
+        }
+        let host = host_of(&self.url);
+        if host.is_empty() { self.url.clone() } else { host.to_owned() }
+    }
+}
+
+/// `https://www.example.com/a` → `example.com`.
+pub(crate) fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// A detected dev server the start page offers as a live page.
+pub struct LivePage {
+    pub title: String,
+    pub url: String,
+}
+
+struct PendingAnnotation {
+    request: u64,
+    tab: TabId,
+    target: crate::Page,
+    context: String,
 }
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
     pub address: TextEdit,
+    start_address: TextEdit,
     pub error: Option<String>,
     engine: Option<Engine>,
     generation: u64,
-    next_id: TabId,
     rect: Option<[f32; 4]>,
     scale: f32,
-    shown: Option<(TabId, [i32; 4])>,
-    visible: bool,
+    shown: Option<(TabId, [i32; 4], [Option<[i32; 4]>; 2])>,
     opened: Vec<TabId>,
-    pending_shortcut: Option<Shortcut>,
+    pending_shortcuts: std::collections::VecDeque<Shortcut>,
+    pending_cycle: Option<bool>,
+    pending_workspace_shortcut: Option<KeyEvent>,
+    library: Library,
+    panel: Option<Panel>,
+    menu_rect: Option<[f32; 4]>,
+    annotation_mode: AnnotationMode,
+    annotation_target: Option<crate::Page>,
+    annotation_comment: TextEdit,
+    annotation_pending: Option<PendingAnnotation>,
+    annotation_image: Option<(crate::Page, Vec<u8>, String)>,
+    favorite_name: TextEdit,
+    find_text: TextEdit,
+    find_query: String,
+    viewport_width: TextEdit,
+    viewport_height: TextEdit,
+    notice: Option<String>,
+    /// Window-point rect of Rune UI floating over the page (Mini Chat).
+    occluder: Cell<Option<[f32; 4]>>,
 }
 
 impl Default for Browser {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The largest rectangle of `view` that `cover` leaves visible, cutting along one of its edges.
+/// Native pages can't sit under Rune UI, so they make room for it instead.
+pub(crate) fn uncovered(view: [f32; 4], cover: Option<[f32; 4]>) -> [f32; 4] {
+    let Some([cx, cy, cw, ch]) = cover else { return view };
+    let [vx, vy, vw, vh] = view;
+    let (cr, cb, vr, vb) = (cx + cw, cy + ch, vx + vw, vy + vh);
+    if cx >= vr || cr <= vx || cy >= vb || cb <= vy {
+        return view;
+    }
+    [
+        [vx, vy, cx - vx, vh],
+        [cr, vy, vr - cr, vh],
+        [vx, vy, vw, cy - vy],
+        [vx, cb, vw, vb - cb],
+    ]
+    .into_iter()
+    .filter(|r| r[2] > 0. && r[3] > 0.)
+    .max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
+    .unwrap_or([vx, vy, 0., 0.])
+}
+
+/// Convert the overlap to coordinates relative to the native child, at matching physical edges.
+fn cutout(view: [f32; 4], cover: Option<[f32; 4]>, scale: f32) -> Option<[i32; 4]> {
+    let [cx, cy, cw, ch] = cover?;
+    let [vx, vy, vw, vh] = view;
+    let snap = |value: f32| (value * scale).round() as i32;
+    let x = snap(cx.max(vx)) - snap(vx);
+    let y = snap(cy.max(vy)) - snap(vy);
+    let w = snap((cx + cw).min(vx + vw)) - snap(vx) - x;
+    let h = snap((cy + ch).min(vy + vh)) - snap(vy) - y;
+    (w > 0 && h > 0).then_some([x, y, w, h])
 }
 
 /// Address-bar text to a URL: keeps http(s), adds https to host-like text, searches the rest.
@@ -127,14 +264,17 @@ pub(crate) fn resolve(input: &str) -> String {
         return HOME.into();
     }
     if allowed(t) {
-        return t.into();
+        return if t.eq_ignore_ascii_case(HOME) { HOME.into() } else { t.into() };
     }
     let hostish = !t.contains(char::is_whitespace)
         && (t.contains('.') || t.starts_with("localhost") || t.contains(':'))
         && !t.contains("://");
     if hostish {
         let local = t.starts_with("localhost") || t.starts_with("127.") || t.starts_with("[::1]");
-        return format!("{}://{t}", if local { "http" } else { "https" });
+        let url = format!("{}://{t}", if local { "http" } else { "https" });
+        if allowed(&url) {
+            return url;
+        }
     }
     let q: String = t
         .bytes()
@@ -153,16 +293,32 @@ impl Browser {
             tabs: vec![],
             active: 0,
             address: TextEdit::new(""),
+            start_address: TextEdit::new(""),
             error: None,
             engine: None,
             generation: 0,
-            next_id: 1,
             rect: None,
             scale: 1.,
             shown: None,
-            visible: false,
             opened: vec![],
-            pending_shortcut: None,
+            pending_shortcuts: Default::default(),
+            pending_cycle: None,
+            pending_workspace_shortcut: None,
+            library: Library::load(),
+            panel: None,
+            menu_rect: None,
+            annotation_mode: AnnotationMode::Element,
+            annotation_target: None,
+            annotation_comment: TextEdit::new(""),
+            annotation_pending: None,
+            annotation_image: None,
+            favorite_name: TextEdit::new(""),
+            find_text: TextEdit::new(""),
+            find_query: String::new(),
+            viewport_width: TextEdit::new(""),
+            viewport_height: TextEdit::new(""),
+            notice: None,
+            occluder: Cell::new(None),
         }
     }
     fn tab(&self) -> Option<&Tab> {
@@ -175,20 +331,37 @@ impl Browser {
     }
     fn sync_address(&mut self) {
         let url = self.tab().map(|t| t.url.clone()).unwrap_or_default();
-        self.address = TextEdit::new(if url == HOME { "" } else { &url });
+        let value = if url.eq_ignore_ascii_case(HOME) { "" } else { &url };
+        // Avoid recreating an editor (and its focus/caret) for duplicate URI notifications.
+        if self.address.text != value {
+            self.address = TextEdit::new(value);
+        }
+        if value.is_empty() && !self.start_address.text.is_empty() {
+            self.start_address = TextEdit::new("");
+        }
     }
 
     pub fn new_tab(&mut self, url: &str) {
-        let id = self.next_id;
-        self.next_id += 1;
-        let url = resolve(url);
-        self.tabs.push(Tab { id, url, title: String::new(), loading: true, back: false, forward: false });
+        self.insert_tab(next_tab_id(), resolve(url));
+    }
+    fn insert_tab(&mut self, id: TabId, url: String) {
+        EMPTIED.with(|e| e.set(false));
+        self.dismiss_panel();
+        self.tabs.push(Tab {
+            id, url, title: String::new(), loading: true, back: false, forward: false,
+            zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
+            #[cfg(target_os = "macos")]
+            appearance: PageAppearance::System,
+        });
         self.active = self.tabs.len() - 1;
         self.sync_address();
     }
     pub fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
+        }
+        if index == self.active {
+            self.dismiss_panel();
         }
         let tab = self.tabs.remove(index);
         self.opened.retain(|id| *id != tab.id);
@@ -197,10 +370,29 @@ impl Browser {
             self.active = self.active.saturating_sub(1);
         }
         self.shown = None;
+        if self.tabs.is_empty() {
+            EMPTIED.with(|e| e.set(true));
+        }
         self.sync_address();
     }
+    /// The pages in strip order and the active one.
+    pub(crate) fn pages(&self) -> (&[Tab], usize) {
+        (&self.tabs, self.active)
+    }
+    pub(crate) fn active_blank(&self) -> bool {
+        self.tab().is_some_and(Tab::blank)
+    }
+    pub(crate) fn focus_start(&self, tx: &mut Tx) {
+        self.send(Cmd::FocusParent);
+        tx.focus_when_shown(START_KEY, true);
+    }
+    pub(crate) fn set_annotation_target(&mut self, target: Option<crate::Page>) {
+        self.annotation_target = target;
+    }
+    pub(crate) fn take_annotation_image(&mut self) -> Option<(crate::Page, Vec<u8>, String)> { self.annotation_image.take() }
     pub fn select(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
+            self.dismiss_panel();
             self.active = index;
             self.shown = None;
             self.sync_address();
@@ -213,13 +405,15 @@ impl Browser {
         }
         let tab = &mut self.tabs[self.active];
         tab.url = url.clone();
+        tab.title.clear();
         tab.loading = true;
+        tab.error = None;
         let id = tab.id;
         self.send(Cmd::Load { id, url });
         self.send(Cmd::Focus { id });
         self.sync_address();
     }
-    fn on_active(&self, cmd: fn(TabId) -> Cmd) {
+    fn on_active(&self, cmd: impl FnOnce(TabId) -> Cmd) {
         if let Some(t) = self.tab() {
             self.send(cmd(t.id));
         }
@@ -231,11 +425,21 @@ impl Browser {
         self.on_active(|id| Cmd::Forward { id });
     }
     pub fn reload(&self) {
-        match self.tab() {
-            Some(t) if t.loading => self.send(Cmd::Stop { id: t.id }),
-            Some(t) => self.send(Cmd::Reload { id: t.id }),
-            None => {}
-        }
+        self.on_active(|id| Cmd::Reload { id, hard: false });
+    }
+    /// Rune UI over the page in window points, or `None` when nothing floats over it.
+    pub fn occlude(&self, rect: Option<[f32; 4]>) {
+        self.occluder.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
+    }
+    pub(crate) fn occluder(&self) -> Option<[f32; 4]> {
+        self.occluder.get()
+    }
+    /// Ctrl+Tab from inside web content, for the Work area to cycle its whole strip.
+    pub fn take_cycle(&mut self) -> Option<bool> {
+        self.pending_cycle.take()
+    }
+    pub fn take_workspace_shortcut(&mut self) -> Option<KeyEvent> {
+        self.pending_workspace_shortcut.take()
     }
     /// Element `[x, y, w, h]` in window points where the active page shows.
     pub fn layout(&mut self, rect: [f32; 4], scale: f32) {
@@ -253,8 +457,10 @@ impl Browser {
             self.engine = None;
             self.opened.clear();
             self.shown = None;
+            self.annotation_pending = None;
+            for tab in &mut self.tabs { tab.floating = false; }
         }
-        if visible && self.tabs.is_empty() {
+        if visible && self.tabs.is_empty() && !EMPTIED.with(Cell::get) {
             self.new_tab(HOME);
             changed = true;
         }
@@ -269,6 +475,9 @@ impl Browser {
                         Ok(engine) => {
                             self.engine = Some(engine);
                             self.error = None;
+                            self.apply_blocker(None);
+                            #[cfg(target_os = "linux")]
+                            self.send(Cmd::Appearance { id: 0, appearance: self.library.appearance });
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -283,6 +492,13 @@ impl Browser {
         for tab in &self.tabs {
             if !self.opened.contains(&tab.id) {
                 self.send(Cmd::Open { id: tab.id, url: tab.url.clone() });
+                if tab.zoom != controls::DEFAULT_ZOOM {
+                    self.send(Cmd::Zoom { id: tab.id, factor: controls::ZOOM[tab.zoom] });
+                }
+                #[cfg(target_os = "macos")]
+                if tab.appearance != PageAppearance::System {
+                    self.send(Cmd::Appearance { id: tab.id, appearance: tab.appearance });
+                }
                 self.opened.push(tab.id);
             }
         }
@@ -291,18 +507,30 @@ impl Browser {
             changed = true;
             self.apply(event);
         }
-        self.visible = visible;
+        if self.panel == Some(Panel::Find) && self.find_query != self.find_text.text {
+            self.find(false);
+        }
         let target = match (visible, self.rect, self.tab()) {
-            (true, Some([x, y, w, h]), Some(t)) if w >= 1. && h >= 1. => {
+            (true, Some(rect), Some(t)) if !t.blank() && !t.floating && t.error.is_none() => {
                 let s = self.scale;
-                Some((t.id, [(x * s).round() as i32, (y * s).round() as i32, (w * s).round() as i32, (h * s).round() as i32]))
+                let (rect, cuts) = if cfg!(any(target_os = "linux", target_os = "macos")) {
+                    let menu = (self.panel == Some(Panel::Menu)).then_some(self.menu_rect).flatten();
+                    (rect, [cutout(rect, self.occluder.get(), s), cutout(rect, menu, s)])
+                } else {
+                    (uncovered(rect, self.occluder.get()), [None; 2])
+                };
+                let [x, y, w, h] = rect;
+                (w >= 1. && h >= 1.).then(|| {
+                    let snap = |v: f32| (v * s).round() as i32;
+                    (t.id, [snap(x), snap(y), snap(x + w) - snap(x), snap(y + h) - snap(y)], cuts)
+                })
             }
             _ => None,
         };
         if target != self.shown {
             match target {
-                Some((id, rect)) => self.send(Cmd::Show { id: Some(id), rect }),
-                None => self.send(Cmd::Show { id: None, rect: [0; 4] }),
+                Some((id, rect, cuts)) => self.send(Cmd::Show { id: Some(id), rect, cuts }),
+                None => self.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 2] }),
             }
             self.shown = target;
         }
@@ -316,6 +544,11 @@ impl Browser {
         }
         match event {
             Event::Url { id, url } => {
+                if active == Some(id) && self.panel == Some(Panel::Annotate)
+                    && self.tab().is_some_and(|tab| tab.url != url)
+                {
+                    self.dismiss_panel();
+                }
                 if let Some(t) = find(&mut self.tabs, id) {
                     t.url = url;
                 }
@@ -327,11 +560,29 @@ impl Browser {
             Event::Title { id, title } => {
                 if let Some(t) = find(&mut self.tabs, id) {
                     t.title = title;
+                    if !t.title.trim().is_empty()
+                        && let Some(page) = Page::new(&t.url, &t.title)
+                        && self.library.update_recent_title(page)
+                    {
+                        self.save_library();
+                    }
                 }
             }
             Event::Loading { id, loading } => {
                 if let Some(t) = find(&mut self.tabs, id) {
                     t.loading = loading;
+                    if loading {
+                        t.error = None;
+                    }
+                }
+            }
+            Event::Visited { id } => {
+                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none()) {
+                    if let Some(page) = Page::new(&tab.url, &tab.title) {
+                        if self.library.remember(page) {
+                            self.save_library();
+                        }
+                    }
                 }
             }
             Event::History { id, back, forward } => {
@@ -339,10 +590,45 @@ impl Browser {
                     (t.back, t.forward) = (back, forward);
                 }
             }
-            Event::OpenTab { url } => self.new_tab(&url),
-            Event::Shortcut(s) => self.pending_shortcut = Some(s),
-            Event::Failed { id, error } if active == Some(id) => self.error = Some(error),
-            Event::Failed { .. } => {}
+            Event::OpenTab { id, url } => {
+                self.opened.push(id);
+                self.insert_tab(id, url);
+            }
+            Event::CloseTab { id } => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) { self.close_tab(index); }
+            }
+            Event::Floated { id, active } => {
+                if let Some(tab) = find(&mut self.tabs, id) {
+                    tab.floating = active;
+                    self.shown = None;
+                }
+            }
+            Event::ReturnFloat { id } => self.send(Cmd::Float { id, active: false }),
+            Event::AnnotationImage { request, bytes } => {
+                if self.annotation_pending.as_ref().is_some_and(|pending| pending.request == request) {
+                    let pending = self.annotation_pending.take().unwrap();
+                    match bytes {
+                        Ok(bytes) if bytes.len() <= 20 * 1024 * 1024 => {
+                            self.annotation_image = Some((pending.target, bytes, pending.context));
+                            if active == Some(pending.tab) && self.panel == Some(Panel::Annotate) { self.dismiss_panel(); }
+                        }
+                        Ok(_) => self.notice = Some("The annotated screenshot is too large to attach.".into()),
+                        Err(error) => self.notice = Some(format!("Couldn’t attach the annotated screenshot. {error}")),
+                    }
+                }
+            }
+            Event::FloatVideoReady { id } => {
+                if active == Some(id) { self.send(Cmd::Float { id, active: true }); }
+                else { self.send(Cmd::ClearFloatVideo { id }); }
+            }
+            Event::Shortcut(s) => self.pending_shortcuts.push_back(s),
+            Event::Failed { id, error } => {
+                if let Some(t) = find(&mut self.tabs, id) {
+                    t.error = Some(error);
+                    t.loading = false;
+                }
+            }
+            Event::Notice(message) => self.notice = Some(message),
             Event::Stopped(error) => self.error = Some(error),
         }
     }
@@ -353,43 +639,62 @@ impl Browser {
             Shortcut::Address => {
                 self.send(Cmd::FocusParent);
                 tx.focus(ADDRESS_KEY, true);
+                tx.select_all_text(ADDRESS_KEY);
             }
             Shortcut::NewTab => {
                 self.new_tab(HOME);
-                self.send(Cmd::FocusParent);
-                tx.focus(ADDRESS_KEY, true);
+                self.focus_start(tx);
             }
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Reload => self.reload(),
+            Shortcut::HardReload => self.on_active(|id| Cmd::Reload { id, hard: true }),
+            Shortcut::ZoomIn => self.adjust_zoom(1),
+            Shortcut::ZoomOut => self.adjust_zoom(-1),
+            Shortcut::ResetZoom => self.set_zoom(controls::DEFAULT_ZOOM),
+            Shortcut::Find => self.open_find(tx),
+            Shortcut::Favorite => self.open_favorite(tx),
+            Shortcut::MiniChat | Shortcut::ExpandWorkArea => {
+                self.send(Cmd::FocusParent);
+                let expand = s == Shortcut::ExpandWorkArea;
+                self.pending_workspace_shortcut = Some(KeyEvent {
+                    key: Key::Command(if expand { 'b' } else { 'm' }),
+                    mods: rune::Mods { cmd: true, ctrl: true, shift: expand, ..Default::default() },
+                });
+            }
             Shortcut::Back => self.back(),
             Shortcut::Forward => self.forward(),
-            Shortcut::NextTab if !self.tabs.is_empty() => self.select((self.active + 1) % self.tabs.len()),
-            Shortcut::PreviousTab if !self.tabs.is_empty() => {
-                self.select((self.active + self.tabs.len() - 1) % self.tabs.len())
-            }
-            _ => {}
+            Shortcut::NextTab => self.pending_cycle = Some(true),
+            Shortcut::PreviousTab => self.pending_cycle = Some(false),
         }
     }
 
     /// Shortcuts that arrived from inside web content (Linux), applied from `poll` with a `Tx`.
     pub fn take_shortcut(&mut self, tx: &mut Tx) -> bool {
-        match self.pending_shortcut.take() {
-            Some(s) => {
-                self.shortcut(s, tx);
-                true
-            }
-            None => false,
+        let changed = !self.pending_shortcuts.is_empty();
+        while let Some(s) = self.pending_shortcuts.pop_front() {
+            self.shortcut(s, tx);
         }
+        changed
     }
 
     /// App `on_key` while the Work area is shown; true when the key was a browser shortcut.
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let m = key.mods;
+        if key.key == Key::Escape && self.panel.is_some() {
+            self.dismiss_panel();
+            return true;
+        }
         let s = match &key.key {
             _ if key.is_command('l') => Shortcut::Address,
             _ if key.is_command('t') => Shortcut::NewTab,
             _ if key.is_command('w') => Shortcut::CloseTab,
+            _ if key.is_command('r') && m.shift => Shortcut::HardReload,
             _ if key.is_command('r') => Shortcut::Reload,
+            _ if key.is_command('f') => Shortcut::Find,
+            _ if key.is_command('d') => Shortcut::Favorite,
+            _ if key.is_command('=') || key.is_command('+') => Shortcut::ZoomIn,
+            _ if key.is_command('-') => Shortcut::ZoomOut,
+            _ if key.is_command('0') => Shortcut::ResetZoom,
             _ if key.is_command('[') => Shortcut::Back,
             _ if key.is_command(']') => Shortcut::Forward,
             Key::Left if m.alt && !m.cmd => Shortcut::Back,
@@ -403,146 +708,298 @@ impl Browser {
     }
 }
 
-/// Colors the host view passes in so the browser chrome matches its panel.
-pub struct Palette {
-    pub text: Color,
-    pub muted: Color,
-    pub field: Color,
-    pub hover: Color,
-    pub selected: Color,
-    pub edge: Color,
-}
-
-fn button<S: 'static>(
+fn tool<S: 'static>(
     key: &str,
     label: &str,
     glyph: &'static Icon,
     enabled: bool,
-    p: &Palette,
+    c: &ThemeColors,
     press: impl Fn(&mut S) + 'static,
 ) -> El {
     let b = el()
         .key(key)
         .size(28., 28.)
         .center()
-        .radius(7.)
+        .radius(8.)
+        .continuous_corners()
         .role("button")
         .label(label)
         .help(label)
-        .child(icon(glyph, 14.).color(if enabled { p.text } else { p.muted.alpha(0.5) }));
-    if enabled { b.focusable(true).hover_fill(p.hover).on_press(press) } else { b }
+        .child(icon(glyph, 15.).color(if enabled { c.secondary } else { c.muted.alpha(0.45) }));
+    if enabled { b.cursor(Cursor::Pointer).focusable(true).hover_fill(c.well_hover).on_press(press) } else { b }
 }
 
-/// Tabs, toolbar and the page viewport. `get` reaches the browser inside the app state.
-pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, p: &Palette) -> El {
-    let mut tabs = row().key("browser-tabs").w_full().gap(4.).px(8.).pt(8.).items_center();
-    for (i, t) in b.tabs.iter().enumerate() {
-        let title = if !t.title.is_empty() {
-            t.title.as_str()
-        } else if t.url == HOME {
-            "New tab"
-        } else {
-            t.url.as_str()
-        };
-        let selected = i == b.active;
-        let mut tab = row()
-            .key(&format!("browser-tab-{}", t.id))
-            .min_w(0.)
-            .max_w(220.)
-            .shrink()
-            .h(30.)
-            .pl(10.)
-            .pr(4.)
-            .gap(6.)
-            .items_center()
-            .radius(8.)
-            .role("tab")
-            .label(title)
-            .focusable(true)
-            .on_press(move |s: &mut S| get(s).select(i))
-            .child(text(title).font(TAB).color(if selected { p.text } else { p.muted }).single_line().grow(1.).shrink().min_w(0.))
-            .child(
-                el().size(20., 20.)
-                    .center()
-                    .radius(5.)
-                    .role("button")
-                    .label("Close tab")
-                    .hover_fill(p.hover)
-                    .on_press(move |s: &mut S| get(s).close_tab(i))
-                    .child(icon(&icons::CLEAR, 10.).color(p.muted)),
-            );
-        tab = if selected { tab.fill(p.selected) } else { tab.hover_fill(p.hover) };
-        tabs = tabs.child(tab);
+impl Browser {
+    /// Opens what the address field holds.
+    fn go(&mut self, start: bool) {
+        let input = if start { &self.start_address } else { &self.address }.text.clone();
+        if !input.trim().is_empty() {
+            self.navigate(&input);
+        }
     }
-    tabs = tabs.child(button("browser-new-tab", "New tab", &PLUS, true, p, move |s: &mut S| get(s).new_tab(HOME)));
+}
 
+/// The address field. `start` is the large search on the start page.
+fn address<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors, start: bool) -> El {
+    let editor = if start { &b.start_address } else { &b.address };
+    let ready = !editor.text.trim().is_empty();
+    let input = text_input(editor, if start { START_FIELD } else { FIELD })
+        .single_line()
+        .key(if start { START_KEY } else { ADDRESS_KEY })
+        .grow(1.)
+        .min_w(0.)
+        .color(c.text)
+        .label(if start { "Search the web or enter an address" } else { "Search or enter address" })
+        .placeholder(if start { "Search the web or enter an address" } else { "Search or enter address" }, c.muted)
+        .on_edit(move |s: &mut S| {
+            let b = get(s);
+            if start { &mut b.start_address } else { &mut b.address }
+        })
+        .on_focus_change(move |s: &mut S, focused, _| {
+            let browser = get(s);
+            if focused && !browser.active_blank() {
+                browser.send(Cmd::FocusParent);
+            }
+        })
+        .on_submit(move |s: &mut S, _| get(s).go(start));
+    let go = el()
+        .key(if start { "browser-start-go" } else { "browser-go" })
+        .size(if start { 32. } else { 24. }, if start { 32. } else { 24. })
+        .center()
+        .radius(if start { 10. } else { 12. })
+        .continuous_corners()
+        .role("button")
+        .label("Go")
+        .child(icon(&GO, if start { 15. } else { 13. }).color(if ready { c.text } else { c.muted.alpha(0.45) }));
+    let go = if ready {
+        go.cursor(Cursor::Pointer).focusable(true).hover_fill(c.hover).on_press(move |s: &mut S| get(s).go(start))
+    } else {
+        go
+    };
+    let field = row()
+        .grow(1.)
+        .min_w(0.)
+        .items_center()
+        .child(icon(&icons::SEARCH, if start { 16. } else { 14. }).color(c.muted))
+        .child(input)
+        .children((!start && b.current_page().is_some()).then(|| controls::favorite_button(b, get, c)))
+        .child(go);
+    if start {
+        field
+            .key("browser-start-field")
+            .w_full()
+            .h(48.)
+            .pl(16.)
+            .pr(8.)
+            .gap(10.)
+            .radius(16.)
+            .continuous_corners()
+            .fill(c.card)
+            .border(1., c.edge)
+    } else {
+        field
+            .key("browser-address-field")
+            .h(32.)
+            .pl(11.)
+            .pr(4.)
+            .gap(8.)
+            .radius(16.)
+            .continuous_corners()
+            .fill(c.well)
+            .border(1., c.edge_soft)
+    }
+}
+
+/// Tot's start page for a blank tab: a large search field and the project's live pages.
+fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
+    let mut content = col()
+        .key("browser-start-page")
+        .w_full()
+        .max_w(560.)
+        .px(20.)
+        .pt(72.)
+        .pb(36.)
+        .gap(28.)
+        .child(
+            col()
+                .w_full()
+                .gap(18.)
+                .items_center()
+                .child(
+                    el().size(44., 44.)
+                        .center()
+                        .radius(13.)
+                        .continuous_corners()
+                        .fill(c.well)
+                        .border(1., c.edge_soft)
+                        .child(icon(&GLOBE, 20.).color(c.secondary)),
+                )
+                .child(el().w_full().max_w(480.).child(address(b, get, c, true))),
+        );
+    if !live.is_empty() {
+        let mut list = col().w_full().gap(2.).padding(6.).radius(12.).continuous_corners().fill(c.well);
+        for page in live {
+            let url = page.url.clone();
+            list = list.child(
+                row()
+                    .key(&format!("browser-live-{}", page.url))
+                    .w_full()
+                    .min_h(44.)
+                    .px(12.)
+                    .gap(12.)
+                    .items_center()
+                    .radius(8.)
+                    .continuous_corners()
+                    .role("button")
+                    .label(&page.title)
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .hover_fill(c.well_hover)
+                    .on_press(move |s: &mut S| get(s).navigate(&url))
+                    .child(
+                        el().size(16., 16.)
+                            .center()
+                            .child(icon(&GLOBE, 14.).color(c.muted))
+                            .child(el().size(6., 6.).radius(3.).fill(c.working).absolute(11., 11.)),
+                    )
+                    .child(text(&page.title).font(ROW).color(c.text).single_line().shrink().min_w(0.))
+                    .child(text(host_of(&page.url)).font(META).color(c.muted).single_line().grow(1.).shrink().min_w(0.))
+                    .child(icon(&GO, 13.).color(c.muted)),
+            );
+        }
+        content = content.child(
+            col()
+                .key("browser-live-pages")
+                .w_full()
+                .gap(8.)
+                .child(text("Live pages").font(HEADING).color(c.secondary).px(4.))
+                .child(list),
+        );
+    }
+    if !b.library.favorites.is_empty() {
+        content = content.child(controls::favorites(b, get, c));
+    }
+    if !b.library.recent.is_empty() {
+        content = content.child(controls::recent(b, get, c));
+    }
+    if let Some(error) = &b.error {
+        content = content.child(text(error).font(NOTE).color(c.muted).wrap());
+    }
+    col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .items_center()
+        .child(content)
+}
+
+/// Navigation, address and the active page (or the start page for a blank tab). Page tabs live
+/// in the Work area's single strip; `live` lists detected dev servers for the start page.
+pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
     let active = b.tab();
-    let loading = active.is_some_and(|t| t.loading);
+    let loading = active.is_some_and(|t| t.loading && !t.blank());
     let has = active.is_some();
+    let history = row()
+        .key("browser-history")
+        .gap(1.)
+        .padding(2.)
+        .radius(10.)
+        .continuous_corners()
+        .fill(c.well)
+        .child(tool("browser-back", "Back", &BACK, active.is_some_and(|t| t.back), c, move |s: &mut S| get(s).back()))
+        .child(tool("browser-forward", "Forward", &FORWARD, active.is_some_and(|t| t.forward), c, move |s: &mut S| get(s).forward()));
     let toolbar = row()
         .key("browser-toolbar")
         .w_full()
+        .min_h(44.)
         .px(8.)
         .py(6.)
         .gap(4.)
         .items_center()
-        .child(button("browser-back", "Back", &icons::CHEVRON_LEFT, has && (cfg!(target_os = "macos") || active.is_some_and(|t| t.back)), p, move |s: &mut S| get(s).back()))
-        .child(button("browser-forward", "Forward", &icons::CHEVRON_RIGHT, has && (cfg!(target_os = "macos") || active.is_some_and(|t| t.forward)), p, move |s: &mut S| get(s).forward()))
-        .child(button("browser-reload", if loading { "Stop" } else { "Reload" }, if loading { &icons::CLEAR } else { &RELOAD }, has, p, move |s: &mut S| get(s).reload()))
-        .child(
-            row()
-                .grow(1.)
-                .min_w(0.)
-                .h(30.)
-                .px(10.)
-                .items_center()
-                .radius(8.)
-                .fill(p.field)
-                .border(1., p.edge)
-                .child(
-                    text_input(&b.address, FIELD)
-                        .single_line()
-                        .key(ADDRESS_KEY)
-                        .grow(1.)
-                        .min_w(0.)
-                        .color(p.text)
-                        .label("Address")
-                        .placeholder("Search or enter address", p.muted)
-                        .on_edit(move |s: &mut S| &mut get(s).address)
-                        .on_focus_change(move |s: &mut S, focused, _| {
-                            if focused {
-                                get(s).send(Cmd::FocusParent);
-                            }
-                        })
-                        .on_submit(move |s: &mut S, _| {
-                            let b = get(s);
-                            let input = b.address.text.clone();
-                            b.navigate(&input);
-                        }),
-                ),
-        );
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(history)
+        .child(tool(
+            "browser-reload",
+            if loading { "Stop loading" } else { "Reload page" },
+            if loading { &STOP } else { &RELOAD },
+            has && !b.active_blank(),
+            c,
+            move |s: &mut S| {
+                let browser = get(s);
+                if loading {
+                    browser.on_active(|id| Cmd::Stop { id });
+                } else {
+                    browser.reload();
+                }
+            },
+        ))
+        .child(address(b, get, c, false))
+        .children(controls::page_actions(b, get, c))
+        .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu()));
 
-    let mut viewport = el()
-        .key("browser-viewport")
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .border_sides([1., 0., 0., 0.], p.edge)
-        .on_layout_tx(move |s: &mut S, rect, tx| {
-            get(s).layout(rect, tx.scale());
-        });
-    if let Some(error) = &b.error {
-        viewport = viewport.center().padding(24.).child(text(error).font(NOTE).color(p.muted));
+    let body = if active.is_none_or(Tab::blank) {
+        start_page(b, get, live, c)
+    } else if let Some(page) = active.filter(|page| page.floating) {
+        let id = page.id;
+        el().w_full().grow(1.).min_h(0.).center().padding(20.).child(
+            col().items_center().gap(12.).child(text("This page is in a floating window.").font(NOTE).color(c.muted).wrap())
+                .child(controls::button("return-browser-page", "Return page to tab", true, c, move |s: &mut S, _| {
+                    get(s).send(Cmd::Float { id, active: false });
+                })),
+        )
+    } else {
+        let (width, height) = active.unwrap().viewport.dimensions().unzip();
+        let mut viewport = el()
+            .key("browser-viewport")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .on_layout_tx(move |s: &mut S, rect, tx| {
+                get(s).layout(rect, tx.scale());
+            });
+        if let Some(error) = active.and_then(|t| t.error.as_ref()).or(b.error.as_ref()) {
+            viewport = viewport.center().padding(24.).child(
+                col().gap(12.).items_center().child(text(error).font(NOTE).color(c.muted).wrap())
+                    .child(controls::button("browser-retry", "Try again", true, c, move |s: &mut S, _| get(s).retry())),
+            );
+        }
+        match (width, height) {
+            (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
+                .child(col().w_full().max_w(width).grow(1.).max_h(height).min_h(0.).child(viewport)),
+            _ => viewport,
+        }
+    };
+
+    let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar);
+    if matches!(b.panel, Some(Panel::Favorite | Panel::Find | Panel::Viewport | Panel::Annotate)) {
+        shell = shell.child(controls::inline_panel(b, get, c));
     }
-
-    rune::col()
-        .key("browser")
-        .w_full()
-        .h_full()
-        .min_h(0.)
-        .child(tabs)
-        .child(toolbar)
-        .child(viewport)
+    if b.notice.is_some() {
+        shell = shell.child(controls::notice(b, get, c));
+    }
+    if !b.active_blank() && active.is_some_and(|t| t.viewport != Viewport::Fit) {
+        shell = shell.child(controls::viewport_bar(active.unwrap().viewport, get, c));
+    }
+    if b.panel == Some(Panel::Menu) {
+        // Keep the controls opposite floating Mini Chat when possible.
+        let menu_left = b.rect.zip(b.occluder()).is_some_and(|([px, _, pw, _], [mx, _, mw, _])| mx + mw / 2. > px + pw / 2.);
+        let menu = controls::menu(b, get, c);
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            // Native views draw above Rune. Clip the popover out of the viewport without
+            // changing the page viewport, just as with Mini Chat.
+            let (left, right) = if menu_left { (Some(4.), None) } else { (None, Some(4.)) };
+            let menu = menu.pin(left, Some(4.), right, Some(4.)).radius(11.).clip_rounded(11.).raise()
+                .border(1., c.edge).on_layout(move |s: &mut S, rect| get(s).menu_rect = Some(rect));
+            shell.child(col().w_full().grow(1.).min_h(0.).child(body).child(menu))
+        } else {
+            let page = el().grow(1.).min_w(0.).h_full().child(body);
+            let children = if menu_left { [menu, page] } else { [page, menu] };
+            shell.child(row().w_full().grow(1.).min_h(0.).children(children))
+        }
+    } else {
+        shell.child(body)
+    }
 }
 
 #[cfg(test)]
@@ -558,6 +1015,30 @@ mod tests {
         assert_eq!(resolve("127.0.0.1:8765/second.html"), "http://127.0.0.1:8765/second.html");
         assert_eq!(resolve("rust borrow checker"), "https://duckduckgo.com/?q=rust+borrow+checker");
         assert_eq!(resolve(""), "about:blank");
+        assert_eq!(resolve("ABOUT:BLANK"), "about:blank");
+        assert!(resolve("javascript:alert(1)").starts_with("https://duckduckgo.com/?q="));
+    }
+
+    #[test]
+    fn floating_chat_cutout_is_relative_and_keeps_the_full_viewport() {
+        use super::cutout;
+        let view = [14.5, 80.5, 700., 500.];
+        assert_eq!(cutout(view, None, 2.), None);
+        assert_eq!(cutout(view, Some([714.5, 83., 35., 30.]), 2.), None);
+        assert_eq!(cutout(view, Some([690., 400., 40., 230.]), 2.), Some([1351, 639, 49, 361]));
+    }
+
+    #[test]
+    fn floating_ui_cuts_the_page_along_its_cheapest_edge() {
+        use super::uncovered;
+        let view = [0., 44., 900., 600.];
+        assert_eq!(uncovered(view, None), view);
+        assert_eq!(uncovered(view, Some([1000., 0., 10., 10.])), view);
+        // An expanded chat in the bottom-right corner leaves the page the columns to its left.
+        assert_eq!(uncovered(view, Some([506., 174., 384., 460.])), [0., 44., 506., 600.]);
+        // A compact chat at the bottom leaves the rows above it.
+        assert_eq!(uncovered(view, Some([506., 530., 384., 104.])), [0., 44., 900., 486.]);
+        assert_eq!(uncovered(view, Some([-1., 0., 1000., 1000.])), [0., 44., 0., 0.]);
     }
 
     #[test]
@@ -566,5 +1047,19 @@ mod tests {
         for url in ["file:///etc/passwd", "javascript:alert(1)", "tot://host", "data:text/html,x"] {
             assert!(!allowed(url), "{url}");
         }
+    }
+
+    #[test]
+    fn an_annotation_waits_for_its_capture_and_keeps_the_original_draft() {
+        use super::{Browser, Event};
+        let mut browser = Browser::new();
+        let original = crate::Page::Project("project-annotation".into());
+        browser.annotation_pending = Some(super::PendingAnnotation { request: 7, tab: 5, target: original.clone(), context: "Comment".into() });
+        browser.set_annotation_target(Some(crate::Page::Main));
+        browser.apply(Event::AnnotationImage { request: 8, bytes: Ok(vec![1]) });
+        assert!(browser.take_annotation_image().is_none());
+        browser.apply(Event::AnnotationImage { request: 7, bytes: Ok(vec![2, 3]) });
+        assert_eq!(browser.take_annotation_image(), Some((original, vec![2, 3], "Comment".into())));
+        assert!(browser.take_annotation_image().is_none());
     }
 }

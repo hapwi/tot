@@ -14,6 +14,8 @@ import type { DiscoveryRecord } from "../src/shared/settings.ts";
 test("Tot project-list and registration routes reach its own authenticated handlers", () => {
   for (const path of [
     "/api/projects",
+    "/api/projects/opened",
+    "/api/projects/pin",
     "/api/projects/add",
     "/api/projects/import",
     "/api/projects/import/connect",

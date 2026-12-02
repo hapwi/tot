@@ -11,6 +11,44 @@ pub struct Message {
     /// The host's message id; a sent message keeps the id the client chose for it.
     #[serde(default)]
     pub id: Option<String>,
+    /// Files and photos the host recorded with this message (Tot chat history's `photos`).
+    #[serde(default)]
+    pub photos: Vec<Attachment>,
+}
+
+/// A file or photo in the host's attachment store (`photoView`): what an upload returns and
+/// what history lists for a sent message.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+}
+
+impl Attachment {
+    pub fn is_image(&self) -> bool {
+        self.kind == "image" || self.mime_type.starts_with("image/")
+    }
+    /// A short size such as `2.4 MB`, empty when unknown.
+    pub fn size_label(&self) -> String {
+        size_label(self.size_bytes)
+    }
+}
+
+pub fn size_label(bytes: u64) -> String {
+    match bytes {
+        0 => String::new(),
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{:.0} KB", b as f64 / 1024.),
+        b => format!("{:.1} MB", b as f64 / (1024. * 1024.)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -73,6 +111,7 @@ impl ThreadItem {
             role: role.into(),
             text: text.into(),
             sender_thread_id: sender,
+            photos: Vec::new(),
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
             id: [&self.item_id, &self.id]
                 .into_iter()
@@ -162,6 +201,33 @@ impl Message {
         self.role == "agent" || (self.role == "user" && self.sender_thread_id.is_some())
     }
 
+    fn attributed_reply(&self) -> Option<(&str, &str)> {
+        if self.role != "assistant" { return None; }
+        let (id, body) = self.text.trim().strip_prefix("[[act-as:")?.split_once("]]")?;
+        (!id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+            .then_some((id, body.trim_start()))
+    }
+
+    pub fn assistant_sender(&self) -> Option<&str> {
+        self.attributed_reply().map(|(id, _)| id)
+    }
+
+    fn execution_note(&self) -> Option<(&str, Value)> {
+        if self.role != "user" || self.is_handoff() { return None; }
+        let (visible, note) = self.text.trim().strip_suffix("</tot-act-as>")?.rsplit_once("\n\n<tot-act-as>")?;
+        let data = serde_json::from_str::<Value>(note).ok()?;
+        (data["invoke"].is_string() || data["available"].is_array() || data["create"] == true)
+            .then_some((visible.trim_end(), data))
+    }
+
+    /// Attribution already recorded by the host, with its historical label as fallback.
+    pub fn addressed_recipient(&self) -> Option<(String, Option<String>)> {
+        let (_, note) = self.execution_note()?;
+        let id = note["invoke"].as_str()?.to_owned();
+        let name = note["name"].as_str().map(str::to_owned);
+        (!id.is_empty()).then_some((id, name))
+    }
+
     pub fn presentation<'a>(
         &'a self,
         catalog: &'a Catalog,
@@ -170,15 +236,8 @@ impl Message {
         let mut body = self.text.trim();
         let speaker = match self.role.as_str() {
             "assistant" => {
-                if let Some((id, rest)) = body
-                    .strip_prefix("[[act-as:")
-                    .and_then(|t| t.split_once("]]"))
-                    && !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                {
-                    body = rest.trim_start();
+                if let Some((id, rest)) = self.attributed_reply() {
+                    body = rest;
                     catalog
                         .project_bots
                         .iter()
@@ -214,20 +273,14 @@ impl Message {
                     .unwrap_or("Agent")
             }
             "user" => {
-                if let Some((visible, note)) = body
-                    .strip_suffix("</tot-act-as>")
-                    .and_then(|s| s.rsplit_once("\n\n<tot-act-as>"))
-                    && let Ok(json) = serde_json::from_str::<Value>(note)
-                    && (json["invoke"].is_string()
-                        || json["available"].is_array()
-                        || json["create"] == true)
-                {
-                    body = visible.trim_end();
+                if let Some((visible, _)) = self.execution_note() {
+                    body = visible;
                 }
                 "You"
             }
             _ => return None,
         };
-        (!body.is_empty()).then_some((speaker, body))
+        // A message of attachments alone still shows, as its files.
+        (!body.is_empty() || !self.photos.is_empty()).then_some((speaker, body))
     }
 }

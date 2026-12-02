@@ -26,6 +26,10 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const STATIC_PHASE: f32 = 0.875; // Resting tip near upper-right (~1:30 o'clock).
 
 const WORKING_TEXT: TextStyle = TextStyle::new(13., 500.).lh(18.);
+/// After the host accepts a message, how long its page's run state is read quickly, and how
+/// often. Enough for a run to start; then the ordinary read cadence takes over.
+const STARTUP_WATCH_SECS: f64 = 12.0;
+const STARTUP_READ_SECS: f64 = 1.0;
 
 /// Returns `true` only when a worker run is actively executing (never for pending, queued,
 /// starting, waiting, paused, finished, failed, or stopped runs, nor when awaiting attention).
@@ -40,7 +44,7 @@ pub fn channel_bot_is_working(channel: &Channel, decisions: &DecisionState) -> b
 }
 
 /// Returns `true` only when Tot's primary coordinator session is actively executing and not
-/// blocked on a live coordinator decision.
+/// blocked on a live coordinator decision. A non-blocking card leaves the run working.
 pub fn coordinator_is_working(
     session: Option<&CoordinatorSession>,
     decisions: &DecisionState,
@@ -53,6 +57,7 @@ pub fn coordinator_is_working(
     }
     let has_live_coord_attention = decisions.items.iter().any(|card| {
         card.id.owner == crate::decisions::DecisionOwner::Coordinator
+            && card.blocking
             && card.availability.is_live_pending()
     });
     !has_live_coord_attention
@@ -160,6 +165,15 @@ pub struct ActivityState {
     animating: bool,
     coordinator_job: Latest<Result<CoordinatorStatus, String>>,
     coordinator_session: Option<CoordinatorSession>,
+    startup: Option<StartupWatch>,
+}
+
+/// A page whose message the host just accepted, read quickly until its run is confirmed
+/// working or the bounded window ends.
+struct StartupWatch {
+    page: Page,
+    until: f64,
+    next_read: f64,
 }
 
 impl Default for ActivityState {
@@ -187,6 +201,7 @@ impl ActivityState {
             animating: false,
             coordinator_job: Latest::default(),
             coordinator_session: None,
+            startup: None,
         }
     }
 
@@ -220,6 +235,42 @@ impl ActivityState {
 
     pub fn coordinator_session(&self) -> Option<&CoordinatorSession> {
         self.coordinator_session.as_ref()
+    }
+
+    /// The host accepted a message on `page`: read that page's run state now and then every
+    /// second for a bounded window. It never marks the run working by itself.
+    pub fn watch_startup(&mut self, page: Page, now: f64) {
+        self.startup = Some(StartupWatch {
+            page,
+            until: now + STARTUP_WATCH_SECS,
+            next_read: now,
+        });
+    }
+
+    /// The page being watched after a send, if any.
+    pub fn startup_page(&self) -> Option<&Page> {
+        self.startup.as_ref().map(|watch| &watch.page)
+    }
+
+    /// The watched page, when its run state is due a read. Ends the watch once the run is
+    /// confirmed working (`working` is that page's verified state) or the window has passed.
+    pub fn startup_read_due(&mut self, now: f64, working: bool) -> Option<Page> {
+        let watch = self.startup.as_mut()?;
+        if now >= watch.until || working {
+            self.startup = None;
+            return None;
+        }
+        if now < watch.next_read {
+            return None;
+        }
+        watch.next_read = now + STARTUP_READ_SECS;
+        Some(watch.page.clone())
+    }
+
+    /// When the next startup read is due, while a watch runs.
+    pub fn startup_wake(&self, now: f64) -> Option<Duration> {
+        let watch = self.startup.as_ref()?;
+        Some(Duration::from_secs_f64((watch.next_read.min(watch.until) - now).max(0.05)))
     }
 
     /// Whether activity motion is currently allowed (visible window + motion enabled + not reduced).
@@ -647,6 +698,82 @@ mod tests {
                 "coordinator state={state}"
             );
         }
+    }
+
+    #[test]
+    fn only_blocking_live_coordinator_requests_mask_a_running_coordinator() {
+        use crate::host::{Catalog, CoordinatorPendingRequest, DecisionsSnapshot};
+        let session = CoordinatorSession {
+            id: "sess-1".into(),
+            state: "running".into(),
+            environment_id: Some("env-local".into()),
+            thread_id: Some("coord-thr-1".into()),
+            active_run_id: Some("run-1".into()),
+            ..Default::default()
+        };
+        for (blocking, working) in [(Some(false), true), (Some(true), false), (None, false)] {
+            let mut decisions = dummy_decisions();
+            decisions.apply_snapshot(
+                DecisionsSnapshot {
+                    pending_inputs: Ok(vec![]),
+                    coordinator: Ok(CoordinatorStatus {
+                        backend: Some("tot-t3".into()),
+                        session: Some(session.clone()),
+                        pending: vec![CoordinatorPendingRequest {
+                            key: "perm-1".into(),
+                            kind: "permission".into(),
+                            status: "pending".into(),
+                            live: true,
+                            blocking,
+                            schema_hash: None,
+                            session_id: Some("sess-1".into()),
+                            summary: Some("Run the tests".into()),
+                            questions: vec![],
+                        }],
+                    }),
+                },
+                &Catalog::default(),
+            );
+            assert!(decisions.items.iter().any(|card| card.availability.is_live_pending()));
+            assert_eq!(
+                coordinator_is_working(Some(&session), &decisions),
+                working,
+                "blocking={blocking:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn startup_reads_start_at_once_end_when_working_is_confirmed_and_stay_bounded() {
+        let mut activity = ActivityState::new();
+        assert!(activity.startup_read_due(0., false).is_none());
+        assert!(activity.startup_wake(0.).is_none());
+
+        // A host receipt reads the page at once, then about once a second.
+        activity.watch_startup(Page::Main, 10.);
+        assert_eq!(activity.startup_read_due(10., false), Some(Page::Main));
+        assert_eq!(activity.startup_read_due(10.4, false), None);
+        assert!(activity.startup_wake(10.4).unwrap() <= Duration::from_millis(650));
+        assert_eq!(activity.startup_read_due(11., false), Some(Page::Main));
+
+        // Once that page's run is confirmed working, quick reads stop.
+        assert_eq!(activity.startup_read_due(11.5, true), None);
+        assert!(activity.startup_page().is_none() && activity.startup_wake(11.5).is_none());
+
+        // A run that never starts ends the watch after its window: no permanent fast reads.
+        let worker = Page::Worker { project: "p".into(), thread: "t".into() };
+        activity.watch_startup(worker.clone(), 20.);
+        let mut reads = 0;
+        let mut now = 20.;
+        while now < 60. {
+            if let Some(page) = activity.startup_read_due(now, false) {
+                assert_eq!(page, worker);
+                reads += 1;
+            }
+            now += 0.25;
+        }
+        assert!((10..=13).contains(&reads), "reads={reads}");
+        assert!(activity.startup_page().is_none() && activity.startup_wake(now).is_none());
     }
 
     #[test]

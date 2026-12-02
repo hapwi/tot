@@ -1,3 +1,5 @@
+pub(crate) mod changes_menu;
+pub(crate) mod terminals_menu;
 use super::{Page, State};
 use crate::{
     activity,
@@ -5,8 +7,19 @@ use crate::{
     desktop_surfaces::{self, DesktopSurface},
     host::{Channel, Worker},
     icons, outbox, project_pin, provider_icons,
+    work_area_view::{self, CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button},
 };
 use rune::{Color, Cursor, Cx, El, Key, ScrollSpec, Shadow, TextStyle, col, el, icon, row, text, text_input};
+
+mod composer_files;
+pub(crate) mod composer_commands;
+pub(crate) mod chat_media;
+mod composer_model;
+mod result_cards;
+mod persona_icons;
+pub(crate) mod composer_stash;
+pub(crate) mod message_actions;
+pub(crate) mod turn_control;
 
 const PAGE_TITLE: TextStyle = TextStyle::new(15., 600.).lh(20.);
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
@@ -24,15 +37,31 @@ const CODE_META: TextStyle = TextStyle::new(11., 400.).lh(15.).mono();
 const INSET: f32 = 8.;
 const PHONE_INSET: f32 = 6.;
 const PANEL_RADIUS: f32 = 12.;
+/// Space under the last message, on top of the transcript's 18pt row gap.
+const TRANSCRIPT_TRAILING: f32 = 18.;
 
-/// Desktop top chrome band & sidebar toggle geometry. Kept identical across open/closed
-/// sidebar, narrow desktop, and Work area states so the toggle never jumps.
-const CHROME_TOP_OFFSET: f32 = INSET;
-const CHROME_BAND_H: f32 = 42.;
+/// The 52pt desktop top bar gives the native traffic lights and toolbar the same centreline.
+/// Keep the native button inset in sync with the T3 desktop reference (16pt from the left,
+/// 14pt buttons centred in the 52pt band).
+const CHROME_BAND_H: f32 = 52.;
+const CHROME_LIGHT_DIAMETER: f32 = 14.;
+const CHROME_LIGHTS_X: f32 = 16.;
+const CHROME_LIGHTS_MID_Y: f32 = CHROME_BAND_H / 2.;
 const CHROME_LEADING_X: f32 = 10.;
-const CHROME_LIGHTS_GAP: f32 = 8.;
-const SIDEBAR_TOGGLE_W: f32 = 34.;
-const SIDEBAR_TOGGLE_H: f32 = 28.;
+const CHROME_LIGHTS_GAP: f32 = 10.;
+const CHROME_RAIL_INSET: f32 = 8.;
+const SIDEBAR_TOGGLE_W: f32 = 32.;
+const SIDEBAR_TOGGLE_H: f32 = 24.;
+const SIDEBAR_GLYPH: f32 = 18.;
+/// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
+/// rail's trailing edge and the content's leading edge travel as one seam and a reversal
+/// mid-flight retargets from where both are.
+const RAIL_MOTION: rune::Spring = rune::Spring::smooth(0.3, 0.);
+
+pub(super) const fn desktop_titlebar() -> rune::Titlebar {
+    rune::Titlebar::new(CHROME_BAND_H)
+        .traffic_lights(CHROME_LIGHTS_X, CHROME_LIGHTS_MID_Y - CHROME_LIGHT_DIAMETER / 2.)
+}
 
 /// Theme tokens from the user's Tot appearance (bundled themes, light and dark).
 type Colors = crate::appearance::ThemeColors;
@@ -121,32 +150,38 @@ fn count_badge(count: usize, urgent: bool, c: &Colors) -> El {
 
 fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
     // Every project, Tot's own included, shows its own icon or initials; the orb is Tot chat.
-    let is_orb = c.is_none();
-    let icon_pixels = if is_orb {
+    let Some(channel) = c else {
         s.orb.observe_display_pt(size);
-        Some(s.orb.pixels())
-    } else {
-        c.and_then(|ch| ch.project_id.as_ref())
-            .and_then(|id| s.marks.get(id))
-            .and_then(Option::as_ref)
-            .map(|i| i.pixels())
+        return el().size(size, size).pixels_fit(s.orb.pixels(), rune::SurfaceFit::Fit);
     };
+    let image = channel.project_id.as_ref().and_then(|id| s.marks.get(id)).and_then(Option::as_ref);
+    identity_mark(&channel.name, image, None, size, colors)
+}
+
+fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &Colors) -> El {
+    if to.project && let Some(project) = s.catalog.project_bots.iter().find(|p| p.id == to.id) {
+        return mark(s, Some(project), size, c);
+    }
+    let persona = s.catalog.personas.iter().find(|p| p.id == to.id);
+    let image = persona.and_then(|p| {
+        if !p.icon.as_deref().is_some_and(|icon| icon.starts_with("file:")) { return None; }
+        s.persona_marks.get(&to.id).filter(|(version, _)| version == &p.updated_at).and_then(|(_, image)| image.as_ref())
+    });
+    let icon = persona.and_then(|p| p.icon.as_deref()?.strip_prefix("hi:")).and_then(persona_icons::by_key);
+    identity_mark(&to.name, image, icon, size, c)
+}
+
+fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Option<&'static rune::Icon>, size: f32, colors: &Colors) -> El {
     let radius = (size * 0.27).clamp(4.5, 8.5);
-    if let Some(pixels) = icon_pixels {
-        if is_orb {
-            return el()
-                .size(size, size)
-                .pixels_fit(pixels, rune::SurfaceFit::Fit);
-        }
+    if let Some(image) = image {
         return el()
             .size(size, size)
             .radius(radius)
             .continuous_corners()
             .clip_rounded(radius)
             .border(1., colors.mark_edge)
-            .pixels_fit(pixels, rune::SurfaceFit::Fit);
+            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);
     }
-    let name = c.map(|ch| ch.name.as_str()).unwrap_or("");
     let initials: String = name
         .split(|ch: char| !ch.is_alphanumeric())
         .filter_map(|part| part.chars().next())
@@ -174,17 +209,20 @@ fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
         .fold(0usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize));
     let (base, ink) = palettes[index % palettes.len()];
     let font = TextStyle::new((size * 0.42).clamp(8.5, 13.), 600.).lh(size);
+    let ink = rune::color::hex(ink).unwrap_or(colors.text);
     el().size(size, size)
         .center()
         .radius(radius)
         .continuous_corners()
         .fill(rune::color::hex(base).unwrap())
         .border(1., colors.mark_edge)
-        .child(label(
-            &initials,
-            font,
-            rune::color::hex(ink).unwrap_or(colors.text),
-        ))
+        .child(if let Some(icon) = icon { glyph(icon, size * 0.68, ink) } else { label(&initials, font, ink) })
+}
+
+fn addressed_label(s: &State, to: &composer_commands::Recipient, key: String, c: &Colors) -> El {
+    row().key(key).min_h(18.).gap(6.).items_center()
+        .child(recipient_mark(s, to, 16., c))
+        .child(label(&format!("To {}", to.name), META, c.secondary).shrink().min_w(0.).max_lines(1))
 }
 
 /// Lit selection used on the chrome rail and inside panels.
@@ -240,6 +278,31 @@ fn recessed(target: El, c: &Colors) -> El {
         .cursor(Cursor::Pointer)
 }
 
+/// The project list's recess, from the theme's well tokens: a shaded upper rim with a deeper
+/// inner top shadow than [`well`] gives a short control, a faint lit lower rim, soft sides.
+fn list_well(node: El, c: &Colors, radius: f32) -> El {
+    node.fill(c.well)
+        .radius(radius)
+        .continuous_corners()
+        .border_gradient(1., c.well_top, c.well_rim)
+        .box_shadow(Shadow {
+            x: 0.,
+            y: 2.,
+            blur: 4.,
+            spread: 0.,
+            color: c.well_shade,
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: 0.,
+            y: 0.,
+            blur: 2.,
+            spread: 0.,
+            color: c.well_side,
+            inset: true,
+        })
+}
+
 /// The shared recessed surface: a darker inner well whose top and sides fall into shadow,
 /// closed by a faint lit lower rim.
 fn well(node: El, c: &Colors, radius: f32) -> El {
@@ -271,7 +334,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         Page::Project(id) => format!("project/{id}"),
         Page::Worker { thread, .. } => format!("worker/{thread}"),
     };
-    let selected = !s.in_flight && page == s.page;
+    let selected = conversation_shown(s) && page == s.page;
     let button = row()
         .key(key)
         .w_full()
@@ -462,8 +525,27 @@ fn worker_button(
     node
 }
 
-/// `toggle_lead` is the toggle's x offset from the rail's leading edge.
-fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32) -> El {
+const RAIL_ROW_PAD: f32 = 10.;
+const RAIL_WELL_PAD: f32 = 4.;
+
+fn rail_mark(icon: El) -> El {
+    el().size(22., 22.).center().child(icon)
+}
+
+/// Whether a conversation (Tot chat, a project or a worker) is what the main pane shows, so
+/// its row may read as selected. In flight, the Work area and Settings or Usage each take the
+/// pane, and only their own row is lit then.
+pub(crate) fn conversation_shown(s: &State) -> bool {
+    !s.in_flight && !s.work_area && !s.surfaces.is_open()
+}
+
+/// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
+/// packaged or paired Mac, Linux or Windows client alike. The embedded iPhone view has its own.
+fn shows_sidebar_footer(s: &State) -> bool {
+    !s.embedded
+}
+
+fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let row_h = if narrow { 44. } else { 32. };
     let pad = if narrow { 4. } else { 10. };
     let mut nav = col()
@@ -471,27 +553,20 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
         .w(width)
         .h_full()
         .min_h(0.)
-        .px(pad)
+        .pl(pad)
+        // The panel gap already supplies part of the rail’s trailing inset.
+        .pr(if narrow { pad } else { pad - INSET })
         .pt(if narrow && s.embedded { 6. } else { 0. });
 
-    // On a narrow window the band runs across the window's top instead.
-    if !s.embedded && !narrow {
-        nav = nav.child(chrome_band(
-            s,
-            c,
-            (toggle_lead - pad).max(0.),
-            0.,
-            SIDEBAR_TOGGLE_H + 2.,
-        ));
-    }
-    let mut primary = col().w_full().gap(1.).pt(if s.embedded { 0. } else { 4. });
+    let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
-    let home_selected = !s.in_flight && s.page == Page::Main;
+    let home_selected = conversation_shown(s) && s.page == Page::Main;
     let home = button(Page::Main, s, c, "Tot chat".into())
-        .min_h(row_h + 4.)
+        .min_h(row_h)
+        .pl(RAIL_ROW_PAD)
         .py(4.)
         .key("main")
-        .child(mark(s, None, 22., c))
+        .child(rail_mark(mark(s, None, 22., c)))
         .child(label(
             "Tot chat",
             if home_selected { NAV } else { NAV_ITEM },
@@ -507,14 +582,14 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
     let mut any_attention = false;
     let mut any_working = false;
     for p in &s.catalog.project_bots {
-        if p.activity().is_some_and(Colors::needs_attention) {
+        if s.decisions.reconcile_channel_activity(p).is_some_and(Colors::needs_attention) {
             any_attention = true;
         }
         if p.working {
             any_working = true;
         }
         for w in &p.workers {
-            if let Some(st) = w.run.activity() {
+            if let Some(st) = s.decisions.reconcile_run_activity(&w.thread_id, &w.run) {
                 task_count += 1;
                 if Colors::needs_attention(st) {
                     any_attention = true;
@@ -538,6 +613,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
         .w_full()
         .min_h(row_h)
         .px(8.)
+        .pl(RAIL_ROW_PAD)
         .gap(10.)
         .items_center()
         .radius(8.)
@@ -549,15 +625,14 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
         .focusable(true)
         .on_press(|s: &mut State| {
             s.surfaces.close();
-            s.work_area = false;
+            s.usage_overlay = false;
+            s.close_work_area();
             s.in_flight = true;
             s.show_team = false;
             s.sidebar = false;
         })
         .child(
-            el().size(18., 18.)
-                .center()
-                .child(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
+            rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
         )
         .child(
             label(
@@ -570,7 +645,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
     if task_count > 0 {
         flight = flight.child(count_badge(task_count, any_attention, c));
     }
-    if s.in_flight {
+    if s.in_flight && !s.work_area && !s.surfaces.is_open() {
         flight = rail_selected(flight, c);
     }
     primary = primary.child(flight);
@@ -580,7 +655,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
             .on_press(|s: &mut State| s.open_work_area())
             .help(if cfg!(target_os = "macos") { "Work area (⌘E)" } else { "Work area (Ctrl+E)" })
             .min_h(row_h)
-            .child(el().size(18., 18.).center().child(glyph(
+            .child(rail_mark(glyph(
                 &icons::WORK_AREA,
                 15.,
                 if open { c.text } else { c.secondary },
@@ -611,19 +686,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
     let mut search_bar = row()
         .w_full()
         .h(if narrow { 42. } else { 30. })
-        .pl(9.)
+        .pl(RAIL_ROW_PAD)
         .pr(if s.project_filter.text.is_empty() {
             9.
         } else {
             3.
         })
-        .gap(7.)
+        .gap(10.)
         .items_center()
         .fill(c.search)
         .radius(8.)
         .continuous_corners()
         .border_gradient(1., c.edge, c.edge_soft)
-        .child(glyph(&icons::SEARCH, 13., c.muted))
+        .child(rail_mark(glyph(&icons::SEARCH, 13., c.muted)))
         .child(
             text_input(&s.project_filter, NAV_ITEM)
                 .on_input_key(|s: &mut State, ev, tx| {
@@ -669,16 +744,21 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
     }
     nav = nav.child(search_bar);
 
-    let mut projects = well(col().key("project-group"), c, 11.)
+    // The list scrolls inside a recessed well that shrinks before the footer does, so Usage
+    // and Settings stay put however many projects there are. Rows fade out before they reach
+    // either rim while more is hidden there, so the shaded upper edge and the lit lower edge
+    // stay crisp mid-scroll instead of rows painting over them.
+    let mut projects = list_well(col().key("project-group"), c, 11.)
         .w_full()
         .shrink()
         .min_h(0.)
         .mt(8.)
-        .mb(if s.desktop_navigation { 0. } else { 4. })
+        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
         .gap(2.)
-        .padding(4.)
+        .padding(RAIL_WELL_PAD)
         .clip_rounded(11.)
-        .scroll_margin(4.)
+        .scroll_margin(10.)
+        .scroll_edge_fade(14.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
@@ -688,18 +768,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
         if !p.name.to_lowercase().contains(&filter) {
             continue;
         }
-        let selected = !s.in_flight
+        let selected = conversation_shown(s)
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let menu_id = p.id.clone();
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
             .hover_fill(if selected { c.active } else { c.well_hover })
             .min_h(row_h)
+            .pl(RAIL_ROW_PAD - RAIL_WELL_PAD)
             .py(3.)
             .on_secondary_press(move |s: &mut State, press, tx| {
                 s.pins.open_menu(menu_id.clone(), press);
                 tx.focus_when_shown("project-menu-pin", true);
             })
-            .child(el().size(18., 18.).center().child(mark(s, Some(p), 18., c)))
+            .child(rail_mark(mark(s, Some(p), 18., c)))
             .child(
                 label(
                     &p.name,
@@ -759,7 +840,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32)
     }
     nav = nav.child(el().grow(1.));
 
-    if s.desktop_navigation {
+    if shows_sidebar_footer(s) {
         nav = nav.child(sidebar_footer(s, c, narrow));
     }
     nav
@@ -774,7 +855,7 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
         .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
         .grow(1.)
         .min_h(hit)
-        .child(el().size(18., 18.).center().child(glyph(&icons::USAGE, 16., if usage { c.text } else { c.secondary })))
+        .child(rail_mark(glyph(&icons::USAGE, 16., if usage { c.text } else { c.secondary })))
         .child(label("Usage", if usage { NAV } else { NAV_ITEM }, if usage { c.text } else { c.secondary }));
     if usage {
         usage_row = rail_selected(usage_row, c);
@@ -804,6 +885,7 @@ fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
         .key(route_name)
         .min_h(32.)
         .px(8.)
+        .pl(RAIL_ROW_PAD)
         .gap(10.)
         .items_center()
         .radius(8.)
@@ -834,53 +916,96 @@ fn sidebar_toggle_x(left: f32, leading_chrome: f32) -> f32 {
     }
 }
 
-/// Shows or hides navigation with a quiet Rune inset hit target that stays visually
-/// discoverable at rest, on hover, and under keyboard focus.
+/// One borderless toolbar button stays alive as it travels between the rail's trailing edge
+/// and the traffic lights. Its hit target and keyboard focus travel with the glyph.
 fn sidebar_toggle(s: &State, c: &Colors) -> El {
     let open = if s.narrow.get() { s.sidebar } else { !s.rail_hidden };
     let action = if open { "Hide sidebar" } else { "Show sidebar" };
     let shortcut = if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" };
-    let icon_color = if open { c.secondary } else { c.text };
-    well(
-        el().key("sidebar-toggle")
-            .size(SIDEBAR_TOGGLE_W, SIDEBAR_TOGGLE_H)
-            .center()
-            .role("button")
-            .label(action)
-            .help(format!("{action} ({shortcut})"))
-            .focusable(true)
-            .no_window_drag()
-            .on_press(|s: &mut State| s.toggle_sidebar())
-            .child(glyph(&icons::SIDEBAR, 15., icon_color)),
-        c,
-        8.,
-    )
-    .hover_fill(c.well_hover)
-    .focus_fill(c.well_hover)
-    .focus_ring(2., 1.5, c.secondary)
-    .cursor(Cursor::Pointer)
+    el().key("sidebar-toggle")
+        .size(SIDEBAR_TOGGLE_W, SIDEBAR_TOGGLE_H)
+        .center()
+        .radius(6.)
+        .continuous_corners()
+        .role("button")
+        .label(action)
+        .help(format!("{action} ({shortcut})"))
+        .focusable(true)
+        .no_window_drag()
+        .hover_fill(c.hover)
+        .focus_fill(c.hover)
+        .focus_ring(2., 1.5, c.secondary)
+        .cursor(Cursor::Pointer)
+        .on_press(State::toggle_sidebar)
+        .child(glyph(&icons::SIDEBAR, SIDEBAR_GLYPH, c.secondary))
 }
 
-/// The top chrome band holding the sidebar toggle and surrounding window-drag regions.
-/// The toggle sits outside any `.window_drag()` ancestor so every pixel of its hit target
-/// toggles cleanly while surrounding chrome remains draggable.
-fn chrome_band(s: &State, c: &Colors, lead: f32, top_pad: f32, height: f32) -> El {
-    let mut toggle_col = col().w(SIDEBAR_TOGGLE_W).h_full().items_start();
-    if top_pad > 0. {
-        toggle_col = toggle_col.child(el().w_full().h(top_pad).window_drag());
-    }
-    toggle_col = toggle_col.child(sidebar_toggle(s, c));
-    let bottom_pad = (height - top_pad - SIDEBAR_TOGGLE_H).max(0.);
-    if bottom_pad > 0. {
-        toggle_col = toggle_col.child(el().w_full().h(bottom_pad).window_drag());
-    }
+/// Put the sidebar toggle above, not inside, the drag band so its entire hit target works.
+fn chrome_band(s: &State, c: &Colors, toggle_x: f32, top: f32) -> [El; 2] {
+    let toggle_y = top + (CHROME_LIGHTS_MID_Y - SIDEBAR_TOGGLE_H / 2.).max(0.);
+    [
+        el().key("chrome-band")
+            .pin(Some(0.), Some(0.), Some(0.), None)
+            .h(top + CHROME_BAND_H)
+            .window_drag(),
+        sidebar_toggle(s, c).absolute(toggle_x, toggle_y).frame_motion(RAIL_MOTION),
+    ]
+}
 
-    let mut band = row().key("chrome-band").w_full().h(height).items_start();
-    if lead > 0. {
-        band = band.child(el().key("chrome-band-lead").w(lead).h_full().window_drag());
+const CHROME_ACTION_GAP: f32 = 2.;
+const CHROME_ACTION_W: f32 = 3. * CHROME_BUTTON_W + 2. * CHROME_ACTION_GAP;
+
+fn chrome_actions(s: &State, c: &Colors) -> El {
+    let running = s.terminals_menu.count();
+    let terminal_label = if running == 0 {
+        "Agent terminals".to_owned()
+    } else {
+        format!("Agent terminals, {running} running")
+    };
+    let mut terminals = chrome_button(ChromeButton {
+        key: "chrome-agent-terminals",
+        label: &terminal_label,
+        help: terminal_label.clone(),
+        glyph: &terminals_menu::ICON_TERMINAL,
+        active: s.terminals_menu.open,
+        menu: true,
+    }, c, State::toggle_agent_terminals);
+    if running > 0 {
+        terminals = terminals.child(el().absolute(CHROME_BUTTON_W - 13., 0.).min_w(12.).h(12.)
+            .px(2.).center().radius(6.).fill(c.action)
+            .child(label(&running.to_string(), TextStyle::new(9., 600.), c.on_action)));
     }
-    band.child(toggle_col)
-        .child(el().key("chrome-band-drag").grow(1.).h_full().window_drag())
+    row().key("chrome-actions").gap(CHROME_ACTION_GAP).items_center()
+        .child(terminals)
+        .child(chrome_button(ChromeButton {
+            key: "chrome-project-changes",
+            label: "Project changes",
+            help: "Project changes".into(),
+            glyph: &ICON_CHANGES,
+            active: s.changes_menu.open,
+            menu: true,
+        }, c, State::open_project_changes))
+        .child(chrome_button(ChromeButton {
+            key: "chrome-usage",
+            label: "Usage and provider limits",
+            help: "Usage and provider limits".into(),
+            glyph: &icons::USAGE,
+            active: s.surfaces.active() == Some(DesktopSurface::Usage),
+            menu: true,
+        }, c, State::toggle_usage_overlay))
+}
+
+fn usage_overlay(s: &State, c: &Colors, size: (f32, f32), top: f32) -> El {
+    let w = (size.0 - 2. * INSET).clamp(1., 720.);
+    let h = (size.1 - top - INSET).clamp(1., 640.);
+    let card = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, c, w < 640.)
+        .key("usage-overlay-panel")
+        .w(w).h(h).role("dialog").label("Usage and provider limits");
+    el().key("usage-overlay").pin(Some(0.), Some(top), Some(0.), Some(0.))
+        .fill(c.shadow.alpha(0.48))
+        .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .on_background_press(|s: &mut State| { s.close_usage_overlay(); }))
+        .child(panel_frame(card.absolute((size.0 - w) / 2., (size.1 - top - h) / 2.), c))
 }
 
 fn panel_frame(panel: El, c: &Colors) -> El {
@@ -905,7 +1030,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
     let mut queued = 0usize;
     for p in &s.catalog.project_bots {
         for w in &p.workers {
-            match w.run.activity() {
+            match s.decisions.reconcile_run_activity(&w.thread_id, &w.run) {
                 Some(st) if Colors::needs_attention(st) => needs_you += 1,
                 Some("Working") => working += 1,
                 Some("Paused") => paused += 1,
@@ -987,10 +1112,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             stick_bottom: false,
         });
 
-    if let Some(section) = decisions::decision_section(
+    if let Some(section) = decisions::decision_section_themed(
         &s.decisions,
         &s.catalog,
-        c.dark,
+        c,
         narrow,
         |s: &mut State| &mut s.decisions,
         Some(|s: &mut State, target: &DecisionTarget| s.open_decision(target)),
@@ -1002,9 +1127,9 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         let active: Vec<_> = p
             .workers
             .iter()
-            .filter_map(|w| Some((w, w.run.activity()?)))
+            .filter_map(|w| Some((w, s.decisions.reconcile_run_activity(&w.thread_id, &w.run)?)))
             .collect();
-        if active.is_empty() && p.activity().is_none() {
+        if active.is_empty() && s.decisions.reconcile_channel_activity(p).is_none() {
             continue;
         }
         let selected = s.page == Page::Project(p.id.clone());
@@ -1038,7 +1163,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         }
         lead = lead.child(el().grow(1.));
         // The project shows its own state only when no listed worker already carries it.
-        if let Some(state) = p.activity()
+        if let Some(state) = s.decisions.reconcile_channel_activity(p)
             && !active.iter().any(|(_, st)| *st == state)
         {
             lead = lead.child(activity::status_slot(&s.activity, state, 15., 16., c));
@@ -1139,7 +1264,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
     let active_count = p
         .workers
         .iter()
-        .filter(|w| w.run.activity().is_some())
+        .filter(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run).is_some())
         .count();
     let mut header = panel_header(c).child(label("Project team", TITLE, c.text));
     if active_count > 0 {
@@ -1172,7 +1297,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
                 .child(label("Project bot", META, c.muted)),
         )
         .on_press(move |s: &mut State| s.open(project.clone()));
-    if let Some(state) = p.activity() {
+    if let Some(state) = s.decisions.reconcile_channel_activity(p) {
         bot = bot.child(activity::status_slot(&s.activity, state, 13., 16., c));
     }
     if s.page == Page::Project(p.id.clone()) {
@@ -1203,7 +1328,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
         let workers: Vec<_> = p
             .workers
             .iter()
-            .filter(|w| w.run.activity().is_some() == active)
+            .filter(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run).is_some() == active)
             .collect();
         if workers.is_empty() {
             continue;
@@ -1218,7 +1343,8 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
                 project: p.id.clone(),
                 thread: worker.thread_id.clone(),
             };
-            let state = worker.run.display_status();
+            let state = s.decisions.reconcile_run_activity(&worker.thread_id, &worker.run)
+                .unwrap_or_else(|| worker.run.status_label());
             let title = worker.task_title();
             let model = worker_model_label(worker);
             let provider = worker.run.driver_kind.as_deref().map_or("Unknown provider", driver_label);
@@ -1279,11 +1405,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // and the menu bar a full-screen window reveals at the top.
     let lights = cx.titlebar_inset().max(cx.chrome_insets().leading);
     let chrome_top = cx.chrome_insets().top;
+    let chrome_right = right.max(cx.chrome_insets().trailing);
     let keyboard = cx.keyboard_inset();
     let rail_width = (width * 0.205).clamp(232., 256.);
     let inset = if narrow { PHONE_INSET } else { INSET };
-    let toggle_x = sidebar_toggle_x(left, lights);
     let rail = !narrow && !s.rail_hidden;
+    let collapsed_toggle_x = sidebar_toggle_x(left, lights);
+    let toggle_x = if rail {
+        (left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W).max(collapsed_toggle_x)
+    } else {
+        collapsed_toggle_x
+    };
     let mut root = row()
         .w_full()
         .grow(1.)
@@ -1300,21 +1432,62 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             2. * inset
         };
-    // A desktop window without the rail (hidden, or too narrow for it) keeps a band across
-    // its top for the traffic lights and the sidebar toggle. iOS keeps its safe area.
-    let window_band = !s.embedded && !rail;
+    let bench = &s.work_area_state.bench;
+    let bench_row = content_width - inset;
+    bench.wide.set(!narrow && width >= crate::work_area::Bench::SPLIT_MIN_WINDOW && bench_row >= 720.);
+    let bench_split = s.work_area && bench.split();
+    let bench_width = bench.shown_width(bench_row);
+    let mini_eligible = s.work_area && !narrow && bench.overlay();
+    let mini = mini_eligible && s.page == Page::Main && s.work_area_state.mini_chat.open;
+    let sync_work_area_chat = if mini_eligible { s.page != Page::Main } else { s.work_area_chat_return.is_some() };
+    if !mini {
+        s.browser.occlude(None);
+    }
+    // Every desktop window keeps one band across its top for the traffic lights and the
+    // sidebar toggle, with the rail open or closed, so panels' top edge never moves.
+    // iOS keeps its safe area.
+    let window_band = !s.embedded;
+    let show_work_tabs = window_band && s.work_area && !(narrow && s.sidebar);
     let window_size = cx.window_size();
+    let chrome_y = top + chrome_top;
+    let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     let frame = |root: El| {
         let mut window = col()
             .w_full()
             .h_full()
             .fill(c.chrome)
-            .pt(top + chrome_top + if window_band { 0. } else { inset })
+            .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
-        if window_band {
-            window = window.child(chrome_band(s, &c, toggle_x, CHROME_TOP_OFFSET, CHROME_BAND_H));
-        }
         window = window.child(root);
+        if sync_work_area_chat {
+            window = window.child(el().key("sync-work-area-chat").size(0., 0.).absolute(0., 0.)
+                .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
+        }
+        if s.usage_overlay_open() {
+            window = window.child(usage_overlay(s, &c, window_size, content_y));
+        }
+        if s.changes_menu.open {
+            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, chrome_right + inset + CHROME_BUTTON_W + CHROME_ACTION_GAP));
+        }
+        if s.terminals_menu.open {
+            window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, chrome_right + inset));
+        }
+        if window_band {
+            window = window.children(chrome_band(s, &c, toggle_x, chrome_y));
+            let actions_x = width - chrome_right - inset - CHROME_ACTION_W;
+            let y = chrome_y + CHROME_LIGHTS_MID_Y;
+            if show_work_tabs {
+                let pane_width = if bench_split { bench_width } else { content_width };
+                let x = (width - right - inset - pane_width + 4.)
+                    .max(toggle_x + SIDEBAR_TOGGLE_W + CHROME_LIGHTS_GAP);
+                window = window.child(work_area_view::chrome_tab_bar(
+                    s, &c, narrow, |s| &s.work_area_state, |s| &mut s.work_area_state,
+                    |s| &s.browser, |s| &mut s.browser,
+                ).w((actions_x - x - 8.).max(0.)).absolute(x, y - CHROME_TAB_H / 2.)
+                    .frame_motion(RAIL_MOTION));
+            }
+            window = window.child(chrome_actions(s, &c).absolute(actions_x, y - CHROME_BUTTON_H / 2.));
+        }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
                 .catalog
@@ -1340,36 +1513,63 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         window
     };
-    if rail || (narrow && s.sidebar) {
-        root = root.child(navigation(
-            s,
-            &c,
-            if narrow { content_width } else { rail_width },
-            narrow,
-            if narrow { 0. } else { toggle_x - left },
-        ));
+    // Panels beside the rail move and resize on the rail's spring, whichever input (the
+    // toggle, ⌘B, ⌘K) showed or hid it.
+    let slot = |pane: El| pane.frame_motion(RAIL_MOTION);
+    if !narrow {
+        // Keep the real rail alive and translate it rather than animating presence. Its
+        // width is reserved separately so pane reflow, the rail and its toggle share one
+        // spring, including mid-flight reversals, with no opacity animation.
+        let nav = navigation(s, &c, rail_width, false)
+            .fill(c.chrome)
+            .absolute(if rail { 0. } else { -rail_width }, 0.)
+            .frame_motion(RAIL_MOTION);
+        root = root.child(el().key("rail-clip")
+            .pin(Some(left), Some(0.), None, Some(0.)).w(rail_width).clip_rounded(0.)
+            .child(if rail { nav } else { nav.inert() }));
+        if rail {
+            root = root.child(el().key("rail-space").w(rail_width));
+        }
+    } else if narrow && s.sidebar {
+        root = root.child(navigation(s, &c, content_width, true));
     }
     if narrow && s.sidebar {
         return frame(root);
     }
+    // The mini chat floats this conversation over the Work area: the same transcript, drafts
+    // and composer built below, in a movable frame inside the Work area panel.
+    // Wide windows show the Work area beside this conversation until it's expanded (web
+    // Workbench, Tot 0.79); narrower ones show one view at a time.
+    let work_area_size = [
+        content_width,
+        window_size.1 - content_y - (bottom.max(keyboard) + inset),
+    ];
+    let mut work_pane = None;
     if s.work_area {
         let pane = crate::work_area::view(
             s,
             &c,
             narrow,
+            show_work_tabs,
             |s| &s.work_area_state,
             |s| &mut s.work_area_state,
             |s| &s.browser,
             |s| &mut s.browser,
         );
-        return frame(root.child(panel_frame(col().key("work-area-page").grow(1.).min_w(0.).h_full().child(pane), &c)));
+        let page = col().key("work-area-page").min_w(0.).h_full().child(pane);
+        let page = if bench_split { page.w(bench_width) } else { page.grow(1.) };
+        if !bench_split && !mini {
+            return frame(root.child(slot(panel_frame(page, &c))));
+        }
+        work_pane = Some(page);
     }
-    if s.surfaces.is_open() {
-        let pane = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, narrow);
-        return frame(root.child(panel_frame(pane.key("desktop-surface"), &c)));
+    if work_pane.is_none() && s.surfaces.is_open() && !s.usage_overlay_open() {
+        let compact = narrow || (s.surfaces.active() == Some(DesktopSurface::Settings) && content_width < 680.);
+        let pane = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact);
+        return frame(root.child(slot(panel_frame(pane.key("desktop-surface"), &c))));
     }
-    if s.in_flight {
-        return frame(root.child(flight_view(s, &c, narrow)));
+    if work_pane.is_none() && s.in_flight {
+        return frame(root.child(slot(flight_view(s, &c, narrow))));
     }
 
     let project = match &s.page {
@@ -1378,18 +1578,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
     };
-    let split = !narrow && width >= 1000. && project.is_some();
+    let split = work_pane.is_none() && !narrow && width >= 1000. && project.is_some();
     let team_width = if split {
         (width * 0.22).clamp(220., 300.)
     } else {
         0.
     };
     if let Some(p) = project {
-        if !split && s.show_team {
-            return frame(root.child(project_team(s, p, &c, content_width, narrow)));
+        if !split && work_pane.is_none() && s.show_team {
+            return frame(root.child(slot(project_team(s, p, &c, content_width, narrow))));
         }
         if split {
-            root = root.child(project_team(s, p, &c, team_width, false));
+            root = root.child(slot(project_team(s, p, &c, team_width, false)));
         }
     }
     let in_worker = matches!(s.page, Page::Worker { .. });
@@ -1406,8 +1606,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Worker { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
 
-    let margin = if narrow { 14. } else { 28. };
-    let panel_width = content_width - if split { team_width + inset } else { 0. };
+    let pip = mini.then(|| s.work_area_state.mini_chat.frame(work_area_size));
+    let compact = mini && s.work_area_state.mini_chat.minimized;
+    let margin = if mini { 12. } else if narrow { 14. } else { 28. };
+    let panel_width = match pip {
+        Some([_, _, w, _]) => w,
+        None if bench_split => content_width - bench_width - inset,
+        None => content_width - if split { team_width + inset } else { 0. },
+    };
     let column = (panel_width - 2. * margin - 2.).clamp(1., 720.);
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
 
@@ -1447,17 +1653,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
 
-    // The title takes its own row and may wrap; state and identity follow on a second row.
-    // When the column is tight, the role chip goes first so the Team control keeps its room.
+    // Worker task titles may span several lines. Project identity stays on one line.
     let constrained = narrow || column < 560.;
     let mut heading = row()
         .key("conversation-heading")
         .w_full()
         .min_h(30.)
-        .gap(10.)
-        .items_start();
+        .gap(if narrow { 6. } else { 10. });
+    heading = if in_worker { heading.items_start() } else { heading.items_center() };
     if in_worker {
-        let st = worker.map_or("Idle", |w| w.run.display_status());
+        let st = worker.map_or("Idle", |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+            .unwrap_or_else(|| w.run.status_label()));
         heading = heading.child(
             activity::status_slot(&s.activity, st, 16., 24., &c).label(st.to_owned()),
         );
@@ -1466,7 +1672,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let worker_role = worker.and_then(Worker::role);
-    let role_tag = if constrained {
+    let role_tag = if in_worker && constrained {
         None
     } else if in_worker {
         worker_role.as_deref()
@@ -1476,16 +1682,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None
     };
     let live_status = if in_worker {
-        worker.and_then(|w| w.run.activity())
+        worker.and_then(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run))
     } else {
-        project.and_then(|p| p.activity())
+        project.and_then(|p| s.decisions.reconcile_channel_activity(p))
     };
     let paused_workers = if !in_worker {
         project
             .map(|p| {
                 p.workers
                     .iter()
-                    .filter(|w| w.run.activity() == Some("Paused"))
+                    .filter(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run) == Some("Paused"))
                     .count()
             })
             .unwrap_or(0)
@@ -1493,7 +1699,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         0
     };
 
-    let mut meta = row().key("conversation-meta").w_full().gap(6.).items_center();
+    let mut meta = row().key("conversation-meta").gap(6.).items_center();
     let mut has_meta = false;
     if let Some(role) = role_tag {
         meta = meta.child(role_pill(role, &c));
@@ -1525,19 +1731,30 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         has_meta = true;
     }
 
-    let mut headings = col()
-        .min_w(0.)
-        .grow(1.)
-        .shrink()
-        .gap(3.)
-        .pt(3.)
-        .items_start()
-        .child(label(title, TITLE, c.text).key("conversation-title").w_full().wrap().max_lines(3));
-    if has_meta {
-        headings = headings.child(meta);
+    let name = label(title, TITLE, c.text).key("conversation-title");
+    if in_worker {
+        let mut headings = col()
+            .min_w(0.)
+            .grow(1.)
+            .shrink()
+            .gap(3.)
+            .pt(3.)
+            .items_start()
+            .child(name.w_full().wrap().max_lines(3));
+        if has_meta {
+            headings = headings.child(meta);
+        }
+        heading = heading.child(headings);
+    } else {
+        heading = heading.child(name.shrink().min_w(0.).max_lines(1));
+        if has_meta {
+            heading = heading.child(meta);
+        }
+        heading = heading.child(el().grow(1.));
     }
-
-    heading = heading.child(headings);
+    if in_worker && s.steer_target().is_none() {
+        heading = heading.children(turn_control::button(s, &c));
+    }
     if !split && project.is_some() {
         heading = heading.child(capsule(
             row()
@@ -1558,8 +1775,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(header_col.child(heading));
 
-    // The bottom padding clears the fade, so the last bubble rests fully visible above the
-    // composer. Scroll anchoring keeps a reader's place while polling refreshes the history.
+    // A scroll view's extent ends at its last child, not its padding, so a real trailing
+    // spacer (below) gives the last message its room above the composer. The bottom fade only
+    // shows while more lies below; at the latest message the last line is fully crisp.
+    // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let mut transcript = col()
         .key("transcript")
         .w_full()
@@ -1567,11 +1786,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .shrink()
         .min_h(0.)
         .pt(20.)
-        .pb(36.)
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 8., 0., 14.)
+        .clip_fade_linear(0., 8., 0., if s.away_from_latest { 14. } else { 0. })
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_anchor()
         .on_at_bottom_if(|s: &mut State, at| {
@@ -1627,6 +1845,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             continue;
         };
         let mine = speaker == "You" && message.role == "user";
+        let sender_id = message.assistant_sender();
+        let speaker_group = (sender_id, speaker);
         let entry = entry_key(message, index);
         let mut item = col()
             .key(entry.clone())
@@ -1651,11 +1871,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .shrink()
                 .px(14.)
                 .py(9.)
-                .corners(if handoff {
-                    [16., 16., 16., 6.]
-                } else {
-                    [16., 16., 6., 16.]
-                })
+                // Both are messages into this thread, so both sit at the trailing side with
+                // the tail at the bottom-right; replies from this thread stay at the leading side.
+                .corners([16., 16., 6., 16.])
                 .continuous_corners()
                 .fill(c.raised)
                 .border_gradient(1., c.shine, c.raised)
@@ -1697,31 +1915,52 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         }),
                 );
             }
+            item = item.items_end();
             if handoff {
-                item = item
-                    .child(label(speaker, SECTION, c.secondary))
-                    .child(bubble);
-            } else {
-                item = item.items_end().child(bubble);
+                // The sender's own name, from the host's attribution, above its message.
+                item = item.child(label(speaker, SECTION, c.secondary).key(format!("{entry}/sender")));
+            }
+            if mine && !s.embedded && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
+                let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
+                    project: id.starts_with("project-bot-"), name: historical_name.unwrap_or_else(|| id.clone()), id,
+                });
+                item = item.child(addressed_label(s, &to, format!("{entry}/recipient"), &c));
+            }
+            if !body.is_empty() {
+                item = item.child(bubble);
+            }
+            if !message.photos.is_empty() {
+                item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
             }
         } else {
-            let content = rune_kit::Markdown::new(body)
-                .autolink(true)
-                .selectable(true)
-                .on_link_tx(|_: &mut State, target, tx| {
-                    if reqwest::Url::parse(target)
-                        .is_ok_and(|u| matches!(u.scheme(), "https" | "http"))
-                    {
-                        let _ = tx.open_url(target);
-                    }
-                })
-                .render(&prose);
-            if speaker != assistant && previous_speaker != Some(speaker) {
+            let content = result_cards::markdown(body, &prose, &c, s, &entry);
+            if !s.embedded && s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
+                let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
+                if let Some(id) = sender_id {
+                    let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
+                        id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
+                    });
+                    let role = if to.project { "Project bot" } else { "Persona" };
+                    heading = heading.role("group").label(format!("{} · {role}", to.name))
+                        .child(recipient_mark(s, &to, 20., &c).key(format!("{entry}/avatar")))
+                        .child(label(speaker, LABEL, c.text))
+                        .child(label(role, META, c.muted));
+                } else {
+                    heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
+                }
+                item = item.child(heading);
+            } else if speaker != assistant && previous_speaker != Some(speaker_group) {
                 item = item.child(role_pill(speaker, &c));
             }
-            item = item.child(content.w_full());
+            if !body.is_empty() {
+                item = item.child(content.w_full());
+            }
+            if !message.photos.is_empty() {
+                item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
+            }
         }
-        previous_speaker = Some(speaker);
+        item = message_actions::attach(item, s, &entry, message.id.as_deref(), body, (!s.embedded && s.page == Page::Main).then_some(sender_id).flatten(), &c);
+        previous_speaker = Some(speaker_group);
         transcript = transcript.child(item);
         rendered_entries += 1;
     }
@@ -1736,6 +1975,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 first_failed_used = true;
             }
             stack = stack.child(outgoing_bubble(
+                s,
                 entry,
                 primary_failed,
                 &c,
@@ -1785,6 +2025,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
 
+    if rendered_entries > 0 {
+        transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING));
+    }
+
     let mut stage = col()
         .key("transcript-stage")
         .w_full()
@@ -1823,16 +2067,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    // Keyed so it keeps its identity when the rail beside it mounts or unmounts, and moves
+    // with it rather than cross-fading as a new pane.
     let mut body = col()
-        .grow(1.)
+        .key("conversation-pane")
         .shrink()
         .min_w(0.)
-        .h_full()
         .items_center()
-        .child(header)
-        .child(stage);
+        .child(if mini { mini_chat_header(s, project, &c, work_area_size) } else { header });
+    // Compact keeps only the draft and its controls.
+    if !compact {
+        body = body.grow(1.).h_full().child(stage);
+    }
 
-    if let Some(error) = &s.history_error {
+    if !compact && let Some(error) = &s.history_error {
         body = body.child(
             row()
                 .w(column)
@@ -1843,6 +2091,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .border(1., c.waiting.alpha(0.3))
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()),
         );
+    }
+
+    if !compact {
+        if let Some(queue) = turn_control::queue(s, &c, column) {
+            body = body.child(col().w_full().px(margin).pt(6.).items_center().child(queue));
+        }
+        if in_worker && s.steer_target().is_none() && let Some(error) = turn_control::error(s) {
+            body = body.child(row().w(column).px(12.).py(8.).role("status")
+                .child(label(error, META, c.waiting).w_full().wrap_anywhere()));
+        }
     }
 
     // Open questions and approvals for this conversation, pinned above the composer.
@@ -1859,12 +2117,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .collect(),
         }),
     };
-    if let Some(drawer) = scope.and_then(|scope| {
-        decisions::decision_drawer(
+    if let Some(drawer) = scope.filter(|_| !compact).and_then(|scope| {
+        decisions::decision_drawer_themed(
             &s.decisions,
             scope,
             column,
-            c.dark,
+            &c,
             narrow,
             |s: &mut State| &mut s.decisions,
             Some(|s: &mut State, target: &DecisionTarget| s.open_decision(target)),
@@ -1876,8 +2134,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !in_worker && (s.page == Page::Main || project.is_some()) || s.steer_target().is_some() {
         if s.can_chat || s.steer_target().is_some() {
             let sending = s.outbox.is_sending(&s.page);
-            let ready = !s.editor.text.trim().is_empty()
-                && s.editor.text.trim().chars().count() <= 20000;
+            let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);
+            let composer_title = composer_commands::recipient(s).map_or(title, |to| to.name.as_str());
+            let attach = composer_files::attach_button(s, &c);
             let send_icon = if !ready && sending {
                 glyph(&icons::SENDING, 14., c.muted)
             } else {
@@ -1897,30 +2156,34 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             let composer = row()
                 .key("composer")
+                .py(5.)
                 .w(column)
                 .min_h(52.)
                 .items_center()
                 .gap(8.)
-                .pl(16.)
+                .pl(if attach.is_some() { 6. } else { 16. })
                 .pr(4.)
                 .radius(16.)
                 .continuous_corners()
                 .fill(c.composer)
                 .border_gradient(1., c.edge_top, c.edge)
                 .shadow(4., 16., c.shadow)
+                .children(attach)
                 .child(
-                    text_input(&s.editor, BODY)
-                        .grow(1.)
-                        .shrink()
-                        .min_w(0.)
-                        .h(44.)
-                        .py(10.5)
+                    rune::auto_grow(text_input(&s.editor, BODY)
+                        .w_full()
+                        .wrap_anywhere()
                         .key("message")
-                        .label(format!("Message {title}"))
+                        .label(format!("Message {composer_title}"))
                         .color(c.text)
-                        .placeholder(format!("Message {title}"), c.muted)
+                        .placeholder(format!("Message {composer_title}"), c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
-                        .on_input_key(|_: &mut State, ev, tx| {
+                        .on_input_key(|s: &mut State, ev, tx| {
+                            if composer_commands::on_input_key(s, ev, tx) { return true; }
+                            if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
+                                composer_stash::save(s);
+                                return true;
+                            }
                             // The transcript keeps keyboard scrolling while the composer has focus.
                             let pages = match ev.key {
                                 Key::PageUp => -1,
@@ -1931,10 +2194,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             true
                         })
                         .on_submit(|s: &mut State, tx| {
-                            if s.send() {
+                            if !composer_commands::submit_picker(s, tx) && s.send() {
                                 tx.scroll_to_bottom("transcript");
                             }
-                        }),
+                        }), 1, if mini { 3 } else if narrow { 4 } else { 7 })
+                        .key("composer-text-viewport")
+                        .grow(1.)
+                        .min_w(0.),
                 )
                 .child(
                     el().size(44., 44.)
@@ -1959,22 +2225,157 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 col()
                     .w_full()
                     .px(margin)
-                    .pt(6.)
-                    .pb(if narrow { 10. } else { 16. })
+                    .pt(if compact { 0. } else { 6. })
+                    .pb(if mini { 10. } else if narrow { 10. } else { 16. })
                     .items_center()
-                    .child(composer),
+                    .child(composer_model::with_model_strip(
+                        s,
+                        &c,
+                        column,
+                        composer_commands::toolbar(s, &c, column, composer_files::with_draft_files(s, &c, column, composer)),
+                    )),
             );
         } else {
             body = body.child(label("Read-only connection", META, c.muted).py(14.));
         }
     }
 
-    frame(root.child(panel_frame(body, &c)))
+    if let Some([x, y, w, h]) = pip
+        && let Some(page) = work_pane.take()
+    {
+        // A sized slot bottom-aligns the card and lets the compact composer take its natural
+        // height, including draft attachments, without changing the saved expanded position.
+        let mut chat = col()
+            .key("mini-chat")
+            .role("region")
+            .label("Mini chat")
+            .w_full()
+            .max_h(h)
+            .radius(16.)
+            .continuous_corners()
+            .clip_rounded(16.)
+            .fill(c.panel)
+            .border_gradient(1., c.edge_top, c.edge)
+            .shadow(8., 32., c.shadow)
+            .on_background_press(|_: &mut State| {})
+            // A native page paints above Rune; it makes room for this frame (see `Browser::occlude`).
+            .on_layout(|s: &mut State, rect| {
+                if s.work_area && !s.narrow.get() && s.work_area_state.bench.overlay() && s.work_area_state.mini_chat.open {
+                    s.browser.occlude(Some(rect));
+                }
+            })
+            .child(body);
+        if !compact {
+            chat = chat.h(h);
+        }
+        let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
+        return frame(root.child(slot(panel_frame(page.child(float), &c))));
+    }
+    if bench_split && let Some(page) = work_pane {
+        // The handle lives in the gutter, clear of the native browser child view.
+        let handle = el().key("work-area-resize")
+            .pin(None, Some(0.), Some(right + inset + bench_width), Some(0.))
+            .w(inset).center().frame_motion(RAIL_MOTION)
+            .role("separator").label("Resize work area")
+            .help("Drag to resize, or use the arrow keys")
+            .cursor(Cursor::ResizeColumn).focusable(true)
+            .focus_fill(c.hover).hover_fill(c.hover)
+            .on_drag(move |s: &mut State, d, _| s.work_area_state.bench.resize(bench_row, d.phase, d.dx, d.cancelled()))
+            .on_key(move |s: &mut State, ev, _| {
+                let by = if ev.mods.shift { 64. } else { 16. };
+                match ev.key {
+                    Key::Left => s.work_area_state.bench.nudge_width(bench_row, by),
+                    Key::Right => s.work_area_state.bench.nudge_width(bench_row, -by),
+                    _ => return false,
+                }
+                true
+            })
+            .child(el().size(2., 28.).radius(1.).fill(c.edge));
+        return frame(root.child(slot(panel_frame(body, &c))).child(slot(panel_frame(page, &c))).child(handle));
+    }
+
+    frame(root.child(slot(panel_frame(body, &c))))
+}
+
+/// The mini chat's header: a drag handle with the conversation's mark (arrow keys move it too),
+/// then compact/expand and hide.
+fn mini_chat_header(s: &State, project: Option<&Channel>, c: &Colors, area: [f32; 2]) -> El {
+    let minimized = s.work_area_state.mini_chat.minimized;
+    let small = |key: &str, name: &str, body: El, press: fn(&mut State)| {
+        el().key(key)
+            .size(26., 26.)
+            .center()
+            .radius(7.)
+            .continuous_corners()
+            .role("button")
+            .label(name)
+            .help(name)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .hover_fill(c.hover)
+            .on_press(move |s: &mut State| press(s))
+            .child(body)
+    };
+    let size_button = small(
+        "mini-chat-size",
+        if minimized { "Expand mini chat" } else { "Minimize mini chat" },
+        if minimized {
+            glyph(&crate::work_area_view::ICON_PLUS, 13., c.secondary)
+        } else {
+            el().w(11.).h(1.5).radius(1.).fill(c.secondary)
+        },
+        |s| {
+            let m = &mut s.work_area_state.mini_chat;
+            m.minimized = !m.minimized;
+        },
+    )
+    .expanded(!minimized);
+    let close = small("mini-chat-close", "Hide mini chat", glyph(&icons::CLEAR, 11., c.secondary), |s| {
+        s.work_area_state.mini_chat.open = false;
+    });
+    row()
+        .key("mini-chat-header")
+        .w_full()
+        .h(40.)
+        .items_center()
+        .child(
+            row()
+                .key("mini-chat-move")
+                .grow(1.)
+                .h_full()
+                .pl(60.)
+                .justify_center()
+                .items_center()
+                .role("button")
+                .label("Move mini chat")
+                .help("Drag to move, or use the arrow keys")
+                .cursor(Cursor::Grab)
+                .focusable(true)
+                .on_drag(move |s: &mut State, d, _| {
+                    let cancelled = d.cancelled();
+                    s.work_area_state.mini_chat.drag(area, d.phase, d.dx, d.dy, cancelled);
+                })
+                .on_key(move |s: &mut State, ev, _| {
+                    let step = if ev.mods.shift { 64. } else { 16. };
+                    let (dx, dy) = match ev.key {
+                        Key::Left => (-step, 0.),
+                        Key::Right => (step, 0.),
+                        Key::Up => (0., -step),
+                        Key::Down => (0., step),
+                        _ => return false,
+                    };
+                    s.work_area_state.mini_chat.nudge(area, dx, dy);
+                    true
+                })
+                .child(mark(s, project, 22., c)),
+        )
+        .child(row().w(60.).pr(8.).gap(2.).justify_end().items_center().child(size_button).child(close))
 }
 
 /// One optimistic user message from the moment it is sent: plain while traveling or waiting
 /// for history confirmation, then with the host's error and Retry / Edit if it failed.
 fn outgoing_bubble(
+    s: &State,
     entry: &outbox::OutboxEntry,
     primary_failed: bool,
     c: &Colors,
@@ -1999,16 +2400,26 @@ fn outgoing_bubble(
                 .max_lines(8)
                 .selectable(true),
         );
+    let dim = |node: El| if error.is_some() { node.layer_opacity(0.7) } else { node };
     let mut item = col()
         .key(format!("outgoing/{}", entry.id))
         .w(column)
         .gap(6.)
-        .items_end()
-        .child(if error.is_some() {
-            bubble.layer_opacity(0.7)
-        } else {
-            bubble
-        });
+        .items_end();
+    if let outbox::DeliveryTarget::Addressed(to) = &entry.target {
+        item = item.child(addressed_label(s, to, format!("outgoing/{}/recipient", entry.id), c));
+    }
+    if let Some(reply) = &entry.reply {
+        item = item.child(message_actions::quote(reply, c).max_w(bubble_width));
+    }
+    // A message of files alone has no text bubble, only its files.
+    if !entry.text.is_empty() {
+        item = item.child(dim(bubble));
+    }
+    if !entry.attachments.is_empty() {
+        let key = format!("outgoing/{}", entry.id);
+        item = item.child(dim(composer_files::sent_files(s, &key, &entry.attachments, bubble_width, true, c)));
+    }
     if let Some(error) = error {
         let retry_key = if primary_failed {
             "retry-send".to_owned()
@@ -2064,6 +2475,9 @@ fn outgoing_bubble(
         item = item.child(label("Sending…", META, c.muted));
     } else if entry.is_queued() {
         item = item.child(label("Queued…", META, c.muted));
+    } else if entry.is_confirmed() {
+        // Delivery is all this says; Working follows only once the run is confirmed.
+        item = item.child(label("Sent", META, c.muted));
     }
     item
 }

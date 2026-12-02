@@ -189,9 +189,21 @@ fn startup() -> Result<(), Option<String>> {
 
 fn open(saved: Saved) -> Result<(), String> {
     crate::display::require_window()?;
+    let host_instance = match &saved {
+        Saved::Host { instance_id } => Some(instance_id.clone()),
+        Saved::Paired { .. } => None,
+    };
+    let hosting_here = host_instance.is_some();
     let mut session = connection::start(saved)?;
+    if let (Some(instance), Some(bundle)) = (host_instance, crate::local_host::bundled_host()) {
+        if let Some(endpoint) = session.record["endpoint"].as_str() {
+            let expected = instance.clone();
+            tot_rune::start_host_update_controller(endpoint.to_owned(), instance, bundle,
+                move |bundle, version| crate::local_host::install_update(bundle, version, &expected));
+        }
+    }
     let record = session.record.to_string();
-    let result = tot_rune::run_from_reader(record.as_bytes());
+    let result = tot_rune::run_desktop(record.as_bytes(), hosting_here);
     session.finish();
     result
 }

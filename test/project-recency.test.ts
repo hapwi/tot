@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { pinnedProjects, rememberProjectActivity, savedProjectActivity, setProjectPinned, sortProjectChannels } from "../src/project-recency.ts";
+import { ownedShellProjectActivity, pinnedProjects, rememberProjectActivity, savedProjectActivity, setProjectPinned, sortProjectChannels } from "../src/project-recency.ts";
 import { Store } from "../src/store.ts";
 
 test("visits and worker updates share a persistent order scoped to their host", (t) => {
@@ -44,4 +44,29 @@ test("project pins survive reopening, preserve recency and stay scoped to their 
   assert.equal(setProjectPinned(store, "host", "a", false), true);
   assert.equal(setProjectPinned(store, "host", "a", false), false);
   assert.deepEqual(order("host"), ["b", "c", "a"]);
+});
+
+test("the owned Tot shell records real project work without relying on external agent inventory", () => {
+  const blank = (id: string, projectId: string, parent: string | null = null) => ({
+    id, projectId, deletedAt: null, latestRunId: null as string | null, activeRunId: null,
+    lineage: { parentThreadId: parent, relationshipToParent: parent ? "subagent" : null },
+    latestVisibleMessage: null,
+    updatedAt: "2026-12-04T01:00:00Z", // Pure shell metadata is not work evidence.
+  });
+  const owners = new Map([["bot-a", "a"], ["bot-b", "b"], ["bot-empty", "empty"]]);
+  const observed = ownedShellProjectActivity("tot-host", [
+    { ...blank("bot-a", "a"), latestUserAuthoredMessageAt: "2026-12-02T01:00:00Z" },
+    { ...blank("agent", "a", "bot-a"), latestRunId: "run",
+      latestRunCompletedAt: "2026-12-02T02:00:00Z" },
+    { ...blank("bot-b", "b"), latestRunId: "run",
+      latestRunRequestedAt: "2026-12-02T03:00:00Z" },
+    { ...blank("foreign-worker", "b", "bot-a"), latestRunId: "foreign",
+      latestRunCompletedAt: "2026-12-03T02:00:00Z" },
+    { ...blank("unowned", "a"), latestRunId: "foreign",
+      latestRunCompletedAt: "2026-12-03T02:00:00Z" },
+    blank("bot-empty", "empty"),
+  ], new Set(["a", "b", "empty"]), (thread) => owners.get(thread));
+  assert.deepEqual(observed, { environmentId: "tot-host", latestByProject: {
+    a: "2026-12-02T02:00:00Z", b: "2026-12-02T03:00:00Z",
+  } });
 });

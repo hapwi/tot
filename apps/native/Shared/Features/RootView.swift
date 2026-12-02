@@ -4,14 +4,17 @@ struct RootView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section: TotSection?
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
     /// Tot chat pushed over the Rune workspace, for the session it belongs to.
     @State private var chatSession: ObjectIdentifier?
-    /// The Channels explanation pushed over Tot chat when Rune cannot open.
-    @State private var channelsSession: ObjectIdentifier?
+    @State private var channelsOpen = false
+    @State private var runeUnavailable: ObjectIdentifier?
+    @State private var channelThread: WorkerReference?
     @State private var questionTarget: String?
     @State private var activityLink: URL?
     @State private var activityProject: ProjectActivity?
@@ -19,7 +22,56 @@ struct RootView: View {
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
 
-    var body: some View { content.modifier(CompanionActivity()) }
+    var body: some View {
+        ZStack(alignment: direction == .leftToRight ? .leading : .trailing) {
+            content.accessibilityHidden(channelsOpen)
+            if channelsOpen {
+                Color.black.opacity(0.22).ignoresSafeArea()
+                    .onTapGesture { setChannelsOpen(false) }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                GeometryReader { proxy in
+                    ChannelsDrawer(
+                        workspaceUnavailable: runeUnavailable != nil,
+                        close: { setChannelsOpen(false) },
+                        retry: { runeUnavailable = nil; store.reconnect() },
+                        main: { setChannelsOpen(false); showChat() },
+                        usage: { setChannelsOpen(false); section = .limits },
+                        settings: { setChannelsOpen(false); section = .settings },
+                        openChannel: { channel in setChannelsOpen(false); channelThread = channel }
+                    )
+                    .frame(width: min(320, proxy.size.width * 0.84))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: direction == .leftToRight ? .leading : .trailing)
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: direction == .leftToRight ? .leading : .trailing))
+            }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded(handleChannelSwipe))
+        .modifier(CompanionActivity())
+    }
+
+    private func setChannelsOpen(_ open: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { channelsOpen = open }
+    }
+
+    private func handleChannelSwipe(_ value: DragGesture.Value) {
+        let horizontal = value.translation.width
+        guard abs(horizontal) > abs(value.translation.height) * 1.5 else { return }
+        if channelsOpen && horizontal < -32 {
+            setChannelsOpen(false)
+        } else if !channelsOpen && !runeIsRoot && store.connection != nil && !showPairing
+                    && store.phase != "Pairing required" && value.startLocation.x <= 25 && horizontal > 36 {
+            setChannelsOpen(true)
+        }
+    }
+
+    private var channelButton: some View {
+        Button("Channels", systemImage: "sidebar.left") { setChannelsOpen(true) }
+            .accessibilityIdentifier("tot.channels")
+    }
 
     private var sessionID: ObjectIdentifier? { store.api.map(ObjectIdentifier.init) }
 
@@ -37,7 +89,11 @@ struct RootView: View {
                     }
             } else if store.state == nil {
                 ConnectionStatusView(showPairing: $showPairing)
-            } else if let api = store.api, RuneWorkspaceView.canOpen(api.record) {
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) { channelButton }
+                        ToolbarItem(placement: .topBarTrailing) { moreMenu(includeNativeChat: false) }
+                    }
+            } else if let api = store.api, runeIsRoot {
                 // Rune owns the paired iPhone Tot chat, channels and approvals. Native Swift chat
                 // stays available as an explicit secondary action for attachments, dictation and
                 // notification jumps.
@@ -46,24 +102,22 @@ struct RootView: View {
                         if ObjectIdentifier(api) == selected { conversation }
                     }
             } else {
-                // Without a usable paired connection Rune cannot open; Channels explains why.
                 conversation
                     .toolbar {
-                        if store.api != nil {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("Channels", systemImage: "sidebar.left") { channelsSession = sessionID }
-                                    .accessibilityIdentifier("tot.channels")
-                            }
-                        }
+                        ToolbarItem(placement: .topBarLeading) { channelButton }
                     }
-                    .navigationDestination(item: $channelsSession) { selected in
-                        if let api = store.api, ObjectIdentifier(api) == selected {
-                            RuneWorkspaceView(connection: api.record)
-                                .navigationTitle("Channels")
-                                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+        .sheet(item: $channelThread) { thread in
+            NavigationStack {
+                WorkerThreadView(worker: thread)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { channelThread = nil }
                         }
                     }
             }
+            .sheetSizing(expandable: true)
         }
         .id(sessionID)
         .sheet(item: $section) { selected in
@@ -71,9 +125,7 @@ struct RootView: View {
                 destination(selected)
                     .inlineNavigationTitle()
                     .toolbar {
-                        if selected != .settings {
-                            ToolbarItem(placement: .cancellationAction) { Button("Done") { section = nil } }
-                        }
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { section = nil } }
                     }
             }
             .accessibilityAction(.escape) { section = nil }
@@ -130,11 +182,13 @@ struct RootView: View {
     }
 
     /// Whether Rune is this session's root, with Tot chat pushed over it.
-    private var runeIsRoot: Bool { store.api.map { RuneWorkspaceView.canOpen($0.record) } ?? false }
+    private var runeIsRoot: Bool {
+        store.api.map { ObjectIdentifier($0) != runeUnavailable && RuneWorkspaceView.canOpen($0.record) } ?? false
+    }
 
     /// Brings Tot chat forward for a jump, question or composer request.
     private func showChat() {
-        channelsSession = nil
+        setChannelsOpen(false)
         chatSession = runeIsRoot ? sessionID : nil
     }
 
@@ -164,19 +218,26 @@ struct RootView: View {
     }
 
     private func runeWorkspace(_ api: BackendClient) -> some View {
-        RuneWorkspaceView(connection: api.record)
-            .ignoresSafeArea(.container)
-            .toolbar(.hidden, for: .navigationBar)
-            .overlay(alignment: .topTrailing) {
-                moreMenu(includeNativeChat: true)
-                    .padding(.top, 8)
-                    .padding(.trailing, 14)
+        // Only the Rune canvas extends behind system UI. The More menu must remain
+        // in SwiftUI's safe area with or without a visible navigation bar.
+        ZStack(alignment: .topTrailing) {
+            RuneWorkspaceView(connection: api.record) {
+                guard store.api === api else { return }
+                runeUnavailable = ObjectIdentifier(api)
             }
+            .ignoresSafeArea(.container)
+            moreMenu(includeNativeChat: true)
+                .padding(.top, 8)
+                .padding(.trailing, 14)
+        }
+        .toolbar(.hidden, for: .navigationBar)
     }
 
     private func clearHostNavigation() {
         chatSession = nil
-        channelsSession = nil
+        channelsOpen = false
+        channelThread = nil
+        runeUnavailable = nil
         showPairing = false
         section = nil
         questionTarget = nil
@@ -226,7 +287,7 @@ struct RootView: View {
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
-        channelsSession = nil
+        setChannelsOpen(false)
         showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
         if let group = store.projectActivity.first(where: { $0.id == key }) { activityProject = group }
         else if key.hasPrefix("thread:") {

@@ -612,7 +612,6 @@ fn lead_model_section<S: 'static>(
     c: &ThemeColors,
     busy: bool,
 ) -> El {
-    let can_write = s.client.scopes().can_write_settings;
     let mut section = col()
         .w_full()
         .gap(8.)
@@ -638,44 +637,8 @@ fn lead_model_section<S: 'static>(
     };
 
     let ready = lm.ready_providers();
-    let current_label = if lm.is_coordinator_managed() {
-        if lm.coordinator_backend.as_deref() == Some("paused") {
-            "Coordinator paused".to_owned()
-        } else {
-            lm.coordinator_selection_label
-                .clone()
-                .unwrap_or_else(|| "Coordinator choice required".into())
-        }
-    } else if let Some(sel) = &lm.selection {
-        let matched = ready
-            .iter()
-            .find(|p| p.provider_instance_id == sel.provider_id)
-            .and_then(|p| p.models.iter().find(|m| m.id == sel.model_id));
-        if let Some(m) = matched {
-            m.display_label().to_owned()
-        } else {
-            let title = if sel.model_title.is_empty() {
-                &sel.model_id
-            } else {
-                &sel.model_title
-            };
-            format!("{title} (unavailable)")
-        }
-    } else if !ready.is_empty() {
-        "Choose a model".to_owned()
-    } else {
-        "No ready models in Tot".to_owned()
-    };
-
-    let locked_reason = if lm.is_coordinator_managed() {
-        Some("Managed by the Tot coordinator in Host & devices.")
-    } else if lm.active_work {
-        Some("Locked while work is running. Finish or reconcile the current work first.")
-    } else if !can_write {
-        Some("Changing the lead model requires settings:write access.")
-    } else {
-        None
-    };
+    let current_label = s.lead_model_label().unwrap_or_default();
+    let locked_reason = s.lead_model_lock();
 
     let picker_disabled = busy || locked_reason.is_some() || ready.is_empty();
 

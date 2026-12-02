@@ -507,6 +507,26 @@ test("a steered project bot turn retains both requests and publishes one reply",
   assert.deepEqual([...f.replies.keys()], ["act-as-reply:shared-run"]);
 });
 
+test("a direct project reply after a main-chat request stays in the project across restart", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await f.threads.send(bot.id, "Review the desktop.", "desktop", "desktop");
+  f.projection.runs.push({ id: "shared-run", userMessageId: first.messageId!, status: "running" });
+  const correction = await f.threads.send(bot.id, "Focus on the toolbar.", "correction", "correction", [], { projectConversation: true });
+  assert.equal(correction.threadId, first.threadId);
+  assert.equal(f.messages.at(-1)?.deliveryIntent, "steer_or_start");
+  f.projection.messages.push({ id: correction.messageId, role: "user", runId: "shared-run" });
+  f.projection.runs[0]!.status = "completed";
+  f.projection.turnItems.push({
+    id: "answer", type: "assistant_message", runId: "shared-run", text: "The toolbar is verified.",
+  });
+  f.restart();
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  for (const messageId of [first.messageId, correction.messageId])
+    assert.equal(f.store.get(`act-as-outcome:${messageId}`), "completed");
+  assert.deepEqual([...f.replies.keys()], []);
+});
+
 test("automatic project follow-through posts the result without echoing its progress", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);

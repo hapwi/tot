@@ -14,6 +14,7 @@ import { actingFor, bindActingFor } from "../src/acting-for.ts";
 import { sharedProjectWork } from "../foundry/workspace.ts";
 import { managedWorkspaceRoot } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { controlProjectWorker, pausedForDiscard } from "../src/chat/project-worker-control.ts";
+import { rememberStoppedAgent } from "../src/job-control.ts";
 import {
   isTotConversationThread,
   totChatApplicationInstructions,
@@ -1661,6 +1662,78 @@ test("discard requires the same pause request or its exact selected idle owner",
   assert.equal(pausedForDiscard(stop, { ...worker, pendingRuntimeRequest: {} }, "cleanup"), false);
   assert.equal(pausedForDiscard({ ...stop, pausedQueueRunIds: ["queued"] }, worker, "cleanup"), false);
   assert.equal(pausedForDiscard(stop, { ...worker, id: "another" }, "cleanup"), false);
+});
+
+test("native owner retires an exact pause and cancels only an exact queued message", async (t) => {
+  const f = fixture(t);
+  const threadId = "worker";
+  const environmentId = "native";
+  const paused = nativeRun("current", threadId, "interrupted", { ordinal: 4 });
+  const queued = nativeRun("selected", threadId, "queued", { ordinal: 6, queueHeld: true });
+  const other = nativeRun("other-held", threadId, "queued", { ordinal: 7, queueHeld: true });
+  const worker = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "project" }),
+    runs: [paused, queued, other],
+    messages: [nativeMessage(queued.userMessageId!, { threadId, runId: queued.id })],
+  });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, {
+    environmentId, threadId, runId: paused.id, projectId: "project",
+    originId: "input", route: "worker", dispatch: "accepted",
+  });
+  f.store.set(`stopped-run:${paused.id}`, { threadId, stopMode: "pause" });
+  const saved = { environmentId, threadId, runId: paused.id, status: "interrupted" };
+  f.store.set("paused-agents", [saved, { ...saved, environmentId: "another-environment" }]);
+  const commands: ChatCommand[] = [];
+  t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    commands.push(command);
+    if (command.type === "queued-run.cancel" && command.runId === queued.id) {
+      queued.status = "cancelled";
+      throw new Error("The acceptance response timed out.");
+    }
+    throw new Error("Unexpected command");
+  });
+  const target = { environmentId, threadId };
+  await assert.rejects(controlProjectWorker(f.chat,
+    { ...target, action: "stop", runId: queued.id }), /no longer the worker’s paused run/);
+  await assert.rejects(controlProjectWorker(f.chat, {
+    ...target, action: "cancel-queued", runId: paused.id,
+  }), /no longer queued/);
+  await assert.rejects(controlProjectWorker(f.chat, {
+    ...target, action: "cancel-queued", runId: other.id,
+  }), /not an independently cancellable queued message/);
+  await assert.rejects(controlProjectWorker(f.chat, {
+    ...target, environmentId: "another-environment", action: "cancel-queued", runId: queued.id,
+  }), /current Tot host/);
+  await assert.rejects(controlProjectWorker(f.chat, {
+    ...target, action: "cancel-queued", runId: queued.id,
+  }, undefined, "project-bot"), /supported worker action/);
+  assert.equal(commands.length, 0);
+
+  assert.equal((await controlProjectWorker(f.chat, {
+    ...target, action: "cancel-queued", runId: queued.id,
+  })).status, "confirmed");
+  assert.equal(commands.length, 1);
+  assert.deepEqual(commands[0], {
+    type: "queued-run.cancel",
+    commandId: commands[0]?.commandId,
+    threadId,
+    runId: queued.id,
+  });
+  assert.equal(other.status, "queued");
+  assert.equal(other.queueHeld, true);
+  assert.equal((await controlProjectWorker(f.chat, {
+    ...target, action: "read",
+  })).status, "paused");
+  assert.equal((await controlProjectWorker(f.chat, {
+    ...target, action: "stop", runId: paused.id,
+  })).status, "confirmed");
+  assert.equal((await controlProjectWorker(f.chat, {
+    ...target, action: "read",
+  })).status, "interrupted");
+  rememberStoppedAgent(f.store, saved, "pause");
+  assert.deepEqual(f.store.get("paused-agents"), [{ ...saved, environmentId: "another-environment" }]);
+  assert.equal(commands.length, 1, "stopping an already-paused run must not restart, re-interrupt or release others");
 });
 
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {

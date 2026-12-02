@@ -388,15 +388,43 @@ function isLocalProjectedRow(
   return row.visibility === "local" || String(row.sourceThreadId) === String(projection.thread.id);
 }
 
+function pendingRuntimeRequestIds(
+  projection: OrchestrationV2ThreadProjection,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const request of projection.runtimeRequests) {
+    if (request.status === "pending") {
+      ids.add(String(request.id));
+    }
+  }
+  return ids;
+}
+
+function isRetainedDependencyTurnItem(
+  item: OrchestrationV2TurnItem,
+  threadId: ThreadId | string,
+  pendingRequestIds: ReadonlySet<string>,
+): boolean {
+  if (item.type === "run_interrupt_request") {
+    return true;
+  }
+  return (
+    (item.type === "approval_request" || item.type === "user_input_request") &&
+    String(item.threadId) === String(threadId) &&
+    pendingRequestIds.has(String(item.requestId))
+  );
+}
+
 /**
- * Keep every small request item from the full projection even when it sits
- * outside the recent visible window, so a later history page that introduces
- * the matching result still has the request available for live attempt/run
- * reducers.
+ * Keep every small interrupt-request item and every pending runtime-request
+ * prompt/question item from the full projection even when it sits outside the
+ * recent visible window, so reducers and live decision controls always have the
+ * exact request prompt and options available.
  */
-function retainedInterruptRequestTurnItems(
+function retainedDependencyTurnItems(
   projection: OrchestrationV2ThreadProjection,
   visible: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  pendingRequestIds: ReadonlySet<string>,
 ): OrchestrationV2TurnItem[] {
   const visibleLocalIds = new Set<string>();
   for (const row of visible) {
@@ -407,7 +435,7 @@ function retainedInterruptRequestTurnItems(
 
   const retained: OrchestrationV2TurnItem[] = [];
   for (const item of projection.turnItems) {
-    if (item.type !== "run_interrupt_request") {
+    if (!isRetainedDependencyTurnItem(item, projection.thread.id, pendingRequestIds)) {
       continue;
     }
     if (visibleLocalIds.has(String(item.id))) {
@@ -518,10 +546,11 @@ export function buildBoundedThreadProjection(input: {
   };
   const latestLocalTurnOrdinal = computeLatestLocalTurnOrdinal(input.projection.turnItems);
 
+  const pendingRequestIds = pendingRuntimeRequestIds(controlProjection);
   const dependencyReserve = (() => {
     let reserve = 0;
     for (const item of controlProjection.turnItems) {
-      if (item.type === "run_interrupt_request") {
+      if (isRetainedDependencyTurnItem(item, threadId, pendingRequestIds)) {
         reserve += bytesOfJson(item);
       }
     }
@@ -549,9 +578,10 @@ export function buildBoundedThreadProjection(input: {
   });
   const visibleTurnItems = renumberPositions(window.items);
   const windowTurnItems = localTurnItemsForVisibleWindow(controlProjection, visibleTurnItems);
-  const dependencyTurnItems = retainedInterruptRequestTurnItems(
+  const dependencyTurnItems = retainedDependencyTurnItems(
     controlProjection,
     visibleTurnItems,
+    pendingRequestIds,
   );
   const turnItemById = new Map<string, OrchestrationV2TurnItem>();
   for (const item of windowTurnItems) {

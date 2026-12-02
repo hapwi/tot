@@ -108,6 +108,47 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertEqual(editor.value as? String ?? "", "")
     }
 
+    func testChannelsDrawerKeepsRecoveryAndHostUpdatesReachable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_RECONNECT_FIXTURE"] = "1"
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["tot.connecting"].firstMatch.waitForExistence(timeout: 10))
+        let button = app.buttons["tot.channels"]
+        XCTAssertTrue(button.isHittable)
+        button.tap()
+        let drawer = app.descendants(matching: .any)["tot.channels.drawer"].firstMatch
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5))
+        XCTAssertLessThan(drawer.frame.minX, 20)
+        XCTAssertLessThan(drawer.frame.maxX, app.frame.maxX)
+        XCTAssertTrue(app.buttons["tot.channels.retry"].isHittable)
+        XCTAssertTrue(app.buttons["tot.channels.usage"].isHittable)
+        app.buttons["tot.channels.close"].tap()
+        XCTAssertTrue(drawer.waitForNonExistence(timeout: 5))
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.025, dy: 0.45))
+        let inside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.45))
+        edge.press(forDuration: 0.05, thenDragTo: inside)
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5), "Leading swipe opens the physical-left drawer")
+        app.buttons["tot.channels.main"].tap()
+        XCTAssertTrue(drawer.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["tot.connecting"].firstMatch.exists)
+
+        button.tap()
+        app.buttons["tot.channels.settings"].tap()
+        XCTAssertTrue(drawer.waitForNonExistence(timeout: 5))
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Host updates")
+        let updates = app.buttons["Host updates"].firstMatch
+        XCTAssertTrue(updates.waitForExistence(timeout: 5))
+        updates.tap()
+        XCTAssertTrue(app.navigationBars["Host updates"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["tot.host-updates.status"].exists)
+        XCTAssertFalse(app.buttons["tot.host-updates.install"].exists, "An offline fixture cannot install an update")
+    }
+
     func testNativeSettingsSections() {
         continueAfterFailure = false
         let app = XCUIApplication()

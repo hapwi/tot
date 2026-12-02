@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 type Crate = {
@@ -29,6 +29,7 @@ async function noticeFiles(dir: string) {
 }
 
 export async function writeRuneNotices(root: string, rustTarget: string, resources: string) {
+  await copyFile(join(root, "desktop/browser-filter-lists.NOTICE.txt"), join(resources, "browser-filter-lists.NOTICE.txt"));
   const manifest = join(root, "apps/rune/Cargo.toml");
   const metadata: Resolution = JSON.parse(execFileSync("cargo", [
     "metadata", "--locked", "--format-version", "1", "--filter-platform", rustTarget,
