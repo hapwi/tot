@@ -1,4 +1,5 @@
 mod host;
+mod icons;
 mod transcript;
 pub use host::Connection;
 use host::{Catalog, Host};
