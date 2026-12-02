@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.79.0 - release candidate
+## 0.79.0 - 2026-12-02
+
+Published as [`v0.79.0`](https://github.com/hapwi/tot/releases/tag/v0.79.0) from `bd6b75f048253c39066da85532098329ceca1bd6`. GitHub marked release `466244909` Latest stable with twelve verified assets.
 
 Project Channels brings conversations and active work into one workspace.
 
