@@ -234,7 +234,7 @@ export function planGroups(
         actor: board.owner,
         runId,
         files: [...files.values()],
-      });
+      }, board);
       group = {
         id,
         head: board.head,
@@ -320,11 +320,11 @@ export function reconcileGroup(
       const newBase = saveSnapshot(store, {
         parent: null, reason: "Publication base from " + target.commit, actor,
         runId, files: base,
-      });
+      }, board);
       const snapshot = saveSnapshot(store, {
         parent: newBase, reason: "Reconciled publication review", actor,
         runId, files,
-      });
+      }, board);
       saved = {
         ...original, id: group, head: board.head, base: newBase, snapshot,
         contributions: original.contributions ??

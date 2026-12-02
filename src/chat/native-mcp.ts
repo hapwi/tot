@@ -1,7 +1,8 @@
+import { projectResetTool, runProjectReset } from "./project-reset.ts";
 import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
 import { projectReview } from "../../foundry/project-review.ts";
 import { recordFoundryAuditPage } from "./foundry-audit-progress.ts";
-import { hasPendingPublicationReview, resolveProjectBotDiscardAuthority, resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
+import { resolveResetAuthority, hasPendingPublicationReview, resolveProjectBotDiscardAuthority, resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
 import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
 import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
 import { previewServices } from "../../foundry/processes.ts";
@@ -230,6 +231,7 @@ export class NativeMcp {
       projectWorkersTool,
       projectPreviewTool,
       projectReviewTool,
+      projectResetTool,
       projectWorkerControlTool,
       ...catalog
         .filter((tool) => tool.name !== "t3_thread_wait" && !projectBotExecutionTool(tool.name))
@@ -714,7 +716,8 @@ export class NativeMcp {
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
     const previewCommand = projectBot && name === projectPreviewTool.name;
-    const foundryReview = projectBot && name === projectReviewTool.name;
+    const reset = projectBot && name === projectResetTool.name;
+    const foundryReview = reset || (projectBot && name === projectReviewTool.name);
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
     if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand && !foundryReview)
@@ -773,6 +776,31 @@ export class NativeMcp {
           throw new Error("This project review is unavailable, stopped or held.");
       };
       guardReview();
+      if (reset) {
+        if (Object.keys(args).length) throw new Error("Reset uses the scope in the original message.");
+        const authority = await resolveResetAuthority(this.chat, request, await this.childScope(claims, true), activeRun);
+        const current = () => {
+          guardReview();
+          authority.assertCurrent();
+          const ceilings = [this.chat.requireSession().selection.runtimeMode, this.chat.store.get("chat-access-ceiling")];
+          if (projection.thread.runtimeMode !== "full-access" || ceilings.some((mode) => mode != null && mode !== "full-access"))
+            throw new Error("Project reset requires full access.");
+        };
+        const refresh = async () => {
+          const live = await this.childScope(claims, true);
+          const binding = projectBotBinding(this.chat.store, env, live, activeRun.id);
+          if (live.thread.runtimeMode !== "full-access" || live.thread.interactionMode === "plan" ||
+              binding?.originId !== request?.originId || binding?.dispatch !== request?.dispatch ||
+              !live.runs.some((r) => r.id === activeRun.id && r.providerThreadId === activeRun.providerThreadId &&
+                ["preparing", "starting", "running", "waiting"].includes(r.status)) ||
+              (await resolveResetAuthority(this.chat, binding, live, activeRun)).key !== authority.key)
+            throw new Error("The project cleanup instruction changed.");
+          current();
+        };
+        const value = await runProjectReset(this.chat, { environmentId: env, projectId: project!.id,
+          root: project!.workspaceRoot, managedRoot: managedWorkspaceRoot(runtime.secretFile, project!.id), threadId }, authority, current, refresh);
+        return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+      }
       const value = await projectReview(this.chat.store, {
         environmentId: env, projectId: project!.id, root: project!.workspaceRoot,
         threadId, runId: activeRun.id, botThreads: this.chat.actAs!.threadIdsOf(bot!.id),

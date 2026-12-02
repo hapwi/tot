@@ -17,6 +17,7 @@ import {
   fileObject,
   readVersion,
   readCompactVersion,
+  readTextVersion,
   importCommit,
   importPaths,
   importTrackedFiles,
@@ -479,7 +480,7 @@ export function sharedProjectWork(
         files: seed.commit
           ? importCommit(store, sourceRoot, seed.commit, seed.paths, seed.tracked)
           : seed.tracked ? importTrackedFiles(store, sourceRoot) : importPaths(store, sourceRoot, seed.paths),
-      });
+      }, actor);
     };
     return store.transaction(() => {
       if (store.get<Board>(key)) {
@@ -870,7 +871,7 @@ export function sharedProjectWork(
         runId: actor.runId,
         reason: "Restore " + id + " · " + label(args.evidence, 2000),
         files: snapshotRecord(store, id).files,
-      });
+      }, actor);
       save(board);
       return visible(board);
     }
@@ -1237,7 +1238,7 @@ export function sharedProjectWork(
           actor: actor.threadId,
           runId: actor.runId,
           files: [...entries.values()],
-        });
+        }, actor);
       } else {
         if (task.status !== "applying")
           throw new Error("This handoff changed during review. Read its current state.");
@@ -1367,6 +1368,32 @@ export function sharedProjectWork(
           blob = fileObject(store, upload.parts);
         }
         delete file.upload;
+        file.versions.push({ blob, threadId: actor.threadId, runId: actor.runId, at: timestamp() });
+        task.status = "editing";
+      } else if (action === "edit") {
+        const file = task.files.find((entry) => entry.path === args.path);
+        const { version, oldText, newText } = args;
+        if (!board.initialSnapshot || !file || typeof version !== "string")
+          throw new Error("Read the version of an existing, assigned Foundry file before editing.");
+        if (typeof oldText !== "string" || !oldText || typeof newText !== "string" ||
+            oldText.includes("\0") || newText.includes("\0") ||
+            Buffer.byteLength(oldText) > maxBytes || Buffer.byteLength(newText) > maxBytes)
+          throw new Error("Supply a nonempty oldText and a newText of up to 256 KiB each.");
+        if (file.upload) throw new Error("Finish the file upload before editing it.");
+        const latest = lastBlob(file);
+        const previous = file.versions.length > 1 ? file.versions.at(-2)!.blob : file.base;
+        const replay = latest !== version && previous === version && file.versions.at(-1)?.runId === actor.runId;
+        if (latest !== version && !replay) throw new Error("Stale file version. Read the current proposal before editing.");
+        const source = readTextVersion(store, version, 2 * 1024 * 1024);
+        if (source === null) throw new Error("Use chunk to replace binary files or text over 2 MiB.");
+        const start = source.indexOf(oldText);
+        if (start === -1 || source.indexOf(oldText, start + 1) !== -1)
+          throw new Error("oldText must match exactly once. Read the file and include more context.");
+        const text = source.slice(0, start) + newText + source.slice(start + oldText.length);
+        const blob = hash(text);
+        if (blob === latest) return visible(board);
+        if (replay) throw new Error("Stale file version. Read the current proposal before editing.");
+        saveBytes(store, Buffer.from(text));
         file.versions.push({ blob, threadId: actor.threadId, runId: actor.runId, at: timestamp() });
         task.status = "editing";
       } else if (action === "write") {

@@ -936,6 +936,38 @@ test("a project bot delegates in its project and keeps authority when the native
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_preview"));
   assert.match(instructions, /Own reviewed Foundry publication in tot_foundry_review/);
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_foundry_review"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_project_reset"));
+  assert.equal((await f.invoke("tot_project_reset", { scope: "branches" }, claims)).result.isError, true);
+  git("branch", "-M", "main");
+  const expendable = join(f.directory, "scratch-tree");
+  git("worktree", "add", "-q", "-b", "unused", expendable);
+  writeFileSync(join(expendable, "draft.txt"), "in progress");
+  const resetActive = nativeRun("draft-run", "draft-worker", "running");
+  const resetPending = nativeRun("draft-next", "draft-worker", "queued");
+  const workerThread = nativeThread("draft-worker", { projectId: "project", worktreePath: expendable });
+  f.projections.set(workerThread.id, nativeProjection({ thread: workerThread, runs: [resetActive, resetPending] }));
+  const resetRoster = t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({ threads: [workerThread] }));
+  const resetStop = t.mock.method(f.chat, "command", async (command: ChatCommand) => {
+    if (command.type === "queued-run.cancel") { assert.equal(command.runId, resetPending.id); resetPending.status = "cancelled"; }
+    else if (command.type === "run.interrupt") { assert.equal(command.runId, resetActive.id); resetActive.status = "interrupted"; }
+    else throw new Error("Unexpected reset command");
+  });
+  f.parent.messages.push(nativeMessage("calendar-request", { threadId: f.parent.thread.id, role: "user",
+    createdBy: "user", creationSource: "web", text: "Remove all Git worktrees and local branches except main." }));
+  f.store.set("chat-access-ceiling", "approval-required");
+  assert.equal((await f.invoke("tot_project_reset", {}, claims)).result.isError, true);
+  assert.match(git("branch", "--list", "unused").toString(), /unused/);
+  f.store.set("chat-access-ceiling", "full-access");
+  const reset = await f.invoke("tot_project_reset", {}, claims);
+  assert.deepEqual(reset.result.structuredContent, { worktrees: 1, branches: 1, retained: [] }, JSON.stringify(reset));
+  assert.equal(resetActive.status, "interrupted");
+  assert.equal(resetPending.status, "cancelled");
+  resetRoster.mock.restore();
+  resetStop.mock.restore();
+  assert.equal(git("branch", "--list", "unused").toString().trim(), "");
+  git("branch", "unused");
+  assert.deepEqual((await f.invoke("tot_project_reset", {}, claims)).result.structuredContent, reset.result.structuredContent);
+  assert.equal(git("branch", "--list", "unused").toString().trim(), "unused");
   const reviews = await f.invoke("tot_foundry_review", { action: "list" }, claims);
   assert.deepEqual(reviews.result.structuredContent, { reviews: [], more: false }, JSON.stringify(reviews.result));
   f.store.set("stop:calendar-request", { reason: "User stopped" });

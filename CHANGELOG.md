@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ask your project bot to remove all secondary Git worktrees, including dirty or locked ones. Ask separately to delete local branches or include both in the same request. Tot keeps the main checkout.
+- “Reset Foundry to main” stops the project’s workspace workers, clears their workspaces and private snapshots, and starts the next workspace from local main. Files shared with another project stay available there.
+- Foundry opens a fresh preview faster. Workers can update a passage of text, create a file and remove a file in the same assignment.
+- Short worker updates show the outcome first. You can expand the result for commit and check details.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

@@ -1833,3 +1833,44 @@ test("Vite resolves private localhost and publishes its preview terminal through
   stopPreviewTerminal(owner, row.terminalId);
   await stopped;
 });
+
+test("a managed owner adds, edits and deletes files in one assignment with guarded retries", (t) => {
+  const f = setup(t), w = managedSource(f);
+  const sourceCommit = git(f.root, "rev-parse", "HEAD");
+  w.call("open", { sourceCommit });
+  const id = "files", path = "first.js";
+  w.call("assign", { id, title: "Update files", brief: "Revise", paths: [path, "new/added.txt", "second.js"], self: true });
+  const version = Reflect.get(w.call("read", { id, path }), "version");
+  const edit = { id, path, version, oldText: "first", newText: "updated" };
+  w.call("edit", edit);
+  const revision = w.board().revision;
+  w.call("edit", edit);
+  assert.equal(w.board().revision, revision);
+  assert.throws(() => w.call("edit", { ...edit, newText: "different" }), /Stale/);
+  w.call("write", { id, path: "new/added.txt", version: null, text: "abc abc" });
+  const added = Reflect.get(w.call("read", { id, path: "new/added.txt" }), "version");
+  assert.throws(() => w.call("edit", { id, path: "new/added.txt", version: added, oldText: "abc", newText: "" }), /exactly once/);
+  w.call("remove", { id, path: "second.js", version: Reflect.get(w.call("read", { id, path: "second.js" }), "version") });
+  w.call("handoff", { id, evidence: "Updated files" });
+  w.call("integrate", { id, revision: w.board().revision });
+  const copy = Reflect.get(w.call("materialize", { revision: w.board().revision }), "path");
+  assert.match(readFileSync(join(copy, path), "utf8"), /updated/);
+  assert.equal(readFileSync(join(copy, "new/added.txt"), "utf8"), "abc abc");
+  assert.equal(existsSync(join(copy, "second.js")), false);
+  assert.equal(readFileSync(join(f.root, path), "utf8"), "unfinished user work");
+});
+
+test("pinned imports stream large blobs, keep empty files and reject annotated tag objects", (t) => {
+  const f = setup(t), w = managedSource(f);
+  const bytes = Buffer.alloc(5 * 1024 * 1024 + 17, 0xa5);
+  writeFileSync(join(f.checkout, "large.bin"), bytes);
+  writeFileSync(join(f.checkout, "empty"), "");
+  git(f.checkout, "add", "large.bin", "empty");
+  git(f.checkout, "commit", "-qm", "Binary and empty files", "--", "large.bin", "empty");
+  git(f.checkout, "tag", "-am", "fixture", "release-fixture");
+  assert.throws(() => w.call("open", { sourceCommit: git(f.checkout, "rev-parse", "refs/tags/release-fixture") }), /exact Git commit/);
+  w.call("open", { sourceCommit: git(f.checkout, "rev-parse", "HEAD") });
+  const copy = Reflect.get(w.call("materialize", { revision: w.board().revision }), "path");
+  assert.deepEqual(readFileSync(join(copy, "large.bin")), bytes);
+  assert.equal(statSync(join(copy, "empty")).size, 0);
+});

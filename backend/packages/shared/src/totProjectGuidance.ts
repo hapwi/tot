@@ -18,7 +18,7 @@ export const localGitHandoffGuidance =
  * Shared by every Tot provider surface so desktop and iPhone answers follow one rule.
  */
 export const CHAT_PRESENTATION_GUIDE = [
-  "Presentation choice. Text first.",
+  "Presentation choice. Text first. Check available evidence yourself. Lead with the outcome in plain words. Keep commands, commit and snapshot IDs, and check logs in worker details unless requested or needed to resolve a blocker.",
   "Weather is a card by default. Use a compact native tot-result weather card for sourced current conditions and forecasts, including a quick temperature check. Honor explicit requests for text only or a custom weather visual.",
   "Outside weather, answer simple lookups, confirmations, conversational replies and single facts in prose.",
   "For other answers, use a native result card or an inline html_render visual only when comparison, a pattern, dense data or the user's request makes the answer clearer; an explicit request for a chart, card or visual always gets one.",

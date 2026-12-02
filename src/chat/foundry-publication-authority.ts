@@ -1,3 +1,4 @@
+import { projectResetIntent } from "./project-reset-intent.ts";
 import type { DiscardAuthority } from "../../foundry/discard.ts";
 import { createHash } from "node:crypto";
 import type { ShipmentScope, TrustedHostPublicationRequest } from "../../foundry/publication.ts";
@@ -68,6 +69,19 @@ async function verifiedProjectBotInput(
       throw new Error("The original chat instruction changed or is held.");
   };
   return { session, binding, target, text, main, message, assertCurrent };
+}
+
+export async function resolveResetAuthority(...args: Parameters<typeof verifiedProjectBotInput>) {
+  const verified = await verifiedProjectBotInput(...args);
+  const scope = verified && projectResetIntent(verified.text);
+  if (!verified || !scope) throw new Error("Specify whether to reset Foundry to main, remove all Git worktrees, or delete all local branches except main.");
+  const [, , projection, run] = args;
+  if (hasPendingPublicationReview(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
+      hasPendingPublicationReview(verified.main, verified.message.runId)) throw new Error("Resolve the open project decision first.");
+  verified.assertCurrent();
+  const key = createHash("sha256").update(JSON.stringify([verified.session.id, verified.binding.environmentId,
+    verified.message.id, scope])).digest("hex");
+  return { scope, key, assertCurrent: verified.assertCurrent };
 }
 
 export async function resolveProjectBotPublicationAuthority(

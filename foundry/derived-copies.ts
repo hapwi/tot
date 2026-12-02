@@ -10,16 +10,20 @@ import type { Board } from "./workspace.ts";
 // `materialize` writes `review-XXXXXX` copies of immutable snapshots into the managed checkout.
 // Nothing removed them, and any entry blocks retirement and discard.
 export const copyName = /^(?:\.reclaim-)?review-[A-Za-z0-9]{6}$/;
-const live = new Set<string>();
+const live = new Map<string, AbortController | undefined>();
 
 /** A check holds its copy so a concurrent cleanup cannot delete it out from under the sandbox. */
-export function holdDerivedCopy(path: string) {
-  live.add(path);
+export function holdDerivedCopy(path: string, controller?: AbortController) {
+  live.set(path, controller);
   return () => void live.delete(path);
 }
 
 export function workspaceCheckInUse(checkout: string) {
-  return [...live].some((path) => dirname(path) === checkout);
+  return [...live.keys()].some((path) => dirname(path) === checkout);
+}
+
+export function stopWorkspaceChecks(checkout: string) {
+  for (const [path, controller] of live) if (dirname(path) === checkout) controller?.abort();
 }
 
 type Scanned = { files: Map<string, { mode: number; size: number }>; bytes: number };

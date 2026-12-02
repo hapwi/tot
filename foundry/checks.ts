@@ -65,7 +65,8 @@ export async function checkProjectSnapshot(
   const copy = sharedProjectWork(store, actor, { ...args, action: "materialize" });
   if (!("path" in copy) || !copy.path || !("snapshot" in copy) || typeof copy.snapshot !== "string")
     throw new Error("Select a managed snapshot.");
-  const release = holdDerivedCopy(copy.path);
+  const controller = new AbortController();
+  const release = holdDerivedCopy(copy.path, controller);
   try {
     const system = ["/usr", "/bin", "/sbin", "/lib", "/lib64"]
       .filter(existsSync)
@@ -106,6 +107,7 @@ export async function checkProjectSnapshot(
         command,
       ],
       {
+        signal: controller.signal,
         timeout: 60000,
         killSignal: "SIGKILL",
         maxBuffer: 128 * 1024,

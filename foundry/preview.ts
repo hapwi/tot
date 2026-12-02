@@ -18,6 +18,7 @@ import { groupRecord, planGroups } from "./groups.ts";
 import {
   snapshotRecord,
   saveSnapshot,
+  chunkSize,
   importFile,
   writeSnapshotFile,
   type ProjectSnapshot,
@@ -47,7 +48,7 @@ const identity = (b: Pick<Board, "environmentId" | "projectId" | "checkout" | "o
     .update(JSON.stringify([b.environmentId, b.projectId, b.checkout, b.originId]))
     .digest("hex");
 export const previewKey = (b: Parameters<typeof identity>[0]) => "project-dev-preview:" + identity(b);
-export const previewDirectory = (store: Store, board: Board) =>
+export const previewDirectory = (store: Store, board: Parameters<typeof identity>[0]) =>
   join(realpathSync(store.directory), "project-previews", identity(board));
 export const previewStatus = (store: Store, board: Parameters<typeof identity>[0]) => store.get<Preview>(previewKey(board)) ?? null;
 /** Even an idle preview or an interrupted write protects this board from retirement. */
@@ -91,6 +92,7 @@ function disk(store: Store, root: string) {
   const cached = folders.get(root) ?? new Map<string, { stamp: string; file: Entry }>();
   const next = new Map<string, { stamp: string; file: Entry }>();
   const files = new Map<string, Entry>();
+  let buffer: Buffer | undefined;
   function scan(relative: string) {
     for (const child of readdirSync(join(root, relative), { withFileTypes: true })) {
       const path = relative ? relative + "/" + child.name : child.name;
@@ -100,7 +102,7 @@ function disk(store: Store, root: string) {
         const stat = lstatSync(join(root, path), { bigint: true });
         const stamp = [stat.dev, stat.ino, stat.ctimeNs, stat.size, stat.mode].join("/");
         const old = cached.get(path),
-          file = old?.stamp === stamp ? old.file : importFile(store, root, path);
+          file = old?.stamp === stamp ? old.file : importFile(null, root, path, buffer ??= Buffer.allocUnsafe(chunkSize));
         next.set(path, { stamp, file });
         files.set(path, file);
       } else throw new Error("Unexpected link or special file in preview: " + path);
@@ -299,7 +301,7 @@ export function updatePreview(
         runId,
         reason: "Combined development preview",
         files: [...tree.values()],
-      });
+      }, board);
     }
     const files = snapshotRecord(store, snapshot).files;
     assertPreviewInputs(files);
@@ -360,14 +362,15 @@ export function updatePreview(
       if (same(actual.get(name), file)) continue;
       const dest = join(path, name);
       mkdirSync(dirname(dest), { recursive: true });
-      if (realpathSync(dirname(dest)) !== dirname(dest))
+      if (realpathSync.native(dirname(dest)) !== dirname(dest))
         throw new Error("Preview path changed: " + name);
       const temp = join(dirname(path), ".write-" + randomUUID());
       try {
         writeSnapshotFile(store, file, temp);
         renameSync(temp, dest);
-      } finally {
+      } catch (error) {
         if (lstatSync(temp, { throwIfNoEntry: false })) unlinkSync(temp);
+        throw error;
       }
     }
     const jobs = previewQueue(store, board);

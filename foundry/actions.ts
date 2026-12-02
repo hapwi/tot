@@ -1,4 +1,5 @@
-import { freshProjectCommit, remoteBase } from "../backend/packages/shared/src/projectGitSource.ts";
+import { resetBaseKey } from "./snapshots.ts";
+import { localMain, freshProjectCommit, remoteBase } from "../backend/packages/shared/src/projectGitSource.ts";
 import { realpathSync } from "node:fs";
 import { previewCommandAction, type ProjectCommandScript } from "./commands.ts";
 import { advancePreview } from "./preview.ts";
@@ -56,11 +57,15 @@ export async function runProjectWork(
     return result;
   }
   let remoteCommit: string | null = null;
+  let reset: string | null = null;
+  const baseKey = resetBaseKey(actor.environmentId, actor.projectId);
   if (args.action === "open" && args.source === undefined && args.sourceCommit === undefined &&
       args.paths === undefined && args.workspace === undefined && args.snapshot === undefined &&
       isManagedTeamRoot(actor.managedRoot, realpathSync(actor.checkout)) &&
       !teamSummary(store, actor.environmentId, actor.checkout)) {
-    remoteCommit = await freshProjectCommit(actor.root);
+    reset = store.get<string>(baseKey);
+    remoteCommit = reset
+      ? await localMain(actor.root) : await freshProjectCommit(actor.root);
     guard();
   }
   let trusted: HostPublicationAuthority | null = null;
@@ -80,6 +85,7 @@ export async function runProjectWork(
     trusted.assertCurrent();
     operation = sharedProjectWork(store, actor, args, remoteCommit, trusted.request);
   }
+  if (reset && store.get(baseKey) === reset) store.delete(baseKey);
   if (["handoff", "import-handoff", "integrate", "status"].includes(String(args.action))) {
     guard();
     advancePreview(

@@ -21,6 +21,9 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import type { Store } from "../src/store.ts";
 
+export const resetBaseKey = (environment: string, project: string) =>
+  "foundry-main-base:" + JSON.stringify([environment, project]);
+
 export const chunkSize = 192 * 1024;
 type Entry = { path: string; blob: string; mode: number };
 export type ProjectSnapshot = {
@@ -218,10 +221,18 @@ function loadManifest(store: Store, id: string) {
   return { snapshot, depth: deltas.length };
 }
 
+/** Entries physically present in this record. Parent records are traced separately during cleanup. */
+export function storedSnapshotEntries(store: Store, id: string): Entry[] {
+  const record = store.get<StoredSnapshot>("project-version:snapshot:" + id);
+  if (!record) throw new Error("Unknown project snapshot.");
+  if ("changed" in record) return record.changed;
+  return "files" in record ? record.files : JSON.parse(inflateRawSync(Buffer.from(record.packedFiles, "base64")).toString("utf8"));
+}
+
 export function snapshotRecord(store: Store, id: string) {
   return loadManifest(store, id).snapshot;
 }
-export function saveSnapshot(store: Store, snap: ProjectSnapshot) {
+export function saveSnapshot(store: Store, snap: ProjectSnapshot, scope?: { projectId: string; environmentId: string }) {
   snap.createdAt = new Date().toISOString();
   snap.files.sort(byPath);
   const seen = new Set<string>();
@@ -260,24 +271,29 @@ export function saveSnapshot(store: Store, snap: ProjectSnapshot) {
     const packedFiles = deflateRawSync(fullManifest).toString("base64");
     if (packedFiles.length < fullSize) stored = { ...metadata, packedFiles };
   }
-  store.set("project-version:snapshot:" + id, stored);
+  store.set("project-version:snapshot:" + id, scope ? { ...stored, projectId: scope.projectId, environmentId: scope.environmentId } : stored);
   return id;
 }
-export function importFile(store: Store, root: string, path: string): Entry {
+// A preview scan only compares content. Pass a store when importing an actual version.
+export function importFile(store: Store | null, root: string, path: string, buffer?: Buffer): Entry {
   const filename = join(root, projectPath(path));
-  if (realpathSync(dirname(filename)) !== dirname(filename) || !lstatSync(filename).isFile())
+  if (realpathSync.native(dirname(filename)) !== dirname(filename) || !lstatSync(filename).isFile())
     throw new Error("Select regular files in the project.");
   const fd = openSync(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const start = fstatSync(fd, { bigint: true });
     const parts: string[] = [];
-    const buf = Buffer.alloc(chunkSize);
-    for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;)
-      parts.push(putChunk(store, buf.subarray(0, n)));
+    const hash = store ? null : createHash("sha256");
+    const buf = buffer ?? Buffer.allocUnsafe(chunkSize);
+    for (let n; (n = readSync(fd, buf, 0, buf.length, null)) > 0;) {
+      const bytes = buf.subarray(0, n);
+      if (store) parts.push(putChunk(store, bytes));
+      else hash!.update(bytes);
+    }
     const end = fstatSync(fd, { bigint: true });
     if (start.ctimeNs !== end.ctimeNs || start.size !== end.size)
       throw new Error("Source changed during import: " + path);
-    return { path, mode: Number(start.mode & 0o777n), blob: fileObject(store, parts) };
+    return { path, mode: Number(start.mode & 0o777n), blob: store ? fileObject(store, parts) : hash!.digest("hex") };
   } finally {
     closeSync(fd);
   }
@@ -321,7 +337,8 @@ export function importTrackedFiles(store: Store, root: string) {
 }
 
 export function importCommit(store: Store, root: string, commit: string, paths: string[], trackedOnly = false): Entry[] {
-  const git = (args: string[], io?: { input: string; output: number }) =>
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new Error("Provide the full Git commit ID.");
+  const git = (args: string[], io?: { input: string; output?: number }) =>
     execFileSync("git", ["--no-optional-locks", "--no-replace-objects", "-C", root, ...args], {
       env: {
         ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
@@ -333,18 +350,12 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
       input: io?.input,
       stdio: [io ? "pipe" : "ignore", io?.output ?? "pipe", "pipe"],
     });
-  let resolved: string;
+  let listed: Buffer;
   try {
-    resolved = git(["rev-parse", "--verify", "--end-of-options", commit + "^{commit}"])
-      .toString()
-      .trim();
+    listed = git(["ls-tree", "-r", "-l", "-z", commit + "^{commit}", "--", "."]);
   } catch {
-    throw new Error(
-      "The pinned source commit is not available in the registered repository: " + commit,
-    );
+    throw new Error("The pinned source commit is not available in the registered repository: " + commit);
   }
-  if (resolved !== commit) throw new Error("The source ID must identify an exact Git commit.");
-  const listed = git(["ls-tree", "-r", "-l", "-z", commit, "--", "."]);
   const listing = listed.toString("utf8");
   if (!Buffer.from(listing).equals(listed)) throw new Error("Git source paths must be UTF-8.");
   const requested = new Set(paths);
@@ -378,20 +389,56 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
   }
   for (const path of requested)
     if (!matched.has(path)) throw new Error("Source path not found at " + commit + ": " + path);
-  if (!files.length) {
-    if (trackedOnly) return [];
-    throw new Error("The pinned source contains no selected regular files.");
-  }
 
-  // Spool the Git batch to disk so a whole repository does not have to fit in a subprocess buffer.
+  const input = ["info " + commit, ...Array.from(blobs.keys(), (oid) => "contents " + oid)].join("\n") + "\n";
+  const header = (oid: string, size: number) => oid + " blob " + size + "\n";
+  const importBatch = (read: (size: number) => Buffer) => {
+    // ls-tree also accepts annotated tags. Verify the supplied ID itself in the same Git process.
+    const prefix = commit + " commit ";
+    if (read(prefix.length).toString("ascii") !== prefix)
+      throw new Error("The source ID must identify an exact Git commit.");
+    let digits = 0;
+    for (let byte = read(1)[0]; byte !== 10; byte = read(1)[0]) {
+      if (byte === undefined || byte < 48 || byte > 57 || ++digits > 20)
+        throw new Error("Invalid Git commit header.");
+    }
+    if (!digits) throw new Error("Invalid Git commit header.");
+    if (!files.length && !trackedOnly) throw new Error("The pinned source contains no selected regular files.");
+    for (const [oid, blob] of blobs) {
+      const expected = header(oid, blob.size);
+      if (read(expected.length).toString("utf8") !== expected)
+        throw new Error("Cannot read pinned Git blob: " + oid);
+      const parts: string[] = [];
+      for (let remaining = blob.size; remaining > 0; remaining -= chunkSize) {
+        const bytes = read(Math.min(remaining, chunkSize));
+        if (bytes.length !== Math.min(remaining, chunkSize)) throw new Error("Incomplete Git source batch.");
+        parts.push(putChunk(store, bytes));
+      }
+      blob.object = fileObject(store, parts);
+      if (read(1)[0] !== 10) throw new Error("Invalid Git source batch.");
+    }
+    return files.map(({ path, oid, mode }) => ({ path, mode, blob: blobs.get(oid)!.object! }));
+  };
+  let batchSize = 0;
+  for (const [oid, blob] of blobs) batchSize += header(oid, blob.size).length + blob.size + 1;
+  if (batchSize <= 4 * 1024 * 1024) {
+    const bytes = git(["cat-file", "--batch-command"], { input });
+    let offset = 0;
+    return importBatch((size) => {
+      const start = offset;
+      offset += size;
+      return bytes.subarray(start, offset);
+    });
+  }
+  // Large imports spool to disk so a repository never has to fit in a subprocess buffer.
   const temp = mkdtempSync(join(store.directory, "project-import-"));
   try {
     const fd = openSync(join(temp, "objects"), "wx+", 0o600);
     try {
-      git(["cat-file", "--batch"], { input: [...blobs.keys()].join("\n") + "\n", output: fd });
-      const buffer = Buffer.alloc(chunkSize);
+      git(["cat-file", "--batch-command"], { input, output: fd });
+      const buffer = Buffer.allocUnsafe(chunkSize);
       let offset = 0;
-      const read = (size: number) => {
+      return importBatch((size) => {
         for (let pos = 0; pos < size;) {
           const count = readSync(fd, buffer, pos, size - pos, offset);
           if (!count) throw new Error("Incomplete Git source batch.");
@@ -399,18 +446,7 @@ export function importCommit(store: Store, root: string, commit: string, paths: 
           offset += count;
         }
         return buffer.subarray(0, size);
-      };
-      for (const [oid, blob] of blobs) {
-        const header = oid + " blob " + blob.size + "\n";
-        if (read(header.length).toString("utf8") !== header)
-          throw new Error("Cannot read pinned Git blob: " + oid);
-        const parts: string[] = [];
-        for (let remaining = blob.size; remaining > 0; remaining -= chunkSize)
-          parts.push(putChunk(store, read(Math.min(remaining, chunkSize))));
-        if (read(1)[0] !== 10) throw new Error("Invalid Git source batch.");
-        blob.object = fileObject(store, parts);
-      }
-      return files.map(({ path, oid, mode }) => ({ path, mode, blob: blobs.get(oid)!.object! }));
+      });
     } finally {
       closeSync(fd);
     }

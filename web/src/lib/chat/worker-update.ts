@@ -123,6 +123,10 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
 
 /** Short replies and inline result cards already read in place. Keep long handoffs on demand. */
 export function workerResultPreview(update: WorkerUpdate): string | null {
+  if (!update.failed && !update.blocked && !update.unreported && !/^\s*```tot-result\b/m.test(update.result)) {
+    const appendix = /\n\s*\n(?=(?:\*\*)?(?:commit|snapshot|checkout|worktree|checks|verification|branch)(?:\*\*)?\s*:)/i.exec(update.result);
+    if (appendix && appendix.index <= 220) return update.result.slice(0, appendix.index);
+  }
   if (update.unreported || update.result.length <= 320 || /^\s*```tot-result\b/m.test(update.result))
     return null;
   const firstParagraph = update.result.split(/\n\s*\n/, 1)[0]!.trim();

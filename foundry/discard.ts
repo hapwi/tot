@@ -36,7 +36,7 @@ const directory = (path: string) => {
 
 // A mounted volume can look like an ordinary subdirectory. On Linux a bind mount
 // can even have the same device number as its parent.
-function containsMount(path: string) {
+export function containsMount(path: string) {
   if (process.platform === "linux") {
     return readFileSync("/proc/self/mountinfo", "utf8").split("\n").some((line) => {
       const mount = line.split(" ")[4]?.replace(/\\([0-7]{3})/g, (_, n: string) => String.fromCharCode(parseInt(n, 8)));
@@ -67,6 +67,7 @@ export function discardWorkspace(
   root: string,
   managedRoot: string,
   guard: () => void,
+  resetting: readonly string[] = [],
 ) {
   if (!isManagedTeamRoot(managedRoot, workspace.checkout))
     return retained("Only a Tot-managed workspace can be discarded.");
@@ -81,11 +82,11 @@ export function discardWorkspace(
       board.head !== workspace.head || board.revision !== workspace.revision)
     return retained("The workspace changed. Read its current name and snapshot before discarding.");
   if (store.statement(`SELECT 1 FROM settings
-    WHERE key GLOB 'shared-project-work:*' AND key <> ? AND (
+    WHERE key GLOB 'shared-project-work:*' AND key <> ? AND key NOT IN (SELECT value FROM json_each(?)) AND (
       json_extract(value, '$.forkedFrom.workspace') = ?
       OR EXISTS (SELECT 1 FROM json_each(settings.value, '$.assignments') a
         WHERE json_extract(a.value, '$.imported.workspace') = ?)
-    ) LIMIT 1`).get(key, board.checkout, board.checkout))
+    ) LIMIT 1`).get(key, JSON.stringify(resetting), board.checkout, board.checkout))
     return retained("Another workspace still uses work from this one.");
 
   const previewRoot = previewDirectory(store, board);
