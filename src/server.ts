@@ -110,7 +110,7 @@ import {
 import { previewCommands, previewCommandAction } from "../foundry/commands.ts";
 import { configurePreviewNetwork, previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
 import { projectTeamActivity, storedBoard } from "../foundry/workspace.ts";
-import { rememberProjectActivity, savedProjectActivity, sortProjectChannels } from "./project-recency.ts";
+import { pinnedProjects, rememberProjectActivity, savedProjectActivity, setProjectPinned, sortProjectChannels } from "./project-recency.ts";
 import { registeredProjectBotThreads } from "./chat/project-bots.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
@@ -1858,6 +1858,19 @@ const server = createServer(async (req, res) => {
         throw new Error(
           "Projects are owned by Tot. Add or import a project in Settings → Projects.",
         );
+      if (url.pathname === "/api/projects/pin") {
+        if (typeof input.id !== "string" || typeof input.pinned !== "boolean")
+          return json(res, 400, { error: "Choose a project and a pin state." });
+        const environment = store.get("chat-t3-runtime")?.environmentId;
+        const bot = actAs.projectBots().find((project) => project.id === input.id);
+        if (!environment || !bot?.projectId)
+          return json(res, 404, { error: "Project is unavailable on this host." });
+        if (setProjectPinned(store, environment, bot.projectId, input.pinned)) {
+          actAs.changed();
+          notify(["agents"]);
+        }
+        return json(res, 200, { ok: true, pinned: input.pinned });
+      }
       if (url.pathname === "/api/projects/opened") {
         const environmentId = store.get("chat-t3-runtime")?.environmentId;
         const project = actAs.projectBots().find((bot) =>
@@ -3009,12 +3022,14 @@ const server = createServer(async (req, res) => {
       if (environment && (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 5000))
         void refreshAgents().catch(() => {});
       const recent = environment ? savedProjectActivity(store, environment) : {};
+      const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       return json(res, 200, {
         serverTimeMs: Date.now(),
-        projectBots: sortProjectChannels(actAs.projectBots(), recent).map((bot) => {
+        projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId!);
           return {
             ...bot,
+            pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId: actAs.threadOf(bot.id),
             ...personaThreads.activity(bot.id),

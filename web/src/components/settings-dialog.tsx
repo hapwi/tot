@@ -213,8 +213,9 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
 
 const settingsPages = settingsGroups.flatMap((group) => group.pages);
 
+// The selected page is raised out of its well (index.css .tot-settings-tab), like a project channel.
 const navTriggerClass =
-  "h-8 flex-none justify-start gap-2.5 rounded-md border-0 px-2.5 text-ui font-normal text-foreground/75 shadow-none hover:bg-accent/60 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:text-muted-foreground data-active:[&_svg]:text-foreground";
+  "tot-settings-tab h-8 flex-none justify-start gap-2.5 rounded-md border-0 px-2.5 text-ui font-normal text-foreground/75 shadow-none hover:bg-foreground/5 hover:text-foreground data-[state=active]:font-medium data-[state=active]:text-foreground dark:data-[state=active]:border-transparent [&_svg]:size-4 [&_svg]:text-muted-foreground data-[state=active]:[&_svg]:text-foreground";
 
 const INSTRUCTIONS_MAX = 6000;
 
@@ -306,7 +307,11 @@ export function SettingsDialog({
         forceMount
         role={wide ? "tabpanel" : "region"}
         aria-labelledby={`settings-page-${value}`}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background data-[state=inactive]:hidden"
+        className={cn(
+          "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background data-[state=inactive]:hidden",
+          // Desktop: the page is an inset pane on the sidebar-toned frame, like the chat and work area.
+          wide && "sm:my-2 sm:mr-2 sm:rounded-xl sm:border sm:border-border",
+        )}
       >
         <header className={wide ? "sticky top-0 z-10 bg-background px-8 pt-6 pb-3" : "sr-only"}>
           <div className="flex max-w-[44rem] flex-col gap-1 pr-10">
@@ -382,7 +387,7 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-settings-dialog
-        className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20"
+        className="tot-settings-frame flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20"
       >
         <DialogDescription className="sr-only">
           Preferences, appearance, models, connections and updates.
@@ -393,7 +398,7 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-52 sm:border-r sm:border-b-0 lg:w-56 dark:bg-(--tot-bench)">
+          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b sm:w-52 sm:border-b-0 lg:w-56">
             <DialogTitle className="px-5 pt-4 pb-3 text-base font-semibold tracking-tight pointer-coarse:pt-6 sm:px-4 sm:pt-5">
               Settings
             </DialogTitle>
@@ -428,13 +433,13 @@ export function SettingsDialog({
                 {settingsGroups
                   .filter((group) => group.pages.some((page) => visiblePageSet.has(page)))
                   .map((group) => (
-                    <div key={group.label} className="flex flex-col gap-0.5">
+                    <div key={group.label} className="flex flex-col gap-1">
                       <p className="px-2.5 pt-1 pb-1 text-ui-2xs font-medium text-muted-foreground/80">
                         {group.label}
                       </p>
                       <TabsList
                         aria-label={group.label}
-                        className="h-auto w-full items-stretch gap-0.5 bg-transparent p-0"
+                        className="h-auto w-full items-stretch gap-px rounded-xl p-1"
                       >
                         {group.pages
                           .filter((page) => visiblePageSet.has(page))

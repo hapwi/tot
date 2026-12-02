@@ -1,0 +1,2237 @@
+//! Native Rune Settings and Usage surfaces, replacing Electron routing for desktop utilities.
+//!
+//! Honors host-saved preferences, account limits, and full Settings pages with explicit scope
+//! checks matching `src/pairing.ts` and `src/server.ts`, while always allowing device-local
+//! Appearance overrides.
+
+mod client;
+mod models;
+mod qr;
+mod settings_integrations;
+mod settings_nav;
+mod settings_personal;
+mod settings_system;
+mod settings_workspace;
+#[cfg(test)]
+mod tests;
+mod ui;
+mod usage;
+
+pub use client::{AccessScopes, DesktopClient};
+pub use models::DesktopSurface;
+
+use crate::appearance::{AppearanceMode, AppearanceStore, ThemeColors, normalize_theme_id};
+use models::*;
+use rune::{El, Latest, TextEdit, el};
+
+/// Outcome of a generic settings mutation so `poll()` can refresh the right tab cleanly.
+pub(crate) enum MutationOutcome {
+    Notice {
+        message: String,
+        reload: ReloadTarget,
+    },
+    ProjectInspection(ProjectInspection),
+    ProjectImportAuth(Option<String>),
+    AppConnectionAuth {
+        id: String,
+        url: Option<String>,
+    },
+    Providers(ProvidersSnapshot, String),
+    LeadModelSelected(String),
+    PairingCreated(ActivePairingCode),
+    PairingCancelled,
+    NetworkConfigured(String),
+    HostLinks(HostLinksSnapshot, String),
+    HostUpdate(HostUpdateView, String),
+    HostUpdatePolicy(HostUpdatePolicy, String),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReloadTarget {
+    Settings,
+    Memory,
+    Projects,
+    Personas,
+    Routines,
+    Apps,
+    HostDevices,
+}
+
+// ---------------------------------------------------------------------------
+// State & async coordination
+// ---------------------------------------------------------------------------
+
+pub struct DesktopSurfacesState {
+    pub(crate) client: DesktopClient,
+    pub(crate) appearance: AppearanceStore,
+    pub(crate) active: Option<DesktopSurface>,
+    pub(crate) settings_tab: SettingsTab,
+    pub(crate) settings_search: TextEdit,
+    pub(crate) appearance_target: AppearanceTarget,
+
+    // General / Appearance / Hapstack
+    pub(crate) host_prefs: HostPreferences,
+    pub(crate) owner_name_saved: Option<String>,
+    pub(crate) host_version: Option<String>,
+    pub(crate) hapstack: Option<HapstackInfo>,
+    pub(crate) hapstack_kind: HapstackKind,
+    pub(crate) hapstack_search: TextEdit,
+    pub(crate) owner_name_edit: TextEdit,
+    pub(crate) nickname_edit: TextEdit,
+    pub(crate) instructions_edit: TextEdit,
+
+    // Usage
+    pub(crate) usage: Option<UsageLimitsSnapshot>,
+    pub(crate) pending_credit_redeem: Option<PendingCreditRedeem>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) last_opened_url: Option<String>,
+
+    // Memory
+    pub(crate) memory_view: MemoryViewTab,
+    pub(crate) memory_scope: String,
+    pub(crate) memory_search: TextEdit,
+    pub(crate) memory_query_applied: String,
+    pub(crate) memory_page: usize,
+    pub(crate) memory_data: Option<MemoryPageResponse>,
+    pub(crate) memory_editing_id: Option<String>,
+    pub(crate) memory_edit_draft: TextEdit,
+    pub(crate) memory_confirm_forget_id: Option<String>,
+
+    // Projects
+    pub(crate) projects_data: Option<ProjectsSnapshot>,
+    pub(crate) project_add_root: TextEdit,
+    pub(crate) project_add_title: TextEdit,
+    pub(crate) project_import_endpoint: TextEdit,
+    pub(crate) project_import_auth_url: Option<String>,
+    pub(crate) project_inspection: Option<ProjectInspection>,
+    pub(crate) project_delete_confirm: TextEdit,
+    pub(crate) project_confirm_clean_id: Option<String>,
+
+    // Personas
+    pub(crate) personas_data: Option<PersonasSnapshot>,
+    pub(crate) persona_edit_previous_id: Option<String>,
+    pub(crate) persona_name: TextEdit,
+    pub(crate) persona_id: TextEdit,
+    pub(crate) persona_description: TextEdit,
+    pub(crate) persona_instructions: TextEdit,
+    pub(crate) persona_confirm_delete_id: Option<String>,
+
+    // Routines
+    pub(crate) routines_data: Option<RoutinesSnapshot>,
+    pub(crate) routine_editing_id: Option<String>,
+    pub(crate) routine_edit_title: TextEdit,
+    pub(crate) routine_edit_prompt: TextEdit,
+    pub(crate) routine_confirm_delete_id: Option<String>,
+
+    // Providers & Lead model
+    pub(crate) providers_data: Option<ProvidersSnapshot>,
+    pub(crate) lead_model_data: Option<LeadModelSnapshot>,
+    pub(crate) lead_model_picker_open: bool,
+    pub(crate) lead_model_search: TextEdit,
+    pub(crate) provider_editing_id: Option<String>,
+    pub(crate) provider_edit_name: TextEdit,
+    pub(crate) provider_edit_binary: TextEdit,
+    pub(crate) provider_edit_home: TextEdit,
+    pub(crate) provider_edit_args: TextEdit,
+    pub(crate) provider_add_open: bool,
+    pub(crate) provider_add_driver: String,
+    pub(crate) provider_add_instance_id: TextEdit,
+    pub(crate) provider_add_display_name: TextEdit,
+    pub(crate) provider_confirm_update_id: Option<String>,
+    pub(crate) provider_confirm_remove_id: Option<String>,
+
+    // Apps & connections
+    pub(crate) apps_subtab: AppsSubTab,
+    pub(crate) apps_provider_id: Option<String>,
+    pub(crate) plugins_data: Option<PluginManagerView>,
+    pub(crate) app_connections_data: Option<AppConnectionsView>,
+    pub(crate) app_conn_name: TextEdit,
+    pub(crate) app_conn_url: TextEdit,
+    pub(crate) app_conn_signin_url: Option<(String, String)>,
+    pub(crate) app_conn_confirm_remove_id: Option<String>,
+
+    // Host & devices
+    pub(crate) host_devices_data: Option<HostDevicesSnapshot>,
+    pub(crate) device_confirm_revoke_id: Option<String>,
+    pub(crate) env_confirm_remove_key: Option<String>,
+    pub(crate) host_link_input: TextEdit,
+    pub(crate) host_link_confirm_remove_id: Option<String>,
+    pub(crate) pairing_panel_open: bool,
+    pub(crate) pairing_label: TextEdit,
+    pub(crate) pairing_access: PairingAccessLevel,
+    pub(crate) pairing_client_origin_open: bool,
+    pub(crate) pairing_client_origin: TextEdit,
+    pub(crate) active_pairing: Option<ActivePairingCode>,
+    pub(crate) pairing_copied: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) pairing_now_ms_override: Option<u64>,
+    pub(crate) network_options_open: bool,
+    pub(crate) network_mode_draft: Option<NetworkMode>,
+    pub(crate) network_hostname_edit: TextEdit,
+    pub(crate) network_hostname_dirty: bool,
+    pub(crate) network_port_edit: TextEdit,
+    pub(crate) network_port_dirty: bool,
+
+    // Updates
+    pub(crate) updates_data: Option<UpdatesSnapshot>,
+    pub(crate) updates_confirm_install: bool,
+
+    // Banners
+    pub(crate) settings_error: Option<String>,
+    pub(crate) settings_notice: Option<String>,
+    pub(crate) usage_error: Option<String>,
+    pub(crate) usage_notice: Option<String>,
+
+    // Async slots
+    pub(crate) settings_load: Latest<Result<HostSettingsSnapshot, String>>,
+    pub(crate) prefs_save: Latest<Result<HostPreferences, String>>,
+    pub(crate) owner_save: Latest<Result<Option<String>, String>>,
+    pub(crate) usage_load: Latest<Result<UsageLimitsSnapshot, String>>,
+    pub(crate) usage_action: Latest<Result<String, String>>,
+    pub(crate) memory_load: Latest<Result<MemoryPageResponse, String>>,
+    pub(crate) projects_load: Latest<Result<ProjectsSnapshot, String>>,
+    pub(crate) personas_load: Latest<Result<PersonasSnapshot, String>>,
+    pub(crate) routines_load: Latest<Result<RoutinesSnapshot, String>>,
+    pub(crate) providers_load: Latest<Result<ProvidersSnapshot, String>>,
+    pub(crate) lead_model_load: Latest<Result<LeadModelSnapshot, String>>,
+    pub(crate) plugins_load: Latest<Result<PluginManagerView, String>>,
+    pub(crate) apps_load: Latest<Result<AppConnectionsView, String>>,
+    pub(crate) host_devices_load: Latest<Result<HostDevicesSnapshot, String>>,
+    pub(crate) updates_load: Latest<Result<UpdatesSnapshot, String>>,
+    pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
+
+    next_sync: f64,
+}
+
+impl DesktopSurfacesState {
+    pub fn new(client: DesktopClient) -> Self {
+        Self::with_appearance_store(client, AppearanceStore::load_default())
+    }
+
+    pub fn with_appearance_store(client: DesktopClient, appearance: AppearanceStore) -> Self {
+        let appearance_target =
+            if appearance.has_device_override() || !client.scopes().can_write_settings {
+                AppearanceTarget::Device
+            } else {
+                AppearanceTarget::Host
+            };
+        Self {
+            client,
+            appearance,
+            active: None,
+            settings_tab: SettingsTab::General,
+            settings_search: TextEdit::new(""),
+            appearance_target,
+            host_prefs: HostPreferences::default(),
+            owner_name_saved: None,
+            host_version: None,
+            hapstack: None,
+            hapstack_kind: HapstackKind::Skills,
+            hapstack_search: TextEdit::new(""),
+            owner_name_edit: TextEdit::new(""),
+            nickname_edit: TextEdit::new("Tot"),
+            instructions_edit: TextEdit::new(""),
+            usage: None,
+            pending_credit_redeem: None,
+            last_opened_url: None,
+            memory_view: MemoryViewTab::Current,
+            memory_scope: String::new(),
+            memory_search: TextEdit::new(""),
+            memory_query_applied: String::new(),
+            memory_page: 0,
+            memory_data: None,
+            memory_editing_id: None,
+            memory_edit_draft: TextEdit::new(""),
+            memory_confirm_forget_id: None,
+            projects_data: None,
+            project_add_root: TextEdit::new(""),
+            project_add_title: TextEdit::new(""),
+            project_import_endpoint: TextEdit::new("http://127.0.0.1:3773/mcp"),
+            project_import_auth_url: None,
+            project_inspection: None,
+            project_delete_confirm: TextEdit::new(""),
+            project_confirm_clean_id: None,
+            personas_data: None,
+            persona_edit_previous_id: None,
+            persona_name: TextEdit::new(""),
+            persona_id: TextEdit::new(""),
+            persona_description: TextEdit::new(""),
+            persona_instructions: TextEdit::new(""),
+            persona_confirm_delete_id: None,
+            routines_data: None,
+            routine_editing_id: None,
+            routine_edit_title: TextEdit::new(""),
+            routine_edit_prompt: TextEdit::new(""),
+            routine_confirm_delete_id: None,
+            providers_data: None,
+            lead_model_data: None,
+            lead_model_picker_open: false,
+            lead_model_search: TextEdit::new(""),
+            provider_editing_id: None,
+            provider_edit_name: TextEdit::new(""),
+            provider_edit_binary: TextEdit::new(""),
+            provider_edit_home: TextEdit::new(""),
+            provider_edit_args: TextEdit::new(""),
+            provider_add_open: false,
+            provider_add_driver: String::new(),
+            provider_add_instance_id: TextEdit::new(""),
+            provider_add_display_name: TextEdit::new(""),
+            provider_confirm_update_id: None,
+            provider_confirm_remove_id: None,
+            apps_subtab: AppsSubTab::ProviderApps,
+            apps_provider_id: None,
+            plugins_data: None,
+            app_connections_data: None,
+            app_conn_name: TextEdit::new(""),
+            app_conn_url: TextEdit::new(""),
+            app_conn_signin_url: None,
+            app_conn_confirm_remove_id: None,
+            host_devices_data: None,
+            device_confirm_revoke_id: None,
+            env_confirm_remove_key: None,
+            host_link_input: TextEdit::new(""),
+            host_link_confirm_remove_id: None,
+            pairing_panel_open: false,
+            pairing_label: TextEdit::new("My device"),
+            pairing_access: PairingAccessLevel::Control,
+            pairing_client_origin_open: false,
+            pairing_client_origin: TextEdit::new(""),
+            active_pairing: None,
+            pairing_copied: false,
+            pairing_now_ms_override: None,
+            network_options_open: false,
+            network_mode_draft: None,
+            network_hostname_edit: TextEdit::new("tot"),
+            network_hostname_dirty: false,
+            network_port_edit: TextEdit::new("8443"),
+            network_port_dirty: false,
+            updates_data: None,
+            updates_confirm_install: false,
+            settings_error: None,
+            settings_notice: None,
+            usage_error: None,
+            usage_notice: None,
+            settings_load: Latest::default(),
+            prefs_save: Latest::default(),
+            owner_save: Latest::default(),
+            usage_load: Latest::default(),
+            usage_action: Latest::default(),
+            memory_load: Latest::default(),
+            projects_load: Latest::default(),
+            personas_load: Latest::default(),
+            routines_load: Latest::default(),
+            providers_load: Latest::default(),
+            lead_model_load: Latest::default(),
+            plugins_load: Latest::default(),
+            apps_load: Latest::default(),
+            host_devices_load: Latest::default(),
+            updates_load: Latest::default(),
+            mutation: Latest::default(),
+            next_sync: 15.0,
+        }
+    }
+
+    pub fn set_waker(&mut self, waker: rune::Waker) {
+        self.settings_load.set_waker(waker.clone());
+        self.prefs_save.set_waker(waker.clone());
+        self.owner_save.set_waker(waker.clone());
+        self.usage_load.set_waker(waker.clone());
+        self.usage_action.set_waker(waker.clone());
+        self.memory_load.set_waker(waker.clone());
+        self.projects_load.set_waker(waker.clone());
+        self.personas_load.set_waker(waker.clone());
+        self.routines_load.set_waker(waker.clone());
+        self.providers_load.set_waker(waker.clone());
+        self.lead_model_load.set_waker(waker.clone());
+        self.plugins_load.set_waker(waker.clone());
+        self.apps_load.set_waker(waker.clone());
+        self.host_devices_load.set_waker(waker.clone());
+        self.updates_load.set_waker(waker.clone());
+        self.mutation.set_waker(waker);
+    }
+
+    pub fn startup_load(&mut self) {
+        self.request_settings_load();
+    }
+
+    pub fn scopes(&self) -> AccessScopes {
+        self.client.scopes()
+    }
+
+    pub fn appearance(&self) -> &AppearanceStore {
+        &self.appearance
+    }
+
+    pub fn motion_enabled(&self) -> bool {
+        self.host_prefs.motion
+    }
+
+    pub fn colors(&self, system_dark: bool) -> ThemeColors {
+        self.appearance.resolve_colors(system_dark)
+    }
+
+    pub fn active(&self) -> Option<DesktopSurface> {
+        self.active
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn open(&mut self, surface: DesktopSurface) {
+        self.active = Some(surface);
+        match surface {
+            DesktopSurface::Settings => {
+                self.settings_error = None;
+                self.settings_notice = None;
+                self.request_settings_load();
+                self.load_active_settings_tab();
+            }
+            DesktopSurface::Usage => {
+                self.usage_error = None;
+                self.usage_notice = None;
+                self.pending_credit_redeem = None;
+                self.request_usage_load();
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn open_settings(&mut self) {
+        self.open(DesktopSurface::Settings);
+    }
+
+    #[allow(dead_code)]
+    pub fn open_usage(&mut self) {
+        self.open(DesktopSurface::Usage);
+    }
+
+    pub fn close(&mut self) -> bool {
+        self.pending_credit_redeem = None;
+        self.active_pairing = None;
+        self.pairing_panel_open = false;
+        self.pairing_copied = false;
+        self.active.take().is_some()
+    }
+
+    pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        self.settings_error = None;
+        self.settings_notice = None;
+        self.load_active_settings_tab();
+    }
+
+    fn load_active_settings_tab(&mut self) {
+        match self.settings_tab {
+            SettingsTab::General | SettingsTab::Appearance | SettingsTab::Hapstack => {
+                self.request_settings_load();
+            }
+            SettingsTab::Memory => self.request_memory_load(),
+            SettingsTab::Projects => self.request_projects_load(),
+            SettingsTab::Personas => self.request_personas_load(),
+            SettingsTab::Routines => self.request_routines_load(false),
+            SettingsTab::Providers => {
+                self.request_providers_load();
+                self.request_lead_model_load();
+            }
+            SettingsTab::Apps => self.request_apps_load(),
+            SettingsTab::Browser => {}
+            SettingsTab::HostDevices => self.request_host_devices_load(),
+            SettingsTab::Updates => self.request_updates_load(),
+        }
+    }
+
+    pub fn poll(&mut self, now: f64) -> bool {
+        let mut changed = false;
+
+        if let Some(result) = self.settings_load.take() {
+            match result {
+                Ok(snapshot) => {
+                    self.apply_host_snapshot(snapshot);
+                    self.settings_error = None;
+                }
+                Err(error) => {
+                    if self.active == Some(DesktopSurface::Settings) {
+                        self.settings_error = Some(error);
+                    }
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.prefs_save.take() {
+            match result {
+                Ok(saved) => {
+                    self.host_prefs = saved.clone();
+                    self.appearance.sync_host(saved.appearance);
+                    self.settings_error = None;
+                    self.settings_notice = Some("Saved to host.".into());
+                }
+                Err(error) => {
+                    self.settings_error = Some(error);
+                    self.settings_notice = None;
+                    self.request_settings_load();
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.owner_save.take() {
+            match result {
+                Ok(name) => {
+                    self.owner_name_saved = name.clone();
+                    self.owner_name_edit = TextEdit::new(name.as_deref().unwrap_or(""));
+                    self.settings_error = None;
+                    self.settings_notice = Some("Saved your name.".into());
+                }
+                Err(error) => {
+                    self.settings_error = Some(error);
+                    self.settings_notice = None;
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.usage_load.take() {
+            match result {
+                Ok(snapshot) => {
+                    // Clear stale pending confirmation if account/creditId changed.
+                    if let Some(pending) = &self.pending_credit_redeem {
+                        let still_valid = snapshot.accounts.iter().any(|a| {
+                            a.id == pending.account_id
+                                && a.credit_id.as_deref() == Some(pending.credit_id.as_str())
+                                && a.credits.unwrap_or(0) > 0
+                        });
+                        if !still_valid {
+                            self.pending_credit_redeem = None;
+                        }
+                    }
+                    self.usage = Some(snapshot);
+                    self.usage_error = None;
+                }
+                Err(error) => {
+                    self.usage_error = Some(error);
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.usage_action.take() {
+            match result {
+                Ok(message) => {
+                    self.usage_notice = Some(message);
+                    self.usage_error = None;
+                    self.pending_credit_redeem = None;
+                    self.request_usage_load();
+                }
+                Err(error) => {
+                    self.usage_error = Some(error);
+                    self.usage_notice = None;
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.memory_load.take() {
+            match result {
+                Ok(data) => {
+                    self.memory_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.projects_load.take() {
+            match result {
+                Ok(data) => {
+                    self.projects_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.personas_load.take() {
+            match result {
+                Ok(data) => {
+                    self.personas_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.routines_load.take() {
+            match result {
+                Ok(data) => {
+                    self.routines_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.providers_load.take() {
+            match result {
+                Ok(data) => {
+                    if self.apps_provider_id.is_none()
+                        && let Some(first) = data.providers.first()
+                    {
+                        self.apps_provider_id = Some(first.instance_id.clone());
+                        if self.settings_tab == SettingsTab::Apps
+                            && self.apps_subtab == AppsSubTab::ProviderApps
+                        {
+                            self.request_plugins_load();
+                        }
+                    }
+                    if (self.provider_add_driver.is_empty()
+                        || !data.drivers.iter().any(|d| d == &self.provider_add_driver))
+                        && let Some(first_driver) = data.drivers.first()
+                    {
+                        self.provider_add_driver = first_driver.clone();
+                    }
+                    self.providers_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.lead_model_load.take() {
+            match result {
+                Ok(data) => {
+                    self.lead_model_data = Some(data);
+                }
+                Err(error) => {
+                    if self.settings_tab == SettingsTab::Providers && self.providers_data.is_some() {
+                        self.settings_error = Some(error);
+                    }
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.plugins_load.take() {
+            match result {
+                Ok(data) => {
+                    self.plugins_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.apps_load.take() {
+            match result {
+                Ok(data) => {
+                    self.app_connections_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.host_devices_load.take() {
+            match result {
+                Ok(data) => {
+                    self.sync_network_drafts_from(&data);
+                    self.host_devices_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.updates_load.take() {
+            match result {
+                Ok(data) => {
+                    self.updates_data = Some(data);
+                    self.settings_error = None;
+                }
+                Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.mutation.take() {
+            match result {
+                Ok(MutationOutcome::Notice { message, reload }) => {
+                    self.settings_notice = Some(message);
+                    self.settings_error = None;
+                    match reload {
+                        ReloadTarget::Settings => self.request_settings_load(),
+                        ReloadTarget::Memory => self.request_memory_load(),
+                        ReloadTarget::Projects => self.request_projects_load(),
+                        ReloadTarget::Personas => self.request_personas_load(),
+                        ReloadTarget::Routines => self.request_routines_load(true),
+                        ReloadTarget::Apps => self.request_apps_load(),
+                        ReloadTarget::HostDevices => self.request_host_devices_load(),
+                    }
+                }
+                Ok(MutationOutcome::ProjectInspection(insp)) => {
+                    self.project_inspection = Some(insp);
+                    self.project_delete_confirm = TextEdit::new("");
+                    self.settings_error = None;
+                    self.settings_notice = None;
+                }
+                Ok(MutationOutcome::ProjectImportAuth(url)) => {
+                    self.project_import_auth_url = url;
+                    self.settings_notice = Some("Approval started. Complete sign-in in your browser.".into());
+                    self.settings_error = None;
+                    self.request_projects_load();
+                }
+                Ok(MutationOutcome::AppConnectionAuth { id, url }) => {
+                    self.app_conn_signin_url = url.map(|u| (id, u));
+                    self.settings_notice = Some("Connection check started.".into());
+                    self.settings_error = None;
+                    self.request_apps_load();
+                }
+                Ok(MutationOutcome::Providers(view, msg)) => {
+                    if (self.provider_add_driver.is_empty()
+                        || !view.drivers.iter().any(|d| d == &self.provider_add_driver))
+                        && let Some(first_driver) = view.drivers.first()
+                    {
+                        self.provider_add_driver = first_driver.clone();
+                    }
+                    self.providers_data = Some(view);
+                    self.provider_editing_id = None;
+                    self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                    self.request_lead_model_load();
+                }
+                Ok(MutationOutcome::LeadModelSelected(msg)) => {
+                    self.lead_model_picker_open = false;
+                    self.lead_model_search = TextEdit::new("");
+                    self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                    self.request_lead_model_load();
+                }
+                Ok(MutationOutcome::PairingCreated(code)) => {
+                    self.active_pairing = Some(code);
+                    self.pairing_copied = false;
+                    self.settings_notice = Some("Pairing code ready. Scan or copy on your other device.".into());
+                    self.settings_error = None;
+                }
+                Ok(MutationOutcome::PairingCancelled) => {
+                    self.active_pairing = None;
+                    self.pairing_copied = false;
+                    self.settings_notice = Some("Pairing code cancelled.".into());
+                    self.settings_error = None;
+                    self.request_host_devices_load();
+                }
+                Ok(MutationOutcome::NetworkConfigured(msg)) => {
+                    self.active_pairing = None;
+                    self.pairing_copied = false;
+                    self.network_port_dirty = false;
+                    self.network_hostname_dirty = false;
+                    self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                    self.request_host_devices_load();
+                }
+                Ok(MutationOutcome::HostLinks(links, msg)) => {
+                    if let Some(data) = &mut self.host_devices_data {
+                        data.host_links = Some(links);
+                    }
+                    self.host_link_input = TextEdit::new("");
+                    self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                }
+                Ok(MutationOutcome::HostUpdate(view, msg)) => {
+                    if let Some(data) = &mut self.updates_data {
+                        data.host_update = Some(view);
+                    }
+                    self.updates_confirm_install = false;
+                    self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                }
+                Ok(MutationOutcome::HostUpdatePolicy(policy, msg)) => {
+                    if let Some(data) = &mut self.updates_data {
+                        data.policy = Some(policy);
+                    }
+                    self.settings_notice = Some(msg);
+                    self.settings_error = None;
+                }
+                Err(error) => {
+                    self.settings_error = Some(error);
+                    self.settings_notice = None;
+                }
+            }
+            changed = true;
+        }
+
+        if now >= self.next_sync {
+            if !self.settings_load.is_pending() && !self.prefs_save.is_pending() {
+                self.request_settings_load();
+            }
+            if self.active == Some(DesktopSurface::Usage)
+                && self.client.scopes().can_manage_limits
+                && !self.usage_load.is_pending()
+            {
+                self.request_usage_load();
+            }
+            self.next_sync = now + 20.0;
+        }
+
+        changed
+    }
+
+    fn apply_host_snapshot(&mut self, snapshot: HostSettingsSnapshot) {
+        let owner_dirty = self.owner_name_edit.text.trim()
+            != self.owner_name_saved.as_deref().unwrap_or("").trim();
+        let nickname_dirty = self.nickname_edit.text.trim() != self.host_prefs.nickname.trim();
+        let instructions_dirty =
+            self.instructions_edit.text != self.host_prefs.custom_instructions;
+
+        self.appearance
+            .sync_host(snapshot.preferences.appearance.clone());
+        self.host_prefs = snapshot.preferences;
+        self.owner_name_saved = snapshot.owner_name;
+        self.host_version = snapshot.host_version;
+        self.hapstack = snapshot.hapstack;
+
+        if !owner_dirty {
+            self.owner_name_edit = TextEdit::new(self.owner_name_saved.as_deref().unwrap_or(""));
+        }
+        if !nickname_dirty {
+            self.nickname_edit = TextEdit::new(&self.host_prefs.nickname);
+        }
+        if !instructions_dirty {
+            self.instructions_edit = TextEdit::new(&self.host_prefs.custom_instructions);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Loaders
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn request_settings_load(&mut self) {
+        let client = self.client.clone();
+        self.settings_load
+            .request((), move |_| client.fetch_settings());
+    }
+
+    pub(crate) fn request_usage_load(&mut self) {
+        if !self.client.scopes().can_manage_limits {
+            self.usage_error = None;
+            return;
+        }
+        let client = self.client.clone();
+        self.usage_load
+            .request((), move |_| client.fetch_usage_limits());
+    }
+
+    pub(crate) fn request_memory_load(&mut self) {
+        let client = self.client.clone();
+        let view = self.memory_view;
+        let scope = self.memory_scope.clone();
+        let query = self.memory_query_applied.clone();
+        let page = self.memory_page;
+        self.memory_load
+            .request((), move |_| client.fetch_memory(view, &scope, &query, page));
+    }
+
+    pub(crate) fn request_projects_load(&mut self) {
+        let client = self.client.clone();
+        self.projects_load
+            .request((), move |_| client.fetch_projects());
+    }
+
+    pub(crate) fn request_personas_load(&mut self) {
+        let client = self.client.clone();
+        self.personas_load
+            .request((), move |_| client.fetch_personas());
+    }
+
+    pub(crate) fn request_routines_load(&mut self, force: bool) {
+        let client = self.client.clone();
+        self.routines_load
+            .request((), move |_| client.fetch_routines(force));
+    }
+
+    pub(crate) fn request_providers_load(&mut self) {
+        let client = self.client.clone();
+        self.providers_load
+            .request((), move |_| client.fetch_providers());
+    }
+
+    pub(crate) fn request_lead_model_load(&mut self) {
+        let client = self.client.clone();
+        self.lead_model_load
+            .request((), move |_| client.fetch_lead_model_state());
+    }
+
+    pub(crate) fn request_plugins_load(&mut self) {
+        let Some(instance_id) = self.apps_provider_id.clone() else {
+            return;
+        };
+        let client = self.client.clone();
+        self.plugins_load
+            .request((), move |_| client.fetch_provider_plugins(&instance_id));
+    }
+
+    pub(crate) fn request_apps_load(&mut self) {
+        if self.providers_data.is_none() {
+            self.request_providers_load();
+        }
+        match self.apps_subtab {
+            AppsSubTab::ProviderApps => self.request_plugins_load(),
+            AppsSubTab::DirectConnections => {
+                let client = self.client.clone();
+                self.apps_load
+                    .request((), move |_| client.fetch_app_connections());
+            }
+        }
+    }
+
+    pub(crate) fn request_host_devices_load(&mut self) {
+        let client = self.client.clone();
+        self.host_devices_load
+            .request((), move |_| client.fetch_host_devices());
+    }
+
+    pub(crate) fn request_updates_load(&mut self) {
+        let client = self.client.clone();
+        self.updates_load
+            .request((), move |_| client.fetch_updates());
+    }
+
+    // -----------------------------------------------------------------------
+    // Appearance & General actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn set_appearance_target(&mut self, target: AppearanceTarget) {
+        if target == AppearanceTarget::Host && !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Host appearance changes require settings:write access.".into());
+            return;
+        }
+        self.settings_error = None;
+        self.appearance_target = target;
+        if target == AppearanceTarget::Host && self.appearance.has_device_override() {
+            if let Err(err) = self.appearance.set_device_override(None) {
+                self.settings_error = Some(err);
+            } else {
+                self.settings_notice = Some("Following host appearance.".into());
+            }
+        }
+    }
+
+    pub(crate) fn clear_device_override(&mut self) {
+        match self.appearance.set_device_override(None) {
+            Ok(()) => {
+                self.settings_error = None;
+                self.settings_notice = Some("Reset to host appearance.".into());
+                if self.client.scopes().can_write_settings {
+                    self.appearance_target = AppearanceTarget::Host;
+                }
+            }
+            Err(err) => self.settings_error = Some(err),
+        }
+    }
+
+    pub(crate) fn apply_appearance_change(
+        &mut self,
+        mode: Option<AppearanceMode>,
+        light: Option<&str>,
+        dark: Option<&str>,
+    ) {
+        let mut next = self.appearance.effective().clone();
+        if let Some(m) = mode {
+            next.mode = m;
+        }
+        if let Some(l) = light {
+            next.palettes.light = normalize_theme_id(Some(l)).to_owned();
+        }
+        if let Some(d) = dark {
+            next.palettes.dark = normalize_theme_id(Some(d)).to_owned();
+        }
+
+        if self.appearance_target == AppearanceTarget::Device
+            || !self.client.scopes().can_write_settings
+        {
+            match self.appearance.set_device_override(Some(next)) {
+                Ok(()) => {
+                    self.appearance_target = AppearanceTarget::Device;
+                    self.settings_error = None;
+                    self.settings_notice = Some("Saved for this device.".into());
+                }
+                Err(err) => self.settings_error = Some(err),
+            }
+            return;
+        }
+
+        let mut updated = self.host_prefs.clone();
+        updated.appearance = next.clone();
+        self.host_prefs = updated.clone();
+        self.appearance.sync_host(next.clone());
+        let patch = PreferencesPatch {
+            theme: Some(next.mode.as_wire().to_owned()),
+            light_palette: Some(next.palettes.light),
+            dark_palette: Some(next.palettes.dark),
+            ..PreferencesPatch::default()
+        };
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn toggle_motion(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.motion = !updated.motion;
+        let patch = PreferencesPatch {
+            motion: Some(updated.motion),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn toggle_detailed_replies(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.detailed_replies = !updated.detailed_replies;
+        let patch = PreferencesPatch {
+            detailed_replies: Some(updated.detailed_replies),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn toggle_progress_updates(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.progress_updates = !updated.progress_updates;
+        let patch = PreferencesPatch {
+            progress_updates: Some(updated.progress_updates),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn toggle_prompt_suggestions(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.prompt_suggestions = !updated.prompt_suggestions;
+        let patch = PreferencesPatch {
+            prompt_suggestions: Some(updated.prompt_suggestions),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn toggle_hapstack(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.hapstack = !updated.hapstack;
+        let patch = PreferencesPatch {
+            hapstack: Some(updated.hapstack),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn trigger_hapstack_check(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Checking Hapstack updates requires settings:write access.".into());
+            return;
+        }
+        self.settings_error = None;
+        self.settings_notice = Some("Checking for Hapstack updates…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.check_hapstack_update()?;
+            Ok(MutationOutcome::Notice {
+                message: "Hapstack update check started.".into(),
+                reload: ReloadTarget::Settings,
+            })
+        });
+    }
+
+    pub(crate) fn save_owner_name_edit(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing your name requires settings:write access.".into());
+            return;
+        }
+        let next = self.owner_name_edit.text.trim().to_owned();
+        if !valid_owner_name(&next) {
+            self.settings_error =
+                Some("Enter a name of 1 to 80 characters without line breaks.".into());
+            return;
+        }
+        self.settings_error = None;
+        self.settings_notice = Some("Saving…".into());
+        let client = self.client.clone();
+        self.owner_save
+            .request((), move |_| client.save_owner_name(&next));
+    }
+
+    pub(crate) fn save_nickname_edit(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let next = self.nickname_edit.text.trim().to_owned();
+        if !valid_bot_name(&next) {
+            self.settings_error = Some("Choose a name of 1 to 32 characters.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.nickname = next.clone();
+        let patch = PreferencesPatch {
+            nickname: Some(next),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    pub(crate) fn save_instructions_edit(&mut self) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing host settings requires settings:write access.".into());
+            return;
+        }
+        let next = self.instructions_edit.text.clone();
+        if next.chars().count() > 6000 {
+            self.settings_error =
+                Some("Custom instructions must be at most 6,000 characters.".into());
+            return;
+        }
+        let mut updated = self.host_prefs.clone();
+        updated.custom_instructions = next.clone();
+        let patch = PreferencesPatch {
+            custom_instructions: Some(next),
+            ..PreferencesPatch::default()
+        };
+        self.host_prefs = updated.clone();
+        self.dispatch_prefs_save(patch, updated);
+    }
+
+    fn dispatch_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
+        self.settings_error = None;
+        self.settings_notice = Some("Saving…".into());
+        let client = self.client.clone();
+        self.prefs_save.request((), move |_| {
+            client.save_preferences(&patch)?;
+            Ok(expected)
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Usage actions (with scoped confirmation before credit redemption!)
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn trigger_usage_refresh(&mut self) {
+        if !self.client.scopes().can_manage_limits {
+            self.usage_error =
+                Some("Managing account limits requires full control access.".into());
+            return;
+        }
+        self.pending_credit_redeem = None;
+        self.usage_error = None;
+        self.usage_notice = Some("Refreshing provider limits…".into());
+        let client = self.client.clone();
+        self.usage_action.request((), move |_| {
+            client.refresh_usage_limits()?;
+            Ok("Limits refreshed.".into())
+        });
+    }
+
+    pub(crate) fn begin_redeem_credit(
+        &mut self,
+        account_id: String,
+        account_label: String,
+        credit_id: String,
+    ) {
+        if !self.client.scopes().can_manage_limits {
+            self.usage_error =
+                Some("Managing account limits requires full control access.".into());
+            return;
+        }
+        self.usage_error = None;
+        self.pending_credit_redeem = Some(PendingCreditRedeem {
+            account_id,
+            account_label,
+            credit_id,
+        });
+    }
+
+    pub(crate) fn cancel_redeem_credit(&mut self) {
+        self.pending_credit_redeem = None;
+    }
+
+    pub(crate) fn confirm_redeem_credit(&mut self) {
+        if !self.client.scopes().can_manage_limits {
+            self.pending_credit_redeem = None;
+            self.usage_error =
+                Some("Managing account limits requires full control access.".into());
+            return;
+        }
+        let Some(pending) = self.pending_credit_redeem.take() else {
+            return;
+        };
+        self.usage_error = None;
+        self.usage_notice = Some(format!(
+            "Using reset credit for {}…",
+            pending.account_label
+        ));
+        let client = self.client.clone();
+        self.usage_action.request((), move |_| {
+            client.redeem_reset_credit(&pending.account_id, &pending.credit_id)?;
+            Ok(format!("Reset credit applied for {}.", pending.account_label))
+        });
+    }
+
+    pub(crate) fn record_usage_portal_open(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(url) => {
+                self.last_opened_url = Some(url.clone());
+                self.usage_error = None;
+                self.usage_notice = Some(format!("Opened {url} in your browser."));
+            }
+            Err(err) => {
+                self.usage_error = Some(err);
+                self.usage_notice = None;
+            }
+        }
+    }
+
+    pub(crate) fn record_settings_url_open(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(url) => {
+                self.last_opened_url = Some(url.clone());
+                self.settings_error = None;
+                self.settings_notice = Some(format!("Opened {url} in your browser."));
+            }
+            Err(err) => {
+                self.settings_error = Some(err);
+                self.settings_notice = None;
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Memory actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn set_memory_view(&mut self, view: MemoryViewTab) {
+        self.memory_view = view;
+        self.memory_page = 0;
+        self.memory_editing_id = None;
+        self.memory_confirm_forget_id = None;
+        self.request_memory_load();
+    }
+
+    pub(crate) fn set_memory_scope(&mut self, scope: String) {
+        self.memory_scope = scope;
+        self.memory_page = 0;
+        self.request_memory_load();
+    }
+
+    pub(crate) fn apply_memory_search(&mut self) {
+        self.memory_query_applied = self.memory_search.text.trim().to_owned();
+        self.memory_page = 0;
+        self.request_memory_load();
+    }
+
+    pub(crate) fn step_memory_page(&mut self, delta: isize) {
+        let next = self.memory_page.saturating_add_signed(delta);
+        self.memory_page = next;
+        self.request_memory_load();
+    }
+
+    pub(crate) fn begin_memory_edit(&mut self, id: String, value: String) {
+        self.memory_editing_id = Some(id);
+        self.memory_edit_draft = TextEdit::new(&value);
+    }
+
+    pub(crate) fn cancel_memory_edit(&mut self) {
+        self.memory_editing_id = None;
+    }
+
+    pub(crate) fn save_memory_edit(&mut self, entry: MemoryEntry) {
+        let next_val = self.memory_edit_draft.text.trim().to_owned();
+        if next_val.is_empty() {
+            return;
+        }
+        self.memory_editing_id = None;
+        self.run_memory_mutation(entry, "edit", Some(next_val));
+    }
+
+    pub(crate) fn run_memory_mutation(
+        &mut self,
+        entry: MemoryEntry,
+        action: &'static str,
+        value: Option<String>,
+    ) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error = Some("Changing memory requires settings:write access.".into());
+            return;
+        }
+        self.memory_confirm_forget_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Updating memory…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.mutate_memory(&entry, action, value.as_deref())?;
+            Ok(MutationOutcome::Notice {
+                message: "Memory updated.".into(),
+                reload: ReloadTarget::Memory,
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Projects actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn submit_add_project(&mut self) {
+        let root = self.project_add_root.text.trim().to_owned();
+        let title = self.project_add_title.text.trim().to_owned();
+        let title_opt = (!title.is_empty()).then_some(title);
+        if root.is_empty() {
+            return;
+        }
+        self.project_add_root = TextEdit::new("");
+        self.project_add_title = TextEdit::new("");
+        self.settings_error = None;
+        self.settings_notice = Some("Adding project…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.add_project(&root, title_opt.as_deref())?;
+            Ok(MutationOutcome::Notice {
+                message: "Project added.".into(),
+                reload: ReloadTarget::Projects,
+            })
+        });
+    }
+
+    pub(crate) fn inspect_project_for_delete(&mut self, project_id: String) {
+        self.settings_error = None;
+        self.settings_notice = Some("Inspecting project…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let insp = client.inspect_project(&project_id)?;
+            Ok(MutationOutcome::ProjectInspection(insp))
+        });
+    }
+
+    pub(crate) fn cancel_project_delete(&mut self) {
+        self.project_inspection = None;
+        self.project_delete_confirm = TextEdit::new("");
+    }
+
+    pub(crate) fn confirm_delete_project(&mut self, project_id: String) {
+        let typed = self.project_delete_confirm.text.trim().to_owned();
+        self.project_inspection = None;
+        self.project_delete_confirm = TextEdit::new("");
+        self.settings_error = None;
+        self.settings_notice = Some("Deleting project…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.delete_project(&project_id, &typed)?;
+            Ok(MutationOutcome::Notice {
+                message: "Project deleted.".into(),
+                reload: ReloadTarget::Projects,
+            })
+        });
+    }
+
+    pub(crate) fn run_clean_project_storage(&mut self, project_id: String) {
+        self.project_confirm_clean_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Cleaning project storage…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let res = client.clean_project_storage(&project_id)?;
+            Ok(MutationOutcome::Notice {
+                message: format!(
+                    "Cleaned {} item(s) ({} kept, {} failed).",
+                    res.removed, res.kept, res.failed
+                ),
+                reload: ReloadTarget::Projects,
+            })
+        });
+    }
+
+    pub(crate) fn connect_project_import(&mut self) {
+        let endpoint = self.project_import_endpoint.text.trim().to_owned();
+        self.settings_error = None;
+        self.settings_notice = Some("Connecting T3 Code source…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let url = client.connect_project_import(&endpoint)?;
+            Ok(MutationOutcome::ProjectImportAuth(url))
+        });
+    }
+
+    pub(crate) fn run_project_import(&mut self) {
+        self.settings_error = None;
+        self.settings_notice = Some("Importing project folders…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.import_projects()?;
+            Ok(MutationOutcome::Notice {
+                message: "Project import finished.".into(),
+                reload: ReloadTarget::Projects,
+            })
+        });
+    }
+
+    pub(crate) fn disconnect_project_import(&mut self) {
+        self.project_import_auth_url = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Disconnecting T3 Code source…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.disconnect_project_import()?;
+            Ok(MutationOutcome::Notice {
+                message: "Disconnected T3 Code project source.".into(),
+                reload: ReloadTarget::Projects,
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Personas actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn reset_persona_form(&mut self) {
+        self.persona_edit_previous_id = None;
+        self.persona_name = TextEdit::new("");
+        self.persona_id = TextEdit::new("");
+        self.persona_description = TextEdit::new("");
+        self.persona_instructions = TextEdit::new("");
+    }
+
+    pub(crate) fn load_persona_for_edit(&mut self, persona: PersonaEntry) {
+        self.persona_edit_previous_id = Some(persona.id.clone());
+        self.persona_name = TextEdit::new(&persona.name);
+        self.persona_id = TextEdit::new(&persona.id);
+        self.persona_description = TextEdit::new(&persona.description);
+        self.persona_instructions = TextEdit::new(&persona.instructions);
+    }
+
+    pub(crate) fn submit_persona_form(&mut self) {
+        let prev = self.persona_edit_previous_id.clone();
+        let id = self.persona_id.text.trim().to_owned();
+        let name = self.persona_name.text.trim().to_owned();
+        let desc = self.persona_description.text.trim().to_owned();
+        let instr = self.persona_instructions.text.clone();
+        self.reset_persona_form();
+        self.settings_error = None;
+        self.settings_notice = Some("Saving persona…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.save_persona(prev.as_deref(), &id, &name, &desc, &instr)?;
+            Ok(MutationOutcome::Notice {
+                message: "Persona saved.".into(),
+                reload: ReloadTarget::Personas,
+            })
+        });
+    }
+
+    pub(crate) fn confirm_delete_persona(&mut self, id: String) {
+        self.persona_confirm_delete_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Deleting persona…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.delete_persona(&id)?;
+            Ok(MutationOutcome::Notice {
+                message: "Persona deleted.".into(),
+                reload: ReloadTarget::Personas,
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Routines actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn begin_routine_edit(&mut self, routine: RoutineEntry) {
+        self.routine_editing_id = Some(routine.id);
+        self.routine_edit_title = TextEdit::new(&routine.title);
+        self.routine_edit_prompt = TextEdit::new(&routine.prompt);
+    }
+
+    pub(crate) fn save_routine_edit(&mut self, id: String) {
+        let title = self.routine_edit_title.text.trim().to_owned();
+        let prompt = self.routine_edit_prompt.text.trim().to_owned();
+        self.routine_editing_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Updating routine…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.update_routine(&id, &title, &prompt)?;
+            Ok(MutationOutcome::Notice {
+                message: "Routine updated.".into(),
+                reload: ReloadTarget::Routines,
+            })
+        });
+    }
+
+    pub(crate) fn run_routine_action(&mut self, id: String, action: &'static str) {
+        self.routine_confirm_delete_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Updating routine…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.routine_action(&id, action)?;
+            Ok(MutationOutcome::Notice {
+                message: format!("Routine {action} completed."),
+                reload: ReloadTarget::Routines,
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Providers & Apps actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn trigger_check_providers(&mut self) {
+        self.settings_error = None;
+        self.settings_notice = Some("Checking providers…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.check_providers()?;
+            Ok(MutationOutcome::Providers(view, "Provider status updated.".into()))
+        });
+    }
+
+    pub(crate) fn toggle_provider_update_checks(&mut self, enabled: bool) {
+        self.settings_error = None;
+        self.settings_notice = Some("Saving provider check preference…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.set_provider_update_checks(enabled)?;
+            Ok(MutationOutcome::Providers(view, "Saved.".into()))
+        });
+    }
+
+    pub(crate) fn set_provider_enabled(&mut self, instance_id: String, enabled: bool) {
+        self.settings_error = None;
+        self.settings_notice = Some("Updating provider…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.set_provider_enabled(&instance_id, enabled)?;
+            Ok(MutationOutcome::Providers(view, "Provider updated.".into()))
+        });
+    }
+
+    pub(crate) fn confirm_update_provider(&mut self, instance_id: String, version: String) {
+        self.provider_confirm_update_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some(format!("Starting update to {version}…"));
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.update_provider(&instance_id, &version)?;
+            Ok(MutationOutcome::Providers(view, "Provider update queued.".into()))
+        });
+    }
+
+    pub(crate) fn confirm_remove_provider(&mut self, instance_id: String) {
+        self.provider_confirm_remove_id = None;
+        if !self.client.scopes().can_host_control {
+            self.settings_error = Some("Removing providers requires direct host control.".into());
+            return;
+        }
+        self.settings_error = None;
+        self.settings_notice = Some("Removing provider…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.remove_provider(&instance_id)?;
+            Ok(MutationOutcome::Providers(view, "Provider removed.".into()))
+        });
+    }
+
+    pub(crate) fn toggle_provider_edit(&mut self, row: ProviderRow) {
+        if self.provider_editing_id.as_deref() == Some(row.instance_id.as_str()) {
+            self.provider_editing_id = None;
+            return;
+        }
+        let initial_name = if row.name == row.instance_id {
+            String::new()
+        } else {
+            row.name.clone()
+        };
+        let cfg = row.config.unwrap_or_default();
+        self.provider_editing_id = Some(row.instance_id);
+        self.provider_edit_name = TextEdit::new(&initial_name);
+        self.provider_edit_binary = TextEdit::new(&cfg.binary_path);
+        self.provider_edit_home = TextEdit::new(&cfg.home_path);
+        self.provider_edit_args = TextEdit::new(&cfg.launch_args);
+        self.settings_error = None;
+    }
+
+    pub(crate) fn save_provider_edit(&mut self, row: ProviderRow) {
+        let scopes = self.client.scopes();
+        if !scopes.can_write_settings {
+            self.settings_error =
+                Some("Changing provider settings requires settings:write access.".into());
+            return;
+        }
+        let initial_name = if row.name == row.instance_id {
+            ""
+        } else {
+            row.name.as_str()
+        };
+        let cfg = row.config.as_ref();
+        let initial_binary = cfg.map(|c| c.binary_path.as_str()).unwrap_or("");
+        let initial_home = cfg.map(|c| c.home_path.as_str()).unwrap_or("");
+        let initial_args = cfg.map(|c| c.launch_args.as_str()).unwrap_or("");
+
+        let next_name = (self.provider_edit_name.text != initial_name)
+            .then(|| self.provider_edit_name.text.clone());
+        let next_binary = (self.provider_edit_binary.text != initial_binary)
+            .then(|| self.provider_edit_binary.text.clone());
+        let next_home = (self.provider_edit_home.text != initial_home)
+            .then(|| self.provider_edit_home.text.clone());
+        let next_args = (self.provider_edit_args.text != initial_args)
+            .then(|| self.provider_edit_args.text.clone());
+
+        if next_name.is_none()
+            && next_binary.is_none()
+            && next_home.is_none()
+            && next_args.is_none()
+        {
+            return;
+        }
+        if (next_binary.is_some() || next_home.is_some() || next_args.is_some())
+            && !scopes.can_host_control
+        {
+            self.settings_error =
+                Some("Provider paths change only from Tot on the host computer.".into());
+            return;
+        }
+
+        let instance_id = row.instance_id;
+        self.settings_error = None;
+        self.settings_notice = Some("Saving provider settings…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.configure_provider(
+                &instance_id,
+                next_name.as_deref(),
+                next_binary.as_deref(),
+                next_home.as_deref(),
+                next_args.as_deref(),
+            )?;
+            Ok(MutationOutcome::Providers(view, "Provider settings saved.".into()))
+        });
+    }
+
+    pub(crate) fn toggle_provider_add(&mut self) {
+        self.provider_add_open = !self.provider_add_open;
+        if self.provider_add_open
+            && self.provider_add_driver.is_empty()
+            && let Some(first) = self
+                .providers_data
+                .as_ref()
+                .and_then(|p| p.drivers.first())
+        {
+            self.provider_add_driver = first.clone();
+        }
+    }
+
+    pub(crate) fn select_provider_add_driver(&mut self, driver: String) {
+        self.provider_add_driver = driver;
+    }
+
+    pub(crate) fn submit_create_provider(&mut self) {
+        let scopes = self.client.scopes();
+        if !scopes.can_host_control || !scopes.can_write_settings {
+            self.settings_error = Some("Adding providers requires direct host control.".into());
+            return;
+        }
+        let driver = self.provider_add_driver.trim().to_owned();
+        let instance_id = self.provider_add_instance_id.text.trim().to_owned();
+        let display_name = self.provider_add_display_name.text.trim().to_owned();
+        if driver.is_empty() || instance_id.is_empty() {
+            self.settings_error = Some("Choose a provider type and enter an instance ID.".into());
+            return;
+        }
+        let display_opt = (!display_name.is_empty()).then_some(display_name);
+        self.provider_add_instance_id = TextEdit::new("");
+        self.provider_add_display_name = TextEdit::new("");
+        self.provider_add_open = false;
+        self.settings_error = None;
+        self.settings_notice = Some("Adding provider…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.create_provider(&driver, &instance_id, display_opt.as_deref())?;
+            Ok(MutationOutcome::Providers(view, "Provider added.".into()))
+        });
+    }
+
+    pub(crate) fn toggle_lead_model_picker(&mut self) {
+        if let Some(lm) = &self.lead_model_data
+            && (lm.active_work || lm.is_coordinator_managed())
+        {
+            self.lead_model_picker_open = false;
+            return;
+        }
+        self.lead_model_picker_open = !self.lead_model_picker_open;
+        if self.lead_model_picker_open {
+            self.lead_model_search = TextEdit::new("");
+            if self.client.scopes().can_write_settings
+                && self
+                    .lead_model_data
+                    .as_ref()
+                    .is_some_and(LeadModelSnapshot::is_tot_t3)
+            {
+                let client = self.client.clone();
+                self.lead_model_load.request((), move |_| {
+                    let _ = client.refresh_chat_catalog();
+                    client.fetch_lead_model_state()
+                });
+            }
+        }
+    }
+
+    pub(crate) fn choose_lead_model(&mut self, provider_id: String, model_id: String, label: String) {
+        if !self.client.scopes().can_write_settings {
+            self.settings_error =
+                Some("Changing the lead model requires settings:write access.".into());
+            return;
+        }
+        let Some(lm) = &self.lead_model_data else {
+            return;
+        };
+        if lm.active_work {
+            self.settings_error =
+                Some("Finish or reconcile the current work before changing the lead model.".into());
+            return;
+        }
+        if lm.is_coordinator_managed() {
+            self.settings_error =
+                Some("Coordinator model selection is managed in Host & devices.".into());
+            return;
+        }
+        if lm
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.provider_id == provider_id && s.model_id == model_id)
+        {
+            self.lead_model_picker_open = false;
+            return;
+        }
+        let use_tot_t3 = lm.is_tot_t3();
+        self.settings_error = None;
+        self.settings_notice = Some(format!("Switching lead model to {label}…"));
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.select_lead_model(&provider_id, &model_id, use_tot_t3)?;
+            Ok(MutationOutcome::LeadModelSelected(format!(
+                "Lead model set to {label}."
+            )))
+        });
+    }
+
+    pub(crate) fn open_apps_for_provider(&mut self, instance_id: String) {
+        self.apps_provider_id = Some(instance_id);
+        self.apps_subtab = AppsSubTab::ProviderApps;
+        self.select_settings_tab(SettingsTab::Apps);
+    }
+
+    pub(crate) fn set_apps_subtab(&mut self, subtab: AppsSubTab) {
+        self.apps_subtab = subtab;
+        self.request_apps_load();
+    }
+
+    pub(crate) fn select_apps_provider(&mut self, instance_id: String) {
+        self.apps_provider_id = Some(instance_id);
+        self.request_plugins_load();
+    }
+
+    pub(crate) fn run_plugin_action(
+        &mut self,
+        instance_id: String,
+        kind: String,
+        action: String,
+        id: String,
+        profile_key: String,
+    ) {
+        self.settings_error = None;
+        self.settings_notice = Some(format!("Running {action}…"));
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.run_provider_plugin_action(&instance_id, &kind, &action, &id, &profile_key)?;
+            Ok(MutationOutcome::Notice {
+                message: format!("App {action} completed."),
+                reload: ReloadTarget::Apps,
+            })
+        });
+    }
+
+    pub(crate) fn submit_create_app_connection(&mut self) {
+        let name = self.app_conn_name.text.trim().to_owned();
+        let url = self.app_conn_url.text.trim().to_owned();
+        self.app_conn_name = TextEdit::new("");
+        self.app_conn_url = TextEdit::new("");
+        self.settings_error = None;
+        self.settings_notice = Some("Adding connection…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.create_app_connection(&name, &url)?;
+            Ok(MutationOutcome::Notice {
+                message: "Service added.".into(),
+                reload: ReloadTarget::Apps,
+            })
+        });
+    }
+
+    pub(crate) fn connect_app_connection(&mut self, id: String) {
+        self.settings_error = None;
+        self.settings_notice = Some("Connecting service…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let url = client.connect_app_connection(&id)?;
+            Ok(MutationOutcome::AppConnectionAuth { id, url })
+        });
+    }
+
+    pub(crate) fn confirm_disconnect_app_connection(&mut self, id: String) {
+        self.app_conn_confirm_remove_id = None;
+        self.app_conn_signin_url = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Removing connection…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.disconnect_app_connection(&id)?;
+            Ok(MutationOutcome::Notice {
+                message: "Connection removed.".into(),
+                reload: ReloadTarget::Apps,
+            })
+        });
+    }
+
+    pub(crate) fn toggle_app_connection_grant(
+        &mut self,
+        id: String,
+        session: AppSession,
+        allowed: bool,
+    ) {
+        self.settings_error = None;
+        self.settings_notice = Some("Updating session access…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.grant_app_connection(&id, &session, allowed)?;
+            Ok(MutationOutcome::Notice {
+                message: "Session grant updated.".into(),
+                reload: ReloadTarget::Apps,
+            })
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Host & devices + Updates actions
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn pairing_now_ms(&self) -> u64 {
+        self.pairing_now_ms_override.unwrap_or_else(current_epoch_ms)
+    }
+
+    pub(crate) fn toggle_pairing_panel(&mut self) {
+        if !self.client.scopes().can_manage_limits {
+            self.settings_error =
+                Some("Pair and manage devices from a Tot client with full control access.".into());
+            return;
+        }
+        self.pairing_panel_open = !self.pairing_panel_open;
+        if !self.pairing_panel_open {
+            self.active_pairing = None;
+            self.pairing_copied = false;
+        }
+    }
+
+    pub(crate) fn set_pairing_access(&mut self, access: PairingAccessLevel) {
+        self.pairing_access = access;
+    }
+
+    pub(crate) fn create_or_replace_pairing_code(&mut self) {
+        if !self.client.scopes().can_manage_limits {
+            self.settings_error =
+                Some("Pair and manage devices from a Tot client with full control access.".into());
+            return;
+        }
+        let host_endpoint = self
+            .host_devices_data
+            .as_ref()
+            .and_then(|d| d.machines.as_ref())
+            .and_then(|m| m.host.as_ref())
+            .map(|h| h.endpoint.as_str())
+            .unwrap_or("");
+        if !host_endpoint.starts_with("https:") {
+            self.settings_error = Some(
+                "Turn on Tailscale HTTPS first before creating a pairing code.".into(),
+            );
+            return;
+        }
+        let label = self.pairing_label.text.trim().to_owned();
+        if label.is_empty() || label.chars().count() > 64 {
+            self.settings_error = Some("Enter a device name of 1 to 64 characters.".into());
+            return;
+        }
+        let origin = if self.pairing_client_origin.text.trim().is_empty() {
+            host_endpoint.to_owned()
+        } else {
+            self.pairing_client_origin.text.trim().to_owned()
+        };
+        let now_ms = self.pairing_now_ms();
+        let prev_code = self
+            .active_pairing
+            .as_ref()
+            .filter(|active| !active.is_expired(now_ms))
+            .map(|active| active.payload.code.clone());
+        let access = self.pairing_access;
+
+        self.settings_error = None;
+        self.settings_notice = Some("Creating pairing code…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let payload =
+                client.create_device_pairing(&origin, &label, access, prev_code.as_deref())?;
+            let link = build_pairing_link(&payload)?;
+            let qr_pixels = qr::encode_qr(&link).ok().map(|m| m.to_pixels(4));
+            Ok(MutationOutcome::PairingCreated(ActivePairingCode {
+                payload,
+                link,
+                qr_pixels,
+            }))
+        });
+    }
+
+    pub(crate) fn cancel_active_pairing(&mut self) {
+        let Some(active) = self.active_pairing.take() else {
+            return;
+        };
+        self.pairing_copied = false;
+        let now_ms = self.pairing_now_ms();
+        if active.is_expired(now_ms) {
+            self.settings_notice = Some("Cleared expired pairing code.".into());
+            return;
+        }
+        if !self.client.scopes().can_manage_limits {
+            return;
+        }
+        self.settings_error = None;
+        self.settings_notice = Some("Cancelling pairing code…".into());
+        let client = self.client.clone();
+        let code = active.payload.code;
+        self.mutation.request((), move |_| {
+            client.cancel_invitation(&code)?;
+            Ok(MutationOutcome::PairingCancelled)
+        });
+    }
+
+    pub(crate) fn mark_pairing_copied(&mut self) {
+        self.pairing_copied = true;
+        self.settings_error = None;
+        self.settings_notice = Some("Pairing link copied to clipboard.".into());
+    }
+
+    pub(crate) fn effective_network_mode(&self) -> NetworkMode {
+        if let Some(draft) = self.network_mode_draft {
+            return draft;
+        }
+        let host = self
+            .host_devices_data
+            .as_ref()
+            .and_then(|d| d.machines.as_ref())
+            .and_then(|m| m.host.as_ref());
+        NetworkMode::from_wire(host.and_then(|h| h.network.as_ref()).and_then(|n| n.mode.as_deref()))
+    }
+
+    pub(crate) fn sync_network_drafts_from(&mut self, data: &HostDevicesSnapshot) {
+        let Some(host) = data.machines.as_ref().and_then(|m| m.host.as_ref()) else {
+            return;
+        };
+        if !self.network_hostname_dirty {
+            let name = host
+                .builtin_network
+                .as_ref()
+                .and_then(|n| n.hostname.as_deref())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("tot");
+            self.network_hostname_edit = TextEdit::new(name);
+        }
+        if !self.network_port_dirty {
+            let port = match host.network.as_ref() {
+                Some(n) if n.mode.as_deref() != Some("embedded") && n.port > 0 => n.port,
+                _ => 8443,
+            };
+            self.network_port_edit = TextEdit::new(&port.to_string());
+        }
+    }
+
+    pub(crate) fn set_network_mode(&mut self, mode: NetworkMode) {
+        let already_enabled = self
+            .host_devices_data
+            .as_ref()
+            .and_then(|d| d.machines.as_ref())
+            .and_then(|m| m.host.as_ref())
+            .and_then(|h| h.network.as_ref())
+            .is_some_and(|n| n.enabled);
+        if already_enabled {
+            self.settings_error = Some(
+                "Turn off the current Tot listener before changing its connection mode or port."
+                    .into(),
+            );
+            return;
+        }
+        self.network_mode_draft = Some(mode);
+        self.network_port_dirty = false;
+        self.settings_error = None;
+    }
+
+    pub(crate) fn toggle_private_network(&mut self, enabled: bool) {
+        let scopes = self.client.scopes();
+        let host = self
+            .host_devices_data
+            .as_ref()
+            .and_then(|d| d.machines.as_ref())
+            .and_then(|m| m.host.as_ref());
+        let can_manage_host =
+            scopes.can_host_control && host.and_then(|h| h.can_manage_host).unwrap_or(true);
+        if !can_manage_host {
+            self.settings_error =
+                Some("Configure Tailscale from Tot on its host computer.".into());
+            return;
+        }
+        if host.is_some_and(|h| h.network_managed) {
+            self.settings_error = Some(
+                "This host uses TOT_PUBLIC_ORIGIN. Manage its existing Tailscale listener outside Tot."
+                    .into(),
+            );
+            return;
+        }
+        let mode = self.effective_network_mode();
+        let (port, hostname) = match mode {
+            NetworkMode::Embedded => {
+                let name = self.network_hostname_edit.text.trim().to_owned();
+                if !valid_tailnet_hostname(&name) {
+                    self.settings_error = Some(
+                        "Use port 443 and a device name with 1–63 lowercase letters, numbers or hyphens."
+                            .into(),
+                    );
+                    return;
+                }
+                (443u16, Some(name))
+            }
+            NetworkMode::System => {
+                let parsed: u16 = match self.network_port_edit.text.trim().parse::<u16>() {
+                    Ok(p) if p >= 1 => p,
+                    _ => {
+                        self.settings_error =
+                            Some("Enter an HTTPS port between 1 and 65535.".into());
+                        return;
+                    }
+                };
+                (parsed, None)
+            }
+        };
+
+        self.settings_error = None;
+        self.settings_notice = Some(if enabled {
+            "Turning on private connection…".into()
+        } else {
+            "Turning off private connection…".into()
+        });
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.configure_private_network(enabled, mode, port, hostname.as_deref())?;
+            Ok(MutationOutcome::NetworkConfigured(if enabled {
+                "Private connection enabled.".into()
+            } else {
+                "Private connection turned off.".into()
+            }))
+        });
+    }
+
+    pub(crate) fn confirm_revoke_device(&mut self, device_id: String) {
+        self.device_confirm_revoke_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Revoking device…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.revoke_device(&device_id)?;
+            Ok(MutationOutcome::Notice {
+                message: "Device revoked.".into(),
+                reload: ReloadTarget::HostDevices,
+            })
+        });
+    }
+
+    pub(crate) fn cancel_invitation(&mut self, code: String) {
+        self.settings_error = None;
+        self.settings_notice = Some("Cancelling pairing code…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.cancel_invitation(&code)?;
+            Ok(MutationOutcome::Notice {
+                message: "Pairing code cancelled.".into(),
+                reload: ReloadTarget::HostDevices,
+            })
+        });
+    }
+
+    pub(crate) fn toggle_local_environment(&mut self, enabled: bool) {
+        self.settings_error = None;
+        self.settings_notice = Some("Updating local worker…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.set_local_environment(enabled)?;
+            Ok(MutationOutcome::Notice {
+                message: "Local worker updated.".into(),
+                reload: ReloadTarget::HostDevices,
+            })
+        });
+    }
+
+    pub(crate) fn toggle_remote_environment(&mut self, slot: String, enabled: bool) {
+        self.settings_error = None;
+        self.settings_notice = Some("Updating remote environment…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.set_remote_environment_enabled(&slot, enabled)?;
+            Ok(MutationOutcome::Notice {
+                message: "Remote environment updated.".into(),
+                reload: ReloadTarget::HostDevices,
+            })
+        });
+    }
+
+    pub(crate) fn confirm_remove_environment(&mut self, slot: String) {
+        self.env_confirm_remove_key = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Removing remote environment…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.remove_remote_environment(&slot)?;
+            Ok(MutationOutcome::Notice {
+                message: "Remote environment removed.".into(),
+                reload: ReloadTarget::HostDevices,
+            })
+        });
+    }
+
+    pub(crate) fn trigger_discover_environments(&mut self) {
+        self.settings_error = None;
+        self.settings_notice = Some("Discovering environments…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.discover_environments()?;
+            Ok(MutationOutcome::Notice {
+                message: "Environment discovery finished.".into(),
+                reload: ReloadTarget::HostDevices,
+            })
+        });
+    }
+
+    pub(crate) fn submit_connect_host_link(&mut self) {
+        let link = self.host_link_input.text.trim().to_owned();
+        self.settings_error = None;
+        self.settings_notice = Some("Linking Tot host…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.connect_host_link(&link)?;
+            Ok(MutationOutcome::HostLinks(view, "Tot host linked.".into()))
+        });
+    }
+
+    pub(crate) fn confirm_remove_host_link(&mut self, id: String) {
+        self.host_link_confirm_remove_id = None;
+        self.settings_error = None;
+        self.settings_notice = Some("Removing linked host…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.remove_host_link(&id)?;
+            Ok(MutationOutcome::HostLinks(
+                view,
+                "Linked Tot host removed.".into(),
+            ))
+        });
+    }
+
+    pub(crate) fn confirm_start_host_update(&mut self, instance_id: String, version: String) {
+        self.updates_confirm_install = false;
+        self.settings_error = None;
+        self.settings_notice = Some(format!("Requesting host update to v{version}…"));
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let view = client.start_host_update(&instance_id, &version)?;
+            Ok(MutationOutcome::HostUpdate(
+                view,
+                format!("Host update to v{version} requested."),
+            ))
+        });
+    }
+
+    pub(crate) fn toggle_host_update_policy(&mut self, instance_id: String, enabled: bool) {
+        self.settings_error = None;
+        self.settings_notice = Some("Updating recovery policy…".into());
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            let policy = client.set_host_update_policy(&instance_id, enabled)?;
+            Ok(MutationOutcome::HostUpdatePolicy(
+                policy,
+                "Update recovery policy saved.".into(),
+            ))
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native Rune UI entry point (returns bare pane; caller wraps in `panel_frame`)
+// ---------------------------------------------------------------------------
+
+pub fn view<S: 'static>(
+    state: &S,
+    read: fn(&S) -> &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    narrow: bool,
+) -> El {
+    let s = read(state);
+    match s.active {
+        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow),
+        Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow),
+        None => el().w_full().grow(1.),
+    }
+}

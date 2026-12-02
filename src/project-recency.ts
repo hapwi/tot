@@ -25,9 +25,29 @@ export function rememberProjectActivity(store: Pick<Store, "get" | "set">, activ
   return { changed, activity: { ...activity, latestByProject } };
 }
 
+export function pinnedProjects(store: Pick<Store, "get">, environment: string) {
+  return new Set(store.get<string[]>(`project-pins:${environment}`, []));
+}
+
+export function setProjectPinned(
+  store: Store, environment: string, projectId: string, pinned: boolean,
+) {
+  return store.transaction(() => {
+    const ids = pinnedProjects(store, environment);
+    if (ids.has(projectId) === pinned) return false;
+    if (pinned) ids.add(projectId);
+    else ids.delete(projectId);
+    store.set(`project-pins:${environment}`, [...ids]);
+    return true;
+  });
+}
+
 export function sortProjectChannels<T extends { projectId?: string; name: string; id: string }>(
-  projects: T[], latest: Record<string, string>,
+  projects: T[], latest: Record<string, string>, pins: ReadonlySet<string> = new Set(),
 ) {
   const time = (p: T) => Date.parse(latest[p.projectId ?? ""] ?? "") || 0;
-  return projects.sort((a, b) => time(b) - time(a) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return projects.sort((a, b) =>
+    Number(pins.has(b.projectId ?? "")) - Number(pins.has(a.projectId ?? "")) ||
+    time(b) - time(a) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)
+  );
 }

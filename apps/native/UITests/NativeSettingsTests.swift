@@ -142,6 +142,18 @@ extension XCUIApplication {
     /// The connected conversation's header menu; its existence is the screen-readiness signal.
     var totMenu: XCUIElement { buttons["tot.menu"] }
 
+    /// Paired iPhones open on the Rune workspace; this brings Tot chat forward when Rune is the root.
+    func openTotChat(timeout: TimeInterval = 40) {
+        let composer = descendants(matching: .any)["tot.composer"].firstMatch
+        let chat = buttons["tot.chat"]
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if composer.exists { return }
+            if chat.exists, chat.isHittable { chat.tap(); return }
+            _ = composer.waitForExistence(timeout: 0.5)
+        }
+    }
+
     /// Opens the header menu and returns its native item. UIKit `UIMenu` entries may not expose their
     /// `UIAction` identifier, so this falls back to the item's visible title.
     func totMenuItem(_ identifier: String, title: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {

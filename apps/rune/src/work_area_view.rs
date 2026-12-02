@@ -1,0 +1,1880 @@
+//! Rune UI rendering for the native Work area (Launcher, pickers, Project tools, Agent tabs,
+//! Simulator actions, and embedded Browser tab) with desktop and narrow-layout support.
+
+use crate::{
+    appearance::ThemeColors,
+    browser, icons,
+    work_area::{
+        AgentTab, ChangesScope, PickerKind, ProjectSubView, ProjectTab, SimulatorTab,
+        WorkAreaState, WorkTabKind,
+    },
+    work_area_client::{SimulatorAction, SimulatorSource},
+};
+use rune::{
+    Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text, text_input,
+};
+
+const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
+const SECTION: TextStyle = TextStyle::new(12., 600.).lh(16.);
+const TAB_FONT: TextStyle = TextStyle::new(12., 500.).lh(16.);
+const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
+const BODY: TextStyle = TextStyle::new(13., 400.).lh(19.);
+const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
+const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
+const CODE: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
+const CODE_NUM: TextStyle = TextStyle::new(11., 400.).lh(18.).mono();
+
+const ICON_FOLDER: Icon = Icon {
+    name: "wa-folder",
+    view: 16.0,
+    body: r#"<path d="M2.2 4.4A1.2 1.2 0 0 1 3.4 3.2H6.3L7.6 4.7H12.6A1.2 1.2 0 0 1 13.8 5.9V11.6A1.2 1.2 0 0 1 12.6 12.8H3.4A1.2 1.2 0 0 1 2.2 11.6Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
+};
+const ICON_FILE: Icon = Icon {
+    name: "wa-file",
+    view: 16.0,
+    body: r#"<path d="M4 2.3H9.3L12.3 5.3V13.7H4Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M9.1 2.4V5.5H12.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
+};
+const ICON_GLOBE: Icon = Icon {
+    name: "wa-globe",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M2.6 8H13.4M8 2.4C9.7 4.2 9.7 11.8 8 13.6M8 2.4C6.3 4.2 6.3 11.8 8 13.6" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+const ICON_PHONE: Icon = Icon {
+    name: "wa-phone",
+    view: 16.0,
+    body: r#"<rect x="4.5" y="2" width="7" height="12" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M7.1 11.8H8.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+const ICON_BRANCH: Icon = Icon {
+    name: "wa-branch",
+    view: 16.0,
+    body: r#"<circle cx="5" cy="4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="5" cy="12" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="11.2" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M5 5.5V10.5M11.2 7.5C11.2 9.4 9.5 10 5 10" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+const ICON_PLUS: Icon = Icon {
+    name: "wa-plus",
+    view: 16.0,
+    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+const ICON_REFRESH: Icon = Icon {
+    name: "wa-refresh",
+    view: 16.0,
+    body: r#"<path d="M12.6 6.2A5 5 0 1 0 13 9.4M12.8 2.9V6.4H9.3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn txt(value: impl Into<String>, font: TextStyle, color: Color) -> El {
+    text(value.into()).font(font).color(color)
+}
+
+fn chip_button<S: 'static>(
+    key: &str,
+    label: &str,
+    selected: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let mut b = row()
+        .key(key)
+        .h(26.)
+        .px(9.)
+        .items_center()
+        .radius(7.)
+        .continuous_corners()
+        .role("button")
+        .label(label)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(on_press)
+        .child(txt(
+            label,
+            TAB_FONT,
+            if selected { c.text } else { c.secondary },
+        ));
+    b = if selected {
+        b.fill(c.active).border(1., c.edge)
+    } else {
+        b.hover_fill(c.hover)
+    };
+    b
+}
+
+fn action_button<S: 'static>(
+    key: &str,
+    label: &str,
+    enabled: bool,
+    primary: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let fg = if !enabled {
+        c.muted
+    } else if primary {
+        c.on_action
+    } else {
+        c.text
+    };
+    let bg = if !enabled {
+        c.pill
+    } else if primary {
+        c.action
+    } else {
+        c.search
+    };
+    let b = row()
+        .key(key)
+        .h(28.)
+        .px(10.)
+        .gap(6.)
+        .items_center()
+        .radius(7.)
+        .continuous_corners()
+        .fill(bg)
+        .border(1., if primary && enabled { c.action } else { c.edge_soft })
+        .role("button")
+        .label(label)
+        .child(txt(label, TAB_FONT, fg));
+    if enabled {
+        b.cursor(Cursor::Pointer)
+            .focusable(true)
+            .hover_fill(if primary { c.action_top } else { c.hover })
+            .on_press(on_press)
+    } else {
+        b
+    }
+}
+
+/// Top-level Work area view rendered inside the main Rune inset panel.
+pub fn view<S: 'static>(
+    state: &S,
+    c: &ThemeColors,
+    narrow: bool,
+    get: fn(&S) -> &WorkAreaState,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+    get_browser: fn(&S) -> &browser::Browser,
+    get_browser_mut: fn(&mut S) -> &mut browser::Browser,
+) -> El {
+    let wa = get(state);
+    let tab_bar = top_tab_bar(wa, c, narrow, get_mut);
+
+    let body = if let Some(picker) = wa.picker {
+        picker_view(wa, picker, c, narrow, get_mut)
+    } else {
+        match wa.active_tab() {
+            None => launcher_view(wa, c, narrow, get_mut),
+            Some(tab) => match &tab.kind {
+                WorkTabKind::Browser => {
+                    let palette = browser::Palette {
+                        text: c.text,
+                        muted: c.muted,
+                        field: c.search,
+                        hover: c.hover,
+                        selected: c.active,
+                        edge: c.edge_soft,
+                    };
+                    browser::view(get_browser(state), get_browser_mut, &palette)
+                }
+                WorkTabKind::Project(project) => {
+                    project_view(tab.id, project, c, narrow, get_mut)
+                }
+                WorkTabKind::Agent(agent) => agent_view(tab.id, agent, c, narrow, get_mut),
+                WorkTabKind::Simulator(sim) => simulator_view(tab.id, sim, c, narrow, get_mut),
+            },
+        }
+    };
+
+    col()
+        .key("work-area-root")
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(tab_bar)
+        .child(
+            el().key("work-area-body")
+                .w_full()
+                .grow(1.)
+                .min_w(0.)
+                .min_h(0.)
+                .child(body),
+        )
+}
+
+fn top_tab_bar<S: 'static>(
+    wa: &WorkAreaState,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let mut bar = row()
+        .key("work-area-tabs")
+        .w_full()
+        .min_h(38.)
+        .px(8.)
+        .py(5.)
+        .gap(4.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+
+    let launcher_selected = wa.active.is_none() && wa.picker.is_none();
+    let mut launcher_btn = row()
+        .key("work-area-launcher-tab")
+        .h(28.)
+        .px(8.)
+        .gap(5.)
+        .items_center()
+        .radius(7.)
+        .continuous_corners()
+        .role("button")
+        .label("Work area launcher")
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .on_press(move |s: &mut S| get_mut(s).show_launcher())
+        .child(icon(&ICON_PLUS, 13.).color(if launcher_selected { c.text } else { c.muted }));
+    if !narrow {
+        launcher_btn = launcher_btn.child(txt(
+            "New",
+            TAB_FONT,
+            if launcher_selected { c.text } else { c.secondary },
+        ));
+    }
+    launcher_btn = if launcher_selected {
+        launcher_btn.fill(c.active)
+    } else {
+        launcher_btn.hover_fill(c.hover)
+    };
+    bar = bar.child(launcher_btn);
+
+    let mut strip = row().grow(1.).min_w(0.).gap(4.).items_center();
+    for (i, tab) in wa.tabs.iter().enumerate() {
+        let selected = wa.active == Some(i) && wa.picker.is_none();
+        let glyph = match &tab.kind {
+            WorkTabKind::Browser => &ICON_GLOBE,
+            WorkTabKind::Project(_) => &ICON_FOLDER,
+            WorkTabKind::Agent(_) => &icons::IN_FLIGHT,
+            WorkTabKind::Simulator(_) => &ICON_PHONE,
+        };
+        let title = tab.title();
+        let mut pill = row()
+            .key(&format!("work-area-tab-{}", tab.id))
+            .min_w(0.)
+            .max_w(if narrow { 130. } else { 190. })
+            .shrink()
+            .h(28.)
+            .pl(8.)
+            .pr(4.)
+            .gap(5.)
+            .items_center()
+            .radius(7.)
+            .continuous_corners()
+            .role("tab")
+            .label(&title)
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .on_press(move |s: &mut S| get_mut(s).select_tab(i))
+            .child(icon(glyph, 12.5).color(if selected { c.text } else { c.muted }))
+            .child(
+                txt(&title, TAB_FONT, if selected { c.text } else { c.secondary })
+                    .single_line()
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.),
+            )
+            .child(
+                el().key(&format!("work-area-tab-close-{}", tab.id))
+                    .size(18., 18.)
+                    .center()
+                    .radius(5.)
+                    .role("button")
+                    .label("Close tab")
+                    .hover_fill(c.hover)
+                    .on_press(move |s: &mut S| get_mut(s).close_tab(i))
+                    .child(icon(&icons::CLEAR, 9.5).color(c.muted)),
+            );
+        pill = if selected {
+            pill.fill(c.active).border(1., c.edge_soft)
+        } else {
+            pill.hover_fill(c.hover)
+        };
+        strip = strip.child(pill);
+    }
+    bar = bar.child(strip);
+
+    // Quick Browser toggle button if no Browser tab is open yet.
+    if !wa
+        .tabs
+        .iter()
+        .any(|t| matches!(t.kind, WorkTabKind::Browser))
+    {
+        bar = bar.child(
+            row()
+                .key("work-area-quick-browser")
+                .h(28.)
+                .px(8.)
+                .gap(5.)
+                .items_center()
+                .radius(7.)
+                .role("button")
+                .label("Open browser")
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .hover_fill(c.hover)
+                .on_press(move |s: &mut S| get_mut(s).open_browser())
+                .child(icon(&ICON_GLOBE, 13.).color(c.secondary))
+                .child(if narrow {
+                    el()
+                } else {
+                    txt("Browser", TAB_FONT, c.secondary)
+                }),
+        );
+    }
+
+    bar
+}
+
+fn launcher_view<S: 'static>(
+    wa: &WorkAreaState,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let projects = wa.available_projects();
+    let agent_count = wa.catalog_agents.len();
+    let project_detail = if projects.is_empty() {
+        wa.projects_error
+            .clone()
+            .unwrap_or_else(|| "No authorized projects found yet".into())
+    } else if projects.len() == 1 {
+        format!("Open {} files, changes & changelog", projects[0].title)
+    } else {
+        format!("Choose from {} projects", projects.len())
+    };
+    let agent_detail = if agent_count == 0 {
+        "No project workers running yet".into()
+    } else if agent_count == 1 {
+        "Inspect 1 project worker thread".into()
+    } else {
+        format!("Inspect {} project worker threads", agent_count)
+    };
+
+    let mut cards = col()
+        .key("work-area-launcher-actions")
+        .w_full()
+        .gap(6.)
+        .padding(6.)
+        .radius(12.)
+        .continuous_corners()
+        .fill(c.search)
+        .border(1., c.edge_soft);
+
+    let single_project = (projects.len() == 1).then(|| (projects[0].id.clone(), projects[0].title.clone()));
+    cards = cards.child(launcher_row(
+        "launcher-project",
+        "Open project",
+        &project_detail,
+        "P",
+        &ICON_FOLDER,
+        narrow,
+        c,
+        move |s: &mut S| {
+            let wa = get_mut(s);
+            if let Some((id, title)) = &single_project {
+                wa.open_project(id, title);
+            } else {
+                wa.open_picker(PickerKind::Project);
+            }
+        },
+    ));
+    cards = cards.child(launcher_row(
+        "launcher-browser",
+        "Browser",
+        "Search and open websites in the native webview",
+        "B",
+        &ICON_GLOBE,
+        narrow,
+        c,
+        move |s: &mut S| get_mut(s).open_browser(),
+    ));
+    cards = cards.child(launcher_row(
+        "launcher-agent",
+        "Agent tabs",
+        &agent_detail,
+        "A",
+        &icons::IN_FLIGHT,
+        narrow,
+        c,
+        move |s: &mut S| get_mut(s).open_picker(PickerKind::Agent),
+    ));
+    cards = cards.child(launcher_row(
+        "launcher-simulator",
+        "Simulator",
+        "Inspect and control iOS simulators on supported setups",
+        "S",
+        &ICON_PHONE,
+        narrow,
+        c,
+        move |s: &mut S| get_mut(s).open_simulator(),
+    ));
+
+    let mut content = col()
+        .key("work-area-launcher")
+        .w_full()
+        .max_w(460.)
+        .gap(12.)
+        .px(if narrow { 12. } else { 24. })
+        .py(24.)
+        .child(txt("Work area", TITLE, c.text))
+        .child(cards);
+
+    if !projects.is_empty() {
+        let mut quick = col().gap(6.).w_full().child(txt("Projects", SECTION, c.muted));
+        let mut grid = col().gap(4.).w_full();
+        for p in projects.into_iter().take(5) {
+            let pid = p.id.clone();
+            let title = p.title.clone();
+            let title_for_press = title.clone();
+            grid = grid.child(
+                row()
+                    .key(&format!("launcher-quick-project-{}", p.id))
+                    .w_full()
+                    .min_h(34.)
+                    .px(10.)
+                    .gap(8.)
+                    .items_center()
+                    .radius(8.)
+                    .role("button")
+                    .label(&title)
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .hover_fill(c.hover)
+                    .on_press(move |s: &mut S| get_mut(s).open_project(&pid, &title_for_press))
+                    .child(icon(&ICON_FOLDER, 13.5).color(c.secondary))
+                    .child(
+                        txt(&title, LABEL, c.text)
+                            .single_line()
+                            .grow(1.)
+                            .min_w(0.),
+                    )
+                    .child(icon(&icons::CHEVRON_RIGHT, 12.).color(c.muted)),
+            );
+        }
+        quick = quick.child(grid);
+        content = content.child(quick);
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .items_center()
+        .child(content)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launcher_row<S: 'static>(
+    key: &str,
+    title: &str,
+    detail: &str,
+    shortcut: &str,
+    glyph: &'static Icon,
+    narrow: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    let mut r = row()
+        .key(key)
+        .w_full()
+        .min_h(48.)
+        .px(10.)
+        .py(8.)
+        .gap(10.)
+        .items_center()
+        .radius(8.)
+        .continuous_corners()
+        .role("button")
+        .label(title)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .hover_fill(c.hover)
+        .on_press(on_press)
+        .child(
+            el().size(30., 30.)
+                .center()
+                .radius(8.)
+                .fill(c.panel)
+                .border(1., c.edge_soft)
+                .child(icon(glyph, 14.).color(c.text)),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(txt(title, LABEL, c.text))
+                .child(txt(detail, META, c.muted)),
+        );
+    if !narrow {
+        r = r.child(
+            el().min_w(22.)
+                .h(22.)
+                .px(6.)
+                .center()
+                .radius(5.)
+                .fill(c.panel)
+                .border(1., c.edge_soft)
+                .child(txt(shortcut, BADGE, c.muted)),
+        );
+    }
+    r
+}
+
+fn picker_view<S: 'static>(
+    wa: &WorkAreaState,
+    kind: PickerKind,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let title = match kind {
+        PickerKind::Project => "Choose project",
+        PickerKind::Branch => "Choose branch or workspace",
+        PickerKind::Agent => "Open agent tab",
+    };
+    let filter_text = wa.picker_filter.text.trim().to_lowercase();
+
+    let header = row()
+        .w_full()
+        .px(12.)
+        .py(10.)
+        .gap(8.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(txt(title, TITLE, c.text).grow(1.).min_w(0.))
+        .child(action_button("picker-close", "Close", true, false, c, move |s: &mut S| {
+            get_mut(s).close_picker();
+        }));
+
+    let search = row()
+        .w_full()
+        .px(12.)
+        .py(8.)
+        .child(
+            row()
+                .w_full()
+                .h(32.)
+                .px(10.)
+                .gap(6.)
+                .items_center()
+                .radius(8.)
+                .fill(c.search)
+                .border(1., c.edge_soft)
+                .child(icon(&icons::SEARCH, 13.).color(c.muted))
+                .child(
+                    text_input(&wa.picker_filter, BODY)
+                        .single_line()
+                        .key("work-area-picker-filter")
+                        .grow(1.)
+                        .min_w(0.)
+                        .color(c.text)
+                        .label("Filter")
+                        .placeholder("Filter…", c.muted)
+                        .on_edit(move |s: &mut S| &mut get_mut(s).picker_filter),
+                ),
+        );
+
+    let mut list = col()
+        .key("work-area-picker-list")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .px(if narrow { 8. } else { 12. })
+        .py(6.)
+        .gap(4.)
+        .scroll(ScrollSpec::default());
+
+    match kind {
+        PickerKind::Project => {
+            let projects: Vec<_> = wa
+                .available_projects()
+                .into_iter()
+                .filter(|p| {
+                    filter_text.is_empty() || p.title.to_lowercase().contains(&filter_text)
+                })
+                .collect();
+            if projects.is_empty() {
+                list = list.child(
+                    el().padding(16.).child(txt(
+                        wa.projects_error
+                            .as_deref()
+                            .unwrap_or("No matching projects available."),
+                        BODY,
+                        c.muted,
+                    )),
+                );
+            } else {
+                for p in projects {
+                    let pid = p.id.clone();
+                    let title = p.title.clone();
+                    let subtitle = p.workspace_root.clone().unwrap_or_default();
+                    let press_title = title.clone();
+                    list = list.child(
+                        row()
+                            .key(&format!("pick-project-{}", p.id))
+                            .w_full()
+                            .min_h(40.)
+                            .px(10.)
+                            .py(6.)
+                            .gap(8.)
+                            .items_center()
+                            .radius(8.)
+                            .role("button")
+                            .label(&title)
+                            .cursor(Cursor::Pointer)
+                            .focusable(true)
+                            .hover_fill(c.hover)
+                            .on_press(move |s: &mut S| get_mut(s).open_project(&pid, &press_title))
+                            .child(icon(&ICON_FOLDER, 14.).color(c.secondary))
+                            .child(
+                                col()
+                                    .grow(1.)
+                                    .min_w(0.)
+                                    .gap(1.)
+                                    .child(txt(&title, LABEL, c.text).single_line())
+                                    .child(if subtitle.is_empty() {
+                                        el()
+                                    } else {
+                                        txt(&subtitle, META, c.muted).single_line()
+                                    }),
+                            ),
+                    );
+                }
+            }
+        }
+        PickerKind::Branch => {
+            let active_project = wa.active_tab().and_then(|t| match &t.kind {
+                WorkTabKind::Project(p) => Some((t.id, p.as_ref())),
+                _ => None,
+            });
+            if let Some((tab_id, p)) = active_project {
+                if p.targets_loading {
+                    list = list.child(
+                        el().padding(16.)
+                            .child(txt("Loading branches and worktrees…", BODY, c.muted)),
+                    );
+                } else if let Some(err) = &p.targets_error {
+                    list = list.child(
+                        col()
+                            .padding(16.)
+                            .gap(8.)
+                            .child(txt(err, BODY, c.status("Failed")))
+                            .child(action_button(
+                                "retry-targets",
+                                "Retry",
+                                true,
+                                false,
+                                c,
+                                move |s: &mut S| get_mut(s).load_targets(tab_id),
+                            )),
+                    );
+                } else {
+                    let targets: Vec<_> = p
+                        .targets
+                        .iter()
+                        .filter(|t| {
+                            filter_text.is_empty()
+                                || t.branch.to_lowercase().contains(&filter_text)
+                                || t.title.to_lowercase().contains(&filter_text)
+                        })
+                        .collect();
+                    if targets.is_empty() {
+                        list = list.child(
+                            el().padding(16.)
+                                .child(txt("No matching branches or worktrees.", BODY, c.muted)),
+                        );
+                    }
+                    for t in targets {
+                        let tid = t.id.clone();
+                        let selected = p.target == t.id;
+                        let branch_label = if t.branch.is_empty() {
+                            t.title.clone()
+                        } else {
+                            t.branch.clone()
+                        };
+                        let detail = if t.kind == "thread" {
+                            format!("Agent worktree · {}", t.title)
+                        } else {
+                            "Project checkout".into()
+                        };
+                        let mut item = row()
+                            .key(&format!("pick-target-{}", t.id))
+                            .w_full()
+                            .min_h(42.)
+                            .px(10.)
+                            .py(6.)
+                            .gap(8.)
+                            .items_center()
+                            .radius(8.)
+                            .role("button")
+                            .label(&branch_label)
+                            .cursor(Cursor::Pointer)
+                            .focusable(true)
+                            .on_press(move |s: &mut S| get_mut(s).select_target(&tid))
+                            .child(icon(&ICON_BRANCH, 14.).color(if selected { c.action } else { c.secondary }))
+                            .child(
+                                col()
+                                    .grow(1.)
+                                    .min_w(0.)
+                                    .gap(1.)
+                                    .child(txt(&branch_label, LABEL, c.text).single_line())
+                                    .child(txt(&detail, META, c.muted).single_line()),
+                            );
+                        item = if selected {
+                            item.fill(c.active).border(1., c.edge_soft)
+                        } else {
+                            item.hover_fill(c.hover)
+                        };
+                        list = list.child(item);
+                    }
+                }
+            }
+        }
+        PickerKind::Agent => {
+            let agents: Vec<_> = wa
+                .catalog_agents
+                .iter()
+                .filter(|a| {
+                    filter_text.is_empty()
+                        || a.title.to_lowercase().contains(&filter_text)
+                        || a.project_name.to_lowercase().contains(&filter_text)
+                })
+                .cloned()
+                .collect();
+            if agents.is_empty() {
+                list = list.child(
+                    el().padding(16.)
+                        .child(txt("No active or recent agent threads found.", BODY, c.muted)),
+                );
+            } else {
+                for a in agents {
+                    let cand = a.clone();
+                    let subtitle = match &a.role {
+                        Some(role) => format!("{} · {} · {}", a.project_name, role, a.status),
+                        None => format!("{} · {}", a.project_name, a.status),
+                    };
+                    list = list.child(
+                        row()
+                            .key(&format!("pick-agent-{}", a.thread_id))
+                            .w_full()
+                            .min_h(44.)
+                            .px(10.)
+                            .py(6.)
+                            .gap(8.)
+                            .items_center()
+                            .radius(8.)
+                            .role("button")
+                            .label(&a.title)
+                            .cursor(Cursor::Pointer)
+                            .focusable(true)
+                            .hover_fill(c.hover)
+                            .on_press(move |s: &mut S| get_mut(s).open_agent(&cand))
+                            .child(icon(&icons::IN_FLIGHT, 14.).color(c.secondary))
+                            .child(
+                                col()
+                                    .grow(1.)
+                                    .min_w(0.)
+                                    .gap(1.)
+                                    .child(txt(&a.title, LABEL, c.text).single_line())
+                                    .child(txt(&subtitle, META, c.muted).single_line()),
+                            ),
+                    );
+                }
+            }
+        }
+    }
+
+    col()
+        .key("work-area-picker")
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(search)
+        .child(list)
+}
+
+fn project_view<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    // Top project toolbar: project switcher, sub-views (Files / Changes / Changelog), branch picker, dev links.
+    let project_btn = row()
+        .key("work-area-project-picker-btn")
+        .h(26.)
+        .px(8.)
+        .gap(5.)
+        .items_center()
+        .radius(7.)
+        .fill(c.search)
+        .border(1., c.edge_soft)
+        .role("button")
+        .label(&format!("Project: {}", p.project_title))
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .hover_fill(c.hover)
+        .on_press(move |s: &mut S| get_mut(s).open_picker(PickerKind::Project))
+        .child(icon(&ICON_FOLDER, 12.5).color(c.secondary))
+        .child(txt(&p.project_title, TAB_FONT, c.text).single_line());
+
+    let branch_label = p.active_target_label();
+    let branch_btn = row()
+        .key("work-area-branch-picker-btn")
+        .h(26.)
+        .px(8.)
+        .gap(5.)
+        .items_center()
+        .radius(7.)
+        .fill(c.search)
+        .border(1., c.edge_soft)
+        .role("button")
+        .label(&format!("Branch: {branch_label}"))
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .hover_fill(c.hover)
+        .on_press(move |s: &mut S| get_mut(s).open_picker(PickerKind::Branch))
+        .child(icon(&ICON_BRANCH, 12.5).color(c.secondary))
+        .child(txt(&branch_label, TAB_FONT, c.secondary).single_line());
+
+    let sub_tabs = row()
+        .key("work-area-project-subtabs")
+        .gap(4.)
+        .items_center()
+        .child(chip_button(
+            "subtab-files",
+            ProjectSubView::Files.label(),
+            p.view == ProjectSubView::Files,
+            c,
+            move |s: &mut S| get_mut(s).set_project_view(tab_id, ProjectSubView::Files),
+        ))
+        .child(chip_button(
+            "subtab-changes",
+            ProjectSubView::Changes.label(),
+            p.view == ProjectSubView::Changes,
+            c,
+            move |s: &mut S| get_mut(s).set_project_view(tab_id, ProjectSubView::Changes),
+        ))
+        .child(chip_button(
+            "subtab-changelog",
+            ProjectSubView::Changelog.label(),
+            p.view == ProjectSubView::Changelog,
+            c,
+            move |s: &mut S| get_mut(s).set_project_view(tab_id, ProjectSubView::Changelog),
+        ));
+
+    let header = if narrow {
+        col()
+            .key("work-area-project-header")
+            .w_full()
+            .px(8.)
+            .py(6.)
+            .gap(6.)
+            .border_sides([0., 0., 1., 0.], c.edge_soft)
+            .child(row().w_full().gap(6.).items_center().child(project_btn).child(branch_btn))
+            .child(sub_tabs)
+    } else {
+        let mut h = row()
+            .key("work-area-project-header")
+            .w_full()
+            .px(10.)
+            .py(6.)
+            .gap(8.)
+            .items_center()
+            .border_sides([0., 0., 1., 0.], c.edge_soft)
+            .child(project_btn)
+            .child(sub_tabs)
+            .child(el().grow(1.))
+            .child(branch_btn);
+        for srv in p.servers.iter().take(2) {
+            let url = srv.url.clone();
+            h = h.child(chip_button(
+                &format!("dev-server-{}", srv.port),
+                &format!(":{}", srv.port),
+                false,
+                c,
+                move |s: &mut S| get_mut(s).request_open_url_in_browser(url.clone()),
+            ));
+        }
+        h
+    };
+
+    let body = match p.view {
+        ProjectSubView::Files => files_view(tab_id, p, c, narrow, get_mut),
+        ProjectSubView::Changes => changes_view(tab_id, p, c, narrow, get_mut),
+        ProjectSubView::Changelog => changelog_view(tab_id, p, c, narrow, get_mut),
+    };
+
+    col()
+        .key(&format!("project-surface-{}", p.project_id))
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(el().w_full().grow(1.).min_w(0.).min_h(0.).child(body))
+}
+
+fn files_view<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let list_pane = files_list_pane(tab_id, p, c, narrow, get_mut);
+    let viewer_pane = file_viewer_pane(tab_id, p, c, narrow, get_mut);
+
+    if narrow {
+        if p.selected_file.is_some() {
+            viewer_pane
+        } else {
+            list_pane
+        }
+    } else {
+        row()
+            .key("work-area-files-split")
+            .w_full()
+            .h_full()
+            .min_w(0.)
+            .min_h(0.)
+            .child(
+                el().w(240.)
+                    .h_full()
+                    .min_h(0.)
+                    .border_sides([0., 1., 0., 0.], c.edge_soft)
+                    .child(list_pane),
+            )
+            .child(el().grow(1.).min_w(0.).h_full().min_h(0.).child(viewer_pane))
+    }
+}
+
+fn files_list_pane<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    _narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let mut crumbs = row()
+        .key("files-breadcrumbs")
+        .w_full()
+        .px(8.)
+        .py(6.)
+        .gap(4.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(chip_button("crumb-root", "Root", p.path.is_empty(), c, move |s: &mut S| {
+            get_mut(s).load_files(tab_id, "");
+        }));
+
+    if !p.path.is_empty() {
+        let parent = p
+            .path
+            .rsplit_once('/')
+            .map(|(head, _)| head.to_owned())
+            .unwrap_or_default();
+        crumbs = crumbs.child(chip_button("crumb-up", "Up", false, c, move |s: &mut S| {
+            get_mut(s).load_files(tab_id, &parent);
+        }));
+        crumbs = crumbs.child(
+            txt(&p.path, META, c.muted)
+                .single_line()
+                .grow(1.)
+                .min_w(0.),
+        );
+    } else {
+        crumbs = crumbs.child(el().grow(1.));
+    }
+
+    let current_path = p.path.clone();
+    crumbs = crumbs.child(
+        el().key("files-refresh")
+            .size(24., 24.)
+            .center()
+            .radius(6.)
+            .role("button")
+            .label("Refresh files")
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .hover_fill(c.hover)
+            .on_press(move |s: &mut S| get_mut(s).load_files(tab_id, &current_path))
+            .child(icon(&ICON_REFRESH, 12.5).color(c.muted)),
+    );
+
+    let mut list = col()
+        .key("files-list")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .px(6.)
+        .py(6.)
+        .gap(2.)
+        .scroll(ScrollSpec::default());
+
+    if p.files_loading && p.entries.is_empty() {
+        list = list.child(el().padding(12.).child(txt("Loading files…", BODY, c.muted)));
+    } else if let Some(err) = &p.files_error {
+        list = list.child(el().padding(12.).child(txt(err, BODY, c.status("Failed"))));
+    } else if p.entries.is_empty() {
+        list = list.child(el().padding(12.).child(txt("This directory is empty.", BODY, c.muted)));
+    } else {
+        for entry in &p.entries {
+            let is_dir = entry.kind == "directory";
+            let selected = p.selected_file.as_deref() == Some(entry.path.as_str());
+            let target_path = entry.path.clone();
+            let mut item = row()
+                .key(&format!("file-entry-{}", entry.path))
+                .w_full()
+                .min_h(30.)
+                .px(8.)
+                .gap(7.)
+                .items_center()
+                .radius(6.)
+                .role("button")
+                .label(&entry.name)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .on_press(move |s: &mut S| {
+                    let wa = get_mut(s);
+                    if is_dir {
+                        wa.load_files(tab_id, &target_path);
+                    } else {
+                        wa.open_file(tab_id, &target_path);
+                    }
+                })
+                .child(icon(
+                    if is_dir { &ICON_FOLDER } else { &ICON_FILE },
+                    13.,
+                ).color(if is_dir { c.action } else { c.muted }))
+                .child(
+                    txt(&entry.name, BODY, if selected { c.text } else { c.secondary })
+                        .single_line()
+                        .grow(1.)
+                        .min_w(0.),
+                );
+            item = if selected {
+                item.fill(c.active)
+            } else {
+                item.hover_fill(c.hover)
+            };
+            list = list.child(item);
+        }
+        if p.entries_truncated {
+            list = list.child(
+                el().px(8.)
+                    .py(6.)
+                    .child(txt("Showing first 500 entries.", META, c.muted)),
+            );
+        }
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(crumbs)
+        .child(list)
+}
+
+fn file_viewer_pane<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let Some(selected_path) = &p.selected_file else {
+        return el()
+            .key("file-viewer-empty")
+            .w_full()
+            .h_full()
+            .center()
+            .padding(24.)
+            .child(txt("Select a file to inspect its contents.", BODY, c.muted));
+    };
+
+    let is_md = selected_path.ends_with(".md") || selected_path.ends_with(".markdown");
+    let mut header = row()
+        .key("file-viewer-header")
+        .w_full()
+        .px(10.)
+        .py(6.)
+        .gap(6.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+
+    if narrow {
+        header = header.child(chip_button(
+            "file-back-to-list",
+            "← Files",
+            false,
+            c,
+            move |s: &mut S| get_mut(s).clear_selected_file(tab_id),
+        ));
+    }
+
+    header = header.child(
+        txt(selected_path, LABEL, c.text)
+            .single_line()
+            .grow(1.)
+            .min_w(0.),
+    );
+
+    if is_md {
+        header = header.child(chip_button(
+            "file-toggle-md",
+            if p.render_markdown { "Source" } else { "Preview" },
+            false,
+            c,
+            move |s: &mut S| get_mut(s).toggle_markdown(tab_id),
+        ));
+    } else {
+        header = header.child(chip_button(
+            "file-toggle-wrap",
+            if p.wrap_lines { "Wrap: On" } else { "Wrap: Off" },
+            p.wrap_lines,
+            c,
+            move |s: &mut S| get_mut(s).toggle_wrap(tab_id),
+        ));
+    }
+
+    let mut body = col()
+        .key("file-viewer-body")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .padding(12.)
+        .gap(6.)
+        .scroll(ScrollSpec::default());
+
+    if p.file_loading {
+        body = body.child(txt("Loading file…", BODY, c.muted));
+    } else if let Some(err) = &p.file_error {
+        body = body.child(txt(err, BODY, c.status("Failed")));
+    } else if let Some(file) = &p.file_content {
+        if file.truncated {
+            body = body.child(txt(
+                "This file was truncated to the 1 MiB host preview limit.",
+                META,
+                c.waiting,
+            ));
+        }
+        match file.kind.as_str() {
+            "text" => {
+                let text_body = file.text.as_deref().unwrap_or("");
+                if is_md && p.render_markdown {
+                    let style = rune_kit::MarkdownStyle::neutral(c.dark);
+                    body = body.child(
+                        rune_kit::Markdown::new(text_body)
+                            .autolink(true)
+                            .selectable(true)
+                            .render(&style)
+                            .w_full(),
+                    );
+                } else {
+                    let mut lines = col().w_full().gap(1.);
+                    for (idx, line) in text_body.lines().take(2000).enumerate() {
+                        let line_el = txt(line, CODE, c.text).grow(1.).min_w(0.);
+                        lines = lines.child(
+                            row()
+                                .w_full()
+                                .gap(10.)
+                                .child(
+                                    el().min_w(36.)
+                                        .child(txt(format!("{:>4}", idx + 1), CODE_NUM, c.muted)),
+                                )
+                                .child(if p.wrap_lines {
+                                    line_el
+                                } else {
+                                    line_el.single_line()
+                                }),
+                        );
+                    }
+                    body = body.child(lines);
+                }
+            }
+            "image" => {
+                if let Some(pixels) = &p.file_image {
+                    body = body.child(
+                        el().size(480., 320.)
+                            .radius(8.)
+                            .pixels_fit(pixels, rune::SurfaceFit::Fit),
+                    );
+                } else {
+                    body = body.child(txt(
+                        format!(
+                            "Image file ({}, {} bytes).",
+                            file.mime_type.as_deref().unwrap_or("image"),
+                            file.size_bytes
+                        ),
+                        BODY,
+                        c.muted,
+                    ));
+                }
+            }
+            _ => {
+                body = body.child(txt(
+                    format!(
+                        "Binary or unsupported file ({} bytes) cannot be previewed as text.",
+                        file.size_bytes
+                    ),
+                    BODY,
+                    c.muted,
+                ));
+            }
+        }
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(body)
+}
+
+fn changes_view<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let mut controls = row()
+        .key("changes-controls")
+        .w_full()
+        .px(10.)
+        .py(6.)
+        .gap(6.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(chip_button(
+            "scope-working-tree",
+            ChangesScope::WorkingTree.label(),
+            p.changes_scope == ChangesScope::WorkingTree,
+            c,
+            move |s: &mut S| get_mut(s).set_changes_scope(tab_id, ChangesScope::WorkingTree),
+        ))
+        .child(chip_button(
+            "scope-branch",
+            ChangesScope::Branch.label(),
+            p.changes_scope == ChangesScope::Branch,
+            c,
+            move |s: &mut S| get_mut(s).set_changes_scope(tab_id, ChangesScope::Branch),
+        ));
+
+    if !narrow && !p.changes_branch.is_empty() {
+        let meta = match &p.changes_base_ref {
+            Some(base) if p.changes_scope == ChangesScope::Branch => {
+                format!("{} vs {}", p.changes_branch, base)
+            }
+            _ => p.changes_branch.clone(),
+        };
+        controls = controls.child(txt(meta, META, c.muted).single_line());
+    }
+    controls = controls.child(el().grow(1.)).child(
+        el().key("changes-refresh")
+            .size(24., 24.)
+            .center()
+            .radius(6.)
+            .role("button")
+            .label("Refresh changes")
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .hover_fill(c.hover)
+            .on_press(move |s: &mut S| get_mut(s).load_changes(tab_id))
+            .child(icon(&ICON_REFRESH, 12.5).color(c.muted)),
+    );
+
+    let list_pane = changes_list_pane(tab_id, p, c, get_mut);
+    let diff_pane = diff_viewer_pane(tab_id, p, c, narrow, get_mut);
+
+    let content = if narrow {
+        if p.selected_change.is_some() {
+            diff_pane
+        } else {
+            list_pane
+        }
+    } else {
+        row()
+            .key("work-area-changes-split")
+            .w_full()
+            .grow(1.)
+            .min_w(0.)
+            .min_h(0.)
+            .child(
+                el().w(260.)
+                    .h_full()
+                    .min_h(0.)
+                    .border_sides([0., 1., 0., 0.], c.edge_soft)
+                    .child(list_pane),
+            )
+            .child(el().grow(1.).min_w(0.).h_full().min_h(0.).child(diff_pane))
+    };
+
+    col()
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(controls)
+        .child(el().w_full().grow(1.).min_w(0.).min_h(0.).child(content))
+}
+
+fn changes_list_pane<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let mut list = col()
+        .key("changes-list")
+        .w_full()
+        .h_full()
+        .min_h(0.)
+        .px(6.)
+        .py(6.)
+        .gap(2.)
+        .scroll(ScrollSpec::default());
+
+    if p.changes_loading && p.changes_files.is_empty() {
+        list = list.child(el().padding(12.).child(txt("Loading changes…", BODY, c.muted)));
+    } else if let Some(err) = &p.changes_error {
+        list = list.child(el().padding(12.).child(txt(err, BODY, c.status("Failed"))));
+    } else if p.changes_files.is_empty() {
+        list = list.child(el().padding(12.).child(txt("No changes found.", BODY, c.muted)));
+    } else {
+        for ch in &p.changes_files {
+            let selected = p.selected_change.as_deref() == Some(ch.path.as_str());
+            let (badge, badge_color) = match ch.status.as_str() {
+                "added" => ("A", c.status("Finished")),
+                "deleted" => ("D", c.status("Failed")),
+                "renamed" | "copied" => ("R", c.action),
+                "untracked" => ("U", c.waiting),
+                "conflicted" => ("!", c.status("Failed")),
+                _ => ("M", c.secondary),
+            };
+            let path = ch.path.clone();
+            let stats = match (ch.additions, ch.deletions) {
+                (Some(a), Some(d)) => format!("+{a} -{d}"),
+                _ => String::new(),
+            };
+            let mut item = row()
+                .key(&format!("change-entry-{}", ch.path))
+                .w_full()
+                .min_h(32.)
+                .px(8.)
+                .gap(6.)
+                .items_center()
+                .radius(6.)
+                .role("button")
+                .label(&ch.path)
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .on_press(move |s: &mut S| get_mut(s).select_change(tab_id, &path))
+                .child(
+                    el().min_w(16.)
+                        .center()
+                        .child(txt(badge, BADGE, badge_color)),
+                )
+                .child(
+                    txt(&ch.path, BODY, if selected { c.text } else { c.secondary })
+                        .single_line()
+                        .grow(1.)
+                        .min_w(0.),
+                );
+            if !stats.is_empty() {
+                item = item.child(txt(stats, META, c.muted));
+            }
+            item = if selected {
+                item.fill(c.active)
+            } else {
+                item.hover_fill(c.hover)
+            };
+            list = list.child(item);
+        }
+    }
+    list
+}
+
+fn diff_viewer_pane<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let Some(path) = &p.selected_change else {
+        return el()
+            .key("diff-viewer-empty")
+            .w_full()
+            .h_full()
+            .center()
+            .padding(24.)
+            .child(txt("Select a changed file to inspect its diff.", BODY, c.muted));
+    };
+
+    let open_path = path.clone();
+    let mut header = row()
+        .key("diff-viewer-header")
+        .w_full()
+        .px(10.)
+        .py(6.)
+        .gap(6.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+    if narrow {
+        header = header.child(chip_button(
+            "diff-back-to-list",
+            "← Changes",
+            false,
+            c,
+            move |s: &mut S| get_mut(s).clear_selected_change(tab_id),
+        ));
+    }
+    header = header
+        .child(txt(path, LABEL, c.text).single_line().grow(1.).min_w(0.))
+        .child(chip_button(
+            "diff-open-file",
+            "Open file",
+            false,
+            c,
+            move |s: &mut S| get_mut(s).open_file(tab_id, &open_path),
+        ));
+
+    let mut body = col()
+        .key("diff-viewer-body")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .padding(10.)
+        .gap(1.)
+        .scroll(ScrollSpec::default());
+
+    if p.diff_loading {
+        body = body.child(txt("Loading diff…", BODY, c.muted));
+    } else if let Some(err) = &p.diff_error {
+        body = body.child(txt(err, BODY, c.status("Failed")));
+    } else if p.change_binary {
+        body = body.child(txt("Binary file diff cannot be shown as text.", BODY, c.muted));
+    } else if let Some(diff) = &p.change_diff {
+        if diff.trim().is_empty() {
+            body = body.child(txt("No textual diff for this file.", BODY, c.muted));
+        } else {
+            for line in diff.lines().take(3000) {
+                let (fg, bg) = if line.starts_with('+') && !line.starts_with("+++") {
+                    (c.status("Finished"), Some(c.status("Finished").alpha(0.10)))
+                } else if line.starts_with('-') && !line.starts_with("---") {
+                    (c.status("Failed"), Some(c.status("Failed").alpha(0.10)))
+                } else if line.starts_with("@@") {
+                    (c.action, Some(c.search))
+                } else {
+                    (c.text, None)
+                };
+                let mut row_el = el().w_full().px(6.).child(txt(line, CODE, fg));
+                if let Some(fill) = bg {
+                    row_el = row_el.fill(fill);
+                }
+                body = body.child(row_el);
+            }
+        }
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(body)
+}
+
+fn changelog_view<S: 'static>(
+    tab_id: u64,
+    p: &ProjectTab,
+    c: &ThemeColors,
+    _narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let mut header = row()
+        .key("changelog-header")
+        .w_full()
+        .px(10.)
+        .py(6.)
+        .gap(6.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+
+    if p.changelogs.is_empty() {
+        header = header.child(txt("Changelog", LABEL, c.text).grow(1.));
+    } else {
+        for path in p.changelogs.iter().take(4) {
+            let selected = p.selected_changelog.as_deref() == Some(path.as_str());
+            let target = path.clone();
+            header = header.child(chip_button(
+                &format!("changelog-pick-{path}"),
+                path,
+                selected,
+                c,
+                move |s: &mut S| get_mut(s).select_changelog(tab_id, &target),
+            ));
+        }
+        header = header.child(el().grow(1.));
+    }
+
+    header = header.child(
+        el().key("changelog-refresh")
+            .size(24., 24.)
+            .center()
+            .radius(6.)
+            .role("button")
+            .label("Refresh changelog")
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .hover_fill(c.hover)
+            .on_press(move |s: &mut S| get_mut(s).load_changelogs(tab_id))
+            .child(icon(&ICON_REFRESH, 12.5).color(c.muted)),
+    );
+
+    let mut body = col()
+        .key("changelog-body")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .padding(14.)
+        .gap(8.)
+        .scroll(ScrollSpec::default());
+
+    if p.changelogs_loading || p.changelog_loading {
+        body = body.child(txt("Loading changelog…", BODY, c.muted));
+    } else if let Some(err) = p.changelogs_error.as_ref().or(p.changelog_error.as_ref()) {
+        body = body.child(txt(err, BODY, c.status("Failed")));
+    } else if p.changelogs.is_empty() {
+        body = body.child(txt(
+            "No CHANGELOG.md or release notes file was found in this workspace.",
+            BODY,
+            c.muted,
+        ));
+    } else if let Some(file) = &p.changelog_content {
+        let prose = rune_kit::MarkdownStyle::neutral(c.dark);
+        let content = file.text.as_deref().unwrap_or("");
+        body = body.child(
+            rune_kit::Markdown::new(content)
+                .autolink(true)
+                .selectable(true)
+                .render(&prose)
+                .w_full(),
+        );
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(body)
+}
+
+fn agent_view<S: 'static>(
+    tab_id: u64,
+    agent: &AgentTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let pid = agent.project_bot_id.clone();
+    let tid = agent.thread_id.clone();
+    let subtitle = match &agent.role {
+        Some(role) => format!("{} · {} · {}", agent.project_name, role, agent.status),
+        None => format!("{} · {}", agent.project_name, agent.status),
+    };
+
+    let header = row()
+        .key("agent-tab-header")
+        .w_full()
+        .px(12.)
+        .py(8.)
+        .gap(8.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(txt(&agent.title, LABEL, c.text).single_line())
+                .child(txt(&subtitle, META, c.muted).single_line()),
+        )
+        .child(action_button(
+            "agent-tab-refresh",
+            if narrow { "↻" } else { "Refresh" },
+            true,
+            false,
+            c,
+            move |s: &mut S| get_mut(s).load_agent_history(tab_id),
+        ))
+        .child(action_button(
+            "agent-tab-open-chat",
+            if narrow { "Chat" } else { "Open in chat" },
+            true,
+            true,
+            c,
+            move |s: &mut S| get_mut(s).request_open_in_chat(pid.clone(), tid.clone()),
+        ));
+
+    let mut body = col()
+        .key("agent-tab-transcript")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .padding(14.)
+        .gap(10.)
+        .scroll(ScrollSpec::default());
+
+    if agent.loading && agent.messages.is_empty() {
+        body = body.child(txt("Loading agent transcript…", BODY, c.muted));
+    } else if let Some(err) = &agent.error {
+        body = body.child(txt(err, BODY, c.status("Failed")));
+    } else if agent.messages.is_empty() {
+        body = body.child(txt("No messages recorded for this worker yet.", BODY, c.muted));
+    } else {
+        let prose = rune_kit::MarkdownStyle::neutral(c.dark);
+        for (idx, msg) in agent.messages.iter().enumerate() {
+            let speaker = if msg.role == "user" {
+                "Request"
+            } else {
+                "Agent"
+            };
+            let card = col()
+                .key(&format!("agent-msg-{idx}"))
+                .w_full()
+                .padding(10.)
+                .gap(4.)
+                .radius(8.)
+                .fill(if msg.role == "user" { c.search } else { c.panel })
+                .border(1., c.edge_soft)
+                .child(txt(speaker, SECTION, c.muted))
+                .child(
+                    rune_kit::Markdown::new(&msg.text)
+                        .autolink(true)
+                        .selectable(true)
+                        .render(&prose)
+                        .w_full(),
+                );
+            body = body.child(card);
+        }
+    }
+
+    col()
+        .key(&format!("agent-tab-{}", agent.thread_id))
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(body)
+}
+
+fn simulator_view<S: 'static>(
+    tab_id: u64,
+    sim: &SimulatorTab,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let source_label = match sim.source {
+        SimulatorSource::DeviceHub => "Host Device Hub",
+        SimulatorSource::LocalMacOs => "Local Xcode Simulator",
+        SimulatorSource::Unsupported => "Unavailable",
+    };
+
+    let header = row()
+        .key("simulator-header")
+        .w_full()
+        .px(12.)
+        .py(8.)
+        .gap(8.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(txt("Simulator", TITLE, c.text))
+                .child(txt(source_label, META, c.muted)),
+        )
+        .child(action_button(
+            "simulator-refresh",
+            "Refresh",
+            !sim.loading,
+            false,
+            c,
+            move |s: &mut S| get_mut(s).load_simulator_inventory(tab_id),
+        ));
+
+    let mut body = col()
+        .key("simulator-body")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .padding(if narrow { 10. } else { 16. })
+        .gap(12.)
+        .scroll(ScrollSpec::default());
+
+    if sim.loading && sim.devices.is_empty() {
+        body = body.child(txt("Checking simulator availability…", BODY, c.muted));
+    } else if sim.source == SimulatorSource::Unsupported {
+        body = body.child(
+            col()
+                .key("simulator-unsupported")
+                .w_full()
+                .padding(14.)
+                .gap(6.)
+                .radius(10.)
+                .fill(c.search)
+                .border(1., c.edge_soft)
+                .child(txt("Simulator is unavailable on this setup", LABEL, c.text))
+                .child(txt(
+                    sim.notice.as_deref().unwrap_or(
+                        "Connect a Mac device host or run Tot on macOS with Xcode to use simulator actions.",
+                    ),
+                    BODY,
+                    c.muted,
+                )),
+        );
+    } else {
+        if let Some(status) = &sim.action_status {
+            body = body.child(txt(status, META, c.status("Finished")));
+        }
+        if let Some(err) = &sim.action_error {
+            body = body.child(txt(err, META, c.status("Failed")));
+        }
+
+        let has_selected = sim.selected_device_id.is_some();
+        let can_local_control = sim.source == SimulatorSource::LocalMacOs && has_selected && !sim.action_busy;
+        let can_screenshot = has_selected && !sim.screenshot_loading;
+
+        let actions = row()
+            .key("simulator-actions")
+            .w_full()
+            .gap(6.)
+            .items_center()
+            .child(action_button(
+                "sim-boot",
+                "Boot",
+                can_local_control,
+                true,
+                c,
+                move |s: &mut S| get_mut(s).run_simulator_action(tab_id, SimulatorAction::Boot),
+            ))
+            .child(action_button(
+                "sim-shutdown",
+                "Shutdown",
+                can_local_control,
+                false,
+                c,
+                move |s: &mut S| get_mut(s).run_simulator_action(tab_id, SimulatorAction::Shutdown),
+            ))
+            .child(action_button(
+                "sim-open-app",
+                if narrow { "Open" } else { "Open Simulator" },
+                sim.source == SimulatorSource::LocalMacOs && !sim.action_busy,
+                false,
+                c,
+                move |s: &mut S| get_mut(s).run_simulator_action(tab_id, SimulatorAction::OpenApp),
+            ))
+            .child(action_button(
+                "sim-screenshot",
+                if sim.screenshot_loading {
+                    "Capturing…"
+                } else {
+                    "Screenshot"
+                },
+                can_screenshot,
+                false,
+                c,
+                move |s: &mut S| get_mut(s).capture_simulator_screenshot(tab_id),
+            ));
+        body = body.child(actions);
+
+        if sim.devices.is_empty() {
+            body = body.child(txt("No iOS simulators reported by this host.", BODY, c.muted));
+        } else {
+            let mut list = col().w_full().gap(4.).child(txt("Devices", SECTION, c.muted));
+            for dev in &sim.devices {
+                let selected = sim.selected_device_id.as_deref() == Some(dev.id.as_str());
+                let did = dev.id.clone();
+                let meta = format!("{} · {}", dev.runtime, dev.state);
+                let mut item = row()
+                    .key(&format!("sim-device-{}", dev.id))
+                    .w_full()
+                    .min_h(38.)
+                    .px(10.)
+                    .py(6.)
+                    .gap(8.)
+                    .items_center()
+                    .radius(8.)
+                    .role("button")
+                    .label(&dev.name)
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .on_press(move |s: &mut S| get_mut(s).select_simulator_device(tab_id, &did))
+                    .child(icon(&ICON_PHONE, 14.).color(if selected { c.action } else { c.secondary }))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .min_w(0.)
+                            .child(txt(&dev.name, LABEL, c.text).single_line())
+                            .child(txt(&meta, META, c.muted).single_line()),
+                    );
+                item = if selected {
+                    item.fill(c.active).border(1., c.edge_soft)
+                } else {
+                    item.hover_fill(c.hover)
+                };
+                list = list.child(item);
+            }
+            body = body.child(list);
+        }
+
+        if let Some(pixels) = &sim.screenshot {
+            body = body.child(
+                col()
+                    .gap(6.)
+                    .child(txt("Latest capture", SECTION, c.muted))
+                    .child(
+                        el().size(280., 500.)
+                            .radius(10.)
+                            .pixels_fit(pixels, rune::SurfaceFit::Fit),
+                    ),
+            );
+        }
+    }
+
+    col()
+        .key("simulator-surface")
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .child(header)
+        .child(body)
+}

@@ -9,6 +9,7 @@ import {
   XIcon,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 import { getJson, post, type PendingInput } from "@/lib/api";
 import {
@@ -698,15 +699,19 @@ function QuestionOptions({
   onChange: (value: NonNullable<QuestionDrafts[string]>) => void;
 }) {
   const selected = new Set(answer?.selectedOptionValues ?? []);
+  // Choices sit in one inset well; the chosen ones are raised out of it, like a selected channel.
   return (
-    <>
+    <div className="tot-chrome-well flex flex-col gap-px rounded-xl p-1">
       {question.options.map((option, optionIndex) => {
         const value = option.value ?? option.label;
         const checked = selected.has(value);
         return (
           <label
             key={`${optionIndex}:${value}`}
-            className="group flex min-h-11 cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 transition-colors hover:bg-muted/40 focus-within:ring-2 focus-within:ring-ring/60 has-checked:bg-primary/8 has-disabled:cursor-default has-disabled:opacity-60 md:min-h-9 md:py-1.5"
+            className={cn(
+              "group flex min-h-11 cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 transition-colors has-focus-visible:ring-1 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-60 md:min-h-9 md:py-1.5",
+              checked ? "tot-channel-selected" : "hover:bg-foreground/5",
+            )}
           >
             <input
               type={question.multiSelect ? "checkbox" : "radio"}
@@ -721,7 +726,7 @@ function QuestionOptions({
             />
             <span
               aria-hidden
-              className={`mt-px flex size-4 shrink-0 items-center justify-center border border-muted-foreground/60 group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground ${question.multiSelect ? "rounded-sm" : "rounded-full"}`}
+              className={`mt-px flex size-4 shrink-0 items-center justify-center border border-muted-foreground/60 group-has-checked:border-foreground group-has-checked:bg-foreground group-has-checked:text-background ${question.multiSelect ? "rounded-sm" : "rounded-full"}`}
             >
               {checked && <CheckIcon className="size-3" />}
             </span>
@@ -744,7 +749,7 @@ function QuestionOptions({
           </label>
         );
       })}
-    </>
+    </div>
   );
 }
 

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Right-click a project in the Rune or web sidebar to pin or unpin it. On touchscreens, press and hold. Pinned projects stay at the top across devices connected to the same host, ordered by recent use.
+- Rune shows sent messages immediately and keeps rapid sends in order. While a worker is running, a small animated indicator appears in the sidebar and beside “Working” in its thread. The Tot chat orb changes color with activity and respects reduced motion.
+- The Rune Work area opens websites in horizontal tabs inside the desktop window. The same workspace includes project files, changes, changelogs, worker transcripts and simulator screenshots.
+
+- Tot can run as one standalone native window without the Electron app. `npm run desktop`, `desktop:build`, `desktop:build:mac`, `desktop:verify` and `desktop:install` now run, package, verify and install that window for Linux x64 and Apple Silicon Mac (`darwin-arm64`), with distinct `com.hapwi.tot.rune` bundle metadata, signing/notarization support and sealed provenance checks. It opens the Tot host installed on this computer, starting it through the existing app supervisor or supervising the installed services itself while it is open. It can also pair with another computer's host through `tot-rune --pair`, which pins that host's instance and the scopes it granted. The Electron app's scripts are now `desktop:electron*`.
+
+- On iPhone, a paired host now opens on the Rune Channels workspace. **Tot chat** in the top bar opens the main conversation, which still holds attachments, dictation, approvals and notification jumps, and shows when a question is waiting. Usage and Settings stay in the More menu.
+
+- In Rune, **Load earlier** keeps your place in Tot chat, project conversations and worker threads. **Jump to latest** returns to the newest message.
+- The Rune sidebar opens Settings and Usage in the same window. Chat and navigation follow the selected light and dark palettes. In flight groups workers by project and aligns their timers on the right.
+- Open questions appear in a response drawer in Rune conversations and In flight. Answering a question clears it from both places after the host confirms.
+- On the web, the channel sidebar stays reachable when the Work area fills the window. The Work area toggle stays in place as the panel opens and closes. Settings and question choices share the recessed styling and neutral keyboard focus ring.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

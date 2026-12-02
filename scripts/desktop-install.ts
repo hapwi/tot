@@ -127,11 +127,11 @@ export async function installDesktop({
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   if (process.argv.includes("--help"))
-    console.log(`Usage: npm run desktop:install
+    console.log(`Usage: npm run desktop:electron:install
 
 Supported install: Linux x64 with a logged-in systemd user manager and Node 24+.
 Keep this complete checkout and its selected Node executable available after installation.
-Prepare the frontend and desktop artifact with npm run build and npm run desktop:build.
+Prepare the frontend and desktop artifact with npm run build and npm run desktop:electron:build.
 This command installs the shell and a durable per-user tot-local.service, without starting,
 restarting or enabling it at login. Opening Tot starts that same service after reboot.
 The Tot backend owns its coordinator provider session. Configure its pinned existing CLI

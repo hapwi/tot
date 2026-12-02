@@ -1,0 +1,86 @@
+use super::{Host, Message, ThreadItem};
+use serde::Deserialize;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryCursor {
+    Main(String),
+    Thread(u64),
+}
+
+pub struct HistoryPage {
+    pub messages: Vec<Message>,
+    pub older: Option<HistoryCursor>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MainWindow {
+    messages: Vec<Message>,
+    #[serde(default)]
+    has_older: bool,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadWindow {
+    items: Vec<ThreadItem>,
+    history_before: Option<u64>,
+}
+
+impl Host {
+    pub fn history_page(
+        &self,
+        thread: Option<&str>,
+        project: bool,
+        before: Option<&HistoryCursor>,
+    ) -> Result<HistoryPage, String> {
+        let page = if let Some(id) = thread {
+            let request = self
+                .client
+                .get(self.origin.join("/api/agent").unwrap())
+                .query(&[("threadId", id)]);
+            let window: ThreadWindow = self.execute(match before {
+                None => request.query(&[("window", "recent")]),
+                Some(HistoryCursor::Thread(position)) => {
+                    request.query(&[("beforePosition", position)])
+                }
+                _ => return Err("This history cursor belongs to Tot chat.".into()),
+            })?;
+            HistoryPage {
+                messages: window
+                    .items
+                    .into_iter()
+                    .filter_map(|i| i.present(project))
+                    .collect(),
+                older: window
+                    .history_before
+                    .filter(|p| *p > 0)
+                    .map(HistoryCursor::Thread),
+            }
+        } else {
+            let request = self
+                .client
+                .get(self.origin.join("/api/messages").unwrap())
+                .query(&[("limit", "50")]);
+            let window: MainWindow = self.execute(match before {
+                None => request,
+                Some(HistoryCursor::Main(cursor)) => request.query(&[("before", cursor)]),
+                _ => {
+                    return Err("This history cursor belongs to a worker or project thread.".into());
+                }
+            })?;
+            HistoryPage {
+                older: window
+                    .cursor
+                    .filter(|c| window.has_older && !c.is_empty())
+                    .map(HistoryCursor::Main),
+                messages: window.messages,
+            }
+        };
+        if before.is_some() && before == page.older.as_ref() {
+            return Err("The host returned the same history page. Try again.".into());
+        }
+        Ok(page)
+    }
+}

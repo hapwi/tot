@@ -58,6 +58,13 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     @apply ring-1 ring-ring/55;
   }
 }
+/* Hides the scrollbar but keeps wheel, touch, keyboard and focus scrolling. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
 @utility focus-ring-inset {
   outline: none;
   &:focus-visible {
@@ -67,7 +74,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 :where(button, a, input, select, textarea, summary, [tabindex], [contenteditable]):not(:where(.tot-browser-menu, .tot-browser-menu *, [data-tot-browser-menu-trigger][aria-expanded="true"])):focus-visible,
 :where([data-slot="input-group"], [class*="focus-within:ring-"]):has(:focus-visible) {
   --tw-ring-offset-width: 0px;
-  --tw-ring-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 55%, transparent);
+  --tw-ring-shadow: 0 0 0 1px var(--tot-focus);
   --tw-ring-offset-shadow: 0 0 transparent;
   outline: 1px solid transparent;
   outline-offset: 0;
@@ -85,7 +92,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 .tot-start-page-search:has(input[aria-invalid="false"]:focus) {
   border-color: var(--border);
   box-shadow: var(--tw-shadow);
-  outline: 1px solid color-mix(in srgb, var(--ring) 60%, transparent);
+  outline: 1px solid var(--tot-focus);
   outline-offset: -1px;
 }
 
@@ -177,7 +184,8 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 }
 .tot-composer-shell {
   --tot-composer-surface: color-mix(in srgb, var(--card) 96%, var(--foreground));
-  --tot-composer-edge: transparent;
+  /* A hairline edge, like the inset panes, so the composer reads as its own raised panel. */
+  --tot-composer-edge: var(--border);
   /* The whole dock (questions, notices, agent bar, composer) stays below the floating header. Panels
      above the composer shrink and scroll inside themselves; the composer never gives up height. */
   max-height: calc(
@@ -360,7 +368,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --font-weight-medium: 500;
   --font-weight-semibold: 500;
   --font-weight-bold: 500;
-  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-ring: var(--tot-focus);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
@@ -373,7 +381,8 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
+  /* Focus stays a quiet neutral in every theme; the theme's accent never marks focus. */
+  --color-ring: var(--tot-focus);
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
@@ -404,6 +413,8 @@ html[data-tot-hidden] .tot-image-generation-sweep {
    Companion artwork and meaningful status colors keep their own identities. */
 :root {
   --tot-accent: #1b4ed8;
+  /* Keyboard focus: a quiet neutral that follows the theme's text color, never its accent. */
+  --tot-focus: color-mix(in oklab, var(--foreground) 55%, transparent);
   --background: #fafafa;
   --foreground: #262626;
   --card: #ffffff;
@@ -1220,7 +1231,7 @@ html[data-tot-overlay-pending]
 /* Keyboard-only focus marks the visible surface: the tray when docked, else the prompt. */
 .tot-composer-tray:has(textarea[data-keyboard-focus]:focus),
 .tot-composer-main:not(.tot-composer-tray *):has(textarea[data-keyboard-focus]:focus) {
-  outline: 1px solid color-mix(in srgb, var(--ring) 60%, transparent);
+  outline: 1px solid var(--tot-focus);
   outline-offset: -1px;
 }
 .tot-composer-previews {
@@ -1397,4 +1408,28 @@ html.tot-switching-theme *,
 html.tot-switching-theme *::before,
 html.tot-switching-theme *::after {
   transition: none !important;
+}
+
+/* Settings mirrors the shell: a sidebar-toned frame, its pages an inset pane, and the selected
+   page raised out of its well. Unlayered so it outranks the tab trigger's own active utilities. */
+.tot-dialog.tot-settings-frame {
+  background: var(--sidebar);
+}
+.tot-settings-frame nav [data-slot="tabs-list"] {
+  background: color-mix(in srgb, var(--background) 95%, black);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 16%), 0 1px 0 rgb(255 255 255 / 70%);
+}
+.dark .tot-settings-frame nav [data-slot="tabs-list"] {
+  background: color-mix(in srgb, var(--background) 78%, black);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 55%), 0 1px 0 rgb(255 255 255 / 9%);
+}
+.tot-settings-tab[data-state="active"],
+.tot-settings-tab[data-state="active"]:hover {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--tot-floating-surface) 96%, white), var(--tot-floating-surface));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px var(--tot-floating-border),
+    0 1px 2px rgb(0 0 0 / 20%);
+}
+.tot-settings-tab[data-state="active"]:focus-visible {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), inset 0 0 0 1px var(--tot-focus),
+    0 1px 2px rgb(0 0 0 / 20%);
 }

@@ -144,8 +144,8 @@ The current checkout-based Linux commands remain:
 
 ```sh
 npm run build
-npm run desktop:build
-npm run desktop:install
+npm run desktop:electron:build
+npm run desktop:electron:install
 ```
 
 The legacy source-built Linux shell uses its existing Tot loopback service and managed per-user systemd setup. That source installation requires the complete checkout and Node 24+; official AppImage releases include clean host program files and Node. The installer preserves that conversation service and the current desktop process. Its Tot Chat backend is a pinned T3 fork with isolated provider sessions and streaming; normal T3 remains the separate worker environment. Settings → Host & devices shows the Linux host, remote address and scoped paired clients. The earlier dedicated T3 foundation service is preserved rather than activated as an ordinary coordinator thread. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for exact provider setup, separate worker event pairing and acknowledged cutover.
@@ -154,6 +154,22 @@ The current GitHub installer supports Linux x64 without a development checkout o
 
 Linux AppImage and Apple Silicon Mac clients check for published Tot releases through their selected host, announce an available version with its release notes, download it on request, and restart only when the user selects **Install and restart**. The hosting app and backend update together at the guarded idle boundary. Remote clients can request that coordinated update and reconnect with their existing pairing. A client updating itself first ensures the participating host has reached the same release. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Mac clients verify and swap the unsigned app themselves as described above; one that cannot write to its own folder opens the release download instead.
 
+## Standalone Tot window (Rune)
+
+The standalone native window (`apps/rune`) runs without Electron on Linux x64 and Apple Silicon macOS (`darwin-arm64`). Intel Mac and universal builds are unsupported.
+
+```sh
+npm run desktop            # run from source (cargo run)
+npm run desktop:build      # package for this platform (linux-x64 or darwin-arm64)
+npm run desktop:build:mac  # package for Apple Silicon macOS (on arm64 macOS)
+npm run desktop:verify     # verify archive, manifest, checksums, provenance and signature
+npm run desktop:install    # install for this user without launching
+```
+
+Each target writes `out/rune-desktop-artifact-<target>.json` and places its archive (`Tot-Rune-<version>[+<commit>]-<target>.tar.gz` on Linux or `.zip` on macOS), `.manifest.json` and `.sha256` in `out/install-rune/<target>`. `TOT_RUNE_OUTPUT`, `TOT_RUNE_ARTIFACTS`, `TOT_RUNE_ARTIFACT` and `TOT_RUNE_TARGET_DIR` redirect those paths for isolated builds without changing target identity.
+
+On macOS, packaging builds a native `Tot.app` bundle with distinct identifier `com.hapwi.tot.rune` (so it never collides with Electron's `com.hapwi.tot`), `Info.plist`, `PkgInfo`, `Tot.icns`, `Tot-LICENSE.txt`, and `Contents/Resources/tot-rune-build.json` sealed before signing. Local builds receive an ad-hoc signature unless `TOT_MAC_SIGN_IDENTITY` is supplied; notarization runs when `TOT_MAC_SIGN_IDENTITY`, `TOT_NOTARY_KEY`, `TOT_NOTARY_KEY_ID` and `TOT_NOTARY_ISSUER` are all supplied. Release packaging (`TOT_BUILD_CHANNEL=release`) requires the exact clean authorized source and, on `darwin-arm64`, both Developer ID signing and notarization. `npm run desktop:install` installs `~/Applications/Tot Rune.app` (overridable via `TOT_RUNE_APPLICATIONS_DIR`) and `~/.local/bin/tot-rune` without launching or disturbing Electron `Tot.app`, host services or saved data.
+
 ## Package assets locally
 
 Use the installed packager 20.3.0 and Electron 44.4.5:
@@ -161,8 +177,8 @@ Use the installed packager 20.3.0 and Electron 44.4.5:
 ```sh
 npm run build
 npm run chat:build
-npm run desktop:build:mac
-npm run desktop:build
+npm run desktop:electron:build:mac
+npm run desktop:electron:build
 ```
 
 Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.

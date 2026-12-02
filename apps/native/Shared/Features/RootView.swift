@@ -8,6 +8,9 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
+    /// Tot chat pushed over the Rune workspace, for the session it belongs to.
+    @State private var chatSession: ObjectIdentifier?
+    /// The Channels explanation pushed over Tot chat when Rune cannot open.
     @State private var channelsSession: ObjectIdentifier?
     @State private var questionTarget: String?
     @State private var activityLink: URL?
@@ -34,55 +37,29 @@ struct RootView: View {
                     }
             } else if store.state == nil {
                 ConnectionStatusView(showPairing: $showPairing)
+            } else if let api = store.api, RuneWorkspaceView.canOpen(api.record) {
+                // Rune is the paired workspace. Tot chat keeps attachments, dictation, approvals and
+                // notification jumps until Rune's iPhone build carries them, so it stays one tap away.
+                runeWorkspace(api)
+                    .navigationDestination(item: $chatSession) { selected in
+                        if ObjectIdentifier(api) == selected { conversation }
+                    }
             } else {
-                ConversationView(questionTarget: $questionTarget)
-                    .navigationTitle("")
-                    .navigationBarTitleDisplayMode(.inline)
+                // Without a usable paired connection Rune cannot open; Channels explains why.
+                conversation
                     .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Channels", systemImage: "sidebar.left") { channelsSession = sessionID }
-                                .accessibilityIdentifier("tot.channels")
+                        if store.api != nil {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("Channels", systemImage: "sidebar.left") { channelsSession = sessionID }
+                                    .accessibilityIdentifier("tot.channels")
+                            }
                         }
-                        // Principal centers on the screen, not between the leading and trailing items.
-                        ToolbarItem(placement: .principal) {
-                            // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
-                            CompanionView()
-                                .frame(width: 56, height: 56)
-                                .offset(y: 6)
-                                .frame(width: 52, height: 52)
-                                .contentShape(.rect)
-                                // Absorb taps over the decoration before they reach the transcript behind the bar.
-                                .onTapGesture { }
-                                .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
-                        }.sharedBackgroundVisibility(.hidden)
-                        // Hide the bar's automatic capsule so the button's own circle is the only glass.
-                        ToolbarItem(placement: .topBarTrailing) {
-                            moreMenu
-                        }.sharedBackgroundVisibility(.hidden)
                     }
                     .navigationDestination(item: $channelsSession) { selected in
                         if let api = store.api, ObjectIdentifier(api) == selected {
                             RuneWorkspaceView(connection: api.record)
-                                .safeAreaInset(edge: .bottom, spacing: 0) {
-                                    HStack {
-                                        Button("Main chat", systemImage: "bubble.left") { channelsSession = nil }
-                                        Spacer()
-                                        Button("Usage", systemImage: "chart.bar") { section = .limits }
-                                        Spacer()
-                                        Button("Settings", systemImage: "gearshape") { section = .settings }
-                                    }
-                                    .font(.tot(.subheadline)).padding(.horizontal, 18)
-                                    .frame(minHeight: 44).background(.bar)
-                                }
                                 .navigationTitle("Channels")
                                 .navigationBarTitleDisplayMode(.inline)
-                                .toolbar {
-                                    ToolbarItem(placement: .principal) {
-                                        Text("Channels").font(.tot(.headline)).accessibilityAddTraits(.isHeader)
-                                    }
-                                    ToolbarItem(placement: .topBarTrailing) { moreMenu }
-                                        .sharedBackgroundVisibility(.hidden)
-                                }
                         }
                     }
             }
@@ -134,8 +111,8 @@ struct RootView: View {
             activityLink = url
             openLiveActivity()
         }
-        .onChange(of: store.jumpTarget) { _, target in if target != nil { channelsSession = nil; section = nil } }
-        .onChange(of: store.composerFocusRequest) { _, _ in channelsSession = nil; section = nil }
+        .onChange(of: store.jumpTarget) { _, target in if target != nil { showChat(); section = nil } }
+        .onChange(of: store.composerFocusRequest) { _, _ in showChat(); section = nil }
         .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification(); openLiveActivity() } }
         .onChange(of: NativeNotifications.shared.route, initial: true) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
@@ -151,7 +128,65 @@ struct RootView: View {
         .onChange(of: sessionID) { _, _ in clearHostNavigation() }
     }
 
+    /// Whether Rune is this session's root, with Tot chat pushed over it.
+    private var runeIsRoot: Bool { store.api.map { RuneWorkspaceView.canOpen($0.record) } ?? false }
+
+    /// Brings Tot chat forward for a jump, question or composer request.
+    private func showChat() {
+        channelsSession = nil
+        chatSession = runeIsRoot ? sessionID : nil
+    }
+
+    private var conversation: some View {
+        ConversationView(questionTarget: $questionTarget)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                // Principal centers on the screen, not between the leading and trailing items.
+                ToolbarItem(placement: .principal) {
+                    // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
+                    CompanionView()
+                        .frame(width: 56, height: 56)
+                        .offset(y: 6)
+                        .frame(width: 52, height: 52)
+                        .contentShape(.rect)
+                        // Absorb taps over the decoration before they reach the transcript behind the bar.
+                        .onTapGesture { }
+                        .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
+                }.sharedBackgroundVisibility(.hidden)
+                // Hide the bar's automatic capsule so the button's own circle is the only glass.
+                ToolbarItem(placement: .topBarTrailing) {
+                    moreMenu
+                }.sharedBackgroundVisibility(.hidden)
+            }
+    }
+
+    private func runeWorkspace(_ api: BackendClient) -> some View {
+        let waiting = store.coordinatorRequests.count
+        return RuneWorkspaceView(connection: api.record)
+            .navigationTitle("Channels")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { chatSession = sessionID } label: {
+                        Label("Tot chat", systemImage: waiting > 0 ? "bubble.left.and.exclamationmark.bubble.right" : "bubble.left")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .font(.tot(.subheadline))
+                    .accessibilityIdentifier("tot.chat")
+                    .accessibilityValue(waiting > 0 ? (waiting == 1 ? "1 question waiting" : "\(waiting) questions waiting") : "")
+                    .accessibilityHint("Opens the main conversation with attachments, dictation and approvals.")
+                }
+                ToolbarItem(placement: .principal) {
+                    Text("Channels").font(.tot(.headline)).accessibilityAddTraits(.isHeader)
+                }
+                ToolbarItem(placement: .topBarTrailing) { moreMenu }
+                    .sharedBackgroundVisibility(.hidden)
+            }
+    }
+
     private func clearHostNavigation() {
+        chatSession = nil
         channelsSession = nil
         showPairing = false
         section = nil
@@ -218,7 +253,7 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
-        channelsSession = nil
+        showChat()
         activityProject = nil; section = nil; showBrowser = false
         notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil

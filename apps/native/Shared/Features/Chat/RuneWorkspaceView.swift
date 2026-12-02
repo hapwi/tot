@@ -17,11 +17,17 @@ struct RuneWorkspaceView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// Whether this paired connection can open the Rune workspace. Local fixtures and expired,
+    /// read-less or insecure connections stay in the native chat.
+    static func canOpen(_ connection: ConnectionRecord) -> Bool {
+        !connection.instanceId.isEmpty && !connection.accessToken.isEmpty
+            && connection.scopes.contains("read")
+            && (connection.expiresAt.map({ $0 > Date.now.timeIntervalSince1970 * 1000 }) ?? true)
+            && (try? ConnectionRecord.secureOrigin(connection.endpoint)) != nil
+    }
+
     func makeUIView(context: Context) -> UIView {
-        if !connection.instanceId.isEmpty, !connection.accessToken.isEmpty,
-           connection.scopes.contains("read"),
-           connection.expiresAt.map({ $0 > Date.now.timeIntervalSince1970 * 1000 }) ?? true,
-           (try? ConnectionRecord.secureOrigin(connection.endpoint)) != nil,
+        if Self.canOpen(connection),
            let data = try? JSONEncoder().encode(connection),
            let pointer = data.withUnsafeBytes({ bytes -> UnsafeMutableRawPointer? in
                guard let start = bytes.bindMemory(to: UInt8.self).baseAddress else { return nil }

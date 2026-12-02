@@ -134,9 +134,37 @@ pub const WORK_AREA: Icon = Icon {
 <path d="M6.4 3.2V12.8M6.4 7.4H13.4" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
 };
 
-/// Speech bubble for the main conversation.
-pub const CHAT: Icon = Icon {
-    name: "chat",
+
+/// Window with a leading pane, for the sidebar toggle.
+pub const SIDEBAR: Icon = Icon {
+    name: "sidebar",
     view: 16.0,
-    body: r#"<path d="M3 2.8h10a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H7l-3.2 2.4v-2.4H3a1 1 0 0 1-1-1V3.8a1 1 0 0 1 1-1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
+    body: r#"<rect x="2.2" y="3" width="11.6" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.35"/>
+<path d="M6.2 3.2V12.8" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
+};
+
+/// Downward arrow for Jump to latest.
+pub const ARROW_DOWN: Icon = Icon {
+    name: "arrow-down",
+    view: 16.0,
+    body: r#"<path d="M8 3.4V12.4M4.2 8.8L8 12.6L11.8 8.8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Disclosure chevrons for Show more / Show less.
+pub const CHEVRON_DOWN: Icon = Icon {
+    name: "chevron-down",
+    view: 16.0,
+    body: r#"<path d="M3.5 6L8 10.5L12.5 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub const CHEVRON_UP: Icon = Icon {
+    name: "chevron-up",
+    view: 16.0,
+    body: r#"<path d="M3.5 10L8 5.5L12.5 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Quiet angled pushpin for pinned project channels and the pin menu action.
+pub const PIN: Icon = Icon {
+    name: "pin",
+    view: 16.0,
+    body: r#"<path d="M9.8 2.4L13.6 6.2M10.4 3.4L7.7 6.1C6.5 5.8 5.2 6.1 4.3 7.0L9.0 11.7C9.9 10.8 10.2 9.5 9.9 8.3L12.6 5.6M6.6 9.4L2.8 13.2" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
