@@ -15,6 +15,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
   antigravityPermissionMode,
+  antigravitySessionMode,
   applyAntigravityAcpModelSelection,
   buildAntigravityPrompt,
 } from "./AntigravityAcpSupport.ts";
@@ -182,6 +183,23 @@ describe("antigravityPermissionMode", () => {
       expect(antigravityPermissionMode(runtimeMode)).toBe(nativeMode);
     },
   );
+});
+
+describe("antigravitySessionMode", () => {
+  it("maps yolo, auto_edit, and unsupported auto to default for agy CLI", () => {
+    expect(antigravitySessionMode("yolo", undefined)).toBe("default");
+    expect(antigravitySessionMode("auto_edit", undefined)).toBe("default");
+    expect(antigravitySessionMode("auto", undefined)).toBe("default");
+    expect(
+      antigravitySessionMode("auto", {
+        currentModeId: "default",
+        availableModes: [
+          { id: "default", name: "Default" },
+          { id: "auto", name: "Auto" },
+        ],
+      }),
+    ).toBe("auto");
+  });
 });
 
 const imageAttachment = {

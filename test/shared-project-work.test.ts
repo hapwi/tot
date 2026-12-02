@@ -176,6 +176,65 @@ test("a local-only Foundry workspace shares all tracked working files by default
   assert.deepEqual(source.call("open"), initial);
 });
 
+test("a new local folder imports app sources and resolves its own task runner without a Git repository", async (t) => {
+  const f = setup(t);
+  const team = managedSource(f);
+  writeFileSync(join(f.root, ".gitignore"), "new-local-app/");
+  const root = join(f.root, "new-local-app");
+  mkdirSync(root);
+  const actor = { ...team.actor, root };
+  const { runProjectWork } = await import("../foundry/actions.ts");
+  const call = (action: string, args: Args = {}) => runProjectWork(f.store, actor, { action, ...args });
+  await call("open");
+  const empty = team.board();
+  await call("open", { source: "working-tree", revision: empty.revision });
+  assert.deepEqual(team.board(), empty);
+  mkdirSync(join(root, "src"));
+  mkdirSync(join(root, "node_modules"));
+  writeFileSync(join(root, "src/main.js"), "export default 42");
+  writeFileSync(join(root, ".gitignore"), "local-only.txt");
+  writeFileSync(join(root, "local-only.txt"), "ignored");
+  writeFileSync(join(root, "node_modules", "large"), "ignored");
+  writeFileSync(join(root, "bun.lock"), "");
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    packageManager: "bun@1.4.5", devDependencies: { "vite-plus": "1.8.0" }, scripts: { dev: "vp dev --host" },
+  }));
+  await call("open", { source: "working-tree", revision: team.board().revision });
+  const tree = await call("tree");
+  assert.deepEqual(Reflect.get(tree, "files").map((file: {path: string}) => file.path),
+    [".gitignore", "bun.lock", "package.json", "src/main.js"]);
+  const commands = Reflect.get(await call("commands"), "commands");
+  assert.deepEqual(commands, [{ id: "script:dev", name: "dev", definition: "vp dev --host",
+    launch: "vp run dev", origin: "package.json", port: 5173 }]);
+  assert.equal(existsSync(join(root, ".git")), false);
+});
+
+test("package scripts respect declared managers, lockfiles, and explicitly configured commands", async (t) => {
+  const f = setup(t);
+  const { runProjectWork } = await import("../foundry/actions.ts");
+  const cases = [
+    { manager: "bun@1.4", locks: ["package-lock.json"], runner: "bun run dev" },
+    { engines: { packageManager: { name: "bun", version: "1.4" } }, locks: [], runner: "bun run dev" },
+    { manager: "custom-pm@2", locks: [], runner: "custom-pm run dev" },
+    { locks: ["pnpm-lock.yaml"], runner: "pnpm run dev" },
+    { locks: ["yarn.lock"], runner: "yarn run dev" },
+    { locks: ["package-lock.json"], runner: "npm run dev" },
+    { locks: [], runner: "node server.js" },
+  ];
+  for (const [index, fixture] of cases.entries()) {
+    const team = managedSource(f, String(index));
+    writeFileSync(join(f.root, "package.json"), JSON.stringify({
+      packageManager: fixture.manager, devEngines: fixture.engines, scripts: { dev: "node server.js" },
+    }));
+    for (const file of fixture.locks) writeFileSync(join(f.root, file), "");
+    team.call("open", { paths: ["package.json", ...fixture.locks] });
+    const result = await runProjectWork(f.store, team.actor, {action: "commands"}, undefined,
+      [{id: "explicit", name: "custom", command: "make serve"}]);
+    assert.deepEqual(Reflect.get(result, "commands").map((cmd: {launch: string}) => cmd.launch),
+      ["make serve", fixture.runner]);
+  }
+});
+
 test("a working-tree import can widen to include the uncommitted app without replacing a saved file", (t) => {
   const f = setup(t);
   const team = managedSource(f);
@@ -197,7 +256,7 @@ test("a working-tree import can widen to include the uncommitted app without rep
   assert.deepEqual(team.call("open", { source: "working-tree" }), team.board());
 });
 
-test("new project work pins the remote default while in-flight work and local edits keep their source", async (t) => {
+test("explicit remote project work pins the remote default while in-flight work and local edits keep their source", async (t) => {
   const f = setup(t);
   const { runProjectWork } = await import("../foundry/actions.ts");
   const remote = join(f.dir, "remote");
@@ -221,7 +280,7 @@ test("new project work pins the remote default while in-flight work and local ed
   assert.equal(readFileSync(join(worker, "first.js"), "utf8"), "remote revision one");
   const source = managedSource(f);
   const open = (team: typeof source, args: Args = {}) =>
-    runProjectWork(f.store, team.actor, { action: "open", ...args });
+    runProjectWork(f.store, team.actor, { action: "open", source: "remote-default", ...args });
   await open(source);
   assert.equal(source.board().source?.commit, first);
   assert.equal(Reflect.get(source.call("inspect", { path: "first.js" }), "text"), "remote revision one");
@@ -244,7 +303,7 @@ test("new project work pins the remote default while in-flight work and local ed
   const unavailable = managedSource(f, "d");
   await assert.rejects(open(unavailable), /Cannot verify/);
   assert.equal(unavailable.board(), null);
-  await open(unavailable, { sourceCommit: first });
+  await open(unavailable, { source: undefined, sourceCommit: first });
   assert.equal(unavailable.board().source?.commit, first);
 });
 
@@ -816,6 +875,7 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
   projections.set(f.actor.threadId, projection(f.actor));
   const received = new Set<string>(),
     wake = Promise.withResolvers<void>();
+  const parentMessages: Record<string, unknown>[] = [];
   const payloads = new Map<string, { title: string; task: string }>();
   let nativeMutations = 0,
     supported = true;
@@ -823,6 +883,10 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
     rpc: async (method: string, payload?: { name?: string; arguments?: Record<string, any> }) => {
       if (method === "ping") return {};
       if (method === "tools/list") return { tools: [{ name: "delegate_task" }] };
+      if (payload?.name === "t3_thread_send") {
+        parentMessages.push(payload.arguments!);
+        return { structuredContent: { accepted: true } };
+      }
       nativeMutations++;
       assert.equal(payload?.name, "delegate_task");
       const args = payload!.arguments!;
@@ -984,6 +1048,13 @@ test("signed project gateway assigns parallel siblings to the same checkout and 
     true,
   );
   assert.equal(nativeMutations, 2);
+  const setupRequest = { action: "message-project", text: "Run bun install in the materialized folder.", threadId: "unrelated" };
+  assert.ok((await request(f.actor, setupRequest)).structuredContent.accepted);
+  assert.ok((await request(f.actor, setupRequest)).structuredContent.accepted);
+  assert.ok((await request(f.worker("a"), setupRequest)).isError);
+  assert.equal(parentMessages.length, 2);
+  assert.equal(parentMessages[0]!.threadId, f.actor.parentId);
+  assert.deepEqual(parentMessages[1], parentMessages[0]);
   const a = f.worker("a"),
     b = f.worker("b");
   for (const actor of [a, b]) {

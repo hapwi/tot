@@ -1,5 +1,4 @@
 import { useContext, type ReactNode } from "react";
-import { ProjectDevLinks } from "@/components/workbench/project-dev-links";
 import { Button } from "@/components/ui/button";
 import { personaThreads } from "@/lib/persona-presentation";
 import { MessageCircleIcon } from "@/components/icons";
@@ -203,7 +202,7 @@ export function ProjectWorkspaceDetails({
   );
 }
 
-/** Places to go for a project: dev links and an available preview. Not a status. */
+/** Open the combined workspace preview from project activity. */
 export function ProjectEntryPoints({
   persona,
   close,
@@ -219,7 +218,6 @@ export function ProjectEntryPoints({
   if (!projectId) return null;
   return (
     <section aria-label={`${persona.name} links`} className="empty:hidden">
-      <ProjectDevLinks projectId={projectId} onOpen={close} />
       {preview && navigation?.workspacePreview && (
         <Button variant="ghost" size="sm" onClick={() => {
           close();

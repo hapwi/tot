@@ -27,10 +27,13 @@ import {
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   type AntigravityAuthConfig,
   antigravityAuthConfigIssue,
+  antigravityLoginResponse,
   type AntigravityProfile,
   antigravityProfileSettings,
   buildAntigravityAcpSpawnInput,
+  decodeGoKeyringSecret,
   isAntigravitySignInRequiredError,
+  isValidAntigravityCliTokenPayload,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
   parseAntigravityAuthorizationUrl,
@@ -637,13 +640,15 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         const configLink = path.join(profileDirectory, "config", "skills");
         const cliLink = path.join(profileDirectory, "antigravity-cli", "skills");
         expect(yield* fs.readLink(configLink)).toBe(configSkills);
-        expect(yield* fs.readLink(cliLink)).toBe(cliSkills);
+        // Missing skill directories stay unlinked so agy 1.5 does not fail mkdir on a dangling link.
+        expect((yield* fs.readLink(cliLink).pipe(Effect.option))._tag).toBe("None");
         expect(yield* fs.exists(path.join(configLink, "review"))).toBe(true);
         expect(yield* fs.exists(path.join(profileDirectory, "config", "mcp_config.json"))).toBe(
           false,
         );
 
-        yield* fs.remove(cliLink);
+        yield* fs.makeDirectory(cliSkills, { recursive: true });
+        yield* fs.makeDirectory(path.dirname(cliLink), { recursive: true });
         yield* fs.symlink(path.join(temporaryDirectory, "elsewhere"), cliLink);
         yield* fs.remove(configLink);
         yield* fs.makeDirectory(path.join(configLink, "own-skill"), { recursive: true });
@@ -755,4 +760,75 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }
     }),
   );
+
+  it("spawns agy CLI with acp flags, preserves host keyring unless isolated, and recognizes 1.5 auth helpers", () => {
+    const profile: AntigravityProfile = {
+      platform: "darwin",
+      geminiHome: "/tot/userdata/providers/antigravity/profile",
+      acpDirectory: "/tot/userdata/providers/antigravity/profile/antigravity-acp",
+      tokenPath: "/tot/userdata/providers/antigravity/profile/antigravity-acp/acp_token.json",
+      tempDirectory: "/tot/userdata/antigravity-tmp/abc",
+      browserCommand: "managed-browser-helper",
+    };
+    const sharedHost = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/opt/homebrew/bin/agy", harnessPath: null },
+      profile,
+      cwd: "/project",
+      baseEnv: { HOME: "/Users/dev", PATH: "/opt/homebrew/bin", TMPDIR: "/var/tmp/host" },
+      isolateKeyring: false,
+    });
+    expect(sharedHost.args).toEqual([
+      "acp",
+      "--gemini-dir",
+      profile.geminiHome,
+      "--app-data-dir",
+      "antigravity-acp",
+    ]);
+    expect(sharedHost.env?.ANTIGRAVITY_HARNESS_PATH).toBeUndefined();
+    expect(sharedHost.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(sharedHost.env?.TMPDIR).toBe("/var/tmp/host");
+    expect(sharedHost.env?.SSH_CONNECTION).toBeUndefined();
+
+    const isolated = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/opt/homebrew/bin/agy", harnessPath: null },
+      profile,
+      cwd: "/project",
+      baseEnv: { HOME: "/Users/dev", PATH: "/opt/homebrew/bin" },
+      isolateKeyring: true,
+    });
+    expect(isolated.env?.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0");
+
+    expect(
+      isAntigravitySignInRequiredError(
+        AcpErrors.AcpRequestError.internalError(
+          "No browser is available here (no graphical display is available to open a browser).",
+        ),
+      ),
+    ).toBe(true);
+
+    const payload = JSON.stringify({ token: { access_token: "fixture-token" } });
+    const base64Secret = new TextEncoder().encode(
+      `go-keyring-base64:${Buffer.from(payload, "utf8").toString("base64")}`,
+    );
+    const hexSecret = new TextEncoder().encode(
+      `go-keyring-encoded:${Buffer.from(payload, "utf8").toString("hex")}`,
+    );
+    expect(isValidAntigravityCliTokenPayload(decodeGoKeyringSecret(base64Secret))).toBe(true);
+    expect(isValidAntigravityCliTokenPayload(decodeGoKeyringSecret(hexSecret))).toBe(true);
+    expect(isValidAntigravityCliTokenPayload("{}")).toBe(false);
+
+    const pending = {
+      authorizationUrl:
+        "https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=code-state",
+      redirectUri: "https://antigravity.google/oauth-callback",
+      state: "code-state",
+    };
+    expect(
+      antigravityLoginResponse(
+        pending,
+        "https://antigravity.google/oauth-callback?state=code-state&code=4/abc",
+      ),
+    ).toBe("https://antigravity.google/oauth-callback?state=code-state&code=4/abc");
+    expect(antigravityLoginResponse(pending, "4/plain-code")).toBe("4/plain-code");
+  });
 });

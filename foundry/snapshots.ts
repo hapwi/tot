@@ -16,6 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
@@ -317,18 +318,28 @@ export function importPaths(store: Store, root: string, paths: unknown[]) {
 
 /** Default managed teams share the tracked working files, including local edits. */
 export function importTrackedFiles(store: Store, root: string, includeUntracked = false) {
+  const options = { cwd: root, timeout: 15000, maxBuffer: 16 * 1024 * 1024,
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))), GIT_CEILING_DIRECTORIES: dirname(root), LC_ALL: "C" }, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+  const untracked = ["--others", "--exclude-standard", ...[
+    "node_modules/", "dist/", "build/", "coverage/", ".next/", ".cache/", ".turbo/", ".convex/",
+    ".env", ".env.*", ".npmrc", ".envrc", ".netrc", "*.pem", "*.key", "*.p8",
+  ].map((pattern) => "--exclude=" + pattern)];
+  const args = ["ls-files", "--cached", ...(includeUntracked ? untracked : []), "-z", "--", "."];
   let listing: Buffer;
   try {
-    const untracked = includeUntracked
-      ? ["--others", "--exclude-standard", "--exclude=node_modules/", "--exclude=.env",
-         "--exclude=.env.*",
-         "--exclude=.npmrc", "--exclude=.envrc", "--exclude=.netrc", "--exclude=*.pem", "--exclude=*.key", "--exclude=*.p8"]
-      : [];
-    listing = execFileSync("git", ["--no-optional-locks", "-C", root, "ls-files", "--cached", ...untracked, "-z", "--", "."], {
-      timeout: 15000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch {
-    throw new Error("Could not list the project's tracked files. Open with the project paths to import.");
+    listing = execFileSync("git", ["--no-optional-locks", ...args], options);
+  } catch (error) {
+    if (!/not a git repository/i.test(String((error as { stderr?: Buffer }).stderr)))
+      throw new Error("Could not read the registered project's files.", { cause: error });
+    // Use Git's ignore-file matching without initializing or changing the user's folder.
+    const metadata = mkdtempSync(join(tmpdir(), "tot-source-"));
+    try {
+      execFileSync("git", ["init", "--quiet", "--bare", "--template=", metadata], options);
+      listing = execFileSync("git", ["--git-dir", metadata, "--work-tree", root,
+        "ls-files", ...untracked, "-z", "--", "."], options);
+    } finally {
+      rmSync(metadata, { recursive: true, force: true });
+    }
   }
   const paths = listing.toString("utf8");
   if (!Buffer.from(paths).equals(listing)) throw new Error("Git source paths must be UTF-8.");

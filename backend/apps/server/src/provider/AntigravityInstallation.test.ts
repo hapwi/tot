@@ -241,7 +241,8 @@ const expectPreviousRelease = Effect.fn("test.expectPreviousAntigravityRelease")
     path.join(installation.managedDirectory, "versions", previousReleaseId),
   );
   expect(yield* fs.readFileString(resolved.executablePath)).toBe(serverContents);
-  expect(yield* fs.readFileString(resolved.harnessPath)).toBe(harnessContents);
+  expect(resolved.harnessPath).not.toBeNull();
+  expect(yield* fs.readFileString(resolved.harnessPath!)).toBe(harnessContents);
   expect((yield* installation.state).installedVersion).toBe(previousVersion);
 });
 
@@ -285,7 +286,8 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       expect(validation?.version).toBe("fixture-new");
       if (!validation) return yield* Effect.die("Expected runtime validation.");
       expect(yield* fs.readFileString(validation.executable.executablePath)).toBe(serverContents);
-      expect(yield* fs.readFileString(validation.executable.harnessPath)).toBe(harnessContents);
+      expect(validation.executable.harnessPath).not.toBeNull();
+      expect(yield* fs.readFileString(validation.executable.harnessPath!)).toBe(harnessContents);
 
       yield* Deferred.succeed(finishValidation, undefined);
       expect(yield* terminalState(installation)).toMatchObject({
@@ -297,9 +299,10 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       yield* Deferred.await(stagingReleased);
       const selected = yield* installation.resolve();
       expect(selected).toMatchObject({ source: "managed", version: "fixture-new" });
-      expect(path.dirname(selected.harnessPath)).toBe(path.dirname(selected.executablePath));
+      expect(selected.harnessPath).not.toBeNull();
+      expect(path.dirname(selected.harnessPath!)).toBe(path.dirname(selected.executablePath));
       expect(yield* fs.readFileString(selected.executablePath)).toBe(serverContents);
-      expect(yield* fs.readFileString(selected.harnessPath)).toBe(harnessContents);
+      expect(yield* fs.readFileString(selected.harnessPath!)).toBe(harnessContents);
       expect(yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).toEqual(
         expect.arrayContaining([previousReleaseId, (yield* releaseAsset()).sha256]),
       );
@@ -920,7 +923,8 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
       Effect.gen(function* () {
         const { installation, baseDir, fs, path } = yield* makeHarness({ previous: true });
         const previous = yield* installation.resolve();
-        yield* fs.remove(previous.harnessPath);
+        expect(previous.harnessPath).not.toBeNull();
+        yield* fs.remove(previous.harnessPath!);
         const externalDirectory = path.join(baseDir, "external");
         yield* fs.makeDirectory(externalDirectory);
         yield* fs.writeFileString(path.join(externalDirectory, executableName), "external server", {
@@ -1075,4 +1079,47 @@ it.layer(NodeServices.layer)("Antigravity installation", (it) => {
 
     expect(resolveAntigravityReleaseAsset("freebsd", "x64")).toBeNull();
   });
+
+  it.effect("resolves the agy CLI on PATH and via custom binaryPath without a harness sibling", () =>
+    Effect.gen(function* () {
+      const { installation, fs, path, baseDir } = yield* makeHarness();
+      const cliDir = path.join(baseDir, "cli-bin");
+      const homeDir = path.join(baseDir, "user-home");
+      const homeBin = path.join(homeDir, ".local", "bin");
+      yield* fs.makeDirectory(cliDir, { recursive: true });
+      yield* fs.makeDirectory(homeBin, { recursive: true });
+      const cliName = hostPlatform === "win32" ? "agy.exe" : "agy";
+      const agyPath = path.join(cliDir, cliName);
+      const homeAgyPath = path.join(homeBin, cliName);
+      const otherPath = path.join(cliDir, hostPlatform === "win32" ? "other.exe" : "other");
+      yield* fs.writeFileString(agyPath, "#!/bin/sh\n", { mode: 0o755 });
+      yield* fs.writeFileString(homeAgyPath, "#!/bin/sh\n", { mode: 0o755 });
+      yield* fs.writeFileString(otherPath, "#!/bin/sh\n", { mode: 0o755 });
+
+      expect(yield* installation.resolve(undefined, { PATH: cliDir })).toMatchObject({
+        executablePath: agyPath,
+        harnessPath: null,
+        source: "path",
+        version: null,
+        managedVersionDirectory: null,
+      });
+      expect(yield* installation.resolve("agy", { PATH: cliDir })).toMatchObject({
+        executablePath: agyPath,
+        harnessPath: null,
+        source: "override",
+      });
+      expect(
+        yield* installation
+          .resolve(`~/.local/bin/${cliName}`, { PATH: "" })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, homeDir)),
+      ).toMatchObject({
+        executablePath: homeAgyPath,
+        harnessPath: null,
+        source: "override",
+      });
+      expect(yield* installation.resolve(otherPath).pipe(Effect.flip)).toMatchObject({
+        operation: "resolve",
+      });
+    }),
+  );
 });

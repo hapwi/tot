@@ -45,7 +45,7 @@ export function cadence(schedule: RoutineSchedule, timeZone: string) {
   if (schedule.type === "provider_reset")
     return `${schedule.instanceId} · ${schedule.delayMinutes ? `${schedule.delayMinutes} min after` : "At"} ${schedule.windowId} reset`;
   if (schedule.type === "event")
-    return `${schedule.event.replaceAll("-", " ")} · ${schedule.maxRunsPerDay}/day${schedule.repository ? ` · ${schedule.repository}` : ""}${schedule.branch ? ` · ${schedule.branch}` : ""}`;
+    return `${schedule.event.replaceAll("-", " ")}${schedule.dataFilter ? ` · ${schedule.dataFilter.field} = ${JSON.stringify(schedule.dataFilter.equals)}` : ""} · ${schedule.maxRunsPerDay}/day${schedule.repository ? ` · ${schedule.repository}` : ""}${schedule.branch ? ` · ${schedule.branch}` : ""}`;
   if (schedule.type === "once")
     return `Once · ${new Date(schedule.runAt).toLocaleString([], {
       month: "short",

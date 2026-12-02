@@ -128,6 +128,8 @@ interface AntigravityProviderOptions {
   readonly clearUsage?: Effect.Effect<void>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly auth?: { readonly type: string; readonly label: string };
+  /** Last saved values, because the health check does not run a PATH agy and observes neither. */
+  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
 }
 
 export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(function* (
@@ -141,9 +143,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       enabled: settings.enabled,
       checkedAt,
       models: [],
+      slashCommands: options.rememberedMetadata?.slashCommands ?? [],
       probe: {
         installed: false,
-        version: null,
+        version: options.rememberedMetadata?.version ?? null,
         status: "warning",
         auth: { status: "unknown", ...(options.auth ? { type: options.auth.type } : {}) },
         message: settings.enabled
@@ -205,12 +208,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           : draft.auth.status === "unauthenticated"
             ? SIGN_IN_MESSAGE
             : AUTH_UNCHECKED_MESSAGE);
+      const version = initialized?.agentInfo?.version;
       return {
         ...state,
         draft: {
           ...draft,
           installed: !missingInstallation,
-          version: initialized?.agentInfo?.version || draft.version,
+          // Lightweight custom-launcher/PATH probes lack versions; preserve the real handshake's version.
+          version: version === "unknown" ? draft.version : version || draft.version,
           status: errorMessage ? "error" : authenticated ? "ready" : "warning",
           checkedAt: updatedAt,
           usageLimits: missingInstallation

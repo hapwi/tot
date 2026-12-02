@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Foundry previews on hosts with system Tailscale and private Tot access share the hosting computer’s verified MagicDNS name and prefer the dev server’s own port. Managed terminal previews also use the host name when opened from a paired device.
+
+- Tot recognizes the host’s installed Antigravity CLI and existing sign-in. A full-control paired Mac can finish Google sign-in from Settings. Usage includes local session history for the default Antigravity profile.
+
+- Foundry opens the local project, including new source files in folders without Git. Project bots can start independent assignments concurrently and run setup commands for their workers.
+- Project previews follow the project’s task runner. Vite+ projects launch with `vp run dev`, including projects that install dependencies with Bun. Foundry previews and checks can use packages installed in the workspace with Bun, pnpm, Yarn, or npm. The worker activity popover and Settings sidebar have fewer duplicate shortcuts.
+- Event routines can match a nested field in the incoming event before starting work.
+- Codex sessions expose Tot’s tools directly so project operations can run without the optional code-mode helper.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

@@ -74,6 +74,7 @@ const writes: Record<string, string> = {
   "/api/terminals/stop": "work:manage",
   "/api/usage/refresh": "settings:write",
   "/api/usage/redeem": "settings:write",
+  "/api/providers/antigravity": "settings:write",
   "/api/providers/check": "settings:write",
   "/api/providers/update": "t3:connect",
   "/api/providers/update-checks": "settings:write",

@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useLivePages } from "@/hooks/use-live-pages";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 
-export function ProjectDevLinks({ projectId, onOpen }: { projectId: string; onOpen?: () => void }) {
+export function ProjectDevLinks({ projectId }: { projectId: string }) {
   const navigation = useContext(LocalNavigationContext);
   const pages = useLivePages().filter((page) => page.projectId === projectId);
   return pages.map((page) => (
@@ -14,7 +14,6 @@ export function ProjectDevLinks({ projectId, onOpen }: { projectId: string; onOp
         rel="noopener noreferrer"
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          onOpen?.();
           if (navigation?.browser) {
             event.preventDefault();
             void navigation.browser(page.url);

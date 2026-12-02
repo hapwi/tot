@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:net";
+import { createServer as httpServer } from "node:http";
+import { openTerminalPreviewRelay } from "../src/chat/terminal-preview-relay.ts";
 import { once } from "node:events";
 import { AgentTerminals } from "../src/chat/agent-terminals.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
@@ -74,7 +76,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
     },
   );
   const fetch = t.mock.method(globalThis, "fetch", (url: URL) => {
-    if (url.port === "3001" && url.hostname === host) return Promise.resolve(new Response(null, { status: 403 }));
+    if (url.port === "3003" && url.hostname === host) return Promise.resolve(new Response(null, { status: 403 }));
     const titles: Record<string, string> = {
       "3001": "NFL Pick&#x27;em &amp; Picks | Home",
       "3005": "NFL Pick&#x27;em &amp; Picks | Home",
@@ -107,7 +109,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
     },
   );
   const proxy = { name: "Project preview", url: `https://${host}:8443/dev` };
-  const direct = { name: "NFL Pick'em & Picks", url: `http://${ip}:3001/`, projectId: "nfl" };
+  const direct = { name: "NFL Pick'em & Picks", url: `http://${host}:3001/`, projectId: "nfl" };
   const preview = { name: "Thanksgiving preview", url: `http://${host}:3005/`, projectId: "nfl" };
   const configured = {
     name: "The Wellness Current",
@@ -127,22 +129,51 @@ test("live pages resolve private proxy and same-port links for running owners", 
       service.sharePreviewLinks(raw, "bot"),
       service.sharePreviewLinks(raw, "another-thread", "nfl"),
       service.sharePreviewLinks(raw, "unrelated"),
+      service.sharePreviewLinks(`http://${ip}:3001/game vs http://100.64.0.8:3001/game`, "bot"),
     ]),
     [
       [proxy, direct, preview, ...worktreePages],
       [proxy],
       [direct],
       worktreePages,
-      raw.replace("http://localhost:3001/pool", `http://${ip}:3001/pool`),
-      raw.replace("http://localhost:3001/pool", `http://${ip}:3001/pool`),
+      raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
+      raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
       raw,
+      `http://${host}:3001/game vs http://100.64.0.8:3001/game`,
     ],
   );
   assert.equal(request.mock.callCount(), 2);
   assert.deepEqual(
     fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port).sort(),
-    ["3001", "3001", "3003", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
+    ["3001", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
   );
+});
+
+test("a private terminal relay serves only the original process and closes with its terminal", async (t) => {
+  let requests = 0;
+  const server = httpServer((_request, response) => {
+    requests++;
+    response.end("fixture");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  let owned = true;
+  const relay = await openTerminalPreviewRelay("127.0.0.1", "127.0.0.1", address.port,
+    async (address) => owned && address === "127.0.0.1", 0);
+  const url = `http://127.0.0.1:${relay.port}/`;
+  try {
+    const response = await fetch(url, { headers: { Connection: "close" } });
+    assert.equal(await response.text(), "fixture");
+    owned = false;
+    await assert.rejects(fetch(url));
+    assert.equal(requests, 1);
+  } finally {
+    relay.close();
+  }
+  await assert.rejects(fetch(url));
 });
 
 test("a private proxy with a self-signed upstream lists only a working project page", {
@@ -371,5 +402,10 @@ test("a project bot can directly start its checkout server and manage same-proje
     rows.map((row) => [row.threadId, row.cwd]),
     [["preview", "/integration"]],
   );
+  rows[0]!.status = "exited";
+  await invoke({ ...start, threadId: "preview", command: "vp run build" }, "Tot", true);
+  assert.equal(calls.at(-2)?.name, "terminal.restart");
+  assert.equal(calls.at(-1)?.arg.terminalId, rows[0]!.terminalId);
+  assert.match(String(calls.at(-1)?.arg.data), /vp run build/);
   await assert.rejects(service.stop("worker", undefined), /managed terminal/);
 });

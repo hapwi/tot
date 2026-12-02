@@ -137,9 +137,11 @@ function Fields({ row, report, local }: { row: ProviderRow; report: Report; loca
 
 function statusOf(row: ProviderRow): { label: string; tone: string } {
   if (!row.installed) return { label: "Not installed", tone: "text-muted-foreground" };
-  if (row.auth !== "authenticated")
+  if (row.auth === "unauthenticated")
     return { label: "Sign in needed", tone: "text-(--tot-waiting)" };
   if (row.status === "error") return { label: "Unavailable", tone: "text-destructive" };
+  if (row.auth === "unknown")
+    return { label: row.driver === "antigravity" ? "Sign-in checked on use" : "Sign-in unverified", tone: "text-muted-foreground" };
   if (row.status === "warning") return { label: "Needs attention", tone: "text-(--tot-waiting)" };
   return { label: "Ready", tone: "text-(--tot-settled)" };
 }
@@ -203,7 +205,7 @@ function ProviderNotes({
   const result =
     !running && state && (state.status === "failed" || state.status === "unchanged") ? state : null;
   const notes = [
-    row.driver !== "antigravity" && row.installed && row.auth !== "authenticated" && (
+    row.driver !== "antigravity" && row.installed && row.auth === "unauthenticated" && (
       <p key="sign-in" className="text-(--tot-waiting)">
         Sign in with {row.name}’s own CLI on the Tot host, then refresh.
       </p>
@@ -374,7 +376,7 @@ function EnabledProvider({
           outcome={outcome}
           error={error}
         />
-        {row.driver === "antigravity" && <AntigravitySetup row={row} local={local} />}
+        {row.driver === "antigravity" && <AntigravitySetup row={row} />}
         <CollapsibleContent className="flex flex-col gap-4 border-t border-border/60 bg-muted/30 px-4 py-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">

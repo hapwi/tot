@@ -912,7 +912,7 @@ test("a project bot delegates in its project and keeps authority when the native
   const instructions = totChatApplicationInstructions(root, threadId);
   assert.match(instructions, /persistent lead for this project/);
   assert.match(instructions, /Steer the current unfinished worker/);
-  assert.match(instructions, /Send compatible independent briefs to the same managed workspace owner/);
+  assert.match(instructions, /parallel:true, a stable clientRequestId and its own model selection/);
   assert.match(instructions, /After dispatching all ready assignments/);
   assert.match(instructions, /A settled or merged worker is read-only history/);
   assert.match(instructions, /For an ordinary project checkout, list existing project terminals with tot_terminal/);
@@ -975,9 +975,15 @@ test("a project bot delegates in its project and keeps authority when the native
   f.store.delete("stop:calendar-request");
   const previewScripts=t.mock.method(f.chat.rpc,"previewScripts",async()=>[]);
   try {
+    writeFileSync(join(root, "package.json"), JSON.stringify({
+      packageManager: "bun@1.4.5", devDependencies: { "vite-plus": "1.8.0" }, scripts: { dev: "vp dev" },
+    }));
     const empty=await f.invoke("tot_project_preview",{action:"commands"},claims);
     assert.deepEqual(empty.result.structuredContent?.workspaces,[],JSON.stringify(empty.result));
     assert.equal(empty.result.structuredContent?.checkout?.terminal, "tot_terminal");
+    assert.equal(empty.result.structuredContent?.checkout?.devCommand, "vp run dev");
+    assert.equal(empty.result.structuredContent?.checkout?.packageManager, "bun");
+    rmSync(join(root, "package.json"));
   } finally {previewScripts.mock.restore();}
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));
@@ -1211,7 +1217,8 @@ test("a project bot delegates in its project and keeps authority when the native
   }
   const jobs = [
     { task: "Add a calendar export.", clientRequestId: "calendar-export", isolation: "worktree" },
-    { task: "Add an independent print layout.", clientRequestId: "calendar-print", isolation: "worktree" },
+    { task: "Add an independent print layout.", clientRequestId: "calendar-print", isolation: "managed", parallel: true, target: {model:"print-model"} },
+    { task: "Update the icons separately.", clientRequestId: "calendar-icons", isolation: "managed", parallel: true, target: {model:"icon-model"} },
   ];
   const client = f.chat.nativeMcp.client(claims);
   const invokeNative = client.rpc.bind(client);
@@ -1240,7 +1247,9 @@ test("a project bot delegates in its project and keeps authority when the native
       assert.ok(!response.result.isError, JSON.stringify(response.result));
       const receipt = response.result.structuredContent;
       assert.equal(receipt.taskId, jobs[index]!.clientRequestId);
-      assert.equal(receipt.isolation, "worktree");
+      assert.equal(receipt.isolation, jobs[index]!.isolation);
+      assert.equal(receipt.parallel, undefined);
+      if (jobs[index]!.parallel) assert.deepEqual(receipt.target, jobs[index]!.target);
       assert.equal(receipt.mode, "async");
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
     }
