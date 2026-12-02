@@ -1,3 +1,4 @@
+@font-face { font-family: Inter; font-style: normal; font-weight: 100 900; font-display: swap; src: url("/assets/inter-latin.woff2") format("woff2"); }
 @font-face { font-family: "Open Mono"; font-style: normal; font-weight: 100 499; font-display: swap; src: url("/assets/OpenMono-Regular.woff2") format("woff2"); }
 @font-face { font-family: "Open Mono"; font-style: normal; font-weight: 500 900; font-display: swap; src: url("/assets/OpenMono-Medium.woff2") format("woff2"); }
 :root {
@@ -23,7 +24,7 @@
   }
 }
 :root {
-  font-family: "Open Mono", system-ui, sans-serif;
+  font-family: Inter, system-ui, sans-serif;
   letter-spacing: -0.15px;
   color-scheme: light dark;
   color: var(--ink);
@@ -627,7 +628,7 @@ textarea::placeholder {
 }
 .prose code,
 .data-path {
-  font-family: ui-monospace, monospace;
+  font-family: "Open Mono", ui-monospace, monospace;
   font-size: 11px;
   background: var(--soft);
   border-radius: 8px;

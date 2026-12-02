@@ -60,7 +60,7 @@ export function ChannelNavigation({
     (bot.workers ?? []).flatMap((worker) => {
       if (
         visibleThreads.has(worker.threadId) ||
-        (!personaWorkerActive(worker.status) && worker.status !== "paused")
+        (!personaWorkerActive(worker.status) && worker.status !== "paused" && !worker.paused && !worker.attention)
       )
         return [];
       visibleThreads.add(worker.threadId);
@@ -195,7 +195,7 @@ export function ChannelNavigation({
               <span className="min-w-0">
                 <span className="block truncate">{worker.title}</span>
                 <span className="block truncate text-ui-2xs text-muted-foreground">
-                  {bot.name} · {worker.status === "running" ? "Working" : worker.status}
+                  {bot.name} · {worker.attention ? "Needs you" : worker.paused ? "Paused" : worker.status === "running" ? "Working" : worker.status}
                 </span>
               </span>
             </Row>

@@ -1,3 +1,4 @@
+use crate::transcript::{Message, ThreadItem};
 use reqwest::{
     Url,
     blocking::{Client, RequestBuilder},
@@ -19,6 +20,7 @@ pub struct Connection {
 #[derive(Clone)]
 pub struct Host {
     origin: Url,
+    request_origin: String,
     client: Client,
     instance: String,
     token: String,
@@ -29,38 +31,140 @@ pub struct Channel {
     pub id: String,
     pub name: String,
     pub thread_id: Option<String>,
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub self_source: bool,
     #[serde(default)]
     pub workers: Vec<Worker>,
     #[serde(default)]
     pub working: bool,
+    #[serde(default)]
+    pub queued: bool,
     pub attention: Option<String>,
+    #[serde(default)]
+    teams: Vec<Team>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Team {
+    owner: String,
+    title: String,
+    #[serde(rename = "ownerRun")]
+    owner_run: Option<Run>,
+    assignments: Vec<Assignment>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Assignment {
+    title: String,
+    thread_id: Option<String>,
+    run: Option<Run>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worker {
     pub thread_id: String,
     pub title: String,
-    pub status: String,
+    #[serde(flatten)]
+    pub run: Run,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Catalog {
-    project_bots: Vec<Channel>,
+pub struct Run {
+    pub status: String,
+    pub title: Option<String>,
+    pub attention: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    pub driver_kind: Option<String>,
+}
+fn attention(value: Option<&str>) -> Option<&'static str> {
+    match value {
+        Some("question") => Some("Needs your response"),
+        Some("approval") => Some("Approval needed"),
+        _ => None,
+    }
+}
+impl Worker {
+    pub fn name(&self) -> &str {
+        self.run
+            .title
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or(self.run.driver_kind.as_deref())
+            .unwrap_or("Worker")
+    }
+}
+impl Run {
+    pub fn activity(&self) -> Option<&'static str> {
+        attention(self.attention.as_deref()).or_else(|| match self.status.as_str() {
+            _ if self.paused => Some("Paused"),
+            "paused" => Some("Paused"),
+            "running" | "in_progress" => Some("Working"),
+            "waiting" => Some("Waiting"),
+            "pending" | "queued" => Some("Queued"),
+            "preparing" | "starting" => Some("Starting"),
+            _ => None,
+        })
+    }
+}
+impl Channel {
+    pub(super) fn merge_team_runs(&mut self) {
+        for team in &self.teams {
+            let owner = team
+                .owner_run
+                .as_ref()
+                .map(|run| (&team.owner, &team.title, run));
+            let tasks = team.assignments.iter().filter_map(|task| {
+                Some((task.thread_id.as_ref()?, &task.title, task.run.as_ref()?))
+            });
+            for (id, title, run) in owner.into_iter().chain(tasks) {
+                let worker = Worker {
+                    thread_id: id.clone(),
+                    title: title.clone(),
+                    run: run.clone(),
+                };
+                if let Some(existing) = self.workers.iter_mut().find(|w| w.thread_id == *id) {
+                    *existing = worker;
+                } else {
+                    self.workers.push(worker);
+                }
+            }
+        }
+    }
+    pub fn activity(&self) -> Option<&'static str> {
+        attention(self.attention.as_deref())
+            .or_else(|| {
+                self.workers
+                    .iter()
+                    .find_map(|w| attention(w.run.attention.as_deref()))
+            })
+            .or_else(|| {
+                if self.working {
+                    Some("Working")
+                } else if self.queued {
+                    Some("Queued")
+                } else {
+                    None
+                }
+            })
+    }
+}
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    pub project_bots: Vec<Channel>,
+    #[serde(default)]
+    pub personas: Vec<Persona>,
 }
 #[derive(Deserialize)]
-pub struct Message {
-    pub role: String,
-    pub text: String,
+pub struct Persona {
+    pub id: String,
+    pub name: String,
 }
 #[derive(Deserialize)]
 struct Messages {
     messages: Vec<Message>,
-}
-#[derive(Deserialize)]
-struct ThreadItem {
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    text: Option<String>,
 }
 #[derive(Deserialize)]
 struct Window {
@@ -68,7 +172,7 @@ struct Window {
 }
 
 impl Host {
-    pub fn new(connection: Connection) -> Result<Self, String> {
+    pub fn new(connection: Connection, paired_origin: Option<&str>) -> Result<Self, String> {
         let origin = Url::parse(&connection.endpoint).map_err(|_| "Invalid Tot host address.")?;
         let local = ["localhost", "127.0.0.1", "[::1]"].contains(&origin.host_str().unwrap_or(""));
         if !(origin.scheme() == "https"
@@ -82,6 +186,31 @@ impl Host {
         {
             return Err("Choose a paired HTTPS host or a local Tot service.".into());
         }
+        let request_origin = match paired_origin {
+            Some(value) => {
+                let approved = Url::parse(value).map_err(|_| "Invalid paired origin.")?;
+                let authority = value.strip_prefix("https://").and_then(|part| {
+                    let host = part.strip_suffix('/').unwrap_or(part);
+                    (!host.is_empty()
+                        && !host.contains(['/', '@', '?', '#', '\\'])
+                        && !host.chars().any(char::is_whitespace))
+                    .then_some(host)
+                });
+                if authority.is_none()
+                    || approved.scheme() != "https"
+                    || approved.host().is_none()
+                    || approved.path() != "/"
+                    || approved.query().is_some()
+                    || approved.fragment().is_some()
+                    || !approved.username().is_empty()
+                    || approved.password().is_some()
+                {
+                    return Err("Invalid paired origin.".into());
+                }
+                approved.origin().ascii_serialization()
+            }
+            None => origin.origin().ascii_serialization(),
+        };
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(15))
@@ -89,15 +218,14 @@ impl Host {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             origin,
+            request_origin,
             client,
             instance: connection.instance_id,
             token: connection.access_token,
         })
     }
-    fn execute<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
-        let mut request = request
-            .header("origin", self.origin.origin().ascii_serialization())
-            .header("accept", "application/json");
+    fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
+        let mut request = request.header("origin", &self.request_origin);
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
         }
@@ -119,15 +247,58 @@ impl Host {
         {
             return Err("The host identity changed. Reconnect to Tot.".into());
         }
+        Ok(response)
+    }
+    fn execute<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
+        let response = self.response(request.header("accept", "application/json"))?;
         response
             .json()
             .map_err(|_| "The host returned an unreadable response.".into())
     }
-    pub fn channels(&self) -> Result<Vec<Channel>, String> {
-        self.execute::<Catalog>(self.client.get(self.origin.join("/api/act-as").unwrap()))
-            .map(|c| c.project_bots)
+    pub fn project_mark(&self, project: &str) -> Option<rune::Image> {
+        use std::{io::Read, sync::Arc};
+        let response = self
+            .response(
+                self.client
+                    .get(self.origin.join("/api/project-icon").ok()?)
+                    .query(&[("projectId", project)]),
+            )
+            .ok()?;
+        let mime = response
+            .headers()
+            .get("content-type")?
+            .to_str()
+            .ok()?
+            .split(';')
+            .next()?
+            .to_owned();
+        if !mime.starts_with("image/") {
+            return None;
+        }
+        let mut data = Vec::new();
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        response.take(LIMIT + 1).read_to_end(&mut data).ok()?;
+        if data.len() > LIMIT as usize {
+            return None;
+        }
+        let cache = rune::ImageCache::new(Arc::new(|| {}));
+        let image = cache.load_mime(data, &mime, 40., 2.);
+        image.wait().ok()?;
+        Some(image)
     }
-    pub fn history(&self, thread: Option<&str>) -> Result<Vec<Message>, String> {
+    pub fn catalog(&self) -> Result<Catalog, String> {
+        self.execute::<Catalog>(self.client.get(self.origin.join("/api/act-as").unwrap()))
+            .map(|mut catalog| {
+                for channel in &mut catalog.project_bots {
+                    channel.merge_team_runs();
+                }
+                catalog
+                    .project_bots
+                    .sort_by_cached_key(|project| project.name.to_lowercase());
+                catalog
+            })
+    }
+    pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
         if let Some(id) = thread {
             let request = self
                 .client
@@ -137,17 +308,7 @@ impl Host {
             return Ok(window
                 .items
                 .into_iter()
-                .filter_map(|i| {
-                    let role = match i.kind.as_deref() {
-                        Some("user_message") => "user",
-                        Some("assistant_message") => "assistant",
-                        _ => return None,
-                    };
-                    Some(Message {
-                        role: role.into(),
-                        text: i.text?,
-                    })
-                })
+                .filter_map(|item| item.present(project))
                 .collect());
         }
         self.execute::<Messages>(
@@ -218,17 +379,22 @@ mod tests {
                 reader.read_line(&mut header).unwrap();
                 assert_eq!(header, format!("{method} {path} HTTP/1.1\r\n"));
                 let mut length = 0;
+                let mut approved_origin = false;
                 loop {
                     header.clear();
                     reader.read_line(&mut header).unwrap();
                     if header == "\r\n" {
                         break;
                     }
+                    approved_origin |= header
+                        .trim()
+                        .eq_ignore_ascii_case("origin: https://controller.example");
                     if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
                     {
                         length = value.trim().parse().unwrap();
                     }
                 }
+                assert!(approved_origin);
                 if method == "POST" {
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
@@ -240,16 +406,21 @@ mod tests {
                 write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",reply.len(),reply).unwrap();
             }
         });
-        let host = Host::new(Connection {
-            endpoint,
-            instance_id: String::new(),
-            access_token: String::new(),
-        })
+        let host = Host::new(
+            Connection {
+                endpoint,
+                instance_id: String::new(),
+                access_token: String::new(),
+            },
+            Some("https://Controller.Example:443/"),
+        )
         .unwrap();
-        let channels = host.channels().unwrap();
+        let channels = host.catalog().unwrap().project_bots;
         assert_eq!(channels[0].workers[0].title, "Interface");
         assert_eq!(
-            host.history(channels[0].thread_id.as_deref()).unwrap()[0].text,
+            host.history(channels[0].thread_id.as_deref(), true)
+                .unwrap()[0]
+                .text,
             "Ready"
         );
         host.send(
@@ -258,7 +429,7 @@ mod tests {
             "fixture-message-id",
         )
         .unwrap();
-        assert_eq!(host.history(None).unwrap()[0].text, "Main thread");
+        assert_eq!(host.history(None, false).unwrap()[0].text, "Main thread");
         fixture.join().unwrap();
     }
 }

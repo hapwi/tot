@@ -58,6 +58,12 @@ Tot gathers the relevant project context, coordinates implementation and review 
 
 Foundry owns the working versions, file assignments and common preview. Default to one active managed workspace for a related set of requests. Workers propose changes to that shared workspace, not separate Git branches. The owner handles focused work directly and adds contributors only for independent paths. Follow-ups retain their owner. Use Git to select the source and to publish the exact checked result when asked. Keep distinct request authority, review evidence and holds intact. The chat and preview should report what is available and what is still waiting, without asking the user to manage the workspace.
 
+### Visual direction for the Rune workspace
+
+Use Yoji’s Agents screen as the visual reference for desktop and iPhone. On desktop, a compact navigation rail anchors the conversation. Give each project its own mark, a left-aligned name and a quiet selected row. In the adjacent conversation panel, show the speaker and current state in the header, distinguish user messages from bot replies, and keep the composer close to the conversation. Use the Tot orb, the project’s own icon, Inter for reading and navigation, and OpenMono for code. [Yoji’s reference screen](https://github.com/firecrawl/yoji/blob/main/docs/hero.webp)
+
+Group active work by project. Give the task title its own line, with state and timing secondary. Reserve the strongest accent for work that needs the user. On a phone, open the project list and conversation one at a time, with the same typography and row hierarchy. Compare actual Rune captures at both sizes with the reference, including a long task title and a pending decision.
+
 ### One user and a team of agents
 
 The workspace belongs to one user. Tot, project bots and workers share its project channels. The project and its conversation persist as workers come and go. The project bot handles small changes directly, keeps related follow-ups with their owner, and starts another worker when a separate outcome can advance in parallel. A waiting dependency belongs on the existing task. The user can explicitly choose who works on what.

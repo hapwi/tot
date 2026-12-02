@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
     <key>UIAppFonts</key>
-    <array><string>OpenMono-Regular.ttf</string><string>OpenMono-Medium.ttf</string></array>
+    <array><string>Inter-Regular.ttf</string><string>Inter-Medium.ttf</string><string>OpenMono-Regular.ttf</string><string>OpenMono-Medium.ttf</string></array>
 <key>CFBundleDisplayName</key><string>Tot</string>
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>

@@ -23,6 +23,7 @@ const bridge: DesktopBridge = {
   subscribeWorkbenchShortcut: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, shortcut: unknown) => {
       if (
+        shortcut === "main-chat" || shortcut === "usage" || shortcut === "settings" ||
         shortcut === "close-tab" ||
         shortcut === "new-browser-tab" ||
         shortcut === "show-browser-toolbar" ||

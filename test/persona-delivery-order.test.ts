@@ -1005,6 +1005,20 @@ test("native project workers stay visible while the lead is idle and the shell r
   startStream();
   streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [worker] } });
   assert.equal(f.threads.activity(bot.id).workers[0]?.threadId, worker.id);
+  for (const [kind, attention] of [["user_input", "question"], ["permission", "approval"]]) {
+    streams[1]!.emit({ kind: "thread.updated", location: "active", thread: {
+      ...worker, pendingRuntimeRequest: { kind },
+    } });
+    assert.equal(f.threads.activity(bot.id).workers[0]?.attention, attention);
+  }
+  f.store.set("stopped-run:worker-run", { threadId: worker.id, stopMode: "pause" });
+  const paused = { ...worker, status: "interrupted", activeRunId: null, latestRunId: "worker-run" };
+  streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [paused] } });
+  assert.equal(f.threads.activity(bot.id).workers[0]?.paused, true);
+  assert.equal(f.threads.activity(bot.id).workers[0]?.attention, undefined);
+  assert.ok(!f.threads.activity(bot.id).threads[0]?.waitingForWorkers);
+  streams[1]!.emit({ kind: "thread.updated", location: "active", thread: worker });
+  assert.equal(f.threads.activity(bot.id).workers[0]?.paused, undefined);
   streams[1]!.emit({
     kind: "thread.updated",
     location: "active",

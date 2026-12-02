@@ -1096,6 +1096,15 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     dispatch({ type: "hide" });
     returnToComposer();
   });
+  useEffect(() => desktopBridge()?.subscribeWorkbenchShortcut?.((action) => {
+    if (action !== "main-chat" && action !== "usage" && action !== "settings") return;
+    setUsageOpen(action === "usage");
+    setSettingsOpen(action === "settings");
+    if (action === "main-chat") {
+      setDrawerOpen(false);
+      returnConversation();
+    }
+  }), [returnConversation]);
   const actionEnvironment = useStoreSelector(
     (state) => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ""}`,
   );

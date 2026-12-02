@@ -1,4 +1,4 @@
-import { openRuneWorkspace } from "./rune-workspace.ts";
+import { runeWorkspace } from "./rune-workspace.ts";
 import {
   BrowserPasskeys,
   configurePasskeys,
@@ -1857,8 +1857,20 @@ async function start() {
     }
     return updates.state;
   };
+  const channelMenuItems: MenuItem[] = [];
+  const channels = runeWorkspace(origin, (busy) => {
+    for (const item of channelMenuItems) item.enabled = !busy;
+  }, (page) => {
+    if (window.isDestroyed() || URL.parse(window.webContents.getURL())?.origin !== origin) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    window.webContents.send("tot:workbench-shortcut", page);
+  });
+  app.once("before-quit", () => channels.close());
   const changeConnection = async () => {
     if (await chooseConnection(window, { origin })) {
+      channels.close();
       cancelHostUpdate();
       app.relaunch();
       app.quit();
@@ -1935,7 +1947,20 @@ async function start() {
         },
       }),
     );
-    if (app.isPackaged) view.insert(0, new MenuItem({ label: "Project Channels", click: () => void openRuneWorkspace(origin) }));
+    if (app.isPackaged) {
+      const item = new MenuItem({
+        label: "Project Channels",
+        click: () => {
+          if (!window || window.isDestroyed() || connectionScreen?.visible) {
+            dialog.showErrorBox("Channels could not open", "Reconnect to the Tot host first.");
+            return;
+          }
+          void channels.open();
+        },
+      });
+      channelMenuItems.push(item);
+      view.insert(0, item);
+    }
     view.insert(app.isPackaged ? 2 : 1, new MenuItem({ type: "separator" }));
   }
   function enableMiniChatShortcut(enabled: boolean) {
@@ -2457,6 +2482,7 @@ async function start() {
   connectionScreen = serviceScreen;
   const updateScreen = updateRecovery({
     show: (state) => {
+      channels.close();
       serviceScreen.show(state);
       syncComposerOverlay();
     },
@@ -2496,6 +2522,7 @@ async function start() {
     interrupted: resumeAfterInterruptedUpdate,
   });
   desktopWindow.on("closed", () => {
+    channels.close();
     updateChecks.close();
     clearTimeout(monitor);
     recovery.close();

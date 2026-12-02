@@ -7,6 +7,7 @@
 		00D29F3DDA3A87525561C836 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SendAvailability.swift"; sourceTree = "<group>"; };
 		00F546132265EB0BB8A3E714 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		04B3FFAAA252FFEA2704F120 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatMessage.swift"; sourceTree = "<group>"; };
+		052C047C5E71BDC5B1AEDBAD = { isa = PBXBuildFile; fileRef = 8986FA02B45B105EE90F81C1; };
 		05394F62869906789C4ED0B7 = { isa = PBXBuildFile; fileRef = 07B2020240770CAB0E3415F5; };
 		055C91336A1BA92BA225F99B = { isa = PBXGroup; children = (3A8428EB41910EA7EF20D5BC,79F269B0760E86BBED20DB37,1D1D658DA69261D885B6C734,50018CB3A0F207760E4EBFC8,C08FEEC97BA224C2E968E4CE,DDF07651F1490A86335A3286,6F1F15D2C785DC10FD2CCFEF,0FE8074DD14E8E12501E2376,DF60602EF24B56EAC12E27FC,); path = "UITests"; sourceTree = "<group>"; };
 		0628AA09FE6A74E17A3F262E = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DroppedAttachment.swift"; sourceTree = "<group>"; };
@@ -132,6 +133,7 @@
 		5A66C4B391B6C3F35EF7AAAC = { isa = PBXBuildFile; fileRef = D197C14D7721789DB4A98C81; };
 		5A86CDD494CD25C4B19820AF = { isa = PBXFileReference; lastKnownFileType = text; path = "T3-LICENSE.txt"; sourceTree = "<group>"; };
 		5B039BBF45D9FFCA326E25A1 = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 27.0; TARGETED_DEVICE_FAMILY = 1; GENERATE_INFOPLIST_FILE = YES; PRODUCT_NAME = TotUITests; PRODUCT_BUNDLE_IDENTIFIER = "$(TOT_IOS_BUNDLE_ID).uitests"; "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = "$(TOT_IOS_SIMULATOR_BUNDLE_ID).uitests"; TEST_TARGET_NAME = "Tot iOS"; CODE_SIGN_STYLE = Automatic; }; name = Debug; };
+		5B5AC549D2E170DEAFBA7B67 = { isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Regular.ttf"; sourceTree = "<group>"; };
 		5D606E20AF680C0EBCC12ABB = { isa = PBXNativeTarget; buildConfigurationList = A804E248E98EA05D5E78EEBF; buildPhases = (43C230DBC334A5B9A144B681,); buildRules = (); dependencies = (); name = ProjectWorkWidget; productName = ProjectWorkWidget; productReference = 77AB21DA5B55D720C5C00F24; productType = "com.apple.product-type.app-extension"; };
 		6259B3A8A00FE4B7C55D00F5 = { isa = PBXBuildFile; fileRef = 4130A15441A4CCE58456EB62; };
 		634EE90E9D58AE8772892A2E = { isa = PBXBuildFile; fileRef = 4216CBBDDD1A9EEE2027A2BA; };
@@ -163,7 +165,7 @@
 		787EA266135107F5E87FDE61 = { isa = PBXBuildFile; fileRef = BEBDE40455E2BD0B827BCC87; };
 		796C65A042F1C5DACB3B36AD = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
 		79F269B0760E86BBED20DB37 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceReviewTests.swift"; sourceTree = "<group>"; };
-		7A72D80D9CD5394E1AC2C563 = { isa = PBXGroup; children = (659B165D3711A1D09A08E336,BEBDE40455E2BD0B827BCC87,4AA48106E980D6F8F1F43E89,); path = "Fonts"; sourceTree = "<group>"; };
+		7A72D80D9CD5394E1AC2C563 = { isa = PBXGroup; children = (836EB02C5D0109B1BB0EA328,5B5AC549D2E170DEAFBA7B67,8986FA02B45B105EE90F81C1,659B165D3711A1D09A08E336,BEBDE40455E2BD0B827BCC87,4AA48106E980D6F8F1F43E89,); path = "Fonts"; sourceTree = "<group>"; };
 		7B29D29F74C62BF3DC7A904E = { isa = PBXTargetDependency; target = 5D606E20AF680C0EBCC12ABB; targetProxy = 864A277322A8AA45437F43EE; };
 		7CF9100CE3E1CC20713DA1B1 = { isa = PBXBuildFile; fileRef = D2216435577DDB48B2A9008F; };
 		7DD3070118A03F3528BF8702 = { isa = PBXBuildFile; fileRef = 8D2543A8C403D4C80DBED982; };
@@ -174,6 +176,7 @@
 		809C74929465CFDF8B757BED = { isa = PBXBuildFile; fileRef = 575694695D58A818CFABD75E; };
 		80FDFC5548B818504935BE12 = { isa = PBXBuildFile; fileRef = ADAA3D808AED41C8335E318E; };
 		814681921A6BE7D341C79412 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ConnectionView.swift"; sourceTree = "<group>"; };
+		836EB02C5D0109B1BB0EA328 = { isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Medium.ttf"; sourceTree = "<group>"; };
 		83DD1F6D9F781A15E9D56B05 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PersonaActivityView.swift"; sourceTree = "<group>"; };
 		83ED6D381595EA493BAC5774 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Agent.swift"; sourceTree = "<group>"; };
 		83EE94C6333C18605D27F625 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserSignInPrompts.swift"; sourceTree = "<group>"; };
@@ -182,6 +185,8 @@
 		864228B34E0A066F7990DF63 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProviderMark.swift"; sourceTree = "<group>"; };
 		864A277322A8AA45437F43EE = { isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = 5D606E20AF680C0EBCC12ABB; remoteInfo = ProjectWorkWidget; };
 		87550EC6804CEB154562A0D4 = { isa = PBXBuildFile; fileRef = CE71C4F7D2D11F7F057F9BE9; };
+		8877A3DE65FEA4B6E1F592F2 = { isa = PBXBuildFile; fileRef = 5B5AC549D2E170DEAFBA7B67; };
+		8986FA02B45B105EE90F81C1 = { isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE.txt"; sourceTree = "<group>"; };
 		89B4F50B692E984409887F82 = { isa = PBXGroup; children = (7EB6620998F1B274F9BEC5B2,323F5F10C94903151CE230DE,755712F1ED29BE9D20600F6E,D63A19C91AD4F63CED212492,E52C5DDA7E4DE0D72CF39D51,4CBA82F42EB29119A5AE8A7F,2FEB69CE2FC940BC398F63DB,); path = "iOS"; sourceTree = "<group>"; };
 		8A5796180E60C7B7852F2EC1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MessageSwipe.swift"; sourceTree = "<group>"; };
 		8AC147ABB56957E9087E0C13 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CredentialVault.swift"; sourceTree = "<group>"; };
@@ -202,6 +207,7 @@
 		964DB46440DF95F42D12FFB4 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeDevices.swift"; sourceTree = "<group>"; };
 		976E765D61079C958991ED28 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BackendState.swift"; sourceTree = "<group>"; };
 		97EC726D9FBA20FCD37A5B28 = { isa = PBXBuildFile; fileRef = 79F269B0760E86BBED20DB37; };
+		97EEB31A14117F9817DF41B6 = { isa = PBXBuildFile; fileRef = 836EB02C5D0109B1BB0EA328; };
 		97FC66131095D75DC85E586B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Photo.swift"; sourceTree = "<group>"; };
 		992742B27ADB6F85D0A2C37A = { isa = PBXBuildFile; fileRef = 7EF040BE3AA80E4A9CCF0E43; };
 		9B8A101DA78A2C965F7AB9E3 = { isa = PBXBuildFile; fileRef = 4DE2074EE59EB93034750D18; };
@@ -274,7 +280,7 @@
 		CE3B2E5C67D5C1100F63AF19 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ErrorBanner.swift"; sourceTree = "<group>"; };
 		CE71C4F7D2D11F7F057F9BE9 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ComposerSettingsView.swift"; sourceTree = "<group>"; };
 		CE851CF36EB0D864F9A9DC67 = { isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = C3B51CE9C37E782C95DD05EB; remoteInfo = "Tot iOS"; };
-		CF223DBEFBD14285C763501A = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F113FE98F844D1CD30FE488F,37E69D833056F3BBC1F13E1E,4A3EE39205C218C9B89C0581,D8DA6E6BC4B4AC8A238E4C29,C5D70C3741BE79A3B809BA8D,787EA266135107F5E87FDE61,41EB3D0CB671BE855401FD6E,9F758E89F2BD140C84BCF23C,1600D73BD261A9E6E6006584,B64BAAC7D25AE2A0F9D6F65D,); runOnlyForDeploymentPostprocessing = 0; };
+		CF223DBEFBD14285C763501A = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F113FE98F844D1CD30FE488F,37E69D833056F3BBC1F13E1E,4A3EE39205C218C9B89C0581,8877A3DE65FEA4B6E1F592F2,97EEB31A14117F9817DF41B6,052C047C5E71BDC5B1AEDBAD,D8DA6E6BC4B4AC8A238E4C29,C5D70C3741BE79A3B809BA8D,787EA266135107F5E87FDE61,41EB3D0CB671BE855401FD6E,9F758E89F2BD140C84BCF23C,1600D73BD261A9E6E6006584,B64BAAC7D25AE2A0F9D6F65D,); runOnlyForDeploymentPostprocessing = 0; };
 		CF8972F8AA73DC4DF8438DE5 = { isa = PBXBuildFile; fileRef = 85490220EC1F36B962660BF9; };
 		CFA3E6683EC05B21B5A1AE59 = { isa = PBXBuildFile; fileRef = B4B861D79B6C69AF0629483E; };
 		CFD1BF07370220F666759043 = { isa = PBXBuildFile; fileRef = E9D61BF64A7837A4D9C932BC; };

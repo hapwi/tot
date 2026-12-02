@@ -19,6 +19,8 @@ export type PersonaThreadSummary = {
   attention?: "approval" | "question";
 };
 export type PersonaWorkerSummary = {
+  attention?: "question" | "approval";
+  paused?: boolean;
   threadId: string;
   title: string;
   status: string;
