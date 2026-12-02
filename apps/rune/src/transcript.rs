@@ -148,6 +148,10 @@ fn legacy_project_request(mut text: &str, truncated: bool) -> &str {
 }
 
 impl Message {
+    pub fn is_handoff(&self) -> bool {
+        self.role == "agent" || (self.role == "user" && self.sender_thread_id.is_some())
+    }
+
     pub fn presentation<'a>(
         &'a self,
         catalog: &'a Catalog,
@@ -182,7 +186,7 @@ impl Message {
                     assistant
                 }
             }
-            "agent" | "user" if self.sender_thread_id.is_some() || self.role == "agent" => {
+            "agent" | "user" if self.is_handoff() => {
                 let id = self.sender_thread_id.as_deref();
                 catalog
                     .project_bots

@@ -358,3 +358,83 @@ fn packaged_sidebar_exposes_the_full_workbench_destinations() {
         );
     }
 }
+
+#[test]
+fn team_navigation_and_worker_followup_use_the_selected_run() {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let mut s = state(&endpoint, false);
+    s.page = Page::Project("project".into());
+    let w = &mut s.catalog.project_bots[0].workers[0];
+    w.run.active_run_id = Some("current-run".into());
+    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    let rect = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("team/child"))
+        .unwrap()
+        .rect;
+    let [x, y, w, h] = rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("project-team"))
+    );
+    assert!(rt.state.steer_target().is_none());
+    rt.state.can_operate = true;
+    assert_eq!(rt.state.steer_target(), Some(("child", "current-run")));
+    // open() starts a history request. Handle it alongside the control request.
+    let server = thread::spawn(move || {
+        loop {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            input.read_line(&mut first).unwrap();
+            let mut size = 0;
+            loop {
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    size = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; size];
+            input.read_exact(&mut body).unwrap();
+            let control = first.starts_with("POST /api/agent/native-control ");
+            let response = if control {
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    (&v["action"], &v["mode"]),
+                    (&json!("follow-up"), &json!("steer"))
+                );
+                assert_eq!(v["threadId"], "child");
+                assert_eq!(v["runId"], "current-run");
+                assert_eq!(v["message"], "Check the composer");
+                assert!(
+                    v["clientRequestId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+                );
+                r#"{"threadId":"child","messageId":"accepted"}"#
+            } else {
+                r#"{"items":[]}"#
+            };
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+            if control {
+                break;
+            }
+        }
+    });
+    rt.state.editor = TextEdit::new("Check the composer");
+    rt.state.send();
+    assert!(wait(&rt.state.deliveries[&rt.state.page]).1.is_ok());
+    server.join().unwrap();
+}
