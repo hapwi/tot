@@ -9,6 +9,7 @@ import { previewRoutes } from "../src/private-network.ts";
 
 test("live pages resolve private proxy and same-port links for running owners", async (t) => {
   const host = "workstation.example.ts.net";
+  const ip = "100.64.0.7";
   const routes = previewRoutes(host, {
     TCP: {
       8443: { HTTPS: true },
@@ -23,7 +24,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
       [`${host}:3407`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3407" } } },
     },
     AllowFunnel: { [`${host}:443`]: true },
-  });
+  }, ip);
   assert.deepEqual(
     routes.routes.map(({ url }) => url),
     [`https://${host}:8443/dev`, `http://${host}:3009/`, `https://${host}:3407/`],
@@ -73,6 +74,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
     },
   );
   const fetch = t.mock.method(globalThis, "fetch", (url: URL) => {
+    if (url.port === "3001" && url.hostname === host) return Promise.resolve(new Response(null, { status: 403 }));
     const titles: Record<string, string> = {
       "3001": "NFL Pick&#x27;em &amp; Picks | Home",
       "3005": "NFL Pick&#x27;em &amp; Picks | Home",
@@ -105,7 +107,7 @@ test("live pages resolve private proxy and same-port links for running owners", 
     },
   );
   const proxy = { name: "Project preview", url: `https://${host}:8443/dev` };
-  const direct = { name: "NFL Pick'em & Picks", url: `http://${host}:3001/`, projectId: "nfl" };
+  const direct = { name: "NFL Pick'em & Picks", url: `http://${ip}:3001/`, projectId: "nfl" };
   const preview = { name: "Thanksgiving preview", url: `http://${host}:3005/`, projectId: "nfl" };
   const configured = {
     name: "The Wellness Current",
@@ -131,15 +133,15 @@ test("live pages resolve private proxy and same-port links for running owners", 
       [proxy],
       [direct],
       worktreePages,
-      raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
-      raw.replace("http://localhost:3001/pool", `http://${host}:3001/pool`),
+      raw.replace("http://localhost:3001/pool", `http://${ip}:3001/pool`),
+      raw.replace("http://localhost:3001/pool", `http://${ip}:3001/pool`),
       raw,
     ],
   );
   assert.equal(request.mock.callCount(), 2);
   assert.deepEqual(
     fetch.mock.calls.map(({ arguments: [url] }) => new URL(String(url)).port).sort(),
-    ["3001", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
+    ["3001", "3001", "3003", "3003", "3005", ...worktreePages.map(() => "3407"), "8443"],
   );
 });
 

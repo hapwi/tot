@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isRecord } from "./shared/json.ts";
@@ -22,7 +23,7 @@ type ServeConfig = {
 };
 export type PreviewRoute = { target: URL; url: string; selfSignedUpstream?: true };
 
-export function previewRoutes(dnsName: string, config: ServeConfig) {
+export function previewRoutes(dnsName: string, config: ServeConfig, ipv4?: string) {
   const ports = new Set(Object.keys(config.TCP ?? {}));
   const routes: PreviewRoute[] = [];
   for (const [address, site] of Object.entries(config.Web ?? {})) {
@@ -54,7 +55,7 @@ export function previewRoutes(dnsName: string, config: ServeConfig) {
       });
     }
   }
-  return { dnsName, routes, ports };
+  return { dnsName, routes, ports, ipv4 };
 }
 export type PrivateNetworkStatus = {
   mode?: "system" | "embedded";
@@ -86,13 +87,15 @@ export class PrivateNetwork {
     if (status.BackendState !== "Running" || !/^[a-z0-9.-]+\.ts\.net$/i.test(dnsName))
       throw new Error("Sign in to Tailscale on this host and enable MagicDNS, then refresh.");
     const config = JSON.parse(rawServe) as ServeConfig | null;
-    return { dnsName: dnsName.toLowerCase(), config: config ?? {} };
+    const ips: unknown = status.Self?.TailscaleIPs;
+    const ipv4 = Array.isArray(ips) ? ips.find((ip): ip is string => typeof ip === "string" && isIPv4(ip)) : undefined;
+    return { dnsName: dnsName.toLowerCase(), config: config ?? {}, ipv4 };
   }
 
   async previewRoutes() {
     try {
-      const { dnsName, config } = await this.readServeConfig();
-      return previewRoutes(dnsName, config);
+      const { dnsName, config, ipv4 } = await this.readServeConfig();
+      return previewRoutes(dnsName, config, ipv4);
     } catch {
       return null;
     }

@@ -977,6 +977,7 @@ test("a project bot delegates in its project and keeps authority when the native
   try {
     const empty=await f.invoke("tot_project_preview",{action:"commands"},claims);
     assert.deepEqual(empty.result.structuredContent?.workspaces,[],JSON.stringify(empty.result));
+    assert.equal(empty.result.structuredContent?.checkout?.terminal, "tot_terminal");
   } finally {previewScripts.mock.restore();}
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "t3_thread_wait"));
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_worktree_cleanup"));

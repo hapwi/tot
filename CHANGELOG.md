@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project bots can find the checkout when a dev server has no Foundry assignment. The browser shows a verified private IP link when a running dev server rejects its Tailnet hostname.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.

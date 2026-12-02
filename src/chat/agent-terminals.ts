@@ -278,7 +278,8 @@ export class AgentTerminals {
           project = shell ? projectPageOwner(shell, cwd) : null;
           if (!project) return [];
         }
-        if (!urls.length && !network.ports.has(port)) {
+        const direct = !urls.length && !network.ports.has(port);
+        if (direct) {
           const address = new URL(local.href);
           address.hostname = network.dnsName;
           urls.push(address.href);
@@ -295,11 +296,16 @@ export class AgentTerminals {
         const matched = await Promise.all(
           urls.map(async (url) => {
             const address = new URL(url);
-            const page = await readWebPage(address);
+            let page = await readWebPage(address);
+            // Vite can accept the host's Tailnet IP while rejecting its MagicDNS name.
+            if (!page && direct && network.ipv4) {
+              address.hostname = network.ipv4;
+              page = await readWebPage(address);
+            }
             if (!page) return null;
             return {
               name: previewLabel(owner?.terminalId, page.title, project?.title ?? address.host),
-              url,
+              url: address.href,
               port: Number(port),
               protocol: local.protocol,
               threadId: owner?.threadId ?? project?.threadId ?? null,

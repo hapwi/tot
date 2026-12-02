@@ -916,7 +916,10 @@ export class NativeMcp {
                 commands: previewCommands(this.chat.store, b, scripts),
               })),
             };
-        return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
+        const result = args.action === "commands"
+          ? { ...value, checkout: { root: project.workspaceRoot, terminal: "tot_terminal", guidance: "For a checkout dev server, inspect package.json with tot_project_files and start the requested command with tot_terminal from this project. No workspace owner is needed." } }
+          : value;
+        return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
     }
     if (workers) {
