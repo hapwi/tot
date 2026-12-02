@@ -811,31 +811,31 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     nav
 }
 
-/// Usage and Settings share one inset tray pinned under the project list.
 fn sidebar_footer(c: &Colors, narrow: bool) -> El {
-    let entry = |route: &'static str, name: &'static str, icon: &'static rune::Icon| {
-        utility(route, name, c)
-            .w(0.)
-            .grow(1.)
-            .min_w(0.)
-            .min_h(if narrow { 40. } else { 30. })
-            .px(6.)
-            .gap(7.)
-            .radius(7.)
-            .justify_center()
-            .child(glyph(icon, 14., c.secondary))
-            .child(label(name, NAV_ITEM, c.secondary).max_lines(1))
-    };
-    well(row().key("sidebar-footer"), c, 10.)
+    let hit = if narrow { 44. } else { 32. };
+    row()
+        .key("sidebar-footer")
         .w_full()
-        .padding(3.)
-        .gap(3.)
         .items_center()
-        .child(entry("usage", "Usage", &icons::USAGE))
-        .child(el().w(1.).h(14.).fill(c.edge_soft))
-        .child(entry("settings", "Settings", &icons::SETTINGS))
+        .gap(6.)
         .mt(8.)
-        .mb(if narrow { 6. } else { 8. })
+        .mb(4.)
+        .child(
+            utility("usage", "Usage", c)
+                .grow(1.)
+                .min_h(hit)
+                .child(el().size(18., 18.).center().child(glyph(&icons::USAGE, 16., c.secondary)))
+                .child(label("Usage", NAV_ITEM, c.secondary)),
+        )
+        .child(
+            well(utility("settings", "Settings", c), c, 9.)
+                .size(hit, hit)
+                .px(0.)
+                .justify_center()
+                .hover_fill(c.well_hover)
+                .help("Settings")
+                .child(glyph(&icons::SETTINGS, 16., c.secondary)),
+        )
 }
 
 fn utility(route: &'static str, name: &str, c: &Colors) -> El {

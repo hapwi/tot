@@ -15,7 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
 import { isDirectAdd, runDirect, type AddContext, type AddKey } from "@/lib/workbench";
 
-const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
+const focusRing = "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring/60";
 
 /** The choices for one action, anchored to it so the launcher stays in view. */
 function OptionPopover({
@@ -81,7 +81,7 @@ function OptionPopover({
 }
 
 const actionClass = cn(
-  "flex min-h-24 w-full min-w-0 flex-col gap-2.5 rounded-lg p-3 text-left hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent data-[state=open]:bg-accent",
+  "tot-launcher-action flex min-h-14 w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left disabled:cursor-not-allowed disabled:opacity-60",
   focusRing,
 );
 
@@ -102,18 +102,16 @@ const launcherLabels: Record<AddKey, string> = {
 function ActionLabel({ action }: { action: AddAction }) {
   return (
     <>
-      <span className="flex w-full items-start justify-between gap-2">
-        <span className="grid size-8 place-items-center rounded-lg bg-background text-foreground/80 [&_svg]:size-4">
-          {action.icon}
-        </span>
-        <Kbd aria-hidden className="max-sm:hidden">{action.shortcut}</Kbd>
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-foreground/5 text-foreground/80 [&_svg]:size-4">
+        {action.icon}
       </span>
-      <span className="grid min-w-0 gap-0.5">
+      <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="text-sm font-medium">{launcherLabels[action.key]}</span>
         <span className="text-ui-xs text-pretty text-muted-foreground">
           {action.reason ?? actionDetails[action.key]}
         </span>
       </span>
+      <Kbd aria-hidden className="shrink-0 max-sm:hidden">{action.shortcut}</Kbd>
     </>
   );
 }
@@ -143,9 +141,9 @@ export function Launcher({ context }: { context: AddContext }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" onKeyDown={onKeyDown}>
-      <div className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center gap-3 px-5 py-8">
+      <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-2 px-5 py-8">
         <h2 className="px-1 text-base font-medium">Work area</h2>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-1.5 rounded-xl border border-border bg-card/60 p-1.5">
+        <div className="tot-chrome-well grid gap-1 rounded-xl p-1">
           {actions.map((action) =>
             action.reason || isDirectAdd(action.key) ? (
               <button
