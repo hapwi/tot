@@ -1171,7 +1171,7 @@ export class NativeMcp {
               typeof thread.worktreePath !== "string" ||
               !isManagedTeamRoot(managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, thread.projectId), thread.worktreePath) ||
               (board?.completed && !canContinueReview(store, board)))
-            throw new Error("Queue additional work only on this request's active Foundry workspace owner.");
+            throw new Error("This worker cannot queue work for the current request. Check the deliverable in the project roster. For a new assignment, use delegate_task with the requested model and effort. Only steer this worker immediately if the user is correcting its own unfinished task.");
         }
       }
       let isolation = args.isolation;
