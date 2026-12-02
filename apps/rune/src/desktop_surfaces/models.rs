@@ -1,0 +1,1497 @@
+//! Wire models and validation helpers for Rune Settings and Usage surfaces.
+
+use crate::appearance::{AppearanceMode, AppearancePreference, ThemePair};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+// ---------------------------------------------------------------------------
+// Core surface & navigation enums
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopSurface {
+    Settings,
+    Usage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum SettingsTab {
+    General,
+    Memory,
+    #[default]
+    Appearance,
+    Projects,
+    Personas,
+    Routines,
+    Hapstack,
+    Providers,
+    Apps,
+    Browser,
+    HostDevices,
+    Updates,
+}
+
+impl SettingsTab {
+    pub const ALL: &'static [SettingsTab] = &[
+        Self::General,
+        Self::Memory,
+        Self::Appearance,
+        Self::Projects,
+        Self::Personas,
+        Self::Routines,
+        Self::Hapstack,
+        Self::Providers,
+        Self::Apps,
+        Self::Browser,
+        Self::HostDevices,
+        Self::Updates,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::General => "settings-tab-general",
+            Self::Memory => "settings-tab-memory",
+            Self::Appearance => "settings-tab-appearance",
+            Self::Projects => "settings-tab-projects",
+            Self::Personas => "settings-tab-personas",
+            Self::Routines => "settings-tab-routines",
+            Self::Hapstack => "settings-tab-hapstack",
+            Self::Providers => "settings-tab-providers",
+            Self::Apps => "settings-tab-apps",
+            Self::Browser => "settings-tab-browser",
+            Self::HostDevices => "settings-tab-host-devices",
+            Self::Updates => "settings-tab-updates",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Memory => "Memory",
+            Self::Appearance => "Appearance",
+            Self::Projects => "Projects",
+            Self::Personas => "Personas",
+            Self::Routines => "Routines",
+            Self::Hapstack => "Hapstack",
+            Self::Providers => "Providers",
+            Self::Apps => "Apps & connections",
+            Self::Browser => "Browser",
+            Self::HostDevices => "Host & devices",
+            Self::Updates => "Updates",
+        }
+    }
+
+    pub fn keywords(self) -> &'static str {
+        match self {
+            Self::General => "name nickname conversation detailed replies progress updates notifications instructions custom",
+            Self::Memory => "memory learn learned remember preferences decisions facts forget direction",
+            Self::Appearance => "motion animation theme themes dark light system mode palette colors colours grove ocean ember iris",
+            Self::Projects => "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
+            Self::Personas => "personas bots commands act as",
+            Self::Routines => "schedule scheduled automation recurring once one time",
+            Self::Hapstack => "workflows engineering bundle skills playbooks principles",
+            Self::Providers => "models lead model codex claude gemini update sign in",
+            Self::Apps => "plugins tools skills mcp integrations connections",
+            Self::Browser => "sign-ins sign in cookies sessions webkit",
+            Self::HostDevices => "devices pairing pair tailscale host phone worker computers environments local remote linked tot hosts",
+            Self::Updates => "version release install upgrade recovery",
+        }
+    }
+
+    pub fn matches_query(self, query: &str) -> bool {
+        let trimmed = query.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let haystack = format!(
+            "{} {}",
+            self.label().to_ascii_lowercase(),
+            self.keywords().to_ascii_lowercase()
+        );
+        trimmed
+            .split_whitespace()
+            .all(|term| haystack.contains(term))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AppearanceTarget {
+    Host,
+    Device,
+}
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+pub fn valid_owner_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 80
+        && !trimmed.contains(['\n', '\r'])
+}
+
+pub fn valid_bot_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 32
+        && !trimmed.chars().any(|ch| {
+            let code = ch as u32;
+            code < 32 || (127..=159).contains(&code) || code == 0x2028 || code == 0x2029
+        })
+}
+
+/// Validates a public URL before opening it in the system browser.
+/// Only `https://` and `http://` without embedded credentials are permitted.
+pub fn valid_external_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return None;
+    }
+    if parsed.host().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+/// Validates an HTTPS URL without embedded credentials (used for OAuth sign-in / MCP / remote envs).
+pub fn valid_https_url(raw: &str) -> Option<String> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// General, Appearance & Hapstack (from /api/state + /api/profile/name)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct StateEnvelope {
+    #[serde(default)]
+    pub preferences: RawPreferences,
+    #[serde(default)]
+    pub service: Option<ServiceInfo>,
+    #[serde(default)]
+    pub hapstack: Option<HapstackInfo>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ServiceInfo {
+    pub version: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ProfileNameEnvelope {
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RawPreferences {
+    pub theme: Option<String>,
+    pub palette: Option<String>,
+    pub light_palette: Option<String>,
+    pub dark_palette: Option<String>,
+    pub nickname: Option<String>,
+    pub motion: Option<bool>,
+    pub detailed_replies: Option<bool>,
+    pub progress_updates: Option<bool>,
+    pub prompt_suggestions: Option<bool>,
+    pub custom_instructions: Option<String>,
+    pub hapstack: Option<bool>,
+}
+
+impl RawPreferences {
+    pub fn into_host_preferences(self) -> HostPreferences {
+        let mode = self
+            .theme
+            .as_deref()
+            .and_then(AppearanceMode::parse)
+            .unwrap_or_default();
+        let palettes = ThemePair::resolve(
+            self.palette.as_deref(),
+            self.light_palette.as_deref(),
+            self.dark_palette.as_deref(),
+        );
+        HostPreferences {
+            appearance: AppearancePreference { mode, palettes },
+            nickname: self
+                .nickname
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "Tot".into()),
+            motion: self.motion.unwrap_or(true),
+            detailed_replies: self.detailed_replies.unwrap_or(false),
+            progress_updates: self.progress_updates.unwrap_or(true),
+            prompt_suggestions: self.prompt_suggestions.unwrap_or(true),
+            custom_instructions: self.custom_instructions.unwrap_or_default(),
+            hapstack: self.hapstack.unwrap_or(true),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostPreferences {
+    pub appearance: AppearancePreference,
+    pub nickname: String,
+    pub motion: bool,
+    pub detailed_replies: bool,
+    pub progress_updates: bool,
+    pub prompt_suggestions: bool,
+    pub custom_instructions: String,
+    pub hapstack: bool,
+}
+
+impl Default for HostPreferences {
+    fn default() -> Self {
+        Self {
+            appearance: AppearancePreference::default(),
+            nickname: "Tot".into(),
+            motion: true,
+            detailed_replies: false,
+            progress_updates: true,
+            prompt_suggestions: true,
+            custom_instructions: String::new(),
+            hapstack: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferencesPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_palette: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_palette: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detailed_replies: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_updates: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hapstack: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HostSettingsSnapshot {
+    pub preferences: HostPreferences,
+    pub owner_name: Option<String>,
+    pub host_version: Option<String>,
+    pub hapstack: Option<HapstackInfo>,
+}
+
+// ---------------------------------------------------------------------------
+// Hapstack
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HapstackInfo {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub update: Option<HapstackUpdateInfo>,
+    #[serde(default)]
+    pub usage: Option<HapstackUsageInfo>,
+    #[serde(default)]
+    pub contents: Option<HapstackContents>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HapstackUpdateInfo {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub last_checked: Option<String>,
+    #[serde(default)]
+    pub available_version: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub check_interval_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HapstackUsageInfo {
+    #[serde(default)]
+    pub worker_count: u64,
+    #[serde(default)]
+    pub last_version: Option<String>,
+    #[serde(default)]
+    pub last_supplied_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HapstackContents {
+    #[serde(default)]
+    pub skills: Vec<HapstackItem>,
+    #[serde(default)]
+    pub playbooks: Vec<HapstackItem>,
+    #[serde(default)]
+    pub principles: Vec<HapstackItem>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HapstackItem {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HapstackKind {
+    #[default]
+    Skills,
+    Playbooks,
+    Principles,
+}
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLimitsSnapshot {
+    #[serde(default)]
+    pub accounts: Vec<UsageAccount>,
+    #[serde(default)]
+    pub notices: Vec<UsageNotice>,
+    #[serde(default)]
+    pub links: Vec<ExternalUsageLink>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAccount {
+    pub id: String,
+    pub label: String,
+    pub provider: String,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub checked_at: Option<String>,
+    #[serde(default)]
+    pub windows: Vec<UsageWindow>,
+    #[serde(default)]
+    pub credits: Option<u32>,
+    #[serde(default)]
+    pub credit_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindow {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub id: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub kind: String,
+    pub label: String,
+    pub used_percent: f64,
+    #[serde(default)]
+    pub resets_at: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub window_duration_mins: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageNotice {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+impl UsageNotice {
+    pub fn display_text(&self) -> Option<String> {
+        let msg = self
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        match self.label.as_deref().or(self.provider.as_deref()) {
+            Some(prefix) if !prefix.trim().is_empty() => Some(format!("{prefix}: {msg}")),
+            _ => Some(msg.to_owned()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalUsageLink {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingCreditRedeem {
+    pub account_id: String,
+    pub account_label: String,
+    pub credit_id: String,
+}
+
+// ---------------------------------------------------------------------------
+// Memory (/api/memory/facts, /api/memory/fact, /api/memory/journal/forget)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MemoryViewTab {
+    #[default]
+    Current,
+    Review,
+    History,
+}
+
+impl MemoryViewTab {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Review => "review",
+            Self::History => "history",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "Current",
+            Self::Review => "Needs review",
+            Self::History => "History",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryPageResponse {
+    #[serde(default)]
+    pub entries: Vec<MemoryEntry>,
+    #[serde(default)]
+    pub scopes: Vec<MemoryScopeOption>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub page: usize,
+    #[serde(default)]
+    pub page_size: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryScopeOption {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntry {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub current_value: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub source: Option<MemorySource>,
+}
+
+impl MemoryEntry {
+    pub fn stable_id(&self) -> String {
+        if let Some(id) = self.id.as_deref().filter(|s| !s.is_empty()) {
+            return id.to_owned();
+        }
+        format!(
+            "{}:{}:{}",
+            self.scope.as_deref().unwrap_or("global"),
+            self.key.as_deref().unwrap_or(""),
+            self.date.as_deref().unwrap_or("")
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySource {
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub reference: Option<String>,
+    #[serde(default)]
+    pub recorded_at: Option<String>,
+    #[serde(default)]
+    pub confirmed_at: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Projects (/api/projects, /api/projects/*)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsSnapshot {
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<ProjectEntry>,
+    #[serde(default)]
+    pub import_source: Option<ProjectImportSource>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEntry {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub workspace_root: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectImportSource {
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub project_count: Option<usize>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInspection {
+    pub project_id: String,
+    pub title: String,
+    pub workspace_root: String,
+    #[serde(default)]
+    pub threads: usize,
+    #[serde(default)]
+    pub archived_threads: usize,
+    #[serde(default)]
+    pub active_work: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectStorageCleanupResult {
+    pub project_id: String,
+    #[serde(default)]
+    pub removed: usize,
+    #[serde(default)]
+    pub kept: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub bytes_freed: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Personas (/api/act-as)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonasSnapshot {
+    #[serde(default)]
+    pub personas: Vec<PersonaEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub project_bot: Option<bool>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Routines (/api/routines)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutinesSnapshot {
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub routines: Vec<RoutineEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineEntry {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub last_run_status: Option<String>,
+    #[serde(default)]
+    pub next_run_at: Option<String>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    #[serde(default)]
+    pub act_as: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub schedule: Option<Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Providers (/api/providers, /api/state, /api/chat/catalog, /api/chat/selection)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderHostInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub environment_id: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersSnapshot {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub refreshing: bool,
+    #[serde(default)]
+    pub refresh_error: Option<String>,
+    #[serde(default)]
+    pub host: Option<ProviderHostInfo>,
+    #[serde(default)]
+    pub update_checks: bool,
+    #[serde(default)]
+    pub last_checked_at: Option<String>,
+    #[serde(default)]
+    pub drivers: Vec<String>,
+    #[serde(default)]
+    pub providers: Vec<ProviderRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    #[serde(default)]
+    pub binary_path: String,
+    #[serde(default)]
+    pub home_path: String,
+    #[serde(default)]
+    pub launch_args: String,
+    #[serde(default)]
+    pub custom_models: usize,
+    #[serde(default)]
+    pub environment: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRow {
+    pub instance_id: String,
+    #[serde(default)]
+    pub driver: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
+    pub auth_label: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub target_version: Option<String>,
+    #[serde(default)]
+    pub behind_latest: bool,
+    #[serde(default)]
+    pub can_update: bool,
+    #[serde(default)]
+    pub incompatible: bool,
+    #[serde(default)]
+    pub version_message: Option<String>,
+    #[serde(default)]
+    pub installation_method: Option<String>,
+    #[serde(default)]
+    pub checked_at: Option<String>,
+    #[serde(default)]
+    pub config: Option<ProviderConfig>,
+    #[serde(default)]
+    pub managed_by: Option<String>,
+    #[serde(default)]
+    pub in_use: bool,
+    #[serde(default)]
+    pub update: Option<ProviderUpdateState>,
+}
+
+impl ProviderRow {
+    pub fn update_target_version(&self) -> Option<&str> {
+        self.target_version
+            .as_deref()
+            .or(self.latest_version.as_deref())
+    }
+
+    pub fn update_active(&self) -> bool {
+        self.update
+            .as_ref()
+            .is_some_and(|u| matches!(u.status.as_str(), "queued" | "running"))
+    }
+
+    pub fn can_trigger_update(&self) -> bool {
+        self.enabled
+            && self.installed
+            && (self.behind_latest
+                || self
+                    .target_version
+                    .as_deref()
+                    .is_some_and(|t| Some(t) != self.version.as_deref()))
+            && self.update_target_version().is_some()
+            && self.can_update
+            && !self.incompatible
+            && !self.update_active()
+    }
+
+    /// Matches web `removable = local && !row.inUse && row.instanceId !== row.driver && row.config !== null`.
+    pub fn is_removable(&self, can_host_control: bool) -> bool {
+        can_host_control
+            && !self.in_use
+            && self.instance_id != self.driver
+            && self.config.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadModelOption {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl LeadModelOption {
+    pub fn display_label(&self) -> &str {
+        self.label
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.id)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadModelProvider {
+    pub provider_instance_id: String,
+    #[serde(default)]
+    pub driver_kind: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub can_run_child_task: bool,
+    #[serde(default)]
+    pub models: Vec<LeadModelOption>,
+}
+
+impl LeadModelProvider {
+    pub fn is_ready(&self) -> bool {
+        self.can_run_child_task && !self.models.is_empty()
+    }
+
+    pub fn title(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.provider_instance_id)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadModelSelection {
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub provider_title: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub model_title: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LeadModelSnapshot {
+    pub coordinator_backend: Option<String>,
+    pub coordinator_selection_label: Option<String>,
+    pub active_work: bool,
+    pub selection: Option<LeadModelSelection>,
+    pub providers: Vec<LeadModelProvider>,
+}
+
+impl LeadModelSnapshot {
+    pub fn is_tot_t3(&self) -> bool {
+        self.coordinator_backend.as_deref() == Some("tot-t3")
+    }
+
+    pub fn is_coordinator_managed(&self) -> bool {
+        matches!(
+            self.coordinator_backend.as_deref(),
+            Some("tot-provider") | Some("paused")
+        )
+    }
+
+    pub fn ready_providers(&self) -> Vec<&LeadModelProvider> {
+        self.providers.iter().filter(|p| p.is_ready()).collect()
+    }
+
+    pub fn from_state_json(value: &Value) -> Self {
+        let coordinator_backend = value
+            .get("coordinator")
+            .and_then(|c| c.get("backend"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        let coordinator_selection_label = value
+            .get("coordinator")
+            .and_then(|c| c.get("selection"))
+            .and_then(|sel| {
+                let model = sel.get("modelId").and_then(Value::as_str)?;
+                let effort = sel.get("effort").and_then(Value::as_str).unwrap_or("");
+                if effort.is_empty() {
+                    Some(model.to_owned())
+                } else {
+                    Some(format!("{model} {effort}"))
+                }
+            });
+
+        let active_work = value
+            .get("work")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|w| {
+                    let status = w.get("status").and_then(Value::as_str).unwrap_or("");
+                    !matches!(
+                        status,
+                        "done" | "shipped" | "failed" | "cancelled" | "canceled" | "completed"
+                    )
+                })
+            });
+
+        let selection = value
+            .get("selection")
+            .and_then(|s| serde_json::from_value::<LeadModelSelection>(s.clone()).ok())
+            .filter(|s| !s.provider_id.is_empty() && !s.model_id.is_empty());
+
+        let providers = value
+            .get("discovery")
+            .and_then(|d| d.get("providers"))
+            .and_then(|p| serde_json::from_value::<Vec<LeadModelProvider>>(p.clone()).ok())
+            .unwrap_or_default();
+
+        Self {
+            coordinator_backend,
+            coordinator_selection_label,
+            active_work,
+            selection,
+            providers,
+        }
+    }
+}
+
+pub fn provider_driver_label(driver: &str) -> String {
+    match driver {
+        "codex" => "Codex".into(),
+        "claudeAgent" | "claude" => "Claude".into(),
+        "antigravity" => "Antigravity".into(),
+        "gemini" => "Gemini".into(),
+        "opencode" => "OpenCode".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUpdateState {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Apps & connections (/api/provider-plugins, /api/app-connections)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AppsSubTab {
+    #[default]
+    ProviderApps,
+    DirectConnections,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginManagerView {
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub driver: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub profile_key: String,
+    #[serde(default)]
+    pub notice: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub entries: Vec<ProviderExtension>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderExtension {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConnectionsView {
+    #[serde(default)]
+    pub connections: Vec<AppConnectionView>,
+    #[serde(default)]
+    pub sessions: Vec<AppSession>,
+    #[serde(default)]
+    pub session_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConnectionView {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub tool_count: usize,
+    #[serde(default)]
+    pub grants: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSession {
+    pub environment_id: String,
+    pub thread_id: String,
+    pub provider_instance_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl AppSession {
+    pub fn grant_key(&self) -> String {
+        serde_json::to_string(&[
+            &self.environment_id,
+            &self.thread_id,
+            &self.provider_instance_id,
+        ])
+        .unwrap_or_default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host & devices (/api/machines, /api/environments, /api/host-links)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachinesSnapshot {
+    #[serde(default)]
+    pub host: Option<HostMachineInfo>,
+    #[serde(default)]
+    pub devices: Vec<PairedDeviceEntry>,
+    #[serde(default)]
+    pub invitations: Vec<PairingInvitationEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateNetworkStatus {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub auth_url: Option<String>,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostMachineInfo {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub network_managed: bool,
+    #[serde(default)]
+    pub network: Option<PrivateNetworkStatus>,
+    #[serde(default)]
+    pub builtin_network: Option<PrivateNetworkStatus>,
+    #[serde(default)]
+    pub can_manage_devices: Option<bool>,
+    #[serde(default)]
+    pub can_manage_host: Option<bool>,
+    #[serde(default)]
+    pub current_device_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedDeviceEntry {
+    pub device_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub device_label: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub revoked_at: Option<u64>,
+    #[serde(default)]
+    pub last_used_at: Option<u64>,
+}
+
+/// Wire payload returned by `POST /api/machines/invite` for pairing the user's own Mac/iPhone.
+/// Custom `Debug` implementation redacts `code` so credentials never leak into logs.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCodePayload {
+    pub protocol: String,
+    pub endpoint: String,
+    pub instance_id: String,
+    pub origin: String,
+    pub label: String,
+    pub code: String,
+    pub expires_at: u64,
+}
+
+impl std::fmt::Debug for PairingCodePayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingCodePayload")
+            .field("protocol", &self.protocol)
+            .field("endpoint", &self.endpoint)
+            .field("instance_id", &self.instance_id)
+            .field("origin", &self.origin)
+            .field("label", &self.label)
+            .field("code", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Active pairing session displayed only after deliberate user action.
+/// Custom `Debug` redacts both the pairing link and code.
+#[derive(Clone)]
+pub struct ActivePairingCode {
+    pub payload: PairingCodePayload,
+    pub link: String,
+    pub qr_pixels: Option<rune::Pixels>,
+}
+
+impl std::fmt::Debug for ActivePairingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivePairingCode")
+            .field("payload", &self.payload)
+            .field("link", &"[REDACTED]")
+            .field("has_qr", &self.qr_pixels.is_some())
+            .finish()
+    }
+}
+
+impl ActivePairingCode {
+    pub fn is_expired(&self, now_ms: u64) -> bool {
+        now_ms >= self.payload.expires_at
+    }
+
+    pub fn remaining_minutes(&self, now_ms: u64) -> u64 {
+        let rem = self.payload.expires_at.saturating_sub(now_ms);
+        rem.div_ceil(60_000).max(1)
+    }
+}
+
+/// Build the exact `tot-pairing-v1` fragment link matching `desktop/pairing-link.ts`:
+/// `<origin>/#tot-pair=<encodeURIComponent(JSON.stringify(payload))>`.
+/// Credentials stay in the URL fragment, which browsers do not send to the host.
+pub fn build_pairing_link(payload: &PairingCodePayload) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(&payload.origin)
+        .map_err(|_| "Invalid pairing origin returned by host.".to_owned())?;
+    let json = serde_json::to_string(payload)
+        .map_err(|_| "Could not serialize pairing payload.".to_owned())?;
+    url.set_fragment(Some(&format!("tot-pair={}", percent_encode_uri_component(&json))));
+    Ok(url.to_string())
+}
+
+fn percent_encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Validate embedded Tailscale device hostname: 1–63 lowercase letters, numbers, or hyphens,
+/// matching `src/server.ts` `/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/`.
+pub fn valid_tailnet_hostname(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return false;
+    }
+    let valid_edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let valid_mid = |b: u8| valid_edge(b) || b == b'-';
+    valid_edge(bytes[0]) && valid_edge(bytes[bytes.len() - 1]) && bytes.iter().all(|&b| valid_mid(b))
+}
+
+pub fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkMode {
+    Embedded,
+    System,
+}
+
+impl NetworkMode {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::System => "system",
+        }
+    }
+
+    pub fn from_wire(value: Option<&str>) -> Self {
+        match value {
+            Some("embedded") => Self::Embedded,
+            _ => Self::System,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PairingAccessLevel {
+    #[default]
+    Control,
+    Read,
+}
+
+impl PairingAccessLevel {
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Control => "control",
+            Self::Read => "read",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInvitationEntry {
+    pub code: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentsSnapshot {
+    #[serde(default)]
+    pub project_execution: Option<String>,
+    #[serde(default)]
+    pub local: Option<LocalEnvironmentInfo>,
+    #[serde(default)]
+    pub environments: Vec<EnvironmentEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalEnvironmentInfo {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub environment_id: Option<String>,
+    #[serde(default)]
+    pub connected: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentEntry {
+    pub key: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub project_count: usize,
+    #[serde(default)]
+    pub work_count: usize,
+    #[serde(default)]
+    pub unavailable: Option<String>,
+    #[serde(default)]
+    pub historical: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostLinksSnapshot {
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub hosts: Vec<TotHostLinkEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotHostLinkEntry {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub control: bool,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HostDevicesSnapshot {
+    pub machines: Option<MachinesSnapshot>,
+    pub environments: Option<EnvironmentsSnapshot>,
+    pub host_links: Option<HostLinksSnapshot>,
+}
+
+// ---------------------------------------------------------------------------
+// Updates (/api/host-app-update, /api/desktop-updates, /api/host-app-update-policy)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostUpdateView {
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub backend_version: String,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub request: Option<HostUpdateRequestState>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostUpdateRequestState {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub progress: Option<f64>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopReleaseCheck {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub release_url: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTicket {
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+    #[serde(default)]
+    pub digest: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostUpdatePolicy {
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdatesSnapshot {
+    pub host_update: Option<HostUpdateView>,
+    pub release_check: Option<DesktopReleaseCheck>,
+    pub policy: Option<HostUpdatePolicy>,
+}

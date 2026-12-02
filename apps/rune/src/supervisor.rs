@@ -1,0 +1,520 @@
+//! The Tot app's service supervisor, for a window running without the Electron app.
+//!
+//! It speaks the same newline-delimited JSON protocol on the same `supervisor.sock`, reads the same
+//! installed `<unit>.json` specs, and keeps the same pid files and logs, so the installed server and
+//! its installer reach it through `TOT_SUPERVISOR` exactly as they reach the app's supervisor.
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const SOCKET: &str = "supervisor.sock";
+const MAX_LOG: u64 = 10 * 1024 * 1024;
+const STABLE: Duration = Duration::from_secs(60);
+const MAX_RESTART: Duration = Duration::from_secs(10);
+const GRACE: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Spec {
+    args: Vec<String>,
+    cwd: String,
+    environment: HashMap<String, String>,
+    restart: String,
+    restart_sec: f64,
+}
+fn spec(directory: &Path, unit: &str) -> Result<Spec, String> {
+    let text = fs::read_to_string(directory.join(format!("{unit}.json")))
+        .map_err(|_| format!("The Tot service {unit} is not installed."))?;
+    let spec: Spec = serde_json::from_str(&text).map_err(|_| "The Tot service spec is invalid.")?;
+    if spec.args.first().is_none_or(|arg| !arg.starts_with('/'))
+        || !spec.cwd.starts_with('/')
+        || !(spec.restart == "on-failure" || spec.restart == "no")
+        || !(spec.restart_sec >= 0.)
+    {
+        return Err("The Tot service spec is invalid.".into());
+    }
+    Ok(spec)
+}
+fn valid_unit(unit: &str) -> bool {
+    matches!(unit, "tot-local.service" | "tot-chat.service")
+        || (unit.ends_with(".service")
+            && unit.len() < 96
+            && unit
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_'))
+}
+
+pub enum RequestError {
+    /// No Tot app or window supervises this host.
+    NotRunning,
+    Refused(String),
+}
+/// Sends one request to whichever supervisor owns `directory`.
+pub fn request(directory: &Path, action: &str, unit: &str) -> Result<(), RequestError> {
+    let mut stream =
+        UnixStream::connect(directory.join(SOCKET)).map_err(|_| RequestError::NotRunning)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    stream
+        .write_all(format!("{}\n", json!({ "action": action, "unit": unit })).as_bytes())
+        .map_err(|_| RequestError::NotRunning)?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).map_err(|_| {
+        RequestError::Refused("The Tot app did not answer its service request.".into())
+    })?;
+    let reply: Value = serde_json::from_str(&line).map_err(|_| {
+        RequestError::Refused("The Tot app did not answer its service request.".into())
+    })?;
+    if reply["ok"] == true {
+        Ok(())
+    } else {
+        Err(RequestError::Refused(
+            reply["error"]
+                .as_str()
+                .unwrap_or("The Tot app refused its service request.")
+                .to_owned(),
+        ))
+    }
+}
+
+struct Entry {
+    pid: u32,
+    stopping: bool,
+    started: Instant,
+}
+#[derive(Default)]
+struct State {
+    running: HashMap<String, Entry>,
+    attempts: HashMap<String, u32>,
+    generations: HashMap<String, u64>,
+    closed: bool,
+}
+struct Inner {
+    directory: PathBuf,
+    state: Mutex<State>,
+    exited: Condvar,
+}
+
+pub struct Supervisor {
+    inner: Arc<Inner>,
+    socket: PathBuf,
+}
+
+impl Supervisor {
+    /// Listens on the supervisor socket. Refuses when another supervisor already answers there.
+    pub fn listen(directory: PathBuf) -> Result<Self, String> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&directory)
+            .map_err(|_| "Could not open the Tot supervisor folder.")?;
+        let socket = directory.join(SOCKET);
+        if UnixStream::connect(&socket).is_ok() {
+            return Err("Another Tot app already runs this host.".into());
+        }
+        let _ = fs::remove_file(&socket);
+        let listener =
+            UnixListener::bind(&socket).map_err(|_| "Could not open the Tot supervisor socket.")?;
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
+            .map_err(|_| "Could not secure the Tot supervisor socket.")?;
+        let inner = Arc::new(Inner {
+            directory,
+            state: Mutex::default(),
+            exited: Condvar::new(),
+        });
+        let serving = Arc::clone(&inner);
+        thread::spawn(move || {
+            for connection in listener.incoming() {
+                let Ok(connection) = connection else { continue };
+                if serving.state.lock().unwrap().closed {
+                    break;
+                }
+                let serving = Arc::clone(&serving);
+                thread::spawn(move || serve(&serving, connection));
+            }
+        });
+        Ok(Self { inner, socket })
+    }
+
+    pub fn start(&self, unit: &str) -> Result<(), String> {
+        start(&self.inner, unit)
+    }
+
+    /// Stops the listed units in order, then any others, and releases the socket.
+    pub fn close(self, order: &[&str]) {
+        self.inner.state.lock().unwrap().closed = true;
+        for unit in order {
+            stop(&self.inner, unit);
+        }
+        let rest: Vec<String> = self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .running
+            .keys()
+            .cloned()
+            .collect();
+        for unit in rest {
+            stop(&self.inner, &unit);
+        }
+        // Wake the accept loop so it observes `closed`, then release the socket.
+        let _ = UnixStream::connect(&self.socket);
+        let _ = fs::remove_file(&self.socket);
+    }
+}
+
+fn serve(inner: &Arc<Inner>, connection: UnixStream) {
+    let Ok(mut writer) = connection.try_clone() else {
+        return;
+    };
+    for line in BufReader::new(connection).lines() {
+        let Ok(line) = line else { return };
+        let reply = (|| {
+            let request: Value =
+                serde_json::from_str(&line).map_err(|_| "Unknown supervisor action.".to_owned())?;
+            let unit = request["unit"]
+                .as_str()
+                .filter(|u| valid_unit(u))
+                .ok_or("Unknown Tot service.")?;
+            match request["action"].as_str() {
+                Some("start") => start(inner, unit)?,
+                Some("stop") => stop(inner, unit),
+                Some("status") => {}
+                _ => return Err("Unknown supervisor action.".to_owned()),
+            }
+            let active = inner.state.lock().unwrap().running.contains_key(unit);
+            Ok(json!({ "ok": true, "status": if active { "active" } else { "inactive" } }))
+        })()
+        .unwrap_or_else(|error: String| json!({ "ok": false, "error": error }));
+        if writer.write_all(format!("{reply}\n").as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+fn next_generation(state: &mut State, unit: &str) -> u64 {
+    let generation = state.generations.entry(unit.to_owned()).or_default();
+    *generation += 1;
+    *generation
+}
+
+fn start(inner: &Arc<Inner>, unit: &str) -> Result<(), String> {
+    {
+        let mut state = inner.state.lock().unwrap();
+        if state.closed {
+            return Err("Tot is shutting down.".into());
+        }
+        // Cancels any pending restart.
+        next_generation(&mut state, unit);
+        if state.running.contains_key(unit) {
+            return Ok(());
+        }
+    }
+    let spec = spec(&inner.directory, unit)?;
+    stop_stale(&inner.directory, unit, &spec);
+    launch(inner, unit, spec)
+}
+
+fn open_log(directory: &Path, unit: &str) -> Result<fs::File, String> {
+    let path = directory.join(format!("{unit}.log"));
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_LOG) {
+        let _ = fs::rename(&path, directory.join(format!("{unit}.log.1")));
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| "Could not open the Tot service log.".into())
+}
+
+fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec) -> Result<(), String> {
+    let log = open_log(&inner.directory, unit)?;
+    let errors = log.try_clone().map_err(|e| e.to_string())?;
+    // UMask=0077 as the systemd units had: everything Tot writes stays private to the user.
+    let child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 077; exec \"$0\" \"$@\"")
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(&spec.environment)
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(errors)
+        .spawn()
+        .map_err(|_| format!("Could not start the Tot service {unit}."))?;
+    let pid = child.id();
+    let _ = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(inner.directory.join(format!("{unit}.pid")))
+        .and_then(|mut file| file.write_all(pid.to_string().as_bytes()));
+    let generation = {
+        let mut state = inner.state.lock().unwrap();
+        let generation = *state.generations.entry(unit.to_owned()).or_default();
+        state.running.insert(
+            unit.to_owned(),
+            Entry {
+                pid,
+                stopping: false,
+                started: Instant::now(),
+            },
+        );
+        generation
+    };
+    let watching = Arc::clone(inner);
+    let unit = unit.to_owned();
+    thread::spawn(move || watch(watching, unit, spec, child, generation));
+    Ok(())
+}
+
+fn watch(inner: Arc<Inner>, unit: String, spec: Spec, mut child: Child, generation: u64) {
+    let failed = child.wait().map_or(true, |status| !status.success());
+    let delay = {
+        let mut state = inner.state.lock().unwrap();
+        let Some(entry) = state
+            .running
+            .get(&unit)
+            .filter(|entry| entry.pid == child.id())
+        else {
+            inner.exited.notify_all();
+            return;
+        };
+        let (stopping, started) = (entry.stopping, entry.started);
+        state.running.remove(&unit);
+        let _ = fs::remove_file(inner.directory.join(format!("{unit}.pid")));
+        inner.exited.notify_all();
+        if stopping || state.closed || !failed || spec.restart == "no" {
+            return;
+        }
+        // Restart=on-failure with backoff; a run that stayed up resets the backoff.
+        let attempt = if started.elapsed() > STABLE {
+            0
+        } else {
+            *state.attempts.get(&unit).unwrap_or(&0)
+        };
+        state.attempts.insert(unit.clone(), attempt + 1);
+        Duration::from_secs_f64(spec.restart_sec * 2f64.powi(attempt.min(16) as i32))
+            .min(MAX_RESTART)
+    };
+    thread::sleep(delay);
+    let state = inner.state.lock().unwrap();
+    if state.closed
+        || state.running.contains_key(&unit)
+        || state.generations.get(&unit) != Some(&generation)
+    {
+        return;
+    }
+    drop(state);
+    let _ = launch(&inner, &unit, spec);
+}
+
+fn signal(pid: u32, name: &str) {
+    let _ = Command::new("kill")
+        .arg(format!("-{name}"))
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn stop(inner: &Arc<Inner>, unit: &str) {
+    let mut state = inner.state.lock().unwrap();
+    next_generation(&mut state, unit);
+    state.attempts.remove(unit);
+    let Some(entry) = state.running.get_mut(unit) else {
+        return;
+    };
+    entry.stopping = true;
+    let pid = entry.pid;
+    signal(pid, "TERM");
+    let deadline = Instant::now() + GRACE;
+    let mut killed = false;
+    while state
+        .running
+        .get(unit)
+        .is_some_and(|entry| entry.pid == pid)
+    {
+        let now = Instant::now();
+        if now >= deadline && !killed {
+            signal(pid, "KILL");
+            killed = true;
+        }
+        let wait = if killed {
+            Duration::from_secs(5)
+        } else {
+            deadline - now
+        };
+        let (next, timeout) = inner.exited.wait_timeout(state, wait).unwrap();
+        state = next;
+        if killed && timeout.timed_out() {
+            return;
+        }
+    }
+}
+
+pub fn process_command(pid: u32) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        // An exited process awaiting its parent's reaping reads as an empty command line.
+        return fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .filter(|bytes| !bytes.is_empty())
+            .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "));
+    }
+    let output = Command::new("/bin/ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// A crashed app can leave its children running; stop the one this unit recorded.
+fn stop_stale(directory: &Path, unit: &str, spec: &Spec) {
+    let Some(pid) = fs::read_to_string(directory.join(format!("{unit}.pid")))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|pid| *pid > 1)
+    else {
+        return;
+    };
+    // A launcher may exec into another program, so match the arguments it passes on.
+    let identity = if spec.args.len() > 1 {
+        &spec.args[1..]
+    } else {
+        &spec.args[..]
+    };
+    match process_command(pid) {
+        Some(command) if identity.iter().all(|arg| command.contains(arg.as_str())) => {}
+        _ => return,
+    }
+    signal(pid, "TERM");
+    let deadline = Instant::now() + GRACE;
+    while Instant::now() < deadline {
+        if process_command(pid).is_none() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    signal(pid, "KILL");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directory() -> PathBuf {
+        let base = if cfg!(target_os = "macos") {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let short = &uuid::Uuid::new_v4().simple().to_string()[..12];
+        base.join(format!("tot-sup-{short}"))
+    }
+    fn write_spec(dir: &Path, unit: &str, script: &str, restart: &str) {
+        let spec = json!({
+            "args": ["/bin/sh", "-c", script, unit],
+            "cwd": "/",
+            "environment": { "PATH": "/usr/bin:/bin" },
+            "restart": restart,
+            "restartSec": 0.05,
+        });
+        fs::write(dir.join(format!("{unit}.json")), spec.to_string()).unwrap();
+    }
+
+    #[test]
+    fn serves_the_app_supervisor_protocol() {
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        assert!(
+            Supervisor::listen(dir.clone()).is_err(),
+            "a live supervisor is never taken over"
+        );
+        write_spec(
+            &dir,
+            "tot-local.service",
+            "echo started; exec sleep 30",
+            "on-failure",
+        );
+        assert!(request(&dir, "start", "tot-local.service").is_ok());
+        let pid: u32 = fs::read_to_string(dir.join("tot-local.service.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(process_command(pid).is_some());
+        match request(&dir, "start", "../escape.service") {
+            Err(RequestError::Refused(_)) => {}
+            _ => panic!("invalid unit names are refused"),
+        }
+        let log = dir.join("tot-local.service.log");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("started")
+        {
+            assert!(Instant::now() < deadline, "the service writes to its log");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(request(&dir, "stop", "tot-local.service").is_ok());
+        assert!(!dir.join("tot-local.service.pid").exists());
+        assert!(process_command(pid).is_none());
+        supervisor.close(&["tot-local.service"]);
+        assert!(matches!(
+            request(&dir, "status", "tot-local.service"),
+            Err(RequestError::NotRunning)
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restarts_failed_units_and_stops_on_close() {
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        write_spec(
+            &dir,
+            "tot-chat.service",
+            "echo run; sleep 0.1; exit 3",
+            "on-failure",
+        );
+        supervisor.start("tot-chat.service").unwrap();
+        thread::sleep(Duration::from_millis(900));
+        let runs = fs::read_to_string(dir.join("tot-chat.service.log"))
+            .unwrap()
+            .matches("run")
+            .count();
+        assert!(
+            runs >= 2,
+            "expected a restart after failure, saw {runs} runs"
+        );
+        supervisor.close(&["tot-chat.service"]);
+        thread::sleep(Duration::from_millis(400));
+        let after = fs::read_to_string(dir.join("tot-chat.service.log"))
+            .unwrap()
+            .matches("run")
+            .count();
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            after,
+            fs::read_to_string(dir.join("tot-chat.service.log"))
+                .unwrap()
+                .matches("run")
+                .count()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

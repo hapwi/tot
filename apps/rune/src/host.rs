@@ -1,3 +1,5 @@
+mod history;
+pub use history::{HistoryCursor, HistoryPage};
 use crate::transcript::{Message, ThreadItem};
 use reqwest::{
     Url,
@@ -34,6 +36,8 @@ pub struct Channel {
     pub project_id: Option<String>,
     #[serde(default)]
     pub last_activity_at_ms: u64,
+    #[serde(default)]
+    pub pinned: bool,
     #[serde(default)]
     pub self_source: bool,
     #[serde(default)]
@@ -202,7 +206,10 @@ impl Run {
         })
     }
     pub fn activity(&self) -> Option<&'static str> {
-        attention(self.attention.as_deref()).or_else(|| match self.status.as_str() {
+        attention(self.attention.as_deref()).or_else(|| self.non_attention_activity())
+    }
+    pub fn non_attention_activity(&self) -> Option<&'static str> {
+        match self.status.as_str() {
             _ if self.paused => Some("Paused"),
             "paused" => Some("Paused"),
             "running" | "in_progress" => Some("Working"),
@@ -210,7 +217,13 @@ impl Run {
             "pending" | "queued" => Some("Queued"),
             "preparing" | "starting" => Some("Starting"),
             _ => None,
-        })
+        }
+    }
+    pub fn exact_run_id(&self) -> Option<&str> {
+        self.active_run_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| self.run_id.as_deref().filter(|id| !id.trim().is_empty()))
     }
 }
 impl Channel {
@@ -251,15 +264,16 @@ impl Channel {
                     .iter()
                     .find_map(|w| attention(w.run.attention.as_deref()))
             })
-            .or_else(|| {
-                if self.working {
-                    Some("Working")
-                } else if self.queued {
-                    Some("Queued")
-                } else {
-                    None
-                }
-            })
+            .or_else(|| self.non_attention_activity())
+    }
+    pub fn non_attention_activity(&self) -> Option<&'static str> {
+        if self.working {
+            Some("Working")
+        } else if self.queued {
+            Some("Queued")
+        } else {
+            None
+        }
     }
 }
 #[derive(Deserialize, Default)]
@@ -277,12 +291,173 @@ pub struct Persona {
     pub name: String,
 }
 #[derive(Deserialize)]
-struct Messages {
-    messages: Vec<Message>,
+struct PendingInputsEnvelope {
+    #[serde(default)]
+    requests: Vec<PendingInputRequest>,
 }
-#[derive(Deserialize)]
-struct Window {
-    items: Vec<ThreadItem>,
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+impl QuestionOption {
+    pub fn answer_value(&self) -> &str {
+        self.value.as_deref().unwrap_or(&self.label)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionQuestion {
+    pub id: String,
+    #[serde(default)]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: Option<bool>,
+    #[serde(default)]
+    pub allow_custom_answer: Option<bool>,
+    #[serde(default)]
+    pub initial_answer: Option<String>,
+    #[serde(default)]
+    pub required: Option<bool>,
+}
+impl DecisionQuestion {
+    pub fn is_multi_select(&self) -> bool {
+        self.multi_select == Some(true)
+    }
+    pub fn allows_custom(&self) -> bool {
+        self.allow_custom_answer != Some(false)
+    }
+    pub fn is_required(&self) -> bool {
+        self.required != Some(false)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingInputRequest {
+    pub key: String,
+    #[serde(default)]
+    pub environment_id: String,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_title: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub questions: Vec<DecisionQuestion>,
+    #[serde(default)]
+    pub schema_hash: Option<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub first_seen_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CoordinatorSession {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub environment_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub active_run_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoordinatorPendingRequest {
+    pub key: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub blocking: Option<bool>,
+    #[serde(default)]
+    pub schema_hash: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub questions: Vec<DecisionQuestion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CoordinatorStatus {
+    #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub session: Option<CoordinatorSession>,
+    #[serde(default)]
+    pub pending: Vec<CoordinatorPendingRequest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ApprovalChoice {
+    AcceptOnce,
+    Decline,
+    Cancel,
+}
+impl ApprovalChoice {
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::AcceptOnce => "accept",
+            Self::Decline => "decline",
+            Self::Cancel => "cancel",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AcceptOnce => "Approve once",
+            Self::Decline => "Decline",
+            Self::Cancel => "Cancel",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingInputReceipt {
+    Answered { sequence: i64 },
+    Resolved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoordinatorAnswerReceipt {
+    AwaitingProviderAck,
+    Accepted,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecisionsSnapshot {
+    pub pending_inputs: Result<Vec<PendingInputRequest>, String>,
+    pub coordinator: Result<CoordinatorStatus, String>,
 }
 
 impl Host {
@@ -350,7 +525,21 @@ impl Host {
             .send()
             .map_err(|_| "Could not reach the Tot host.")?;
         if !response.status().is_success() {
-            return Err(format!("The host returned {}.", response.status()));
+            let status = response.status();
+            let detail = response
+                .json::<Value>()
+                .ok()
+                .and_then(|v| v.get("error")?.as_str().map(str::trim).map(str::to_owned))
+                .filter(|msg| !msg.is_empty())
+                .map(|msg| {
+                    if msg.chars().count() > 360 {
+                        let truncated: String = msg.chars().take(359).collect();
+                        format!("{truncated}…")
+                    } else {
+                        msg
+                    }
+                });
+            return Err(detail.unwrap_or_else(|| format!("The host returned {status}.")));
         }
         if !self.instance.is_empty()
             && response
@@ -407,6 +596,23 @@ impl Host {
         )?;
         Ok(())
     }
+    pub fn set_project_pinned(&self, id: &str, pinned: bool) -> Result<bool, String> {
+        if id.trim().is_empty() {
+            return Err("Choose a project channel to pin.".into());
+        }
+        let receipt: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/projects/pin").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({ "id": id, "pinned": pinned })),
+        )?;
+        if receipt.get("ok") == Some(&Value::Bool(true))
+            && let Some(confirmed) = receipt.get("pinned").and_then(Value::as_bool)
+        {
+            return Ok(confirmed);
+        }
+        Err("The host did not confirm the pin change.".into())
+    }
     pub fn catalog(&self) -> Result<Catalog, String> {
         self.execute::<Catalog>(self.client.get(self.origin.join("/api/act-as").unwrap()))
             .map(|mut catalog| {
@@ -417,24 +623,7 @@ impl Host {
             })
     }
     pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
-        if let Some(id) = thread {
-            let request = self
-                .client
-                .get(self.origin.join("/api/agent").unwrap())
-                .query(&[("threadId", id), ("window", "recent")]);
-            let window: Window = self.execute(request)?;
-            return Ok(window
-                .items
-                .into_iter()
-                .filter_map(|item| item.present(project))
-                .collect());
-        }
-        self.execute::<Messages>(
-            self.client
-                .get(self.origin.join("/api/messages").unwrap())
-                .query(&[("limit", "50")]),
-        )
-        .map(|m| m.messages)
+        self.history_page(thread, project, None).map(|page| page.messages)
     }
     pub fn steer(&self, thread: &str, run: &str, message: &str, id: &str) -> Result<(), String> {
         let receipt: Value = self.execute(
@@ -469,6 +658,112 @@ impl Host {
         }
         Ok(())
     }
+    pub fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
+        self.execute::<PendingInputsEnvelope>(
+            self.client
+                .get(self.origin.join("/api/pending-input").unwrap()),
+        )
+        .map(|envelope| envelope.requests)
+    }
+    pub fn coordinator_status(&self) -> Result<CoordinatorStatus, String> {
+        self.execute::<CoordinatorStatus>(
+            self.client
+                .get(self.origin.join("/api/coordinator/status").unwrap()),
+        )
+    }
+    pub fn decisions_snapshot(&self) -> DecisionsSnapshot {
+        DecisionsSnapshot {
+            pending_inputs: self.pending_inputs(),
+            coordinator: self.coordinator_status(),
+        }
+    }
+    pub fn answer_pending_input(
+        &self,
+        key: &str,
+        schema_hash: &str,
+        answers: &Value,
+    ) -> Result<PendingInputReceipt, String> {
+        if key.trim().is_empty() || schema_hash.trim().is_empty() || !answers.is_object() {
+            return Err("Refresh the question before answering.".into());
+        }
+        let receipt: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/pending-input/answer").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({
+                    "key": key,
+                    "schemaHash": schema_hash,
+                    "answers": answers,
+                })),
+        )?;
+        match receipt.get("status").and_then(Value::as_str) {
+            Some("answered") => match receipt.get("sequence").and_then(Value::as_i64) {
+                Some(sequence) => Ok(PendingInputReceipt::Answered { sequence }),
+                None => Err(
+                    "The host did not confirm an answer sequence. Check the current question before retrying."
+                        .into(),
+                ),
+            },
+            Some("resolved") => Ok(PendingInputReceipt::Resolved),
+            _ => Err(
+                "The host returned an ambiguous confirmation. Check the current question before retrying."
+                    .into(),
+            ),
+        }
+    }
+    pub fn answer_coordinator_approval(
+        &self,
+        key: &str,
+        choice: ApprovalChoice,
+    ) -> Result<CoordinatorAnswerReceipt, String> {
+        if key.trim().is_empty() {
+            return Err("Choose the exact live decision.".into());
+        }
+        let receipt: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/coordinator/answer").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({
+                    "key": key,
+                    "decision": choice.wire_value(),
+                })),
+        )?;
+        parse_coordinator_receipt(&receipt)
+    }
+    pub fn answer_coordinator_question(
+        &self,
+        key: &str,
+        schema_hash: Option<&str>,
+        answers: &Value,
+    ) -> Result<CoordinatorAnswerReceipt, String> {
+        if key.trim().is_empty() || !answers.is_object() {
+            return Err("Choose the exact live decision.".into());
+        }
+        let mut payload = json!({
+            "key": key,
+            "answers": answers,
+        });
+        if let Some(hash) = schema_hash.filter(|h| !h.trim().is_empty()) {
+            payload["schemaHash"] = Value::String(hash.to_owned());
+        }
+        let receipt: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/coordinator/answer").unwrap())
+                .header("x-tot-request", "1")
+                .json(&payload),
+        )?;
+        parse_coordinator_receipt(&receipt)
+    }
+}
+
+fn parse_coordinator_receipt(receipt: &Value) -> Result<CoordinatorAnswerReceipt, String> {
+    if receipt.get("state").and_then(Value::as_str) == Some("awaiting-provider-ack") {
+        return Ok(CoordinatorAnswerReceipt::AwaitingProviderAck);
+    }
+    if receipt.get("ok") == Some(&Value::Bool(true)) {
+        return Ok(CoordinatorAnswerReceipt::Accepted);
+    }
+    Err("The host returned an ambiguous decision receipt. Check status before retrying.".into())
 }
 
 #[cfg(test)]
@@ -493,13 +788,23 @@ mod tests {
                 (
                     "GET",
                     "/api/agent?threadId=golf&window=recent",
-                    r#"{"items":[{"type":"assistant_message","text":"Ready"}]}"#,
+                    r#"{"items":[{"type":"assistant_message","text":"Ready"}],"historyBefore":3}"#,
+                ),
+                (
+                    "GET",
+                    "/api/agent?threadId=golf&beforePosition=3",
+                    r#"{"items":[{"type":"user_message","text":"First"}],"historyBefore":null}"#,
                 ),
                 ("POST", "/api/act-as/message", r#"{"delivered":true}"#),
                 (
                     "GET",
                     "/api/messages?limit=50",
-                    r#"{"messages":[{"role":"assistant","text":"Main thread"}]}"#,
+                    r#"{"messages":[{"role":"assistant","text":"Main thread"}],"hasOlder":true,"cursor":"a/b"}"#,
+                ),
+                (
+                    "GET",
+                    "/api/messages?limit=50&before=a%2Fb",
+                    r#"{"messages":[{"role":"user","text":"Earlier"}],"hasOlder":false}"#,
                 ),
             ] {
                 let (mut socket, _) = server.accept().unwrap();
@@ -546,19 +851,144 @@ mod tests {
         .unwrap();
         let channels = host.catalog().unwrap().project_bots;
         assert_eq!(channels[0].workers[0].title, "Interface");
-        assert_eq!(
-            host.history(channels[0].thread_id.as_deref(), true)
-                .unwrap()[0]
-                .text,
-            "Ready"
-        );
+        let thread = channels[0].thread_id.as_deref();
+        let recent = host.history_page(thread, true, None).unwrap();
+        assert_eq!(recent.messages[0].text, "Ready");
+        let earlier = host.history_page(thread, true, recent.older.as_ref()).unwrap();
+        assert_eq!(earlier.messages[0].text, "First");
+        assert!(earlier.older.is_none());
         host.send(
             Some(&channels[0].id),
             "How is the build?",
             "fixture-message-id",
         )
         .unwrap();
-        assert_eq!(host.history(None, false).unwrap()[0].text, "Main thread");
+        let recent = host.history_page(None, false, None).unwrap();
+        assert_eq!(recent.messages[0].text, "Main thread");
+        let earlier = host.history_page(None, false, recent.older.as_ref()).unwrap();
+        assert_eq!(earlier.messages[0].text, "Earlier");
+        assert!(earlier.older.is_none());
+        fixture.join().unwrap();
+    }
+
+    #[test]
+    fn decision_apis_verify_exact_payloads_and_reject_ambiguous_receipts() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}", server.local_addr().unwrap());
+        let fixture = thread::spawn(move || {
+            for (method, path, status, reply, check_body) in [
+                (
+                    "GET",
+                    "/api/pending-input",
+                    "200 OK",
+                    r#"{"requests":[{"key":"k1","environmentId":"env-1","threadId":"thr-1","requestId":"req-1","title":"Pick branch","schemaHash":"hash-1","status":"pending","questions":[{"id":"q1","header":"Branch","question":"Which branch?","options":[{"label":"Main","value":"main"}]}]}]}"#,
+                    None::<(&str, &str)>,
+                ),
+                (
+                    "POST",
+                    "/api/pending-input/answer",
+                    "200 OK",
+                    r#"{"status":"answered","sequence":42}"#,
+                    Some(("schemaHash", "hash-1")),
+                ),
+                (
+                    "POST",
+                    "/api/pending-input/answer",
+                    "200 OK",
+                    r#"{"status":"answered"}"#,
+                    None,
+                ),
+                (
+                    "GET",
+                    "/api/coordinator/status",
+                    "200 OK",
+                    r#"{"backend":"tot-t3","session":{"id":"s1","state":"waiting","environmentId":"env-1","threadId":"coord-1","activeRunId":"run-9"},"pending":[{"key":"perm-1","kind":"permission","status":"pending","live":true,"summary":"Run deploy check"}]}"#,
+                    None,
+                ),
+                (
+                    "POST",
+                    "/api/coordinator/answer",
+                    "200 OK",
+                    r#"{"state":"awaiting-provider-ack"}"#,
+                    Some(("decision", "accept")),
+                ),
+                (
+                    "POST",
+                    "/api/coordinator/answer",
+                    "200 OK",
+                    r#"{"state":"maybe"}"#,
+                    None,
+                ),
+            ] {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                assert_eq!(first, format!("{method} {path} HTTP/1.1\r\n"));
+                let mut length = 0usize;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                if method == "POST" {
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let payload: Value = serde_json::from_slice(&body).unwrap();
+                    if let Some((field, expected)) = check_body {
+                        assert_eq!(payload[field].as_str(), Some(expected));
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let host = Host::new(
+            Connection {
+                endpoint,
+                instance_id: String::new(),
+                access_token: String::new(),
+            },
+            None,
+        )
+        .unwrap();
+
+        let pending = host.pending_inputs().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request_id.as_deref(), Some("req-1"));
+        assert_eq!(
+            host.answer_pending_input("k1", "hash-1", &json!({"q1": "main"}))
+                .unwrap(),
+            PendingInputReceipt::Answered { sequence: 42 }
+        );
+        assert!(
+            host.answer_pending_input("k1", "hash-1", &json!({"q1": "main"}))
+                .is_err()
+        );
+
+        let coord = host.coordinator_status().unwrap();
+        assert_eq!(coord.pending.len(), 1);
+        assert_eq!(coord.pending[0].key, "perm-1");
+        assert_eq!(
+            host.answer_coordinator_approval("perm-1", ApprovalChoice::AcceptOnce)
+                .unwrap(),
+            CoordinatorAnswerReceipt::AwaitingProviderAck
+        );
+        assert!(
+            host.answer_coordinator_approval("perm-1", ApprovalChoice::Decline)
+                .is_err()
+        );
         fixture.join().unwrap();
     }
 }

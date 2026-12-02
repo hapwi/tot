@@ -23,6 +23,7 @@ import {
   Maximize2Icon,
   Minimize2Icon,
   MessageSquareTextIcon,
+  PanelLeft,
   PanelRightCloseIcon,
   XIcon,
 } from "@/components/icons";
@@ -79,6 +80,7 @@ export function WorkbenchPanel({
   renderSurface,
   onCloseSurface,
   onReturnToComposer,
+  onNavigation,
 }: {
   state: WorkbenchState;
   dispatch: Dispatch<WorkbenchAction>;
@@ -97,6 +99,8 @@ export function WorkbenchPanel({
   /** Closes a surface, ending anything it owns (a native browser tab). */
   onCloseSurface: (surface: Surface) => void;
   onReturnToComposer: () => void;
+  /** Opens the conversations sidebar; offered while the panel covers the chat header's button. */
+  onNavigation?: () => void;
 }) {
   probe("WorkbenchPanel", "workbench");
   const panel = useRef<HTMLElement>(null);
@@ -437,7 +441,7 @@ export function WorkbenchPanel({
           {/* A small grip, like shadcn's Resizable handle: quiet until hovered, clear while dragging. */}
           <span
             aria-hidden
-            className="pointer-events-none h-8 w-1 rounded-full bg-border transition-[background-color,height] group-hover:h-12 group-hover:bg-muted-foreground/50 group-focus-visible:h-12 group-focus-visible:bg-ring group-active:h-12 group-active:bg-primary/70 motion-reduce:transition-none"
+            className="pointer-events-none h-8 w-1 rounded-full bg-border transition-[background-color,height] group-hover:h-12 group-hover:bg-muted-foreground/50 group-focus-visible:h-12 group-focus-visible:bg-ring group-active:h-12 group-active:bg-muted-foreground/70 motion-reduce:transition-none"
           />
         </div>
       )}
@@ -492,10 +496,21 @@ export function WorkbenchPanel({
           >
             <div
               data-slot="workbench-header"
-              className="flex h-11 shrink-0 items-center gap-1 pr-2 pl-1.5 pt-[var(--tot-safe-top)] box-content"
+              className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-1.5 pt-[var(--tot-safe-top)] box-content"
             >
               {/* The 28px tabs share one line with the 28px header controls. */}
               <div className="flex min-w-0 items-center gap-1">
+                {overlay && onNavigation && (
+                  <Button
+                    variant="floating"
+                    size="floating"
+                    aria-label="Open conversations and activity"
+                    title="Open conversations and activity"
+                    onClick={onNavigation}
+                  >
+                    <PanelLeft />
+                  </Button>
+                )}
                 <TabStrip
                   stripRef={strip}
                   surfaces={state.surfaces}
@@ -520,7 +535,7 @@ export function WorkbenchPanel({
                   {toolbarHidden ? <ChevronDownIcon /> : <ChevronUpIcon />}
                 </Button>
               )}
-              {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
+              {/* The same 52px row and 12px end inset as the chat header, so the panel toggle stays put. */}
               <WorkbenchPanelDetails
                 sectionState={{
                   overlay,
@@ -747,7 +762,7 @@ function TabStrip({
               <span
                 aria-hidden
                 className={cn(
-                  "pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-primary",
+                  "pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-foreground/60",
                   dropEdge.after ? "right-0" : "left-0",
                 )}
               />

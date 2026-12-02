@@ -93,6 +93,9 @@ jobs:
           if (!/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) || (process.env.GITHUB_REF.startsWith('refs/tags/') && process.env.GITHUB_REF !== `refs/tags/v${version}`)) throw new Error('Tag and package version must match.');
           NODE
           if [[ -n "$TOT_RELEASE_TAG" ]]; then git merge-base --is-ancestor "$GITHUB_SHA" origin/main; fi
+      - name: Install native browser development libraries
+        if: matrix.target == 'linux-x64'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev
       - name: Install locked dependencies without lifecycle scripts
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -171,9 +174,7 @@ jobs:
         timeout-minutes: 5
         env:
           TARGET: ${{ matrix.target }}
-        run: |
-          if [[ "$TARGET" == "darwin-arm64" ]]; then node node_modules/electron/install.js; fi
-          node scripts/release-smoke.ts "$TARGET"
+        run: node scripts/release-smoke.ts "$TARGET"
       - name: Remove the signing keychain and notarization key
         if: always() && matrix.target == 'darwin-arm64'
         shell: bash

@@ -24,7 +24,7 @@ The installer checks the private repository, branch `feat/tot-0.4.0-local-review
 
 The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to replace a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json` at their exact source commit.
 
-The workflow `.github/workflows/development-mac.yml` runs on pushes to this private development branch or by explicit manual dispatch on `main`. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code and verifies window placement across two isolated real Electron launches on Mac. It runs no general app suite, lint, type checks, releases or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
+The workflow `.github/workflows/development-mac.yml` runs on pushes to this private development branch or by explicit manual dispatch on `main`. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code. It runs no general app suite, lint, type checks, releases or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
 Artifacts are retained for 14 days, subject to repository policy and deletion. A download needs repository read and Actions read access. An expired build needs a newly successful packaging run and its exact run identity. GitHub-hosted private CI consumes the account's Actions allowance. See [private runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [artifact retention](https://docs.github.com/en/actions/tutorials/store-and-share-data), [run downloads](https://cli.github.com/manual/gh_run_download), and the [artifact API](https://docs.github.com/en/rest/actions/artifacts).
 
@@ -68,7 +68,7 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Update the app from inside Tot
 
-When a newer published alpha exists, a download icon appears at the top right of Tot. Hover or focus it (tap once on a touch screen) to see the current and new version and the release's own change list. Click it to download. When the download is verified, the same button becomes **Install and restart**; a second click installs. Nothing downloads, installs or restarts without your click. Tot checks after start, when its window regains focus and about every 30 minutes, and reuses any answer under ten minutes old. **Settings → General → About** shows the app and host versions, the last check and a manual check. Tot publishes stable releases on one update track. Historical alpha clients require a one-time stable installer or an explicitly authorized compatibility update before they can use the stable in-app updater.
+Open **Settings → Updates** in the Rune desktop app to check for a release. The desktop update applies to the computer running that window. Host updates have a separate control. Users on 0.79.0 start the transition from their existing updater.
 
 The Tot backend runs as a separate background service on the host computer. Closing a desktop client window does not stop that host service; remote clients still require the host computer and service to stay running. The hosting desktop must be open to carry out a remote coordinated update.
 
@@ -76,7 +76,7 @@ On the hosting computer, an explicit app update also authorizes its matching bac
 
 App files download directly from GitHub on each computer. For private releases, the selected host authorizes short-lived download URLs without relaying the app files. Linux uses the exact-version AppImage feed and differential downloads when available. Mac reuses a verified ZIP/block-map cache for changed ranges, falling back to a direct full ZIP when reuse is unavailable. The first update from an older app still uses that app's existing downloader. Verification and unpacking have separate status labels.
 
-On Apple Silicon Macs Tot cannot use Electron's updater, which requires a signed app ([Electron autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater)). Tot checks, before anything changes, that:
+Mac release verification covers the following items.
 
 - the checksum file lists exactly the archive and manifest, and both digests match;
 - the manifest names this version, `darwin-arm64`, bundle `com.hapwi.tot`, channel `release`, source `hapwi/tot` at tag `v` plus the version, and an exact commit;
@@ -154,9 +154,23 @@ The current GitHub installer supports Linux x64 without a development checkout o
 
 Linux AppImage and Apple Silicon Mac clients check for published Tot releases through their selected host, announce an available version with its release notes, download it on request, and restart only when the user selects **Install and restart**. The hosting app and backend update together at the guarded idle boundary. Remote clients can request that coordinated update and reconnect with their existing pairing. A client updating itself first ensures the participating host has reached the same release. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Mac clients verify and swap the unsigned app themselves as described above; one that cannot write to its own folder opens the release download instead.
 
+## Standalone client for development
+
+The customer release bundles the Rune desktop app, Node and the local host. To build a smaller client for testing against an existing host, use the following commands from the repository root.
+
+```sh
+npm run desktop:rune:build
+npm run desktop:rune:verify
+npm run desktop:rune:install
+```
+
+The standalone client writes its archive and checksums under `out/install-rune/<target>`. Its Mac bundle identifier is `com.hapwi.tot.rune`. Production Tot uses `com.hapwi.tot` so existing installations can update in place.
+
 ## Package assets locally
 
-Use the installed packager 20.3.0 and Electron 44.4.5:
+The Linux app uses the system WebKitGTK 4.1 and GTK 3 libraries. The browser runs inside the window on X11 or XWayland. Native Wayland sessions without XWayland can use the rest of the app. Building on Ubuntu also requires `libwebkit2gtk-4.1-dev`.
+
+Build on the target operating system using the locked Rust and Node dependencies.
 
 ```sh
 npm run build
@@ -167,7 +181,7 @@ npm run desktop:build
 
 Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.
 
-The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies the desktop window integration, built Tot interface, clean host program files and Node, icon, licenses, and Electron runtime. Service state, environment files, profiles, and personal checkout contents do not belong in these assets.
+The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging includes the Rune executable, bundled Node and host, interface assets, icons and third-party notices. Service state, environment files, profiles, and personal checkout contents do not belong in these assets.
 
 ## Direct update delivery
 

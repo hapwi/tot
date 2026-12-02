@@ -142,6 +142,30 @@ extension XCUIApplication {
     /// The connected conversation's header menu; its existence is the screen-readiness signal.
     var totMenu: XCUIElement { buttons["tot.menu"] }
 
+    /// Paired iPhones open directly in embedded Rune Tot chat; this opens the secondary native
+    /// Swift chat view (attachments, dictation, native composer) from the More menu.
+    func openTotChat(timeout: TimeInterval = 40) {
+        let composer = descendants(matching: .any)["tot.composer"].firstMatch
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if composer.exists { return }
+            if totMenu.exists, totMenu.isHittable {
+                totMenu.tap()
+                let byIdentifier = buttons["tot.native-chat"]
+                if byIdentifier.waitForExistence(timeout: 1) {
+                    byIdentifier.tap()
+                    return
+                }
+                let titled = buttons.matching(NSPredicate(format: "label == %@", "Attachments & dictation"))
+                if titled.firstMatch.waitForExistence(timeout: 2) {
+                    (titled.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? titled.firstMatch).tap()
+                    return
+                }
+            }
+            _ = composer.waitForExistence(timeout: 0.5)
+        }
+    }
+
     /// Opens the header menu and returns its native item. UIKit `UIMenu` entries may not expose their
     /// `UIAction` identifier, so this falls back to the item's visible title.
     func totMenuItem(_ identifier: String, title: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {

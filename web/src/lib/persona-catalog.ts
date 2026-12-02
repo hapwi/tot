@@ -27,6 +27,11 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
       status = { items, loaded: false, loading: false, error: null };
       emit();
     },
+    update(transform: (current: T[]) => T[]) {
+      items = transform(items);
+      status = { ...status, items };
+      emit();
+    },
     refresh(): Promise<void> {
       if (flight) {
         flight.again = true;

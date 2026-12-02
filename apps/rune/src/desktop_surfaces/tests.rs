@@ -1,0 +1,1144 @@
+//! Isolated unit, disposable-HTTP-fixture, and headless Rune UI tests for Settings & Usage.
+
+use super::client::FULL_CONTROL_SCOPES;
+use super::models::*;
+use super::*;
+use crate::appearance::{AppearanceMode, AppearanceStore, oklab_l};
+use rune::{Env, Runtime};
+use serde_json::Value;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+fn scopes_vec(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+struct HarnessState {
+    surfaces: DesktopSurfacesState,
+}
+
+fn click_key(rt: &mut Runtime<HarnessState>, key: &str) {
+    let elem = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing element {key}"));
+    let [x, y, w, h] = elem.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(1. / 60.);
+}
+
+#[test]
+fn scope_checks_block_unauthorized_settings_and_usage_without_network() {
+    let read_only = DesktopClient::new(
+        "https://tot.example",
+        "inst-1",
+        "tok-1",
+        None,
+        Some(&scopes_vec(&["read", "chat:write"])),
+    )
+    .unwrap();
+    assert!(read_only.scopes().can_read);
+    assert!(!read_only.scopes().can_write_settings);
+    assert!(!read_only.scopes().can_t3_connect);
+    assert!(!read_only.scopes().can_manage_limits);
+    assert!(!read_only.scopes().can_host_control);
+
+    assert!(read_only.save_preferences(&PreferencesPatch::default()).is_err());
+    assert!(read_only.save_owner_name("Alex").is_err());
+    assert!(read_only.fetch_usage_limits().is_err());
+    assert!(read_only.refresh_usage_limits().is_err());
+    assert!(read_only.redeem_reset_credit("acct-1", "cred-1").is_err());
+    assert!(read_only.add_project("/tmp/repo", None).is_err());
+    assert!(read_only.delete_project("p1", "Demo").is_err());
+    assert!(read_only.save_persona(None, "p", "P", "", "").is_err());
+    assert!(read_only.routine_action("r1", "pause").is_err());
+    assert!(read_only.update_routine("r1", "T", "P").is_err());
+    assert!(read_only.update_provider("codex", "1.0.0").is_err());
+    assert!(read_only.remove_provider("codex").is_err());
+    assert!(read_only.create_provider("codex", "codex_work", None).is_err());
+    assert!(
+        read_only
+            .configure_provider("codex", Some("Work"), None, None, None)
+            .is_err()
+    );
+    assert!(read_only.select_lead_model("codex", "gpt-5", true).is_err());
+    assert!(read_only.revoke_device("dev-1").is_err());
+    assert!(
+        read_only
+            .create_device_pairing("https://tot.example", "iPhone", PairingAccessLevel::Control, None)
+            .is_err()
+    );
+    assert!(
+        read_only
+            .configure_private_network(true, NetworkMode::System, 8443, None)
+            .is_err()
+    );
+    assert!(read_only.start_host_update("inst-1", "0.5.0").is_err());
+
+    // settings:write alone cannot access full-control or t3:connect endpoints.
+    let settings_only = DesktopClient::new(
+        "https://tot.example",
+        "inst-1",
+        "tok-1",
+        None,
+        Some(&scopes_vec(&["read", "settings:write"])),
+    )
+    .unwrap();
+    assert!(settings_only.scopes().can_write_settings);
+    assert!(!settings_only.scopes().can_manage_limits);
+    assert!(!settings_only.scopes().can_t3_connect);
+    assert!(settings_only.fetch_usage_limits().is_err());
+    assert!(settings_only.add_project("/tmp/repo", None).is_err());
+    assert!(settings_only.update_routine("r1", "T", "P").is_err());
+    assert!(settings_only.update_provider("codex", "1.0.0").is_err());
+    assert!(settings_only.start_host_update("inst-1", "0.5.0").is_err());
+
+    // Full control grants settings:write, t3:connect, and deviceControls, but paired token is still not hostControls.
+    let full = DesktopClient::new(
+        "https://tot.example",
+        "inst-1",
+        "tok-1",
+        None,
+        Some(&scopes_vec(FULL_CONTROL_SCOPES)),
+    )
+    .unwrap();
+    assert!(full.scopes().can_write_settings);
+    assert!(full.scopes().can_t3_connect);
+    assert!(full.scopes().can_manage_limits);
+    assert!(!full.scopes().can_host_control);
+    // Paired full-control clients still cannot edit host-local provider paths, create providers, or change host Tailscale.
+    assert!(full.create_provider("codex", "codex_work", None).is_err());
+    assert!(
+        full.configure_provider("codex", None, Some("/usr/local/bin/codex"), None, None)
+            .is_err()
+    );
+    assert!(
+        full.configure_provider("codex", None, None, Some("/tmp/codex-home"), None)
+            .is_err()
+    );
+    assert!(
+        full.configure_private_network(true, NetworkMode::System, 8443, None)
+            .is_err()
+    );
+    assert!(!full.scopes().can_host_control);
+    assert!(full.remove_provider("codex").is_err());
+}
+
+#[test]
+fn external_url_validation_allows_public_http_https_and_rejects_unsafe_urls() {
+    assert_eq!(
+        valid_external_url("https://platform.openai.com/usage").as_deref(),
+        Some("https://platform.openai.com/usage")
+    );
+    assert_eq!(
+        valid_external_url("http://127.0.0.1:4100/portal").as_deref(),
+        Some("http://127.0.0.1:4100/portal")
+    );
+    assert!(valid_external_url("javascript:alert(1)").is_none());
+    assert!(valid_external_url("file:///etc/passwd").is_none());
+    assert!(valid_external_url("https://user:pass@example.com").is_none());
+    assert!(valid_https_url("http://example.com/mcp").is_none());
+    assert!(valid_https_url("https://example.com/mcp").is_some());
+}
+
+#[test]
+fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let fixture = thread::spawn(move || {
+        for (method, path, expected_field, reply) in [
+            (
+                "GET",
+                "/api/state?messages=0",
+                None::<(&str, &str)>,
+                r#"{"preferences":{"theme":"dark","lightPalette":"grove","darkPalette":"ocean","nickname":"Totty","motion":false,"detailedReplies":true,"progressUpdates":true,"promptSuggestions":false,"customInstructions":"Be concise.","hapstack":true},"service":{"version":"0.4.2"},"hapstack":{"version":"1.2.0","source":"bundled"}}"#,
+            ),
+            (
+                "GET",
+                "/api/profile/name",
+                None,
+                r#"{"name":"Taylor"}"#,
+            ),
+            (
+                "POST",
+                "/api/preferences",
+                Some(("darkPalette", "iris")),
+                r#"{"ok":true}"#,
+            ),
+            (
+                "POST",
+                "/api/profile/name",
+                Some(("name", "Jordan")),
+                r#"{"name":"Jordan"}"#,
+            ),
+            (
+                "GET",
+                "/api/usage/limits",
+                None,
+                r#"{"accounts":[{"id":"codex-1","label":"Work Codex","provider":"codex","plan":"Pro","stale":false,"windows":[{"id":"w1","kind":"session","label":"5-hour window","usedPercent":42.5,"resetsAt":"2h 10m"}],"credits":2,"creditId":"cred-99"}],"notices":[{"provider":"codex","message":"Synced"}],"links":[{"label":"OpenAI Billing","url":"https://platform.openai.com"}]}"#,
+            ),
+            (
+                "POST",
+                "/api/usage/refresh",
+                None,
+                r#"{"ok":true}"#,
+            ),
+            (
+                "POST",
+                "/api/usage/redeem",
+                Some(("creditId", "cred-99")),
+                r#"{"ok":true}"#,
+            ),
+            (
+                "GET",
+                "/api/memory/facts?view=current&scope=&q=&page=0",
+                None,
+                r#"{"entries":[{"id":"m1","scope":"global","category":"preference","status":"active","value":"Prefer concise summaries"}],"scopes":[{"id":"global","title":"About you"}],"total":1,"page":0,"pageSize":20}"#,
+            ),
+            (
+                "GET",
+                "/api/projects",
+                None,
+                r#"{"ready":true,"error":null,"projects":[{"id":"p1","title":"Tot","workspaceRoot":"/tmp/tot"}],"importSource":{"connected":false,"state":"never"}}"#,
+            ),
+            (
+                "GET",
+                "/api/act-as",
+                None,
+                r#"{"personas":[{"id":"triage","name":"Inbox triage","description":"Sorts mail","instructions":"Be crisp."}]}"#,
+            ),
+            (
+                "GET",
+                "/api/routines?includeHistory=1",
+                None,
+                r#"{"owner":"tot","routines":[{"id":"r1","title":"Morning check","prompt":"Summarize","status":"active"}]}"#,
+            ),
+            (
+                "GET",
+                "/api/providers",
+                None,
+                r#"{"available":true,"updateChecks":true,"providers":[{"instanceId":"codex-main","driver":"codex","name":"Codex","enabled":true,"installed":true,"version":"0.4.0","status":"ready","auth":"authenticated"}]}"#,
+            ),
+            (
+                "GET",
+                "/api/app-connections",
+                None,
+                r#"{"connections":[{"id":"c1","name":"Linear","url":"https://mcp.linear.app","status":"connected","detail":"Connected","grants":[]}],"sessions":[]}"#,
+            ),
+            (
+                "GET",
+                "/api/host-app-update",
+                None,
+                r#"{"instanceId":"inst-local","backendVersion":"0.4.2","available":true}"#,
+            ),
+            (
+                "GET",
+                "/api/desktop-updates?current=0.4.2",
+                None,
+                r#"{"available":true,"version":"0.4.3"}"#,
+            ),
+            (
+                "GET",
+                "/api/host-app-update-policy",
+                None,
+                r#"{"instanceId":"inst-local","available":true,"enabled":false}"#,
+            ),
+        ] {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert_eq!(first, format!("{method} {path} HTTP/1.1\r\n"));
+            let mut length = 0usize;
+            let mut saw_csrf = false;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if line.trim().eq_ignore_ascii_case("x-tot-request: 1") {
+                    saw_csrf = true;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            if method == "POST" {
+                assert!(saw_csrf, "POST {path} must send x-tot-request: 1");
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let payload: Value = serde_json::from_slice(&body).unwrap();
+                if let Some((k, v)) = expected_field {
+                    assert_eq!(payload[k].as_str(), Some(v));
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
+    let settings = client.fetch_settings().unwrap();
+    assert_eq!(settings.preferences.appearance.mode, AppearanceMode::Dark);
+    assert_eq!(settings.preferences.appearance.palettes.light, "grove");
+    assert_eq!(settings.preferences.appearance.palettes.dark, "ocean");
+    assert_eq!(settings.preferences.nickname, "Totty");
+    assert!(!settings.preferences.motion);
+    assert_eq!(settings.owner_name.as_deref(), Some("Taylor"));
+    assert_eq!(settings.host_version.as_deref(), Some("0.4.2"));
+    assert_eq!(
+        settings.hapstack.as_ref().and_then(|h| h.version.as_deref()),
+        Some("1.2.0")
+    );
+
+    client
+        .save_preferences(&PreferencesPatch {
+            dark_palette: Some("iris".into()),
+            ..PreferencesPatch::default()
+        })
+        .unwrap();
+    assert_eq!(
+        client.save_owner_name("Jordan").unwrap().as_deref(),
+        Some("Jordan")
+    );
+
+    let limits = client.fetch_usage_limits().unwrap();
+    assert_eq!(limits.accounts.len(), 1);
+    assert_eq!(limits.accounts[0].label, "Work Codex");
+    assert_eq!(limits.accounts[0].credits, Some(2));
+    client.refresh_usage_limits().unwrap();
+    client.redeem_reset_credit("codex-1", "cred-99").unwrap();
+
+    let mem = client.fetch_memory(MemoryViewTab::Current, "", "", 0).unwrap();
+    assert_eq!(mem.entries.len(), 1);
+    let proj = client.fetch_projects().unwrap();
+    assert_eq!(proj.projects.len(), 1);
+    let personas = client.fetch_personas().unwrap();
+    assert_eq!(personas.personas.len(), 1);
+    let routines = client.fetch_routines(false).unwrap();
+    assert_eq!(routines.routines.len(), 1);
+    let providers = client.fetch_providers().unwrap();
+    assert_eq!(providers.providers.len(), 1);
+    let conns = client.fetch_app_connections().unwrap();
+    assert_eq!(conns.connections.len(), 1);
+    let updates = client.fetch_updates().unwrap();
+    assert_eq!(
+        updates.release_check.as_ref().and_then(|r| r.version.as_deref()),
+        Some("0.4.3")
+    );
+    fixture.join().unwrap();
+}
+
+#[test]
+fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_confirm() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let redeem_hits = Arc::new(AtomicUsize::new(0));
+    let redeem_hits_srv = Arc::clone(&redeem_hits);
+
+    let srv = thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Ok((mut socket, _)) = server.accept() {
+                socket.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0usize;
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                if first.starts_with("POST /api/usage/redeem ") {
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let payload: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(payload["account"].as_str(), Some("acct-1"));
+                    assert_eq!(payload["creditId"].as_str(), Some("cred-1"));
+                    redeem_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let reply = r#"{"ok":true}"#;
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .unwrap();
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Usage);
+    surfaces.usage = Some(UsageLimitsSnapshot {
+        accounts: vec![UsageAccount {
+            id: "acct-1".into(),
+            label: "Claude Pro".into(),
+            provider: "claudeAgent".into(),
+            plan: Some("Max".into()),
+            stale: false,
+            checked_at: None,
+            windows: vec![UsageWindow {
+                id: "w1".into(),
+                kind: "session".into(),
+                label: "Session".into(),
+                used_percent: 64.0,
+                resets_at: Some("1h 20m".into()),
+                window_duration_mins: Some(300),
+            }],
+            credits: Some(1),
+            credit_id: Some("cred-1".into()),
+        }],
+        notices: vec![],
+        links: vec![
+            ExternalUsageLink {
+                label: "Claude Usage Portal".into(),
+                url: "https://claude.ai/settings/usage".into(),
+            },
+            ExternalUsageLink {
+                label: "Bad Link".into(),
+                url: "javascript:alert(1)".into(),
+            },
+        ],
+    });
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (900., 900.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+
+    // Portal link button is present for valid HTTPS URL.
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|el| el.key.as_deref() == Some("usage-portal-open-0")));
+
+    // 1. Clicking "Use reset" MUST open confirmation and MUST NOT POST yet.
+    click_key(&mut rt, "usage-redeem-acct-1");
+    assert!(rt.state.surfaces.pending_credit_redeem.is_some());
+    assert!(!rt.state.surfaces.usage_action.is_pending());
+    assert_eq!(redeem_hits.load(Ordering::SeqCst), 0);
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|el| el.key.as_deref() == Some("usage-redeem-acct-1-box")));
+
+    // 2. Clicking "Cancel" MUST clear confirmation and MUST NOT POST.
+    click_key(&mut rt, "usage-redeem-acct-1-cancel");
+    assert!(rt.state.surfaces.pending_credit_redeem.is_none());
+    assert!(!rt.state.surfaces.usage_action.is_pending());
+    assert_eq!(redeem_hits.load(Ordering::SeqCst), 0);
+
+    // 3. Re-opening and clicking "Use credit" MUST send POST /api/usage/redeem.
+    click_key(&mut rt, "usage-redeem-acct-1");
+    click_key(&mut rt, "usage-redeem-acct-1-confirm");
+    assert!(rt.state.surfaces.pending_credit_redeem.is_none());
+
+    // Wait for disposable fixture to receive the POST.
+    srv.join().unwrap();
+    assert_eq!(redeem_hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
+    let client = DesktopClient::new(
+        "https://tot.example",
+        "inst-1",
+        "tok-1",
+        None,
+        Some(&scopes_vec(&["read"])),
+    )
+    .unwrap();
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+
+    // Pre-populate disposable fixtures so every page renders its data-backed body cleanly.
+    surfaces.memory_data = Some(MemoryPageResponse {
+        entries: vec![MemoryEntry {
+            id: Some("m1".into()),
+            status: "active".into(),
+            value: "Use Rust for Rune.".into(),
+            ..MemoryEntry::default()
+        }],
+        scopes: vec![MemoryScopeOption {
+            id: "global".into(),
+            title: "About you".into(),
+        }],
+        total: 1,
+        page: 0,
+        page_size: 20,
+    });
+    surfaces.projects_data = Some(ProjectsSnapshot {
+        ready: true,
+        error: None,
+        projects: vec![ProjectEntry {
+            id: "p1".into(),
+            title: "Tot".into(),
+            workspace_root: "/tmp/tot".into(),
+        }],
+        import_source: None,
+    });
+    surfaces.personas_data = Some(PersonasSnapshot {
+        personas: vec![PersonaEntry {
+            id: "triage".into(),
+            name: "Inbox triage".into(),
+            description: "Sorts mail".into(),
+            ..PersonaEntry::default()
+        }],
+    });
+    surfaces.routines_data = Some(RoutinesSnapshot {
+        owner: Some("tot".into()),
+        routines: vec![RoutineEntry {
+            id: "r1".into(),
+            title: "Morning brief".into(),
+            prompt: "Summarize".into(),
+            status: "active".into(),
+            ..RoutineEntry::default()
+        }],
+    });
+    surfaces.hapstack = Some(HapstackInfo {
+        version: Some("1.2.0".into()),
+        source: Some("bundled".into()),
+        ..HapstackInfo::default()
+    });
+    surfaces.providers_data = Some(ProvidersSnapshot {
+        available: true,
+        providers: vec![ProviderRow {
+            instance_id: "codex-main".into(),
+            driver: "codex".into(),
+            name: "Codex".into(),
+            enabled: true,
+            installed: true,
+            status: "ready".into(),
+            ..ProviderRow::default()
+        }],
+        ..ProvidersSnapshot::default()
+    });
+    surfaces.app_connections_data = Some(AppConnectionsView {
+        connections: vec![AppConnectionView {
+            id: "c1".into(),
+            name: "Linear".into(),
+            url: "https://mcp.linear.app".into(),
+            status: "connected".into(),
+            detail: "Connected".into(),
+            ..AppConnectionView::default()
+        }],
+        ..AppConnectionsView::default()
+    });
+    surfaces.host_devices_data = Some(HostDevicesSnapshot {
+        machines: Some(MachinesSnapshot {
+            host: Some(HostMachineInfo {
+                name: "dev-box".into(),
+                platform: "linux".into(),
+                endpoint: "https://tot.example".into(),
+                ..HostMachineInfo::default()
+            }),
+            devices: vec![],
+            invitations: vec![],
+        }),
+        environments: Some(EnvironmentsSnapshot::default()),
+        host_links: Some(HostLinksSnapshot::default()),
+    });
+    surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(HostUpdateView {
+            instance_id: "inst-1".into(),
+            backend_version: "0.4.2".into(),
+            available: true,
+            ..HostUpdateView::default()
+        }),
+        release_check: Some(DesktopReleaseCheck {
+            available: true,
+            version: Some("0.4.3".into()),
+            release_url: None,
+            notes: None,
+        }),
+        policy: Some(HostUpdatePolicy {
+            instance_id: "inst-1".into(),
+            available: true,
+            enabled: false,
+            reason: None,
+        }),
+    });
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+
+    // Default settings entry matches web Settings: opens on General (first Personal page).
+    assert_eq!(rt.state.surfaces.settings_tab, SettingsTab::General);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("settings-owner-name"))
+    );
+    // Preserves motion_enabled() accessor.
+    assert!(rt.state.surfaces.motion_enabled());
+
+    // Device theme override works even on read-only connection.
+    click_key(&mut rt, "settings-tab-appearance");
+    click_key(&mut rt, "appearance-mode-dark");
+    click_key(&mut rt, "theme-dark-ember");
+    let colors = rt.state.surfaces.colors(false);
+    assert!(colors.dark);
+    assert!(rt.state.surfaces.appearance().has_device_override());
+    assert!(oklab_l(colors.panel) > oklab_l(colors.chrome));
+
+    // Verify every single one of the 12 Settings tabs renders its primary element.
+    for (tab_key, expected_el) in [
+        ("settings-tab-general", "settings-owner-name"),
+        ("settings-tab-memory", "memory-entry-m1"),
+        ("settings-tab-appearance", "appearance-mode-dark"),
+        ("settings-tab-projects", "project-row-p1"),
+        ("settings-tab-personas", "persona-row-triage"),
+        ("settings-tab-routines", "routine-row-r1"),
+        ("settings-tab-hapstack", "settings-hapstack-toggle"),
+        ("settings-tab-providers", "provider-row-codex-main"),
+        ("settings-tab-apps", "apps-subtab-direct"),
+        ("settings-tab-browser", "settings-surface"),
+        ("settings-tab-host-devices", "host-devices-refresh"),
+        ("settings-tab-updates", "updates-start-host"),
+    ] {
+        click_key(&mut rt, tab_key);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.key.as_deref() == Some(expected_el)),
+            "tab {tab_key} missing expected element {expected_el}"
+        );
+    }
+
+    // Verify sidebar search filter narrows tabs.
+    assert!(SettingsTab::Memory.matches_query("remember"));
+    assert!(!SettingsTab::Memory.matches_query("tailscale"));
+    assert!(SettingsTab::HostDevices.matches_query("tailscale"));
+}
+
+#[test]
+fn destructive_settings_actions_require_confirmation_before_mutating() {
+    let client = DesktopClient::new("http://127.0.0.1:4100", "", "", None, None).unwrap();
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Projects;
+    surfaces.projects_data = Some(ProjectsSnapshot {
+        ready: true,
+        error: None,
+        projects: vec![ProjectEntry {
+            id: "p1".into(),
+            title: "Demo App".into(),
+            workspace_root: "/tmp/demo".into(),
+        }],
+        import_source: None,
+    });
+    surfaces.project_inspection = Some(ProjectInspection {
+        project_id: "p1".into(),
+        title: "Demo App".into(),
+        workspace_root: "/tmp/demo".into(),
+        threads: 2,
+        archived_threads: 0,
+        active_work: 0,
+    });
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (1100., 900.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+
+    // Project delete confirmation panel is shown; clicking Delete while typed title does not match does NOT trigger mutation.
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|el| el.key.as_deref() == Some("project-delete-panel-p1")));
+    click_key(&mut rt, "project-delete-confirm-p1");
+    assert!(!rt.state.surfaces.mutation.is_pending());
+
+    // Cancel clears inspection without mutating.
+    click_key(&mut rt, "project-delete-cancel-p1");
+    assert!(rt.state.surfaces.project_inspection.is_none());
+    assert!(!rt.state.surfaces.mutation.is_pending());
+
+    // Host link remove requires Remove/Keep confirmation before mutating.
+    rt.state.surfaces.host_devices_data = Some(HostDevicesSnapshot {
+        machines: None,
+        environments: None,
+        host_links: Some(HostLinksSnapshot {
+            origin: "https://tot.example".into(),
+            hosts: vec![TotHostLinkEntry {
+                id: "hl-1".into(),
+                label: "Mac Studio".into(),
+                endpoint: "https://mac.tailnet.ts.net".into(),
+                control: true,
+                available: true,
+                expires_at: None,
+            }],
+        }),
+    });
+    click_key(&mut rt, "settings-tab-host-devices");
+    click_key(&mut rt, "host-link-remove-hl-1");
+    assert_eq!(
+        rt.state.surfaces.host_link_confirm_remove_id.as_deref(),
+        Some("hl-1")
+    );
+    assert!(!rt.state.surfaces.mutation.is_pending());
+    click_key(&mut rt, "host-link-remove-confirm-hl-1-cancel");
+    assert!(rt.state.surfaces.host_link_confirm_remove_id.is_none());
+    assert!(!rt.state.surfaces.mutation.is_pending());
+}
+
+fn spawn_disposable_http(
+    handler: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(false).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler = Arc::new(handler);
+    let handle = thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("GET").to_owned();
+            let path = parts.next().unwrap_or("/").to_owned();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body_bytes = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_bytes);
+            }
+            let body_str = String::from_utf8_lossy(&body_bytes).into_owned();
+            let (status, resp_body) = handler(&method, &path, &body_str);
+            let mut stream = stream;
+            let resp = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            if path == "/__shutdown" {
+                break;
+            }
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[test]
+fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
+    let seen_create = Arc::new(AtomicUsize::new(0));
+    let seen_settings = Arc::new(AtomicUsize::new(0));
+    let seen_selection = Arc::new(AtomicUsize::new(0));
+    let sc = seen_create.clone();
+    let ss = seen_settings.clone();
+    let sm = seen_selection.clone();
+
+    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
+        if method == "POST" && path == "/api/providers/create" {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["driver"], "codex");
+            assert_eq!(v["instanceId"], "codex_work");
+            assert_eq!(v["displayName"], "Codex Work");
+            sc.fetch_add(1, Ordering::SeqCst);
+            return (
+                200,
+                r#"{"available":true,"drivers":["codex","claudeAgent"],"providers":[{"instanceId":"codex_work","driver":"codex","name":"Codex Work","enabled":true,"installed":true,"status":"ready","config":{"binaryPath":"","homePath":"","launchArgs":"","customModels":0,"environment":[]}}]}"#.into(),
+            );
+        }
+        if method == "POST" && path == "/api/providers/settings" {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["instanceId"], "codex_work");
+            assert_eq!(v["binaryPath"], "/opt/bin/codex");
+            assert_eq!(v["homePath"], "/tmp/codex-work");
+            ss.fetch_add(1, Ordering::SeqCst);
+            return (
+                200,
+                r#"{"available":true,"drivers":["codex","claudeAgent"],"providers":[{"instanceId":"codex_work","driver":"codex","name":"Codex Work","enabled":true,"installed":true,"status":"ready","config":{"binaryPath":"/opt/bin/codex","homePath":"/tmp/codex-work","launchArgs":"","customModels":0,"environment":[]}}]}"#.into(),
+            );
+        }
+        if method == "GET" && path == "/api/state" {
+            return (
+                200,
+                r#"{"coordinator":{"backend":"tot-t3"},"work":[],"selection":{"providerId":"codex","providerTitle":"Codex","modelId":"gpt-5","modelTitle":"GPT-5"},"discovery":{"providers":[{"providerInstanceId":"codex","driverKind":"codex","displayName":"Codex","canRunChildTask":true,"models":[{"id":"gpt-5","label":"GPT-5"},{"id":"gpt-5-mini","label":"GPT-5 Mini"}]}]}}"#.into(),
+            );
+        }
+        if method == "POST" && path == "/api/chat/selection" {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["providerId"], "codex");
+            assert_eq!(v["modelId"], "gpt-5-mini");
+            sm.fetch_add(1, Ordering::SeqCst);
+            return (200, r#"{"ok":true}"#.into());
+        }
+        (200, r#"{"ok":true}"#.into())
+    });
+
+    // Local host client has full host control.
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+    let created = client
+        .create_provider("codex", "codex_work", Some("Codex Work"))
+        .unwrap();
+    assert_eq!(created.providers.len(), 1);
+    assert_eq!(seen_create.load(Ordering::SeqCst), 1);
+
+    let edited = client
+        .configure_provider(
+            "codex_work",
+            None,
+            Some("/opt/bin/codex"),
+            Some("/tmp/codex-work"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        edited.providers[0].config.as_ref().unwrap().binary_path,
+        "/opt/bin/codex"
+    );
+    assert_eq!(
+        edited.providers[0].config.as_ref().unwrap().home_path,
+        "/tmp/codex-work"
+    );
+    assert_eq!(seen_settings.load(Ordering::SeqCst), 1);
+
+    let lm = client.fetch_lead_model_state().unwrap();
+    assert!(lm.is_tot_t3());
+    assert!(!lm.active_work);
+    assert_eq!(lm.ready_providers().len(), 1);
+    client.select_lead_model("codex", "gpt-5-mini", true).unwrap();
+    assert_eq!(seen_selection.load(Ordering::SeqCst), 1);
+
+    // Headless UI checks: data-backed add provider, path edit inputs on host, and active-work lock on lead model.
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client.clone(), AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Providers;
+    surfaces.providers_data = Some(edited);
+    surfaces.lead_model_data = Some(LeadModelSnapshot {
+        active_work: true,
+        ..lm
+    });
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+
+    // Lead model picker is locked while work is running.
+    click_key(&mut rt, "lead-model-picker-toggle");
+    assert!(!rt.state.surfaces.lead_model_picker_open);
+
+    // Unlocking work allows opening the lead model picker and rendering model options.
+    rt.state.surfaces.lead_model_data.as_mut().unwrap().active_work = false;
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    click_key(&mut rt, "lead-model-picker-toggle");
+    assert!(rt.state.surfaces.lead_model_picker_open);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("lead-model-opt-codex-gpt-5-mini"))
+    );
+
+    // Expanding provider Configure shows binary/home path inputs on host-local client.
+    click_key(&mut rt, "provider-configure-codex_work");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("provider-edit-binary-codex_work"))
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("provider-edit-home-codex_work"))
+    );
+
+    // Expanding Add a provider renders driver choices from host data (codex, claudeAgent).
+    click_key(&mut rt, "provider-add-toggle");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("provider-add-driver-codex"))
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("provider-add-driver-claudeAgent"))
+    );
+
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    let _ = handle.join();
+}
+
+#[test]
+fn own_device_pairing_qr_expiry_redaction_and_tailscale_network_mode() {
+    let secret_code = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk012345";
+    let invite_hits = Arc::new(AtomicUsize::new(0));
+    let revoke_hits = Arc::new(AtomicUsize::new(0));
+    let network_hits = Arc::new(AtomicUsize::new(0));
+    let ih = invite_hits.clone();
+    let rh = revoke_hits.clone();
+    let nh = network_hits.clone();
+
+    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
+        if method == "POST" && path == "/api/machines/invite" {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["label"], "My iPhone");
+            assert_eq!(v["access"], "control");
+            ih.fetch_add(1, Ordering::SeqCst);
+            return (
+                200,
+                format!(
+                    r#"{{"protocol":"tot-pairing-v1","endpoint":"https://box.tailnet.ts.net:8443","instanceId":"inst-1","origin":"https://box.tailnet.ts.net:8443","label":"My iPhone","code":"{secret_code}","expiresAt":1700000600000}}"#
+                ),
+            );
+        }
+        if method == "POST" && path == "/api/machines/revoke" {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["code"], secret_code);
+            rh.fetch_add(1, Ordering::SeqCst);
+            return (200, r#"{"ok":true}"#.into());
+        }
+        if method == "POST" && path == "/api/machines/network" {
+            let v: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(v["mode"], "embedded");
+            assert_eq!(v["port"], 443);
+            assert_eq!(v["hostname"], "my-tot");
+            nh.fetch_add(1, Ordering::SeqCst);
+            return (200, r#"{"ok":true}"#.into());
+        }
+        (200, r#"{"ok":true}"#.into())
+    });
+
+    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
+
+    // 1. Pairing creation, fragment link format, QR encoding, and credential redaction in Debug logs.
+    let payload = client
+        .create_device_pairing(
+            "https://box.tailnet.ts.net:8443",
+            "My iPhone",
+            PairingAccessLevel::Control,
+            None,
+        )
+        .unwrap();
+    assert_eq!(invite_hits.load(Ordering::SeqCst), 1);
+
+    let link = build_pairing_link(&payload).unwrap();
+    assert!(link.starts_with("https://box.tailnet.ts.net:8443/#tot-pair="));
+    let qr_matrix = super::qr::encode_qr(&link).unwrap();
+    assert!(qr_matrix.size >= 21);
+    // Top-left 7x7 finder pattern corners are dark.
+    assert!(qr_matrix.get(0, 0));
+    assert!(qr_matrix.get(6, 0));
+    assert!(qr_matrix.get(0, 6));
+    assert!(qr_matrix.get(3, 3));
+    let qr_pixels = qr_matrix.to_pixels(4);
+
+    let active = ActivePairingCode {
+        payload,
+        link: link.clone(),
+        qr_pixels: Some(qr_pixels),
+    };
+    let debug_str = format!("{active:?}");
+    assert!(!debug_str.contains(secret_code), "pairing code must be redacted from Debug");
+    assert!(!debug_str.contains("tot-pair="), "pairing link must be redacted from Debug");
+
+    // Replacing an active code revokes the previous one first.
+    let _ = client
+        .create_device_pairing(
+            "https://box.tailnet.ts.net:8443",
+            "My iPhone",
+            PairingAccessLevel::Control,
+            Some(secret_code),
+        )
+        .unwrap();
+    assert_eq!(revoke_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(invite_hits.load(Ordering::SeqCst), 2);
+
+    // 2. Tailscale / private network mode validation & API contract.
+    assert!(
+        client
+            .configure_private_network(true, NetworkMode::Embedded, 8443, Some("my-tot"))
+            .is_err()
+    );
+    assert!(
+        client
+            .configure_private_network(true, NetworkMode::Embedded, 443, Some("Invalid_Host"))
+            .is_err()
+    );
+    client
+        .configure_private_network(true, NetworkMode::Embedded, 443, Some("my-tot"))
+        .unwrap();
+    assert_eq!(network_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Headless UI: deliberate pairing display, expiry enforcement, and network mode options.
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::HostDevices;
+    surfaces.pairing_now_ms_override = Some(1700000300000);
+    surfaces.host_devices_data = Some(HostDevicesSnapshot {
+        machines: Some(MachinesSnapshot {
+            host: Some(HostMachineInfo {
+                name: "dev-box".into(),
+                platform: "linux".into(),
+                endpoint: "https://box.tailnet.ts.net:8443".into(),
+                network_managed: false,
+                network: Some(PrivateNetworkStatus {
+                    mode: Some("system".into()),
+                    available: true,
+                    enabled: false,
+                    port: 8443,
+                    ..PrivateNetworkStatus::default()
+                }),
+                builtin_network: Some(PrivateNetworkStatus {
+                    mode: Some("embedded".into()),
+                    hostname: Some("tot".into()),
+                    available: true,
+                    enabled: false,
+                    port: 443,
+                    ..PrivateNetworkStatus::default()
+                }),
+                can_manage_devices: Some(true),
+                can_manage_host: Some(true),
+                current_device_id: None,
+            }),
+            devices: vec![],
+            invitations: vec![],
+        }),
+        environments: None,
+        host_links: None,
+    });
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+
+    // Pairing form and QR code are NOT shown until user clicks "Pair device".
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-form-panel"))
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-qr-image"))
+    );
+
+    click_key(&mut rt, "pair-device-toggle");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-create-code"))
+    );
+
+    // Inject active pairing code (as returned by Create pairing code) and verify QR + Copy link appear while unexpired.
+    rt.state.surfaces.active_pairing = Some(active);
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-qr-image"))
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-copy-link"))
+    );
+
+    // Advance clock past expires_at: QR image and Copy link MUST disappear immediately.
+    rt.state.surfaces.pairing_now_ms_override = Some(1700000600001);
+    rt.settle_all();
+    rt.frame(1. / 60.);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-qr-image"))
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("pairing-copy-link"))
+    );
+
+    // Closing Settings clears active pairing state.
+    rt.state.surfaces.close();
+    assert!(rt.state.surfaces.active_pairing.is_none());
+    assert!(!rt.state.surfaces.pairing_panel_open);
+
+    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
+    let _ = handle.join();
+}

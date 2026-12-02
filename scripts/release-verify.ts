@@ -1,108 +1,194 @@
 import { releaseFeedName } from "../desktop/release-version.ts";
+import { MAC_BUNDLE_ID, MAC_MINIMUM, SHELL } from "./desktop-build.ts";
 import { assertReleaseSource } from "./release-source.ts";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { access, constants as fsConstants, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve, join, basename } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const target = process.argv[2];
-if (!["linux-x64", "darwin-arm64"].includes(target))
-  throw new Error("Choose a supported release target.");
-const root = resolve(import.meta.dirname, "..");
-const artifact = JSON.parse(
-  await readFile(join(root, `out/desktop-artifact-${target}.json`), "utf8"),
-);
-const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
-const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-const version = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
-const tagged =
-  process.env.GITHUB_REF === `refs/tags/v${version}` ||
-  !!process.env.TOT_RELEASE_TAG ||
-  !!process.env.TOT_LOCAL_RELEASE_TAG;
-if (tagged) assertReleaseSource(`v${version}`, manifest.sourceCommit);
-if (
-  manifest.version !== version ||
-  manifest.sourceCommit !== (process.env.TOT_LOCAL_RELEASE_COMMIT ?? process.env.GITHUB_SHA) ||
-  (tagged
-    ? manifest.sourceTag !== `v${version}` || manifest.channel !== "release"
-    : manifest.channel !== "validation")
-)
-  throw new Error("The packaged release identity does not match the source.");
-if (hash(await readFile(artifact.archive)) !== manifest.sha256)
-  throw new Error("Archive checksum failed.");
-if (
-  target === "darwin-arm64" &&
-  (manifest.blockmap !== `${basename(artifact.archive)}.blockmap` ||
-    hash(await readFile(`${artifact.archive}.blockmap`)) !== manifest.blockmapSha256 ||
-    createHash("sha512")
-      .update(await readFile(artifact.archive))
-      .digest("base64") !== manifest.archiveSha512)
-)
-  throw new Error("Mac differential metadata does not match the archive.");
-execFileSync("unzip", ["-tq", artifact.archive], { stdio: "inherit" });
-const [platform, arch] = target.split("-");
-const bundle =
-  platform === "darwin"
-    ? "Tot.app/Contents/Resources/tot-release.json"
-    : "Tot-linux-x64/tot-release.json";
-const identity = JSON.parse(
-  execFileSync("unzip", ["-p", artifact.archive, bundle], { encoding: "utf8" }),
-);
-if (
-  identity.version !== version ||
-  identity.platform !== platform ||
-  identity.arch !== arch ||
-  identity.sourceCommit !== manifest.sourceCommit
-)
-  throw new Error("The installed app identity disagrees with its release manifest.");
-const hostPath =
-  platform === "darwin"
-    ? "Tot.app/Contents/Resources/app/host/tot-host-release.json"
-    : "Tot-linux-x64/resources/app/host/tot-host-release.json";
-const host = JSON.parse(
-  execFileSync("unzip", ["-p", artifact.archive, hostPath], { encoding: "utf8" }),
-);
-if (
-  host.version !== version ||
-  host.sourceCommit !== manifest.sourceCommit ||
-  host.platform !== platform ||
-  host.arch !== arch
-)
-  throw new Error("The clean host bundle does not match its app release.");
-if (target === "linux-x64") {
-  if (
-    !artifact.appImage ||
-    basename(artifact.appImage) !== manifest.appImage ||
-    hash(await readFile(artifact.appImage)) !== manifest.appImageSha256
-  )
-    throw new Error("AppImage checksum failed.");
-  const feed = await readFile(
-    join(root, "out/install/linux-x64", releaseFeedName(version)),
-    "utf8",
-  );
-  if (!feed.includes(`version: ${version}\n`) || !feed.includes(manifest.appImage))
-    throw new Error("The Linux updater feed does not match this release.");
+const FORBIDDEN_ELECTRON_ENTRIES = [
+  /(?:^|\/)Electron Framework\.framework(?:\/|$)/,
+  /(?:^|\/)Electron-LICENSE\.txt$/,
+  /(?:^|\/)LICENSES\.chromium\.html$/,
+  /(?:^|\/)chrome-sandbox$/,
+  /(?:^|\/)libffmpeg\.(?:so|dylib)$/,
+  /(?:^|\/)v8_context_snapshot\.bin$/,
+  /(?:^|\/)app-update\.yml$/,
+  /(?:^|\/)resources\/app\/main\.js$/,
+  /(?:^|\/)Contents\/Resources\/app\/main\.js$/,
+];
+
+export function assertNoElectronEntries(entries: string[], label: string) {
+  for (const entry of entries) {
+    if (FORBIDDEN_ELECTRON_ENTRIES.some((pattern) => pattern.test(entry)))
+      throw new Error(`${label} unexpectedly includes an Electron runtime file: ${entry}`);
+  }
 }
-if (target === "darwin-arm64") {
-  const extracted = await mkdtemp(join(tmpdir(), "tot-mac-release-verify-"));
+
+function readPlistString(xml: string, key: string): string | null {
+  const match = xml.match(new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`));
+  return match
+    ? match[1].replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+    : null;
+}
+
+export async function verifyReleaseAssets({
+  root = resolve(import.meta.dirname, ".."),
+  target,
+  environment = process.env,
+  hostPlatform = process.platform,
+  skipSystemChecks = false,
+}: {
+  root?: string;
+  target: string;
+  environment?: NodeJS.ProcessEnv;
+  hostPlatform?: NodeJS.Platform;
+  skipSystemChecks?: boolean;
+}) {
+  if (!["linux-x64", "darwin-arm64"].includes(target))
+    throw new Error("Choose a supported release target.");
+  const artifact = JSON.parse(
+    await readFile(join(root, `out/desktop-artifact-${target}.json`), "utf8"),
+  );
+  const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
+  const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const version = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
+  const tagged =
+    environment.GITHUB_REF === `refs/tags/v${version}` ||
+    Boolean(environment.TOT_RELEASE_TAG) ||
+    Boolean(environment.TOT_LOCAL_RELEASE_TAG);
+  if (tagged) assertReleaseSource(`v${version}`, manifest.sourceCommit, environment);
+  if (
+    manifest.shell !== SHELL ||
+    "electron" in manifest ||
+    "electron" in artifact ||
+    manifest.version !== version ||
+    manifest.sourceCommit !== (environment.TOT_LOCAL_RELEASE_COMMIT ?? environment.GITHUB_SHA) ||
+    (tagged
+      ? manifest.sourceTag !== `v${version}` || manifest.channel !== "release"
+      : manifest.channel !== "validation")
+  )
+    throw new Error("The packaged release identity does not match the native Rune source.");
+  if (hash(await readFile(artifact.archive)) !== manifest.sha256)
+    throw new Error("Archive checksum failed.");
+  if (
+    target === "darwin-arm64" &&
+    (manifest.blockmap !== `${basename(artifact.archive)}.blockmap` ||
+      hash(await readFile(`${artifact.archive}.blockmap`)) !== manifest.blockmapSha256 ||
+      createHash("sha512")
+        .update(await readFile(artifact.archive))
+        .digest("base64") !== manifest.archiveSha512)
+  )
+    throw new Error("Mac differential metadata does not match the archive.");
+
+  execFileSync("unzip", ["-tq", artifact.archive], { stdio: "inherit" });
+  const archiveEntries = execFileSync("unzip", ["-Z1", artifact.archive], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  assertNoElectronEntries(archiveEntries, `${target} archive`);
+
+  const [platform, arch] = target.split("-");
+  const bundle =
+    platform === "darwin"
+      ? "Tot.app/Contents/Resources/tot-release.json"
+      : "Tot-linux-x64/tot-release.json";
+  if (!archiveEntries.includes(bundle.replace("tot-release.json", "Rune-NOTICES.txt"))) {
+    throw new Error("The desktop archive is missing its native dependency notices.");
+  }
+  const identity = JSON.parse(
+    execFileSync("unzip", ["-p", artifact.archive, bundle], { encoding: "utf8" }),
+  );
+  if (
+    identity.shell !== SHELL ||
+    identity.version !== version ||
+    identity.platform !== platform ||
+    identity.arch !== arch ||
+    identity.sourceCommit !== manifest.sourceCommit
+  )
+    throw new Error("The installed app identity disagrees with its release manifest.");
+
+  const hostPath =
+    platform === "darwin"
+      ? "Tot.app/Contents/Resources/app/host/tot-host-release.json"
+      : "Tot-linux-x64/resources/app/host/tot-host-release.json";
+  const host = JSON.parse(
+    execFileSync("unzip", ["-p", artifact.archive, hostPath], { encoding: "utf8" }),
+  );
+  if (
+    host.version !== version ||
+    host.sourceCommit !== manifest.sourceCommit ||
+    host.platform !== platform ||
+    host.arch !== arch
+  )
+    throw new Error("The clean host bundle does not match its app release.");
+
+  const extracted = await mkdtemp(join(tmpdir(), `tot-${target}-release-verify-`));
   try {
-    // Match the updater's extraction and verification, not just the build directory.
-    execFileSync("/usr/bin/ditto", ["-x", "-k", artifact.archive, extracted]);
-    execFileSync(
-      "/usr/bin/codesign",
-      ["--verify", "--deep", "--strict", join(extracted, "Tot.app")],
-      { stdio: "inherit" },
-    );
-    // Electron's updater cannot download into a Mac app without this file.
-    const updateConfig = await readFile(
-      join(extracted, "Tot.app/Contents/Resources/app-update.yml"),
-      "utf8",
-    ).catch(() => "");
-    if (!updateConfig.includes("updaterCacheDirName: tot-desktop-updater"))
-      throw new Error("The Mac app is missing its updater configuration (app-update.yml).");
+    if (target === "linux-x64") {
+      if (
+        !artifact.appImage ||
+        basename(artifact.appImage) !== manifest.appImage ||
+        hash(await readFile(artifact.appImage)) !== manifest.appImageSha256
+      )
+        throw new Error("AppImage checksum failed.");
+      const feedDir = resolve(artifact.manifestPath, "..");
+      const feed = await readFile(join(feedDir, releaseFeedName(version)), "utf8");
+      if (!feed.includes(`version: ${version}\n`) || !feed.includes(manifest.appImage))
+        throw new Error("The Linux updater feed does not match this release.");
+
+      execFileSync("unzip", ["-q", artifact.archive, "-d", extracted]);
+      const bin = join(extracted, "Tot-linux-x64/tot");
+      await access(bin, fsConstants.X_OK);
+      if (typeof manifest.executableSha256 === "string" && hash(await readFile(bin)) !== manifest.executableSha256)
+        throw new Error("Extracted Linux executable digest disagrees with manifest.");
+      if (!skipSystemChecks && hostPlatform === "linux") {
+        const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
+        if (!/^ELF 64-bit LSB .*x86-64/.test(fileType))
+          throw new Error(`Extracted Linux executable is not x86-64 ELF: ${fileType}`);
+      }
+    }
+
+    if (target === "darwin-arm64") {
+      if (manifest.bundleId !== MAC_BUNDLE_ID || manifest.minimumMacOS !== MAC_MINIMUM)
+        throw new Error("Mac manifest metadata does not match expected Tot bundle settings.");
+      if (hostPlatform === "darwin") {
+        // Match the updater's extraction and verification, not just the build directory.
+        execFileSync("/usr/bin/ditto", ["-x", "-k", artifact.archive, extracted]);
+      } else {
+        execFileSync("unzip", ["-q", artifact.archive, "-d", extracted]);
+      }
+      const app = join(extracted, "Tot.app");
+      const plistXml = await readFile(join(app, "Contents/Info.plist"), "utf8");
+      if (
+        readPlistString(plistXml, "CFBundleIdentifier") !== MAC_BUNDLE_ID ||
+        readPlistString(plistXml, "CFBundleExecutable") !== "tot" ||
+        readPlistString(plistXml, "CFBundleShortVersionString") !== version ||
+        readPlistString(plistXml, "LSMinimumSystemVersion") !== MAC_MINIMUM
+      )
+        throw new Error("Extracted Mac Info.plist metadata disagrees with the release.");
+      const bin = join(app, "Contents/MacOS/tot");
+      await access(bin, fsConstants.X_OK);
+      if (typeof manifest.executableSha256 === "string" && hash(await readFile(bin)) !== manifest.executableSha256)
+        throw new Error("Extracted Mac executable digest disagrees with manifest.");
+      if (!skipSystemChecks && hostPlatform === "darwin") {
+        const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
+        if (!/^Mach-O 64-bit (executable arm64|arm64 executable)(,|$)/.test(fileType))
+          throw new Error(`Extracted Mac executable is not arm64 Mach-O: ${fileType}`);
+        execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], {
+          stdio: "inherit",
+        });
+      }
+    }
   } finally {
     await rm(extracted, { recursive: true, force: true });
   }
+  return { target, version, sourceCommit: manifest.sourceCommit as string };
 }
-console.log(`Verified ${target} release ${version} at ${manifest.sourceCommit}.`);
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const result = await verifyReleaseAssets({ target: process.argv[2] ?? "" });
+  console.log(`Verified ${result.target} release ${result.version} at ${result.sourceCommit}.`);
+}

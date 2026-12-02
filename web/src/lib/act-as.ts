@@ -4,6 +4,7 @@ import type { Persona } from "@/components/act-as";
 import { currentMachine, machineEpoch, subscribeMachines } from "./machines";
 import { personaStatus } from "./persona-presentation";
 import { createPersonaCatalog } from "./persona-catalog";
+import { ProjectPinController, sortProjectBots } from "./project-pin";
 import { addressesTot, customizeRequest, personaInvocation } from "./persona-routing";
 export { actAsReply } from "./persona-routing";
 import type { ActiveImageGeneration } from "./chat/image-generation";
@@ -30,6 +31,7 @@ export type PersonaWorkerSummary = {
 };
 export type PersonaSummary = Persona & {
   lastActivityAtMs?: number;
+  pinned?: boolean;
   /** A preview is available to open; an entry point, never activity on its own. */
   hasWorkspacePreview?: boolean;
   /** Boards whose preview has real evidence; only non-running states need the user. */
@@ -50,9 +52,21 @@ export type PersonaSummary = Persona & {
 
 // A read-only pairing can still organize this window without changing the host.
 const localVisits = new Map<string, number>();
+const pinController = new ProjectPinController();
+
+function applyProjectPinLocal(id: string, pinned: boolean) {
+  catalog.update((current) => {
+    const personas = current.filter((item) => !item.projectBot);
+    const projects = current
+      .filter((item) => item.projectBot)
+      .map((item) => (item.id === id ? { ...item, pinned } : item));
+    return [...personas, ...sortProjectBots(projects, localVisits)];
+  });
+}
 
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
 const catalog = createPersonaCatalog(async () => {
+  const requestEpoch = pinController.onRefreshStarted();
   try {
     const result = await getJson<{ personas: PersonaSummary[]; projectBots?: PersonaSummary[] }>(
       "/api/act-as",
@@ -62,11 +76,11 @@ const catalog = createPersonaCatalog(async () => {
     );
     if (!Array.isArray(result.personas))
       throw new Error("The host returned an unreadable persona list. Retry to reconnect.");
-    const projects = result.projectBots ?? [];
-    if (localVisits.size) {
-      const latest = (p: PersonaSummary) => Math.max(p.lastActivityAtMs ?? 0, localVisits.get(p.id) ?? 0);
-      projects.sort((a, b) => latest(b) - latest(a));
-    }
+    const projects = pinController.applyCatalog(
+      requestEpoch,
+      result.projectBots ?? [],
+      localVisits,
+    );
     return [...result.personas, ...projects];
   } catch (error) {
     if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
@@ -74,6 +88,48 @@ const catalog = createPersonaCatalog(async () => {
     throw error;
   }
 });
+export function canPinProjects(): boolean {
+  const device = currentMachine();
+  return !device || device.scopes.includes("chat:write");
+}
+export function isProjectPinPending(id: string): boolean {
+  return pinController.isPending(id);
+}
+export async function setProjectPinned(
+  project: { id: string },
+  pinned: boolean,
+): Promise<{ ok: true; pinned: boolean }> {
+  if (!canPinProjects()) {
+    throw new Error("Read-only connection — pinning projects requires write access.");
+  }
+  const host = machineEpoch();
+  const current = catalog.getSnapshot().find((item) => item.projectBot && item.id === project.id);
+  const seq = pinController.beginWrite(project.id, pinned, current?.pinned === true);
+  applyProjectPinLocal(project.id, pinned);
+  try {
+    const receipt = await post<{ ok?: boolean; pinned?: boolean }>("/api/projects/pin", {
+      id: project.id,
+      pinned,
+    });
+    if (host !== machineEpoch()) return { ok: true, pinned };
+    if (receipt?.ok !== true || typeof receipt.pinned !== "boolean") {
+      throw new Error("The host did not confirm the pin change.");
+    }
+    if (pinController.commitWrite(project.id, seq, receipt.pinned)) {
+      applyProjectPinLocal(project.id, receipt.pinned);
+      void refreshPersonas();
+    }
+    return { ok: true, pinned: receipt.pinned };
+  } catch (error) {
+    if (host === machineEpoch()) {
+      const rollback = pinController.rollbackWrite(project.id, seq);
+      if (rollback.rolledBack) {
+        applyProjectPinLocal(project.id, rollback.serverPinned);
+      }
+    }
+    throw error;
+  }
+}
 export function recordProjectVisit(project: { id: string } | { environmentId: string; projectId: string }) {
   const device = currentMachine();
   if (device && !device.scopes.includes("chat:write")) {
@@ -132,6 +188,7 @@ export function nudgePersonas() {
 }
 subscribeMachines(() => {
   localVisits.clear();
+  pinController.reset();
   catalog.reset();
   syncPoll();
   if (catalog.subscriberCount) void refreshPersonas();

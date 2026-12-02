@@ -171,7 +171,7 @@ export function Address({
         className={
           startPage
             ? "tot-start-page-search h-12 min-w-0 rounded-2xl border-border bg-card shadow-xs has-disabled:bg-card has-disabled:opacity-100 dark:bg-card dark:has-disabled:bg-card"
-            : "h-8 min-w-0 rounded-full border-transparent bg-muted/60 shadow-none has-[[data-slot=input-group-control]:focus-visible]:bg-background dark:bg-input/40"
+            : "h-8 min-w-0 rounded-full border-transparent bg-muted/60 shadow-none has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:focus-visible]:bg-background has-[[data-slot=input-group-control]:focus-visible]:ring-0 dark:bg-input/40"
         }
       >
         <InputGroupAddon className={startPage ? "pl-4" : undefined}>

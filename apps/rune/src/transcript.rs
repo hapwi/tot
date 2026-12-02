@@ -8,6 +8,9 @@ pub struct Message {
     pub role: String,
     pub text: String,
     sender_thread_id: Option<String>,
+    /// The host's message id; a sent message keeps the id the client chose for it.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -15,12 +18,14 @@ pub struct Message {
 pub struct ThreadItem {
     #[serde(rename = "type")]
     kind: Option<String>,
+    item_id: Option<Value>,
     text: Option<String>,
     created_by: Option<String>,
     creation_source: Option<String>,
     sender_thread_id: Option<String>,
     context: Option<Value>,
     next_text_offset: Option<usize>,
+    id: Option<Value>,
 }
 
 impl ThreadItem {
@@ -68,6 +73,11 @@ impl ThreadItem {
             role: role.into(),
             text: text.into(),
             sender_thread_id: sender,
+            // A thread item's itemId is its stable identity across refreshes and earlier pages.
+            id: [&self.item_id, &self.id]
+                .into_iter()
+                .find_map(|v| v.as_ref().and_then(Value::as_str))
+                .map(Into::into),
         })
     }
 }

@@ -1,0 +1,739 @@
+//! Lightweight activity indicators, truthful running-state classification, and
+//! motion/visibility-aware animation for Rune.
+//!
+//! Renders a restrained tapered-sweep glyph on a fine inset circular track (distinct from
+//! Tot's canonical astral marble in `orb.rs`) and a restrained working shimmer for the active
+//! thread. Pending, queued, paused, waiting, finished, and stopped states never show working.
+
+use crate::{
+    Page,
+    appearance::ThemeColors,
+    decisions::DecisionState,
+    host::{Catalog, Channel, CoordinatorSession, CoordinatorStatus, Host, Run},
+    icons,
+};
+use rune::{Color, El, Gradient, Latest, Pixels, SurfaceFit, TextStyle, Tx, Waker, el, icon, row, text};
+use std::{
+    cell::Cell,
+    f32::consts::{PI, TAU},
+    time::Duration,
+};
+
+const GLYPH_PX: u32 = 48;
+const SPINNER_PERIOD_SECS: f32 = 1.35;
+const SHIMMER_PERIOD_SECS: f32 = 2.6;
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const STATIC_PHASE: f32 = 0.875; // Resting tip near upper-right (~1:30 o'clock).
+
+const WORKING_TEXT: TextStyle = TextStyle::new(13., 500.).lh(18.);
+
+/// Returns `true` only when a worker run is actively executing (never for pending, queued,
+/// starting, waiting, paused, finished, failed, or stopped runs, nor when awaiting attention).
+pub fn run_is_working(thread_id: &str, run: &Run, decisions: &DecisionState) -> bool {
+    decisions.reconcile_run_activity(thread_id, run) == Some("Working")
+}
+
+/// Returns `true` only when a project bot itself is actively executing (never for queued or
+/// attention-blocked channels).
+pub fn channel_bot_is_working(channel: &Channel, decisions: &DecisionState) -> bool {
+    decisions.reconcile_channel_activity(channel) == Some("Working")
+}
+
+/// Returns `true` only when Tot's primary coordinator session is actively executing and not
+/// blocked on a live coordinator decision.
+pub fn coordinator_is_working(
+    session: Option<&CoordinatorSession>,
+    decisions: &DecisionState,
+) -> bool {
+    let Some(session) = session else {
+        return false;
+    };
+    if !matches!(session.state.as_str(), "running" | "in_progress") {
+        return false;
+    }
+    let has_live_coord_attention = decisions.items.iter().any(|card| {
+        card.id.owner == crate::decisions::DecisionOwner::Coordinator
+            && card.availability.is_live_pending()
+    });
+    !has_live_coord_attention
+}
+
+/// Resolves the sidebar trailing status for a project row.
+///
+/// Priority:
+/// 1. Live attention on the project or any of its workers (never masked by working).
+/// 2. Actually running project bot OR any actually running worker (`"Working"`).
+/// 3. Project queued (`"Queued"`, static — never working).
+/// 4. Non-running worker activity such as Paused / Waiting / Queued (static — never working).
+pub fn channel_sidebar_status(channel: &Channel, decisions: &DecisionState) -> Option<&'static str> {
+    if let Some(att) = decisions.live_attention_for_channel(channel) {
+        return Some(att);
+    }
+    if let Some(att) = channel
+        .workers
+        .iter()
+        .find_map(|w| decisions.live_attention_for_thread(&w.thread_id))
+    {
+        return Some(att);
+    }
+    if channel.working
+        || channel
+            .workers
+            .iter()
+            .any(|w| run_is_working(&w.thread_id, &w.run, decisions))
+    {
+        return Some("Working");
+    }
+    if channel.queued {
+        return Some("Queued");
+    }
+    channel
+        .workers
+        .iter()
+        .find_map(|w| decisions.reconcile_run_activity(&w.thread_id, &w.run))
+}
+
+/// Whether the currently viewed conversation thread is actively running.
+pub fn active_thread_working(
+    page: &Page,
+    catalog: &Catalog,
+    decisions: &DecisionState,
+    coordinator: Option<&CoordinatorSession>,
+) -> bool {
+    match page {
+        Page::Main => coordinator_is_working(coordinator, decisions),
+        Page::Project(id) => catalog
+            .project_bots
+            .iter()
+            .find(|c| c.id == *id)
+            .is_some_and(|c| channel_bot_is_working(c, decisions)),
+        Page::Worker { project, thread } => catalog
+            .project_bots
+            .iter()
+            .find(|c| c.id == *project)
+            .and_then(|c| c.workers.iter().find(|w| w.thread_id == *thread))
+            .is_some_and(|w| run_is_working(&w.thread_id, &w.run, decisions)),
+    }
+}
+
+/// Visual parameters that determine whether the cached spinner raster needs repainting.
+#[derive(Clone, Copy, PartialEq)]
+struct PaintKey {
+    dark: bool,
+    working: [u8; 4],
+    muted: [u8; 4],
+    phase_quant: u16,
+    moving: bool,
+}
+
+impl PaintKey {
+    fn new(c: &ThemeColors, phase: f32, moving: bool) -> Self {
+        let q = |color: Color| {
+            [
+                (color.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (color.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (color.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (color.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ]
+        };
+        Self {
+            dark: c.dark,
+            working: q(c.working),
+            muted: q(c.muted),
+            phase_quant: ((phase.rem_euclid(1.0) * 360.0).round() as u16) % 360,
+            moving,
+        }
+    }
+}
+
+/// Owns animation phase, reduced-motion / hidden-window gating, coordinator running state,
+/// and the rasterized tapered-sweep glyph buffer.
+pub struct ActivityState {
+    pixels: Pixels,
+    scratch: Vec<u8>,
+    last_paint: Option<PaintKey>,
+    spinner_phase: f32,
+    shimmer_phase: f32,
+    last_tick: Option<f64>,
+    window_visible: bool,
+    system_reduced_motion: Cell<bool>,
+    animating: bool,
+    coordinator_job: Latest<Result<CoordinatorStatus, String>>,
+    coordinator_session: Option<CoordinatorSession>,
+}
+
+impl Default for ActivityState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ActivityState {
+    pub fn new() -> Self {
+        let defaults = ThemeColors::new(true);
+        let len = (GLYPH_PX * GLYPH_PX * 4) as usize;
+        let mut buf = vec![0u8; len];
+        paint_tapered_sweep(&defaults, STATIC_PHASE, false, &mut buf);
+        let pixels = Pixels::from_rgba(GLYPH_PX, GLYPH_PX, buf);
+        Self {
+            pixels,
+            scratch: Vec::new(),
+            last_paint: Some(PaintKey::new(&defaults, STATIC_PHASE, false)),
+            spinner_phase: STATIC_PHASE,
+            shimmer_phase: 0.0,
+            last_tick: None,
+            window_visible: true,
+            system_reduced_motion: Cell::new(false),
+            animating: false,
+            coordinator_job: Latest::default(),
+            coordinator_session: None,
+        }
+    }
+
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.coordinator_job.set_waker(waker);
+    }
+
+    /// Requests a coordinator status refresh when idle, so `Page::Main` tracks live running state.
+    pub fn refresh_coordinator_if_idle(&self, host: &Host) {
+        if !self.coordinator_job.is_pending() {
+            let host = host.clone();
+            self.coordinator_job
+                .request((), move |_| host.coordinator_status());
+        }
+    }
+
+    /// Called at the start of `view()` with Rune's effective reduced-motion flag.
+    pub fn begin_view(&self, reduced_motion: bool) {
+        self.system_reduced_motion.set(reduced_motion);
+    }
+
+    /// Hook for `App::on_visibility`. Pauses animation when the window is hidden or occluded
+    /// and requests a poll when it becomes visible again.
+    pub fn set_visible(&mut self, visible: bool, tx: &mut Tx) {
+        if self.window_visible != visible {
+            self.window_visible = visible;
+            self.last_tick = None;
+            tx.request_poll();
+        }
+    }
+
+    pub fn coordinator_session(&self) -> Option<&CoordinatorSession> {
+        self.coordinator_session.as_ref()
+    }
+
+    /// Whether activity motion is currently allowed (visible window + motion enabled + not reduced).
+    pub fn motion_allowed(&self, motion_preference: bool) -> bool {
+        motion_preference && !self.system_reduced_motion.get() && self.window_visible
+    }
+
+    /// Whether the spinner and shimmer are currently animating frame-by-frame.
+    pub fn is_animating(&self) -> bool {
+        self.animating
+    }
+
+    pub fn spinner_pixels(&self) -> &Pixels {
+        &self.pixels
+    }
+
+    pub fn shimmer_phase(&self) -> f32 {
+        self.shimmer_phase
+    }
+
+    /// Polls coordinator status and advances the tapered-sweep spinner + working shimmer when
+    /// at least one working indicator is visible and motion is permitted.
+    ///
+    /// Returns `(changed, next_wake)`. `next_wake` is `None` whenever idle, reduced-motion,
+    /// motion-disabled, or hidden so the app never wakes unnecessarily.
+    pub fn poll(
+        &mut self,
+        now: f64,
+        any_working_visible: bool,
+        motion_preference: bool,
+        colors: &ThemeColors,
+    ) -> (bool, Option<Duration>) {
+        let mut changed = false;
+        if let Some(result) = self.coordinator_job.take() {
+            if let Ok(status) = result {
+                if self.coordinator_session != status.session {
+                    self.coordinator_session = status.session;
+                    changed = true;
+                }
+            }
+        }
+
+        let animate = any_working_visible && self.motion_allowed(motion_preference);
+        if animate {
+            if let Some(last) = self.last_tick {
+                let dt = (now - last).clamp(0.0, 0.1) as f32;
+                if dt > 0.0 {
+                    self.spinner_phase =
+                        (self.spinner_phase + dt / SPINNER_PERIOD_SECS).rem_euclid(1.0);
+                    self.shimmer_phase =
+                        (self.shimmer_phase + dt / SHIMMER_PERIOD_SECS).rem_euclid(1.0);
+                    changed = true;
+                }
+            } else {
+                changed = true;
+            }
+            self.last_tick = Some(now);
+            self.animating = true;
+            if self.repaint_if_needed(colors, self.spinner_phase, true) {
+                changed = true;
+            }
+            (changed, Some(FRAME_INTERVAL))
+        } else {
+            let was_animating = self.animating;
+            self.last_tick = None;
+            self.animating = false;
+            self.spinner_phase = STATIC_PHASE;
+            self.shimmer_phase = 0.0;
+            if self.repaint_if_needed(colors, STATIC_PHASE, false) || was_animating {
+                changed = true;
+            }
+            (changed, None)
+        }
+    }
+
+    fn repaint_if_needed(&mut self, colors: &ThemeColors, phase: f32, moving: bool) -> bool {
+        let key = PaintKey::new(colors, phase, moving);
+        if self.last_paint == Some(key) {
+            return false;
+        }
+        let len = (GLYPH_PX * GLYPH_PX * 4) as usize;
+        let mut buf = if self.scratch.len() == len {
+            std::mem::take(&mut self.scratch)
+        } else {
+            vec![0u8; len]
+        };
+        paint_tapered_sweep(colors, phase, moving, &mut buf);
+        self.scratch = self.pixels.replace(GLYPH_PX, GLYPH_PX, buf);
+        self.last_paint = Some(key);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_coordinator_session_for_test(&mut self, session: Option<CoordinatorSession>) {
+        self.coordinator_session = session;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_window_visible_for_test(&mut self, visible: bool) {
+        self.window_visible = visible;
+        self.last_tick = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spinner_phase_for_test(&self) -> f32 {
+        self.spinner_phase
+    }
+}
+
+/// Paints a compact, lightweight tapered-sweep activity glyph on a fine inset circular track.
+///
+/// Deliberately NOT a mini orb or marble: a clean, hairline recessed track with a restrained
+/// tapered arc that narrows from a crisp rounded leading tip to a soft fading tail.
+pub(crate) fn paint_tapered_sweep(
+    c: &ThemeColors,
+    phase: f32,
+    moving: bool,
+    out: &mut [u8],
+) {
+    let n = GLYPH_PX as usize;
+    let nf = GLYPH_PX as f32;
+    let center = (nf - 1.0) * 0.5;
+    let radius = nf * 0.365;
+    let track_hw = nf * 0.052;
+    let aa = 1.05;
+
+    // Leading angle (clockwise rotation in screen coordinates where +y is down).
+    let head = (phase.rem_euclid(1.0) * TAU) - PI * 0.5;
+    let arc_span = if moving { 2.36 } else { 1.92 }; // ~135° moving, ~110° static reduced-motion.
+
+    // Fine inset track palette derived from current theme.
+    let (track_rgb, track_alpha, rim_rgb, rim_alpha) = if c.dark {
+        (
+            [c.muted.r, c.muted.g, c.muted.b],
+            0.22_f32,
+            [1.0_f32, 1.0, 1.0],
+            0.09_f32,
+        )
+    } else {
+        (
+            [c.muted.r * 0.72, c.muted.g * 0.72, c.muted.b * 0.72],
+            0.24_f32,
+            [0.0_f32, 0.0, 0.0],
+            0.07_f32,
+        )
+    };
+
+    // Sweep base color from theme `working`, with a subtle restrained lift right at the tip.
+    let tip_color = if c.dark {
+        c.working.mix(Color::WHITE, 0.22)
+    } else {
+        c.working.mix(Color::BLACK, 0.08)
+    };
+    let sweep_base = c.working;
+
+    for y in 0..n {
+        let dy = y as f32 - center;
+        for x in 0..n {
+            let dx = x as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let ring_dist = (dist - radius).abs();
+
+            // 1. Fine inset circular track.
+            let track_cov = smoothstep(track_hw + aa, track_hw - aa, ring_dist);
+            let mut pr = 0.0_f32;
+            let mut pg = 0.0_f32;
+            let mut pb = 0.0_f32;
+            let mut pa = 0.0_f32;
+
+            if track_cov > 0.0 {
+                let a = track_alpha * track_cov;
+                // Subtle vertical inset shading: light mode deepens top edge; dark mode lifts bottom edge.
+                let vert = if dist > 1e-3 { dy / dist } else { 0.0 };
+                let rim = if c.dark {
+                    (vert * 0.5 + 0.5) * rim_alpha * track_cov
+                } else {
+                    (-vert * 0.5 + 0.5) * rim_alpha * track_cov
+                };
+                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, track_rgb[0], track_rgb[1], track_rgb[2], a);
+                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, rim_rgb[0], rim_rgb[1], rim_rgb[2], rim);
+            }
+
+            // 2. Restrained tapered sweep arc with fading tail.
+            let angle = dy.atan2(dx);
+            let behind = (head - angle).rem_euclid(TAU);
+            let mut sweep_cov = 0.0_f32;
+            let mut sweep_t = 0.0_f32; // 0.0 at tail end, 1.0 at leading tip.
+
+            if behind <= arc_span {
+                let t = 1.0 - behind / arc_span;
+                // Taper stroke thickness smoothly from thin tail to crisp leading tip.
+                let hw = track_hw * (0.32 + 0.86 * t.powf(0.75));
+                let cov = smoothstep(hw + aa, hw - aa, ring_dist);
+                if cov > 0.0 {
+                    // Smooth alpha fade along the tail.
+                    let fade = t.powf(1.55);
+                    sweep_cov = cov * fade;
+                    sweep_t = t;
+                }
+            }
+
+            // Crisp rounded leading tip cap (same thickness as tip, NOT an enlarged orb/marble).
+            let tip_x = center + radius * head.cos();
+            let tip_y = center + radius * head.sin();
+            let tip_dist = ((x as f32 - tip_x).powi(2) + (y as f32 - tip_y).powi(2)).sqrt();
+            let tip_hw = track_hw * 1.18;
+            let tip_cov = smoothstep(tip_hw + aa, tip_hw - aa, tip_dist);
+            if tip_cov > sweep_cov {
+                sweep_cov = tip_cov;
+                sweep_t = 1.0;
+            }
+
+            if sweep_cov > 0.0 {
+                let highlight = smoothstep(0.72, 1.0, sweep_t);
+                let col = sweep_base.mix(tip_color, highlight);
+                let alpha = sweep_cov * (if c.dark { 0.96 } else { 0.94 });
+                blend_over(&mut pr, &mut pg, &mut pb, &mut pa, col.r, col.g, col.b, alpha);
+            }
+
+            let idx = (y * n + x) * 4;
+            if pa > 1e-5 {
+                out[idx] = ((pr / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 1] = ((pg / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 2] = ((pb / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 3] = (pa.clamp(0.0, 1.0) * 255.0).round() as u8;
+            } else {
+                out[idx] = 0;
+                out[idx + 1] = 0;
+                out[idx + 2] = 0;
+                out[idx + 3] = 0;
+            }
+        }
+    }
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() < 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn blend_over(dr: &mut f32, dg: &mut f32, db: &mut f32, da: &mut f32, sr: f32, sg: f32, sb: f32, sa: f32) {
+    let inv = 1.0 - sa;
+    *dr = sr * sa + *dr * inv;
+    *dg = sg * sa + *dg * inv;
+    *db = sb * sa + *db * inv;
+    *da = sa + *da * inv;
+}
+
+/// Restrained horizontal shimmer gradient for the active thread `"Working"` cue.
+pub fn shimmer_gradient(c: &ThemeColors, phase: f32) -> Gradient {
+    let base = c.muted;
+    let peak = if c.dark {
+        c.text.mix(c.working, 0.35)
+    } else {
+        c.text.mix(c.working, 0.45)
+    };
+    let mid = base.mix(peak, 0.45);
+    // Sweep the highlight center smoothly from -0.25 to +1.25 across the label width.
+    let center = -0.25 + phase.rem_euclid(1.0) * 1.5;
+    let band = 0.24;
+    let s0 = (center - band).clamp(0.0, 1.0);
+    let s1 = (center - band * 0.45).clamp(0.0, 1.0);
+    let s2 = center.clamp(0.0, 1.0);
+    let s3 = (center + band * 0.45).clamp(0.0, 1.0);
+    let s4 = (center + band).clamp(0.0, 1.0);
+    Gradient::linear_deg(
+        90.0,
+        [
+            (0.0, base),
+            (s0, base),
+            (s1, mid),
+            (s2, peak),
+            (s3, mid),
+            (s4, base),
+            (1.0, base),
+        ],
+    )
+}
+
+/// Renders the bespoke tapered-sweep working glyph inside a fixed square slot.
+pub fn working_glyph(activity: &ActivityState, size: f32, slot: f32, tooltip: &str) -> El {
+    el().size(slot, slot)
+        .center()
+        .help(tooltip.to_owned())
+        .child(
+            el().size(size, size)
+                .pixels_fit(activity.spinner_pixels(), SurfaceFit::Fit),
+        )
+}
+
+/// Renders any status icon inside a fixed `slot × slot` box so rows stay aligned and never
+/// shift layout when transitioning between Working, Paused, Queued, Stopped, and Idle.
+pub fn status_slot(
+    activity: &ActivityState,
+    status: &str,
+    size: f32,
+    slot: f32,
+    c: &ThemeColors,
+) -> El {
+    if status == "Working" {
+        return working_glyph(activity, size, slot, status);
+    }
+    let shape = match status {
+        "Paused" => &icons::STATUS_PAUSED,
+        "Needs your response" | "Approval needed" | "Waiting" => &icons::STATUS_WAITING,
+        "Queued" | "Starting" => &icons::STATUS_QUEUED,
+        "Finished" => &icons::STATUS_DONE,
+        "Stopped" => &icons::STATUS_STOPPED,
+        "Failed" => &icons::STATUS_FAILED,
+        _ => &icons::STATUS_IDLE,
+    };
+    el().size(slot, slot)
+        .center()
+        .help(status.to_owned())
+        .child(icon(shape, size).color(c.status(status)))
+}
+
+/// Reserves the exact same trailing icon slot on idle rows to prevent layout shift.
+pub fn empty_status_slot(slot: f32) -> El {
+    el().size(slot, slot)
+}
+
+/// Active-thread working row: the same tapered-sweep motif beside a restrained `"Working"`
+/// shimmer (or static text under reduced motion / disabled motion / hidden window).
+pub fn thread_working_row(
+    activity: &ActivityState,
+    c: &ThemeColors,
+    column: f32,
+    elapsed: Option<&str>,
+) -> El {
+    let copy = match elapsed {
+        Some(time) => format!("Working · {time}"),
+        None => "Working".to_owned(),
+    };
+    let mut word = text(copy.clone()).font(WORKING_TEXT).color(c.secondary);
+    if activity.is_animating() {
+        word = word.text_gradient(shimmer_gradient(c, activity.shimmer_phase()));
+    }
+    row()
+        .key("working-indicator")
+        .w(column)
+        .h(24.)
+        .gap(8.)
+        .items_center()
+        .role("status")
+        .label(copy)
+        .child(working_glyph(activity, 14., 16., "Working"))
+        .child(word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Connection;
+    use serde_json::json;
+
+    fn dummy_decisions() -> DecisionState {
+        let host = Host::new(
+            Connection {
+                endpoint: "http://127.0.0.1:1".into(),
+                instance_id: String::new(),
+                access_token: String::new(),
+            },
+            None,
+        )
+        .unwrap();
+        DecisionState::new(host, false)
+    }
+
+    #[test]
+    fn pending_paused_and_stopped_never_classify_as_working() {
+        let decisions = dummy_decisions();
+        for (status, paused, expected) in [
+            ("running", false, true),
+            ("in_progress", false, true),
+            ("running", true, false),
+            ("paused", false, false),
+            ("pending", false, false),
+            ("queued", false, false),
+            ("preparing", false, false),
+            ("starting", false, false),
+            ("waiting", false, false),
+            ("stopped", false, false),
+            ("interrupted", false, false),
+            ("cancelled", false, false),
+            ("completed", false, false),
+            ("succeeded", false, false),
+            ("failed", false, false),
+        ] {
+            let run: Run = serde_json::from_value(json!({
+                "status": status,
+                "paused": paused,
+            }))
+            .unwrap();
+            assert_eq!(
+                run_is_working("t1", &run, &decisions),
+                expected,
+                "status={status} paused={paused}"
+            );
+        }
+
+        // Coordinator session states follow the same strict rule.
+        for (state, expected) in [
+            ("running", true),
+            ("in_progress", true),
+            ("pending", false),
+            ("queued", false),
+            ("paused", false),
+            ("waiting", false),
+            ("stopped", false),
+            ("idle", false),
+        ] {
+            let session = CoordinatorSession {
+                state: state.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                coordinator_is_working(Some(&session), &decisions),
+                expected,
+                "coordinator state={state}"
+            );
+        }
+    }
+
+    #[test]
+    fn channel_sidebar_status_shows_working_only_for_actually_running_agents() {
+        let decisions = dummy_decisions();
+        let make = |v: serde_json::Value| serde_json::from_value::<Channel>(v).unwrap();
+
+        let running_worker = make(json!({
+            "id": "p1", "name": "Alpha", "working": false, "queued": false,
+            "workers": [{"threadId": "w1", "title": "Task", "status": "running"}]
+        }));
+        assert_eq!(channel_sidebar_status(&running_worker, &decisions), Some("Working"));
+
+        let queued_only = make(json!({
+            "id": "p2", "name": "Beta", "working": false, "queued": true,
+            "workers": [{"threadId": "w2", "title": "Task", "status": "pending"}]
+        }));
+        assert_eq!(channel_sidebar_status(&queued_only, &decisions), Some("Queued"));
+
+        let paused_only = make(json!({
+            "id": "p3", "name": "Gamma", "working": false, "queued": false,
+            "workers": [{"threadId": "w3", "title": "Task", "status": "running", "paused": true}]
+        }));
+        assert_eq!(channel_sidebar_status(&paused_only, &decisions), Some("Paused"));
+
+        let stopped_only = make(json!({
+            "id": "p4", "name": "Delta", "working": false, "queued": false,
+            "workers": [{"threadId": "w4", "title": "Task", "status": "stopped"}]
+        }));
+        assert_eq!(channel_sidebar_status(&stopped_only, &decisions), None);
+    }
+
+    #[test]
+    fn motion_setting_reduced_motion_and_hidden_window_halt_wakes() {
+        let colors = ThemeColors::new(true);
+        let mut activity = ActivityState::new();
+
+        // Active + motion enabled + visible -> animates and schedules wake.
+        let (_, wake) = activity.poll(1.0, true, true, &colors);
+        assert!(wake.is_some());
+        assert!(activity.is_animating());
+        let p1 = activity.spinner_phase_for_test();
+        let (changed, wake2) = activity.poll(1.05, true, true, &colors);
+        assert!(changed && wake2.is_some());
+        assert_ne!(activity.spinner_phase_for_test(), p1);
+
+        // Motion preference disabled -> snaps static, no wake.
+        let (_, wake_off) = activity.poll(1.10, true, false, &colors);
+        assert!(wake_off.is_none());
+        assert!(!activity.is_animating());
+        assert_eq!(activity.spinner_phase_for_test(), STATIC_PHASE);
+
+        // System reduced motion -> snaps static, no wake.
+        activity.begin_view(true);
+        let (_, wake_rm) = activity.poll(1.15, true, true, &colors);
+        assert!(wake_rm.is_none());
+        assert!(!activity.is_animating());
+        activity.begin_view(false);
+
+        // Hidden window -> snaps static, no wake; visible resumes cleanly.
+        activity.set_window_visible_for_test(false);
+        let (_, wake_hidden) = activity.poll(1.20, true, true, &colors);
+        assert!(wake_hidden.is_none());
+        assert!(!activity.is_animating());
+
+        activity.set_window_visible_for_test(true);
+        let (_, wake_resumed) = activity.poll(1.25, true, true, &colors);
+        assert!(wake_resumed.is_some());
+        assert!(activity.is_animating());
+
+        // No working agent visible -> stops animating and schedules no wake.
+        let (_, wake_idle) = activity.poll(1.30, false, true, &colors);
+        assert!(wake_idle.is_none());
+        assert!(!activity.is_animating());
+    }
+
+    #[test]
+    fn tapered_sweep_renders_visible_pixels_in_light_and_dark_themes() {
+        for dark in [false, true] {
+            let colors = ThemeColors::new(dark);
+            let mut buf_a = vec![0u8; (GLYPH_PX * GLYPH_PX * 4) as usize];
+            let mut buf_b = vec![0u8; (GLYPH_PX * GLYPH_PX * 4) as usize];
+            paint_tapered_sweep(&colors, 0.0, true, &mut buf_a);
+            paint_tapered_sweep(&colors, 0.25, true, &mut buf_b);
+            let non_transparent = buf_a.chunks_exact(4).filter(|px| px[3] > 20).count();
+            assert!(non_transparent > 150, "dark={dark}: too few visible pixels ({non_transparent})");
+            assert_ne!(buf_a, buf_b, "dark={dark}: advancing phase must move the sweep");
+        }
+    }
+}

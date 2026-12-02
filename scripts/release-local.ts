@@ -199,7 +199,6 @@ export async function localRelease(
       node("scripts/desktop-build.ts", target);
       if (target === "linux-x64") node("scripts/release-build.ts");
       node("scripts/release-verify.ts", target);
-      node("node_modules/electron/install.js");
       node("scripts/release-smoke.ts", target, "--local");
       const directory = join("out/install", target);
       const receipt: Proof = {

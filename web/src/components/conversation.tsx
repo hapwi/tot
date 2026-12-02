@@ -548,7 +548,7 @@ function TurnError({ work }: { work?: Work }) {
 const JUMP_BREATHING_ROOM = 24;
 const HIGHLIGHT_MS = 2400;
 const highlightRing =
-  "ring-2 ring-primary/55 ring-offset-2 ring-offset-background motion-safe:transition-shadow motion-safe:duration-300";
+  "ring-1 ring-ring ring-offset-2 ring-offset-background motion-safe:transition-shadow motion-safe:duration-300";
 // Bubbleless text gets a soft wash that extends just past the words rather than a hard outline.
 const highlightWash =
   "rounded-md bg-primary/10 shadow-[0_0_0_6px_color-mix(in_oklab,var(--primary)_10%,transparent)] motion-safe:transition-[background-color,box-shadow] motion-safe:duration-300";

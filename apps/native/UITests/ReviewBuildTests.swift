@@ -19,6 +19,7 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
             app.buttons["tot.connect"].tap()
         }
+        app.openTotChat()
         XCTAssertTrue(app.descendants(matching: .any)["tot.composer"].firstMatch.waitForExistence(timeout: 40))
         XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15))
@@ -46,6 +47,7 @@ final class ReviewBuildTests: XCTestCase {
             UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
             app.buttons["tot.paste"].tap(); app.buttons["tot.connect"].tap()
         }
+        app.openTotChat()
         let composer = app.textViews["tot.composer"]
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         composer.tap()
@@ -78,6 +80,7 @@ final class ReviewBuildTests: XCTestCase {
         } else { print("TOT_SEND_MEASUREMENTS matchingReplyNotObservedWithin60s marker=\(marker)") }
         dismissKeyboard(in: app, composer: composer)
         app.terminate(); app.launch()
+        app.openTotChat()
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertEqual(composer.value as? String, "Review draft after connectivity check")
         XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
@@ -143,6 +146,7 @@ final class ReviewBuildTests: XCTestCase {
             UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
             app.buttons["tot.paste"].tap(); app.buttons["tot.connect"].tap()
         }
+        app.openTotChat()
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         capture("layout-before-keyboard")
@@ -168,6 +172,7 @@ final class ReviewBuildTests: XCTestCase {
             app.buttons["tot.paste"].tap()
             app.buttons["tot.connect"].tap()
         }
+        app.openTotChat()
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         let original = composer.value as? String
@@ -209,6 +214,7 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
             app.buttons["tot.connect"].tap()
         }
+        app.openTotChat()
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         capture("initial-chat-layout")
@@ -249,6 +255,7 @@ final class ReviewBuildTests: XCTestCase {
 
             XCUIDevice.shared.press(.home)
             app.terminate(); app.launch()
+            app.openTotChat()
             XCTAssertTrue(composer.waitForExistence(timeout: 30))
             XCTAssertEqual(composer.value as? String, text, "The long draft must survive background and process relaunch")
             if ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" {

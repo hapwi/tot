@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A paired iPhone opens directly in Rune Tot chat. Attachments and dictation are available from the More menu.
+
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 
 - On iPhone, Tot restores a saved reading position when the message is available, shows worker results received while away, and dates the last sync during reconnection. Release cards identify the connected host version.
@@ -65,6 +67,19 @@
 
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
+
+## 0.80.0 - release candidate
+
+- The sidebar button stays in the same place as the sidebar and Work area open or close. On Mac it sits beside the traffic lights. Click it or press ⌘B (Ctrl+B on Linux).
+- Right-click a project in the Rune or web sidebar to pin or unpin it. On touchscreens, press and hold. Pinned projects stay at the top across devices connected to the same host, ordered by recent use.
+- Rune shows sent messages immediately and keeps rapid sends in order. While a worker is running, a small animated indicator appears in the sidebar and beside “Working” in its thread. The Tot chat orb changes color with activity and respects reduced motion.
+- The Rune Work area opens websites in horizontal tabs inside the desktop window. The same workspace includes project files, changes, changelogs, worker transcripts and simulator screenshots.
+- Tot chat, the browser and Settings now share one native Rune desktop window. The Linux and Apple Silicon release packages include the local host and Node runtime.
+- In Rune, **Load earlier** keeps your place in Tot chat, project conversations and worker threads. **Jump to latest** returns to the newest message.
+- The Rune sidebar opens Settings and Usage in the same window. Chat and navigation follow the selected light and dark palettes. In flight groups workers by project and aligns their timers on the right.
+- Open questions appear in a response drawer in Rune conversations and In flight. Answering a question clears it from both places after the host confirms.
+- On the web, the channel sidebar stays reachable when the Work area fills the window. The Work area toggle stays in place as the panel opens and closes. Settings and question choices share the recessed styling and neutral keyboard focus ring.
+- Open **Settings → Updates** to check for a desktop release, download it and choose when to install and relaunch. Host updates have a separate control.
 
 ## 0.79.0 - 2026-12-02
 

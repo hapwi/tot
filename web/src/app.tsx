@@ -1185,6 +1185,9 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     }}
     onThreadOpen={() => setDrawerOpen(false)}
     onClose={() => wide ? setRailOpen(false) : setDrawerOpen(false)} />;
+  const openNavigation = showNavigation && !(wide && railOpen)
+    ? () => (wide ? setRailOpen(true) : setDrawerOpen(true))
+    : undefined;
   return (
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
@@ -1228,7 +1231,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               )}
               {!miniChat && !onboarding && (
                 <ShellHeader
-                  onNavigation={showNavigation && !(wide && railOpen) ? () => wide ? setRailOpen(true) : setDrawerOpen(true) : undefined}
+                  onNavigation={openNavigation}
                   onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
                   name={name}
                   working={working}
@@ -1287,6 +1290,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               renderSurface={surfaceBody}
               onCloseSurface={closeSurface}
               onReturnToComposer={returnToComposer}
+              onNavigation={openNavigation}
             />
           )}
         </main>

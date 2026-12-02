@@ -1,0 +1,688 @@
+//! Host workbench and simulator HTTP client for the native Rune Work area.
+//!
+//! Uses the exact same origin, bearer-token, and `x-tot-instance` validation as `host::Host`
+//! and `desktop_surfaces::DesktopClient` without modifying `host.rs`.
+
+use reqwest::{
+    Url,
+    blocking::{Client, RequestBuilder},
+    redirect::Policy,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct WorkAreaClient {
+    origin: Url,
+    request_origin: String,
+    client: Client,
+    instance: String,
+    token: String,
+}
+
+impl WorkAreaClient {
+    pub fn unconfigured() -> Self {
+        let origin = Url::parse("http://127.0.0.1:9/").expect("valid fallback url");
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .expect("valid reqwest client");
+        Self {
+            request_origin: origin.origin().ascii_serialization(),
+            origin,
+            client,
+            instance: String::new(),
+            token: String::new(),
+        }
+    }
+
+    pub fn new(
+        endpoint: &str,
+        instance_id: &str,
+        access_token: &str,
+        paired_origin: Option<&str>,
+    ) -> Result<Self, String> {
+        let origin = Url::parse(endpoint).map_err(|_| "Invalid Tot host address.")?;
+        let local = ["localhost", "127.0.0.1", "[::1]"].contains(&origin.host_str().unwrap_or(""));
+        if !(origin.scheme() == "https"
+            || (origin.scheme() == "http" && local && access_token.is_empty()))
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || (!access_token.is_empty() && instance_id.is_empty())
+        {
+            return Err("Choose a paired HTTPS host or a local Tot service.".into());
+        }
+        let request_origin = match paired_origin {
+            Some(value) => {
+                let approved = Url::parse(value).map_err(|_| "Invalid paired origin.")?;
+                if approved.scheme() != "https"
+                    || approved.host().is_none()
+                    || approved.path() != "/"
+                    || approved.query().is_some()
+                    || approved.fragment().is_some()
+                    || !approved.username().is_empty()
+                    || approved.password().is_some()
+                {
+                    return Err("Invalid paired origin.".into());
+                }
+                approved.origin().ascii_serialization()
+            }
+            None => origin.origin().ascii_serialization(),
+        };
+        let client = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            origin,
+            request_origin,
+            client,
+            instance: instance_id.to_owned(),
+            token: access_token.to_owned(),
+        })
+    }
+
+    fn url(&self, path: &str, query: &[(&str, &str)]) -> Result<Url, String> {
+        let mut url = self
+            .origin
+            .join(path)
+            .map_err(|_| "Invalid Tot workbench route.")?;
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        Ok(url)
+    }
+
+    fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
+        let mut request = request.header("origin", &self.request_origin);
+        if !self.token.is_empty() {
+            request = request.bearer_auth(&self.token);
+        }
+        if !self.instance.is_empty() {
+            request = request.header("x-tot-instance", &self.instance);
+        }
+        let response = request
+            .send()
+            .map_err(|_| "Could not reach the Tot host.")?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let detail = response
+                .json::<Value>()
+                .ok()
+                .and_then(|v| v.get("error")?.as_str().map(str::trim).map(str::to_owned))
+                .filter(|msg| !msg.is_empty())
+                .map(|msg| {
+                    if msg.chars().count() > 360 {
+                        let truncated: String = msg.chars().take(359).collect();
+                        format!("{truncated}…")
+                    } else {
+                        msg
+                    }
+                });
+            return Err(detail.unwrap_or_else(|| format!("The host returned {status}.")));
+        }
+        if !self.instance.is_empty()
+            && response
+                .headers()
+                .get("x-tot-instance")
+                .and_then(|s| s.to_str().ok())
+                != Some(&self.instance)
+        {
+            return Err("The host identity changed. Reconnect to Tot.".into());
+        }
+        Ok(response)
+    }
+
+    fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, String> {
+        let url = self.url(path, query)?;
+        let response = self.response(self.client.get(url).header("accept", "application/json"))?;
+        response
+            .json()
+            .map_err(|_| "The host returned an unreadable workbench response.".into())
+    }
+
+    pub fn capabilities(&self) -> Result<WorkbenchCapabilities, String> {
+        self.get_json("/api/workbench/capabilities", &[])
+    }
+
+    pub fn projects(&self) -> Result<ProjectsResponse, String> {
+        self.get_json("/api/projects", &[])
+    }
+
+    pub fn targets(&self, project_id: &str) -> Result<TargetsResponse, String> {
+        self.get_json("/api/workbench/targets", &[("projectId", project_id)])
+    }
+
+    pub fn files(&self, project_id: &str, path: &str, target: &str) -> Result<FilesResponse, String> {
+        let mut query = vec![("projectId", project_id), ("path", path)];
+        if !target.is_empty() {
+            query.push(("target", target));
+        }
+        self.get_json("/api/workbench/files", &query)
+    }
+
+    pub fn file(&self, project_id: &str, path: &str, target: &str) -> Result<FileResponse, String> {
+        let mut query = vec![("projectId", project_id), ("path", path)];
+        if !target.is_empty() {
+            query.push(("target", target));
+        }
+        self.get_json("/api/workbench/file", &query)
+    }
+
+    pub fn content_bytes(&self, project_id: &str, path: &str, target: &str) -> Result<Vec<u8>, String> {
+        let mut query = vec![("projectId", project_id), ("path", path)];
+        if !target.is_empty() {
+            query.push(("target", target));
+        }
+        let url = self.url("/api/workbench/content", &query)?;
+        let response = self.response(self.client.get(url))?;
+        let bytes = response
+            .bytes()
+            .map_err(|_| "Could not read file content from the Tot host.")?;
+        Ok(bytes.to_vec())
+    }
+
+    pub fn changes(
+        &self,
+        project_id: &str,
+        target: &str,
+        scope: &str,
+        path: Option<&str>,
+    ) -> Result<ChangesResponse, String> {
+        let mut query = vec![("projectId", project_id), ("scope", scope)];
+        if !target.is_empty() {
+            query.push(("target", target));
+        }
+        if let Some(p) = path {
+            query.push(("path", p));
+        }
+        self.get_json("/api/workbench/changes", &query)
+    }
+
+    pub fn changelogs(&self, project_id: &str, target: &str) -> Result<ChangelogsResponse, String> {
+        let mut query = vec![("projectId", project_id)];
+        if !target.is_empty() {
+            query.push(("target", target));
+        }
+        self.get_json("/api/workbench/changelogs", &query)
+    }
+
+    pub fn servers(&self, project_id: &str) -> Result<ServersResponse, String> {
+        self.get_json("/api/workbench/servers", &[("projectId", project_id)])
+    }
+
+    /// Probes the host's device-hub proxy for simulators, falling back to local macOS `simctl`
+    /// when running on a Mac with Xcode installed.
+    pub fn simulator_inventory(&self) -> SimulatorInventory {
+        if let Ok(url) = self.url("/api/device-hub/api/devices", &[])
+            && let Ok(resp) = self.response(self.client.get(url).header("accept", "application/json"))
+            && let Ok(value) = resp.json::<Value>()
+        {
+            let devices = parse_device_hub_devices(&value);
+            return SimulatorInventory {
+                source: SimulatorSource::DeviceHub,
+                devices,
+                notice: None,
+            };
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(devices) = list_local_macos_simulators() {
+                return SimulatorInventory {
+                    source: SimulatorSource::LocalMacOs,
+                    devices,
+                    notice: None,
+                };
+            }
+        }
+        SimulatorInventory {
+            source: SimulatorSource::Unsupported,
+            devices: vec![],
+            notice: Some(
+                "Simulators require macOS with Xcode or a Tot host with a connected Mac device host."
+                    .into(),
+            ),
+        }
+    }
+
+    pub fn simulator_screenshot(
+        &self,
+        source: SimulatorSource,
+        host_id: &str,
+        device_id: &str,
+    ) -> Result<Vec<u8>, String> {
+        match source {
+            SimulatorSource::DeviceHub => {
+                let url = self.url(
+                    "/api/device-hub/vendor/serve-sim/api/screenshot",
+                    &[("hostId", host_id), ("device", device_id), ("format", "png")],
+                )?;
+                let response = self.response(self.client.post(url))?;
+                let bytes = response
+                    .bytes()
+                    .map_err(|_| "Could not read simulator screenshot.")?;
+                Ok(bytes.to_vec())
+            }
+            SimulatorSource::LocalMacOs => {
+                #[cfg(target_os = "macos")]
+                {
+                    return capture_local_macos_screenshot(device_id);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (host_id, device_id);
+                    Err("Local Xcode simulator is only available on macOS.".into())
+                }
+            }
+            SimulatorSource::Unsupported => {
+                Err("No supported simulator host is available on this setup.".into())
+            }
+        }
+    }
+
+    pub fn simulator_action(
+        &self,
+        source: SimulatorSource,
+        device_id: &str,
+        action: SimulatorAction,
+    ) -> Result<String, String> {
+        match source {
+            SimulatorSource::LocalMacOs => {
+                #[cfg(target_os = "macos")]
+                {
+                    return run_local_macos_simulator_action(device_id, action);
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (device_id, action);
+                    Err("Local Xcode simulator actions require macOS.".into())
+                }
+            }
+            SimulatorSource::DeviceHub => {
+                let _ = (device_id, action);
+                Err("Boot and shutdown for remote device-hub simulators require a WebSocket RPC session; screenshot capture and device inspection are available here.".into())
+            }
+            SimulatorSource::Unsupported => {
+                Err("No supported simulator host is available on this setup.".into())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchCapabilities {
+    #[serde(default)]
+    pub files: String,
+    #[serde(default)]
+    pub changes: String,
+    #[serde(default)]
+    pub pull_requests: bool,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub limits: String,
+    #[serde(default)]
+    pub authorized_project_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsResponse {
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<HostProject>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProject {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetsResponse {
+    #[serde(default)]
+    pub targets: Vec<WorkspaceTarget>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTarget {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub entries: Vec<FileEntry>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileResponse {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub line_count: Option<usize>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangesResponse {
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub files: Vec<ChangeFile>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub diff: Option<String>,
+    #[serde(default)]
+    pub binary: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeFile {
+    pub path: String,
+    pub status: String,
+    #[serde(default)]
+    pub previous_path: Option<String>,
+    #[serde(default)]
+    pub additions: Option<u64>,
+    #[serde(default)]
+    pub deletions: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangelogsResponse {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServersResponse {
+    #[serde(default)]
+    pub servers: Vec<LocalPreview>,
+    #[serde(default)]
+    pub incomplete: bool,
+    #[serde(default)]
+    pub unavailable: Option<String>,
+    #[serde(default)]
+    pub notice: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPreview {
+    pub url: String,
+    pub port: u16,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SimulatorSource {
+    DeviceHub,
+    LocalMacOs,
+    #[default]
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimulatorAction {
+    Boot,
+    Shutdown,
+    OpenApp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimulatorDevice {
+    pub id: String,
+    pub host_id: String,
+    pub name: String,
+    pub runtime: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SimulatorInventory {
+    pub source: SimulatorSource,
+    pub devices: Vec<SimulatorDevice>,
+    pub notice: Option<String>,
+}
+
+pub(crate) fn parse_device_hub_devices(value: &Value) -> Vec<SimulatorDevice> {
+    let list = value
+        .as_array()
+        .or_else(|| value.get("devices").and_then(Value::as_array));
+    let Some(items) = list else {
+        return vec![];
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let platform = item
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("ios");
+            let physical = item
+                .get("physical")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if platform != "ios" || physical {
+                return None;
+            }
+            let id = item
+                .get("id")
+                .or_else(|| item.get("udid"))
+                .and_then(Value::as_str)?
+                .to_owned();
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_owned();
+            let host_id = item
+                .get("hostId")
+                .and_then(Value::as_str)
+                .unwrap_or("local")
+                .to_owned();
+            let runtime = item
+                .get("osVersion")
+                .or_else(|| item.get("runtime"))
+                .and_then(Value::as_str)
+                .unwrap_or("iOS")
+                .to_owned();
+            let state = item
+                .get("state")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    item.get("booted")
+                        .and_then(Value::as_bool)
+                        .map(|b| if b { "Booted" } else { "Shutdown" })
+                })
+                .unwrap_or("Available")
+                .to_owned();
+            Some(SimulatorDevice {
+                id,
+                host_id,
+                name,
+                runtime,
+                state,
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn list_local_macos_simulators() -> Option<Vec<SimulatorDevice>> {
+    let output = std::process::Command::new("xcrun")
+        .args(["simctl", "list", "devices", "available", "--json"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let runtimes = parsed.get("devices")?.as_object()?;
+    let mut devices = Vec::new();
+    for (runtime_key, list) in runtimes {
+        if !runtime_key.contains("iOS") {
+            continue;
+        }
+        let runtime = runtime_key
+            .rsplit('.')
+            .next()
+            .unwrap_or(runtime_key)
+            .replace('-', " ");
+        if let Some(arr) = list.as_array() {
+            for d in arr {
+                let is_avail = d.get("isAvailable").and_then(Value::as_bool).unwrap_or(true);
+                if !is_avail {
+                    continue;
+                }
+                if let (Some(udid), Some(name)) = (
+                    d.get("udid").and_then(Value::as_str),
+                    d.get("name").and_then(Value::as_str),
+                ) {
+                    let state = d
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Shutdown")
+                        .to_owned();
+                    devices.push(SimulatorDevice {
+                        id: udid.to_owned(),
+                        host_id: "local".into(),
+                        name: name.to_owned(),
+                        runtime: runtime.clone(),
+                        state,
+                    });
+                }
+            }
+        }
+    }
+    devices.sort_by(|a, b| {
+        (b.state == "Booted")
+            .cmp(&(a.state == "Booted"))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Some(devices)
+}
+
+#[cfg(target_os = "macos")]
+fn run_local_macos_simulator_action(device_id: &str, action: SimulatorAction) -> Result<String, String> {
+    match action {
+        SimulatorAction::Boot => {
+            let status = std::process::Command::new("xcrun")
+                .args(["simctl", "boot", device_id])
+                .status()
+                .map_err(|_| "Could not invoke xcrun simctl.")?;
+            if status.success() {
+                Ok("Simulator booted.".into())
+            } else {
+                Err("Could not boot the selected simulator.".into())
+            }
+        }
+        SimulatorAction::Shutdown => {
+            let status = std::process::Command::new("xcrun")
+                .args(["simctl", "shutdown", device_id])
+                .status()
+                .map_err(|_| "Could not invoke xcrun simctl.")?;
+            if status.success() {
+                Ok("Simulator shut down.".into())
+            } else {
+                Err("Could not shut down the selected simulator.".into())
+            }
+        }
+        SimulatorAction::OpenApp => {
+            let status = std::process::Command::new("open")
+                .args(["-a", "Simulator"])
+                .status()
+                .map_err(|_| "Could not open Simulator.app.")?;
+            if status.success() {
+                Ok("Opened Simulator.app.".into())
+            } else {
+                Err("Could not launch Simulator.app.".into())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn capture_local_macos_screenshot(device_id: &str) -> Result<Vec<u8>, String> {
+    let tmp = std::env::temp_dir().join(format!("tot-sim-{}.png", uuid::Uuid::new_v4()));
+    let status = std::process::Command::new("xcrun")
+        .args(["simctl", "io", device_id, "screenshot", "--type=png"])
+        .arg(&tmp)
+        .status()
+        .map_err(|_| "Could not invoke xcrun simctl.")?;
+    let result = if status.success() {
+        std::fs::read(&tmp).map_err(|_| "Could not read simulator screenshot.".into())
+    } else {
+        Err("Could not capture a screenshot from the selected simulator.".into())
+    };
+    let _ = std::fs::remove_file(&tmp);
+    result
+}

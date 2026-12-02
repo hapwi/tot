@@ -33,6 +33,7 @@ final class PrimaryFlowTests: XCTestCase {
         UIPasteboard.general.string = ""
         let menu = app.totMenu
         XCTAssertTrue(menu.waitForExistence(timeout: 30), "The paired conversation must open")
+        app.openTotChat()
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 30))
@@ -52,6 +53,7 @@ final class PrimaryFlowTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.terminate()
         app.launch()
+        app.openTotChat(timeout: 15)
         XCTAssertTrue(composer.waitForExistence(timeout: 15))
         XCTAssertEqual(composer.value as? String, "Draft kept on this iPhone")
         composer.tap()
