@@ -69,6 +69,61 @@ pub const SENDING: Icon = Icon {
 <circle cx="11.8" cy="8" r="1.2" fill="currentColor"/>"#,
 };
 
+/// Half-filled ring for a worker that is actively running.
+pub const STATUS_WORKING: Icon = Icon {
+    name: "status-working",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<path d="M8 4.6A3.4 3.4 0 0 1 8 11.4Z" fill="currentColor"/>"#,
+};
+
+/// Clock ring for work that is waiting on someone.
+pub const STATUS_WAITING: Icon = Icon {
+    name: "status-waiting",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<path d="M8 5.3V8.2L9.9 9.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Paused ring.
+pub const STATUS_PAUSED: Icon = Icon {
+    name: "status-paused",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<path d="M6.7 6.1V9.9M9.3 6.1V9.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+/// Dashed ring for queued or starting work.
+pub const STATUS_QUEUED: Icon = Icon {
+    name: "status-queued",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.7 2.1" stroke-linecap="round"/>"#,
+};
+
+/// Checked ring for finished work.
+pub const STATUS_DONE: Icon = Icon {
+    name: "status-done",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<path d="M5.7 8.2L7.3 9.7L10.3 6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Empty ring for stopped or idle work.
+pub const STATUS_IDLE: Icon = Icon {
+    name: "status-idle",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+};
+
+/// Split panes for the desktop Work area destination.
+pub const WORK_AREA: Icon = Icon {
+    name: "work-area",
+    view: 16.0,
+    body: r#"<rect x="2.4" y="3" width="11.2" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.35"/>
+<path d="M6.4 3.2V12.8M6.4 7.4H13.4" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
+};
+
+/// Speech bubble for the main conversation.
 pub const CHAT: Icon = Icon {
     name: "chat",
     view: 16.0,

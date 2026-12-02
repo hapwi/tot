@@ -239,8 +239,8 @@ export async function verifyWorkbench({
     "reply target",
   );
   const replyBefore = await js(`localStorage.getItem('tot:replyTo')`);
-  await click("Show work area");
-  await wait(() => tab.attached, "native guest restored");
+  window.webContents.send("tot:workbench-shortcut", "work-area");
+  await wait(() => tab.attached, "native guest restored from Project Channels");
   assert.equal(tab.clip.getVisible(), true, "the native layer returns with the same tab");
   assert.equal(await same(), true);
   assert.equal(await js(`localStorage.getItem('tot:replyTo')`), replyBefore);

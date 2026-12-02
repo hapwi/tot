@@ -1097,14 +1097,17 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     returnToComposer();
   });
   useEffect(() => desktopBridge()?.subscribeWorkbenchShortcut?.((action) => {
-    if (action !== "main-chat" && action !== "usage" && action !== "settings") return;
+    if (action !== "main-chat" && action !== "work-area" && action !== "usage" && action !== "settings") return;
     setUsageOpen(action === "usage");
     setSettingsOpen(action === "settings");
-    if (action === "main-chat") {
+    if (action === "work-area") {
+      setDrawerOpen(false);
+      dispatch({ type: "show" });
+    } else if (action === "main-chat") {
       setDrawerOpen(false);
       returnConversation();
     }
-  }), [returnConversation]);
+  }), [dispatch, returnConversation]);
   const actionEnvironment = useStoreSelector(
     (state) => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ""}`,
   );

@@ -5,31 +5,43 @@ use crate::{
 };
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, col, el, icon, row, text, text_input};
 
-const PAGE_TITLE: TextStyle = TextStyle::new(19., 500.).lh(25.);
-const TITLE: TextStyle = TextStyle::new(14.5, 500.).lh(20.);
+const BRAND: TextStyle = TextStyle::new(15., 600.).lh(20.);
+const PAGE_TITLE: TextStyle = TextStyle::new(15., 600.).lh(20.);
+const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(22.5);
-const BUBBLE_BODY: TextStyle = TextStyle::new(13.5, 400.).lh(20.5);
+const BUBBLE_BODY: TextStyle = TextStyle::new(14., 400.).lh(21.);
 const NAV: TextStyle = TextStyle::new(13., 500.).lh(18.);
 const NAV_ITEM: TextStyle = TextStyle::new(13., 400.).lh(18.);
 const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
-const SECTION: TextStyle = TextStyle::new(11.5, 500.).lh(16.);
-const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
+const SECTION: TextStyle = TextStyle::new(12., 500.).lh(16.);
+const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
 const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
 const CODE_META: TextStyle = TextStyle::new(11., 400.).lh(15.).mono();
 
+/// Outer gap between the window chrome and the inset panels.
+const INSET: f32 = 8.;
+const PHONE_INSET: f32 = 6.;
+const PANEL_RADIUS: f32 = 12.;
+
 struct Colors {
     dark: bool,
-    bg: Color,
-    side: Color,
+    /// Window chrome behind the rail and the inset panels.
+    chrome: Color,
+    /// Inset panel surface.
+    panel: Color,
+    /// Grouped rows and code blocks inside a panel.
     card: Color,
     search: Color,
+    composer: Color,
     raised: Color,
     active: Color,
     hover: Color,
     pill: Color,
     edge: Color,
+    /// Lit top edge of panels and raised surfaces.
     edge_top: Color,
     edge_soft: Color,
+    shine: Color,
     mark_edge: Color,
     text: Color,
     prose: Color,
@@ -42,6 +54,7 @@ struct Colors {
     waiting: Color,
     waiting_bg: Color,
     action: Color,
+    action_top: Color,
     on_action: Color,
     shadow: Color,
 }
@@ -49,47 +62,56 @@ struct Colors {
 impl Colors {
     fn new(dark: bool) -> Self {
         let pick = |light, deep| rune::color::hex(if dark { deep } else { light }).unwrap();
+        let white = rune::color::hex("#FFFFFF").unwrap();
+        let black = rune::color::hex("#000000").unwrap();
         Self {
             dark,
-            bg: pick("#FCFBFA", "#121215"),
-            side: pick("#F2F1EE", "#0A0A0C"),
-            card: pick("#FFFFFF", "#18181C"),
-            search: pick("#EAE8E4", "#131316"),
-            raised: pick("#EFECE7", "#1F1F25"),
-            active: pick("#E4E2DD", "#212127"),
-            hover: pick("#EAE8E4", "#1A1A1F"),
-            pill: pick("#E8E6E1", "#222228"),
-            edge: pick("#E2E0DC", "#24242A"),
-            edge_top: pick("#EAE8E4", "#303038"),
-            edge_soft: pick("#ECEAE6", "#1D1D22"),
-            mark_edge: if dark {
-                rune::color::hex("#FFFFFF").unwrap().alpha(0.09)
+            chrome: pick("#EDEDEA", "#0B0B0C"),
+            panel: pick("#FCFCFB", "#141415"),
+            card: pick("#F4F4F2", "#1A1A1C"),
+            search: pick("#E4E4E0", "#151517"),
+            composer: pick("#FFFFFF", "#19191B"),
+            raised: pick("#EFEFEC", "#222225"),
+            active: pick("#FFFFFF", "#1C1C1F"),
+            hover: pick("#E5E5E1", "#18181A"),
+            pill: pick("#EAEAE6", "#232326"),
+            edge: pick("#DEDDD8", "#242427"),
+            edge_top: pick("#E8E7E3", "#333337"),
+            edge_soft: pick("#ECEBE7", "#1F1F22"),
+            shine: if dark {
+                white.alpha(0.035)
             } else {
-                rune::color::hex("#000000").unwrap().alpha(0.08)
+                white.alpha(0.7)
             },
-            text: pick("#1B1B1F", "#EFEFF2"),
-            prose: pick("#2B2B31", "#D7D6DC"),
-            secondary: pick("#56555F", "#A8A6AF"),
-            muted: pick("#82808A", "#76747E"),
-            working: pick("#1F7A5F", "#67C3A4"),
-            working_bg: pick("#E6F4EF", "#162923"),
-            paused: pick("#9A631B", "#D4A15A"),
-            paused_bg: pick("#FBF2E4", "#261F15"),
-            waiting: pick("#B535B8", "#E47BE8"),
-            waiting_bg: pick("#F8E8F9", "#2D1930"),
-            action: pick("#7E3EA8", "#D68CE6"),
-            on_action: pick("#FFFFFF", "#121015"),
-            shadow: if dark {
-                rune::color::hex("#000000").unwrap().alpha(0.34)
+            mark_edge: if dark {
+                white.alpha(0.09)
             } else {
-                rune::color::hex("#000000").unwrap().alpha(0.06)
+                black.alpha(0.08)
+            },
+            text: pick("#18181B", "#F2F2F4"),
+            prose: pick("#2A2A2F", "#D8D8DC"),
+            secondary: pick("#5B5B63", "#A3A3A8"),
+            muted: pick("#8A8A91", "#76767C"),
+            working: pick("#1C805F", "#5CC79E"),
+            working_bg: pick("#E3F3EC", "#14251F"),
+            paused: pick("#946016", "#E1B35E"),
+            paused_bg: pick("#F8EEDD", "#252015"),
+            waiting: pick("#B42DBA", "#E956EE"),
+            waiting_bg: pick("#F8E6F9", "#2A1530"),
+            action: pick("#B42DBA", "#E956EE"),
+            action_top: pick("#C543CB", "#F07DF4"),
+            on_action: pick("#FFFFFF", "#160A17"),
+            shadow: if dark {
+                black.alpha(0.42)
+            } else {
+                black.alpha(0.07)
             },
         }
     }
 
     fn status(&self, value: &str) -> Color {
         match value {
-            "Working" => self.working,
+            "Working" | "Finished" => self.working,
             "Paused" => self.paused,
             "Needs your response" | "Approval needed" => self.waiting,
             _ => self.muted,
@@ -118,25 +140,43 @@ fn glyph(i: &'static rune::Icon, size: f32, color: Color) -> El {
     icon(i, size).color(color)
 }
 
+fn status_glyph(status: &str, size: f32, c: &Colors) -> El {
+    let shape = match status {
+        "Working" => &icons::STATUS_WORKING,
+        "Paused" => &icons::STATUS_PAUSED,
+        "Needs your response" | "Approval needed" | "Waiting" => &icons::STATUS_WAITING,
+        "Queued" | "Starting" => &icons::STATUS_QUEUED,
+        "Finished" => &icons::STATUS_DONE,
+        _ => &icons::STATUS_IDLE,
+    };
+    glyph(shape, size, c.status(status))
+}
+
+/// The lit, inset surface every main pane sits on.
+fn surface(node: El, c: &Colors, radius: f32) -> El {
+    node.fill(c.panel)
+        .radius(radius)
+        .continuous_corners()
+        .clip_rounded(radius)
+        .border_gradient(1., c.edge_top, c.edge)
+        .shadow(1., 3., c.shadow)
+}
+
 fn status_pill(status: &str, c: &Colors) -> El {
     let urgent = Colors::needs_attention(status);
-    let (bg, fg, border) = if urgent {
-        (c.waiting, c.on_action, c.waiting)
+    let (bg, fg) = if urgent {
+        (c.waiting, c.on_action)
     } else {
-        (
-            c.status_bg(status),
-            c.status(status),
-            c.status(status).alpha(0.24),
-        )
+        (c.status_bg(status), c.status(status))
     };
     let mut pill = row()
-        .h(22.)
-        .px(8.)
+        .h(20.)
+        .px(7.)
         .gap(5.)
         .items_center()
-        .radius(11.)
-        .fill(bg)
-        .border(1., border);
+        .radius(6.)
+        .continuous_corners()
+        .fill(bg);
     if !urgent {
         pill = pill.child(el().size(5., 5.).radius(3.).fill(fg));
     }
@@ -145,12 +185,29 @@ fn status_pill(status: &str, c: &Colors) -> El {
 
 fn role_pill(text_value: &str, c: &Colors) -> El {
     row()
-        .h(20.)
-        .px(7.)
+        .h(18.)
+        .px(6.)
         .items_center()
-        .radius(6.)
+        .radius(5.)
+        .continuous_corners()
         .fill(c.pill)
         .child(label(text_value, BADGE, c.secondary))
+}
+
+fn count_badge(count: usize, urgent: bool, c: &Colors) -> El {
+    let (bg, fg) = if urgent {
+        (c.waiting, c.on_action)
+    } else {
+        (c.pill, c.secondary)
+    };
+    el().min_w(18.)
+        .h(18.)
+        .px(5.)
+        .center()
+        .radius(6.)
+        .continuous_corners()
+        .fill(bg)
+        .child(label(&count.to_string(), BADGE, fg))
 }
 
 fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
@@ -163,7 +220,7 @@ fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
             .and_then(Option::as_ref)
             .map(|i| i.pixels())
     };
-    let radius = (size * 0.25).clamp(4.5, 8.5);
+    let radius = (size * 0.27).clamp(4.5, 8.5);
     if let Some(pixels) = icon_pixels {
         if is_orb {
             return el()
@@ -205,7 +262,7 @@ fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
         .bytes()
         .fold(0usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize));
     let (base, ink) = palettes[index % palettes.len()];
-    let font = TextStyle::new((size * 0.45).clamp(9.5, 13.), 500.).lh(size);
+    let font = TextStyle::new((size * 0.42).clamp(8.5, 13.), 600.).lh(size);
     el().size(size, size)
         .center()
         .radius(radius)
@@ -219,6 +276,33 @@ fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
         ))
 }
 
+/// Lit selection used on the chrome rail and inside panels.
+fn selected_fill(node: El, c: &Colors) -> El {
+    if c.dark {
+        node.fill(c.active)
+            .border_gradient(1., c.edge_top, c.edge)
+            .shadow(1., 2., c.shadow.alpha(0.3))
+    } else {
+        node.fill(c.active)
+            .border_gradient(1., c.edge_soft, c.edge)
+            .shadow(1., 2., c.shadow.alpha(0.03))
+    }
+}
+
+/// A compact lit capsule inside a full-height hit target.
+fn capsule(target: El, face: El, c: &Colors) -> El {
+    target.child(
+        face.h(28.)
+            .px(9.)
+            .gap(6.)
+            .items_center()
+            .radius(8.)
+            .continuous_corners()
+            .fill(c.card)
+            .border_gradient(1., c.edge_top, c.edge),
+    )
+}
+
 fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
     let key = match &page {
         Page::Main => "main".to_owned(),
@@ -226,12 +310,12 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         Page::Worker { thread, .. } => format!("worker/{thread}"),
     };
     let selected = !s.in_flight && page == s.page;
-    let mut button = row()
+    let button = row()
         .key(key)
         .w_full()
         .min_h(44.)
-        .gap(10.)
-        .px(10.)
+        .gap(9.)
+        .px(8.)
         .py(6.)
         .items_center()
         .role("button")
@@ -242,11 +326,10 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         .hover_fill(if selected { c.active } else { c.hover })
         .on_press(move |s: &mut State| s.open(page.clone()));
     if selected {
-        button = button
-            .fill(c.active)
-            .border_gradient(1., c.edge_top, c.edge);
+        selected_fill(button, c)
+    } else {
+        button
     }
-    button
 }
 
 fn driver_label(kind: &str) -> &str {
@@ -279,27 +362,25 @@ fn worker_button(
     };
     let model = worker.run.model.as_deref().filter(|m| !m.is_empty());
 
-    let mut meta = row().w_full().gap(6.).items_center();
+    let urgent = Colors::needs_attention(status);
+    let mut meta = row().w_full().gap(5.).items_center();
+    if !urgent {
+        meta = meta.child(label(status, META, c.status(status)));
+    }
     if let Some(owner_name) = owner {
+        if !urgent {
+            meta = meta.child(label("·", META, c.muted));
+        }
         meta = meta.child(label(owner_name, META, c.secondary));
     }
     if let Some(model_name) = model {
-        if owner.is_some() {
-            meta = meta.child(label("·", META, c.muted));
-        }
-        meta = meta.child(label(model_name, CODE_META, c.muted).max_lines(1));
+        meta = meta.child(label("·", META, c.muted)).child(
+            label(model_name, CODE_META, c.muted)
+                .shrink()
+                .min_w(0.)
+                .max_lines(1),
+        );
     }
-    if owner.is_none() && model.is_none() {
-        meta = meta.child(label("Worker thread", META, c.muted));
-    }
-
-    let dot_color = c.status(status);
-    let halo = el()
-        .size(18., 18.)
-        .radius(9.)
-        .fill(c.status_bg(status))
-        .center()
-        .child(el().size(6., 6.).radius(3.).fill(dot_color));
 
     let page = Page::Worker {
         project: project.id.clone(),
@@ -309,76 +390,87 @@ fn worker_button(
     let mut node = row()
         .key(format!("worker/{}", worker.thread_id))
         .w_full()
-        .min_h(if narrow { 58. } else { 54. })
-        .px(14.)
-        .py(11.)
-        .gap(12.)
+        .min_h(if narrow { 56. } else { 48. })
+        .pl(10.)
+        .pr(10.)
+        .py(7.)
+        .gap(10.)
         .items_center()
+        .radius(8.)
+        .continuous_corners()
         .role("button")
         .label(format!("{} · {details}", worker.title))
         .focusable(true)
         .hover_fill(c.hover)
-        .border_sides([1., 0., 0., 0.], c.edge_soft)
         .on_press(move |s: &mut State| s.open(page.clone()))
-        .child(halo)
+        .child(
+            el().size(20., 20.)
+                .center()
+                .child(status_glyph(status, 15., c)),
+        )
         .child(
             col()
                 .grow(1.)
                 .shrink()
                 .min_w(0.)
-                .gap(3.)
+                .gap(2.)
                 .items_start()
                 .child(
-                    label(worker.task_title(), NAV, c.text)
+                    label(worker.task_title(), LABEL, c.text)
                         .w_full()
                         .max_lines(2),
                 )
                 .child(meta),
-        )
-        .child(status_pill(status, c))
-        .child(glyph(&icons::CHEVRON_RIGHT, 13., c.muted));
+        );
+    if urgent {
+        node = node.child(status_pill(status, c));
+    }
     if selected {
-        node = node.fill(c.active);
+        node = selected_fill(node, c);
     }
     node
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
+    let row_h = if narrow { 44. } else { 32. };
     let mut nav = col()
         .key("channels")
         .w(width)
         .h_full()
-        .fill(c.side)
-        .px(10.)
-        .pt(if narrow { 8. } else { 6. });
+        .px(if narrow { 4. } else { 8. })
+        .pt(if narrow { 6. } else { 4. });
 
     nav = nav.child(
         row()
             .w_full()
-            .min_h(46.)
-            .px(10.)
+            .min_h(if narrow { 48. } else { 42. })
+            .px(8.)
             .gap(9.)
             .items_center()
-            .child(mark(s, None, 24., c))
-            .child(label("Tot", PAGE_TITLE, c.text)),
+            .child(mark(s, None, 22., c))
+            .child(label("Tot", BRAND, c.text)),
     );
-    let mut primary = col().w_full().gap(2.);
+    let mut primary = col().w_full().gap(1.).pt(4.);
     if !s.embedded {
         let home = if s.desktop_navigation {
             utility("main-chat", "Main chat", c)
         } else {
             button(Page::Main, s, c, "Main chat".into())
         };
+        let home_selected = !s.desktop_navigation && !s.in_flight && s.page == Page::Main;
         primary = primary.child(
-            home.min_h(if narrow { 46. } else { 38. })
-                .py(5.)
-                .gap(10.)
-                .child(
-                    el().size(22., 22.)
-                        .center()
-                        .child(glyph(&icons::CHAT, 16., c.secondary)),
-                )
-                .child(label("Main chat", NAV, c.text)),
+            home.min_h(row_h)
+                .py(4.)
+                .child(el().size(20., 20.).center().child(glyph(
+                    &icons::CHAT,
+                    15.,
+                    if home_selected { c.text } else { c.secondary },
+                )))
+                .child(label(
+                    "Main chat",
+                    if home_selected { NAV } else { NAV_ITEM },
+                    if home_selected { c.text } else { c.secondary },
+                )),
         );
     }
 
@@ -411,13 +503,13 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     } else if s.in_flight {
         c.text
     } else {
-        c.muted
+        c.secondary
     };
     let mut flight = row()
         .w_full()
-        .min_h(if narrow { 44. } else { 34. })
-        .px(10.)
-        .gap(10.)
+        .min_h(row_h)
+        .px(8.)
+        .gap(9.)
         .items_center()
         .radius(8.)
         .continuous_corners()
@@ -432,9 +524,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             s.sidebar = false;
         })
         .child(
-            el().size(22., 22.)
+            el().size(20., 20.)
                 .center()
-                .child(glyph(&icons::IN_FLIGHT, 15., flight_icon_color)),
+                .child(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
         )
         .child(
             label(
@@ -445,70 +537,63 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             .grow(1.),
         );
     if task_count > 0 {
-        let (badge_bg, badge_fg) = if any_attention {
-            (c.waiting, c.on_action)
-        } else {
-            (c.pill, c.secondary)
-        };
-        flight = flight.child(
-            el().min_w(20.)
-                .h(18.)
-                .px(6.)
-                .center()
-                .radius(9.)
-                .fill(badge_bg)
-                .child(label(&task_count.to_string(), BADGE, badge_fg)),
-        );
+        flight = flight.child(count_badge(task_count, any_attention, c));
     }
     if s.in_flight {
-        flight = flight
-            .fill(c.active)
-            .border_gradient(1., c.edge_top, c.edge);
+        flight = selected_fill(flight, c);
     }
     primary = primary.child(flight);
+    if s.desktop_navigation {
+        primary = primary.child(
+            utility("work-area", "Work area", c)
+                .min_h(row_h)
+                .child(el().size(20., 20.).center().child(glyph(
+                    &icons::WORK_AREA,
+                    15.,
+                    c.secondary,
+                )))
+                .child(label("Work area", NAV_ITEM, c.secondary)),
+        );
+    }
     nav = nav.child(primary);
 
-    // Projects section header + count
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
         .w_full()
-        .px(10.)
-        .pt(20.)
-        .pb(7.)
+        .px(8.)
+        .pt(18.)
+        .pb(6.)
+        .gap(6.)
         .items_center()
-        .child(label("Projects", SECTION, c.muted).grow(1.));
+        .child(label("Projects", SECTION, c.muted));
     if total_projects > 0 {
-        projects_header = projects_header.child(label(
-            &total_projects.to_string(),
-            META,
-            c.muted.alpha(0.75),
-        ));
+        projects_header =
+            projects_header.child(label(&total_projects.to_string(), META, c.muted.alpha(0.7)));
     }
     nav = nav.child(projects_header);
 
-    // Search input with vector icon and clear button
     let mut search_bar = row()
         .w_full()
-        .h(if narrow { 42. } else { 32. })
-        .pl(10.)
+        .h(if narrow { 42. } else { 30. })
+        .pl(9.)
         .pr(if s.project_filter.text.is_empty() {
-            10.
+            9.
         } else {
-            4.
+            3.
         })
         .gap(7.)
         .items_center()
         .fill(c.search)
         .radius(8.)
         .continuous_corners()
-        .border(1., c.edge)
+        .border_gradient(1., c.edge, c.edge_soft)
         .child(glyph(&icons::SEARCH, 13., c.muted))
         .child(
             text_input(&s.project_filter, NAV_ITEM)
                 .grow(1.)
                 .shrink()
                 .min_w(0.)
-                .h(30.)
+                .h(28.)
                 .py(5.)
                 .key("project-search")
                 .color(c.text)
@@ -521,7 +606,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             el().size(24., 24.)
                 .center()
                 .radius(6.)
-                .hover_fill(c.active)
+                .hover_fill(c.hover)
                 .role("button")
                 .label("Clear project filter")
                 .focusable(true)
@@ -538,9 +623,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .grow(1.)
         .shrink()
         .min_h(0.)
-        .gap(2.)
-        .pt(8.)
-        .pb(14.)
+        .gap(1.)
+        .pt(6.)
+        .pb(12.)
         .clip_fade_linear(0., 6., 0., 16.)
         .scroll(ScrollSpec {
             stick_bottom: false,
@@ -554,9 +639,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         let selected = !s.in_flight
             && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
         let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
-            .min_h(if narrow { 44. } else { 34. })
-            .py(4.)
-            .child(el().size(22., 22.).center().child(mark(s, Some(p), 20., c)))
+            .min_h(row_h)
+            .py(3.)
+            .child(el().size(20., 20.).center().child(mark(s, Some(p), 18., c)))
             .child(
                 label(
                     &p.name,
@@ -568,11 +653,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                 .min_w(0.)
                 .max_lines(1),
             );
-        if selected {
-            item = item.fill(c.active);
+        if selected && !matches!(s.page, Page::Project(_)) {
+            item = selected_fill(item, c);
         }
         if let Some(state) = p.activity() {
-            item = item.child(el().size(6., 6.).radius(3.).fill(c.status(state)));
+            item = item.child(status_glyph(state, 12., c));
         } else if p.workers.iter().any(|w| w.run.activity().is_some()) {
             item = item.child(el().size(5., 5.).radius(3.).fill(c.paused.alpha(0.75)));
         }
@@ -597,8 +682,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         let footer = row()
             .w_full()
             .items_center()
-            .gap(4.)
-            .pt(8.)
+            .gap(2.)
+            .pt(6.)
             .pb(2.)
             .border_sides([1., 0., 0., 0.], c.edge_soft)
             .child(
@@ -621,9 +706,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
 fn utility(route: &'static str, name: &str, c: &Colors) -> El {
     row()
         .key(route)
-        .min_h(34.)
-        .px(10.)
-        .gap(8.)
+        .min_h(32.)
+        .px(8.)
+        .gap(9.)
         .items_center()
         .radius(8.)
         .continuous_corners()
@@ -637,13 +722,19 @@ fn utility(route: &'static str, name: &str, c: &Colors) -> El {
         })
 }
 
-fn panel_frame(panel: El, c: &Colors, narrow: bool) -> El {
-    let panel = panel.fill(c.bg);
-    if narrow {
-        panel
-    } else {
-        panel.border_sides([0., 0., 0., 1.], c.edge_soft)
-    }
+fn panel_frame(panel: El, c: &Colors) -> El {
+    surface(panel, c, PANEL_RADIUS)
+}
+
+/// A compact panel header: one 48pt band with a hairline under it.
+fn panel_header(c: &Colors) -> El {
+    row()
+        .w_full()
+        .min_h(48.)
+        .px(16.)
+        .gap(8.)
+        .items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
 
 fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
@@ -662,26 +753,17 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             }
         }
     }
-
-    let margin = if narrow { 16. } else { 36. };
-    let mut header_inner = col()
-        .w_full()
-        .max_w(720.)
-        .py(if narrow { 8. } else { 14. })
-        .gap(4.)
-        .items_start();
-    if narrow {
-        header_inner = header_inner.child(open_channels(c));
-    }
+    let total = needs_you + working + paused + queued;
 
     let mut summary = row().gap(8.).items_center();
     if needs_you > 0 {
         summary = summary.child(
             row()
-                .h(22.)
-                .px(9.)
+                .h(20.)
+                .px(7.)
                 .items_center()
-                .radius(11.)
+                .radius(6.)
+                .continuous_corners()
                 .fill(c.waiting)
                 .child(label(&format!("{needs_you} needs you"), BADGE, c.on_action)),
         );
@@ -696,42 +778,35 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
     if queued > 0 {
         quiet_parts.push(format!("{queued} queued"));
     }
-    if !quiet_parts.is_empty() {
+    if !quiet_parts.is_empty() && !narrow {
         summary = summary.child(label(&quiet_parts.join(" · "), META, c.muted));
     }
 
-    let heading_row = row()
-        .w_full()
-        .gap(10.)
-        .items_center()
-        .child(
-            el().size(28., 28.)
-                .radius(8.)
-                .continuous_corners()
-                .fill(c.pill)
-                .center()
-                .child(glyph(&icons::IN_FLIGHT, 15., c.secondary)),
-        )
-        .child(label("In flight", PAGE_TITLE, c.text).grow(1.))
-        .child(summary);
+    let mut heading = panel_header(c)
+        .px(if narrow { 8. } else { 16. })
+        .child(label("In flight", PAGE_TITLE, c.text));
+    if total > 0 {
+        heading = heading.child(label(&total.to_string(), META, c.muted));
+    }
+    heading = heading.child(el().grow(1.)).child(summary);
 
-    let header = col()
-        .w_full()
-        .px(margin)
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(header_inner.child(heading_row));
+    let mut top = col().w_full();
+    if narrow {
+        top = top.child(row().w_full().px(4.).child(open_channels(c)));
+    }
+    let header = top.child(heading);
 
     let mut list = col()
         .grow(1.)
         .shrink()
         .min_h(0.)
         .w_full()
-        .px(margin)
-        .pt(22.)
-        .pb(28.)
-        .gap(14.)
+        .px(if narrow { 6. } else { 24. })
+        .pt(if narrow { 8. } else { 14. })
+        .pb(24.)
+        .gap(2.)
         .items_center()
+        .clip_fade_linear(0., 6., 0., 12.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
@@ -746,49 +821,50 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         if active.is_empty() && p.activity().is_none() {
             continue;
         }
-        let worker_count_label = match active.len() {
-            0 => String::new(),
-            1 => "1 worker".into(),
-            n => format!("{n} workers"),
-        };
         let mut lead = row()
             .key(format!("flight-project/{}", p.id))
             .w_full()
-            .min_h(48.)
-            .px(14.)
-            .py(10.)
-            .gap(10.)
+            .min_h(if narrow { 44. } else { 34. })
+            .px(8.)
+            .gap(9.)
             .items_center()
+            .radius(8.)
+            .continuous_corners()
+            .fill(c.card)
+            .hover_fill(c.hover)
             .role("button")
             .label(format!("Open {}", p.name))
             .focusable(true)
-            .hover_fill(c.hover)
             .on_press({
                 let page = Page::Project(p.id.clone());
                 move |s: &mut State| s.open(page.clone())
             })
-            .child(mark(s, Some(p), 24., c))
-            .child(label(&p.name, TITLE, c.text).grow(1.).max_lines(1));
+            .child(mark(s, Some(p), 20., c))
+            .child(
+                label(&p.name, LABEL, c.text)
+                    .shrink()
+                    .min_w(0.)
+                    .max_lines(1),
+            );
+        if !active.is_empty() {
+            lead = lead.child(label(&active.len().to_string(), META, c.muted));
+        }
+        lead = lead.child(el().grow(1.));
         if let Some(proj_state) = p.activity() {
             lead = lead.child(status_pill(proj_state, c));
-        } else if !worker_count_label.is_empty() {
-            lead = lead.child(label(&worker_count_label, META, c.muted));
         }
-        lead = lead.child(glyph(&icons::CHEVRON_RIGHT, 13., c.muted));
+        lead = lead.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
 
-        let mut card = col()
+        let mut group = col()
             .w_full()
             .max_w(720.)
-            .fill(c.card)
-            .radius(12.)
-            .continuous_corners()
-            .clip_rounded(12.)
-            .border_gradient(1., c.edge_top, c.edge)
+            .gap(1.)
+            .pt(if groups == 0 { 0. } else { 10. })
             .child(lead);
         for (worker, status) in active {
-            card = card.child(worker_button(s, p, worker, status, c, narrow));
+            group = group.child(worker_button(s, p, worker, status, c, narrow));
         }
-        list = list.child(card);
+        list = list.child(group);
         groups += 1;
     }
 
@@ -797,9 +873,9 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             row()
                 .w_full()
                 .max_w(720.)
-                .px(14.)
-                .py(10.)
-                .radius(10.)
+                .px(12.)
+                .py(9.)
+                .radius(8.)
                 .fill(c.waiting_bg)
                 .border(1., c.waiting.alpha(0.3))
                 .child(label(err, META, c.waiting).w_full().wrap()),
@@ -814,17 +890,15 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             .w_full()
             .max_w(720.)
             .px(24.)
-            .py(32.)
+            .pt(72.)
             .gap(8.)
             .items_center()
-            .fill(c.card)
-            .radius(12.)
-            .continuous_corners()
-            .border(1., c.edge)
             .child(
                 el().size(36., 36.)
-                    .radius(18.)
-                    .fill(c.pill)
+                    .radius(10.)
+                    .continuous_corners()
+                    .fill(c.card)
+                    .border_gradient(1., c.edge_top, c.edge)
                     .center()
                     .child(glyph(&icons::IN_FLIGHT, 17., c.muted)),
             )
@@ -846,7 +920,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         .items_center()
         .child(header)
         .child(list);
-    panel_frame(page, c, narrow)
+    panel_frame(page, c)
 }
 
 fn open_channels(c: &Colors) -> El {
@@ -854,9 +928,11 @@ fn open_channels(c: &Colors) -> El {
         .key("open-channels")
         .min_h(44.)
         .items_center()
-        .gap(5.)
+        .gap(4.)
+        .pl(2.)
         .pr(10.)
         .radius(8.)
+        .continuous_corners()
         .hover_fill(c.hover)
         .role("button")
         .label("Open channels")
@@ -867,67 +943,87 @@ fn open_channels(c: &Colors) -> El {
 }
 
 fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -> El {
-    let mut pane = col()
-        .key("project-team")
-        .w(width)
-        .h_full()
-        .fill(c.bg)
-        .border_sides([0., 1., 0., 0.], c.edge_soft);
+    let mut pane = col().key("project-team").w(width).h_full();
     if compact {
-        pane = pane.child(open_channels(c));
+        pane = pane.child(row().w_full().px(4.).child(open_channels(c)));
     }
-    pane = pane.child(
-        row()
-            .w_full()
-            .min_h(54.)
-            .px(16.)
-            .gap(9.)
-            .items_center()
-            .border_sides([0., 0., 1., 0.], c.edge_soft)
-            .child(label("Project team", TITLE, c.text)),
-    );
+    let active_count = p
+        .workers
+        .iter()
+        .filter(|w| w.run.activity().is_some())
+        .count();
+    let mut header = panel_header(c).child(label("Project team", TITLE, c.text));
+    if active_count > 0 {
+        header = header.child(label(&active_count.to_string(), META, c.muted));
+    }
+    pane = pane.child(header);
+    let row_h = if compact { 52. } else { 44. };
     let project = Page::Project(p.id.clone());
-    let bot = row()
+    let mut bot = row()
         .key("team-chat")
         .w_full()
-        .min_h(46.)
-        .px(10.)
+        .min_h(row_h)
+        .px(8.)
         .gap(10.)
         .items_center()
-        .radius(7.)
-        .fill(if s.page == project { c.active } else { c.bg })
+        .radius(8.)
+        .continuous_corners()
         .hover_fill(c.hover)
         .role("button")
         .label("Open project chat")
         .focusable(true)
-        .child(mark(s, Some(p), 26., c))
+        .child(mark(s, Some(p), 24., c))
         .child(
             col()
-                .gap(2.)
-                .child(label(&p.name, NAV, c.text))
-                .child(label("Project bot", META, c.secondary)),
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .gap(1.)
+                .child(label(&p.name, LABEL, c.text).max_lines(1))
+                .child(label("Project bot", META, c.muted)),
         )
         .on_press(move |s: &mut State| s.open(project.clone()));
+    if let Some(state) = p.activity() {
+        bot = bot.child(status_glyph(state, 13., c));
+    }
+    if s.page == Page::Project(p.id.clone()) {
+        bot = selected_fill(bot, c);
+    }
     let mut list = col()
         .w_full()
         .grow(1.)
         .px(8.)
-        .pt(10.)
-        .gap(3.)
+        .pt(8.)
+        .pb(12.)
+        .gap(1.)
+        .clip_fade_linear(0., 6., 0., 12.)
         .scroll(ScrollSpec::default())
         .child(bot);
-    let section = |name: &str| label(name, SECTION, c.muted).px(10.).pt(17.).pb(5.);
+    let section = |name: &str, count: usize| {
+        row()
+            .w_full()
+            .px(8.)
+            .pt(16.)
+            .pb(5.)
+            .gap(6.)
+            .items_center()
+            .child(label(name, SECTION, c.muted))
+            .child(label(&count.to_string(), META, c.muted.alpha(0.7)))
+    };
     for active in [true, false] {
-        let mut added = false;
-        for worker in p
+        let workers: Vec<_> = p
             .workers
             .iter()
             .filter(|w| w.run.activity().is_some() == active)
-        {
-            if !added {
-                list = list.child(section(if active { "In progress" } else { "Recent work" }));
-                added = true;
-            }
+            .collect();
+        if workers.is_empty() {
+            continue;
+        }
+        list = list.child(section(
+            if active { "In progress" } else { "Recent work" },
+            workers.len(),
+        ));
+        for worker in workers {
             let page = Page::Worker {
                 project: p.id.clone(),
                 thread: worker.thread_id.clone(),
@@ -951,40 +1047,47 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
                 _ => state.to_owned(),
             };
             let title = worker.task_title();
-            list = list.child(
-                row()
-                    .key(format!("team/{}", worker.thread_id))
-                    .w_full()
-                    .min_h(52.)
-                    .px(10.)
-                    .py(7.)
-                    .gap(10.)
-                    .items_center()
-                    .radius(7.)
-                    .fill(if s.page == page { c.active } else { c.bg })
-                    .hover_fill(c.hover)
-                    .role("button")
-                    .label(format!("{title} · {subtitle}"))
-                    .focusable(true)
-                    .child(el().size(24., 24.).center().child(glyph(
-                        &icons::IN_FLIGHT,
-                        17.,
-                        c.status(state),
-                    )))
-                    .child(
-                        col()
-                            .grow(1.)
-                            .shrink()
-                            .min_w(0.)
-                            .gap(3.)
-                            .child(label(title, NAV, c.text).w_full().max_lines(2))
-                            .child(label(&subtitle, META, c.secondary).w_full().max_lines(1)),
-                    )
-                    .on_press(move |s: &mut State| s.open(page.clone())),
-            );
+            let selected = s.page == page;
+            let mut item = row()
+                .key(format!("team/{}", worker.thread_id))
+                .w_full()
+                .min_h(row_h)
+                .px(8.)
+                .py(6.)
+                .gap(10.)
+                .items_center()
+                .radius(8.)
+                .continuous_corners()
+                .hover_fill(c.hover)
+                .role("button")
+                .label(format!("{title} · {subtitle}"))
+                .focusable(true)
+                .child(
+                    el().size(24., 24.)
+                        .center()
+                        .child(status_glyph(state, 15., c)),
+                )
+                .child(
+                    col()
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .gap(2.)
+                        .child(
+                            label(title, LABEL, if active { c.text } else { c.secondary })
+                                .w_full()
+                                .max_lines(2),
+                        )
+                        .child(label(&subtitle, META, c.muted).w_full().max_lines(1)),
+                )
+                .on_press(move |s: &mut State| s.open(page.clone()));
+            if selected {
+                item = selected_fill(item, c);
+            }
+            list = list.child(item);
         }
     }
-    pane.child(list)
+    panel_frame(pane.child(list), c)
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -992,26 +1095,31 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0;
     let narrow = s.embedded || width < 720.;
     let [top, right, bottom, left] = cx.safe_area();
-    let rail_width = (width * 0.17).clamp(190., 224.);
-    let inset = 0.;
+    let rail_width = (width * 0.17).clamp(196., 228.);
+    let inset = if narrow { PHONE_INSET } else { INSET };
     let mut root = row()
         .w_full()
         .h_full()
-        .fill(c.side)
-        .gap(0.)
+        .fill(c.chrome)
+        .gap(inset)
         .pt(top + inset)
-        .pl(left)
+        .pl(left + if narrow { inset } else { 0. })
         .pr(right + inset)
         .pb(bottom.max(cx.keyboard_inset()) + inset);
+    // The full width an inset panel may take after the rail and outer gaps.
+    let content_width = width
+        - left
+        - right
+        - if narrow {
+            2. * inset
+        } else {
+            rail_width + 2. * inset
+        };
     if !narrow || s.sidebar {
         root = root.child(navigation(
             s,
             &c,
-            if narrow {
-                width - left - right
-            } else {
-                rail_width
-            },
+            if narrow { content_width } else { rail_width },
             narrow,
         ));
     }
@@ -1030,19 +1138,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let split = !narrow && width >= 960. && project.is_some();
     let team_width = if split {
-        (width * 0.22).clamp(214., 300.)
+        (width * 0.22).clamp(220., 300.)
     } else {
         0.
     };
     if let Some(p) = project {
         if !split && s.show_team {
-            return root.child(project_team(
-                s,
-                p,
-                &c,
-                width - left - right - if narrow { 0. } else { rail_width },
-                narrow,
-            ));
+            return root.child(project_team(s, p, &c, content_width, narrow));
         }
         if split {
             root = root.child(project_team(s, p, &c, team_width, false));
@@ -1061,22 +1163,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Page::Worker { .. } => worker.map(|w| w.task_title()).unwrap_or(&s.worker_title),
     };
 
-    let margin = if narrow { 16. } else { 26. };
-    let panel_width = width
-        - left
-        - right
-        - if narrow {
-            0.
-        } else {
-            rail_width + inset + team_width
-        };
-    let column = (panel_width - 2. * margin - if narrow { 0. } else { 2. }).clamp(1., 720.);
+    let margin = if narrow { 14. } else { 28. };
+    let panel_width = content_width - if split { team_width + inset } else { 0. };
+    let column = (panel_width - 2. * margin - 2.).clamp(1., 720.);
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
 
     let mut header_col = col()
         .w(column)
-        .pt(if narrow { 4. } else { 12. })
-        .pb(if narrow { 12. } else { 12. })
+        .pt(if narrow { 2. } else { 9. })
+        .pb(if narrow { 10. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
     if narrow {
@@ -1087,38 +1182,44 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         && let Some(p) = project
     {
         let target = Page::Project(p.id.clone());
-        header_col = header_col.child(
+        header_col = header_col.child(capsule(
             row()
                 .min_h(if narrow { 44. } else { 30. })
-                .px(8.)
-                .gap(7.)
                 .items_center()
-                .radius(8.)
-                .continuous_corners()
-                .fill(c.pill)
-                .hover_fill(c.active)
                 .role("button")
                 .label(format!("Open project {}", p.name))
                 .focusable(true)
-                .child(glyph(&icons::CHEVRON_LEFT, 13., c.muted))
-                .child(mark(s, project, 18., &c))
+                .on_press(move |s: &mut State| s.open(target.clone())),
+            row()
+                .shrink()
+                .min_w(0.)
+                .child(glyph(&icons::CHEVRON_LEFT, 12., c.muted))
+                .child(mark(s, project, 16., &c))
                 .child(
                     label(&p.name, META, c.secondary)
                         .shrink()
                         .min_w(0.)
                         .max_lines(1),
-                )
-                .on_press(move |s: &mut State| s.open(target.clone())),
-        );
+                ),
+            &c,
+        ));
     }
 
     let mut heading = row()
         .key("conversation-heading")
         .w_full()
-        .gap(11.)
+        .min_h(30.)
+        .gap(10.)
         .items_center();
-    if !in_worker {
-        heading = heading.child(mark(s, project, if narrow { 28. } else { 30. }, &c));
+    if in_worker {
+        let st = worker.and_then(|w| w.run.activity()).unwrap_or("Stopped");
+        heading = heading.child(
+            el().size(24., 24.)
+                .center()
+                .child(status_glyph(st, 16., &c)),
+        );
+    } else {
+        heading = heading.child(mark(s, project, 24., &c));
     }
 
     let role_tag = if in_worker {
@@ -1153,17 +1254,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(label(title, TITLE, c.text).shrink().min_w(0.).max_lines(2))
         .child(role_pill(role_tag, &c));
 
-    let mut headings = col().min_w(0.).grow(1.).shrink().gap(2.).items_start();
+    let mut headings = col().min_w(0.).grow(1.).shrink().gap(1.).items_start();
 
     if in_worker {
         let model = worker
             .and_then(|w| w.run.model.as_deref())
             .filter(|m| !m.is_empty());
-        let mut sub = row().gap(6.).items_center();
+        let mut sub = row().gap(5.).items_center();
         if let Some(st) = live_status {
-            sub = sub
-                .child(el().size(6., 6.).radius(3.).fill(c.status(st)))
-                .child(label(st, META, c.status(st)));
+            sub = sub.child(label(st, META, c.status(st)));
         } else {
             sub = sub.child(label("Inactive", META, c.muted));
         }
@@ -1182,37 +1281,28 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 format!("{paused_workers} paused")
             };
-            title_line = title_line.child(
-                row()
-                    .h(20.)
-                    .px(7.)
-                    .gap(5.)
-                    .items_center()
-                    .radius(10.)
-                    .fill(c.paused_bg)
-                    .child(el().size(5., 5.).radius(3.).fill(c.paused))
-                    .child(label(&text_val, BADGE, c.paused)),
-            );
+            title_line = title_line.child(label(&text_val, META, c.paused));
         }
         headings = headings.child(title_line);
     }
 
     heading = heading.child(headings);
     if !split && project.is_some() {
-        heading = heading.child(
+        heading = heading.child(capsule(
             row()
                 .key("open-team")
-                .min_h(44.)
+                .min_h(if narrow { 44. } else { 30. })
                 .items_center()
-                .gap(6.)
                 .role("button")
                 .label("Show project team")
                 .focusable(true)
-                .child(glyph(&icons::IN_FLIGHT, 14., c.secondary))
-                .child(label("Team", NAV, c.text))
-                .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted))
                 .on_press(|s: &mut State| s.show_team = true),
-        );
+            row()
+                .hover_fill(c.hover)
+                .child(glyph(&icons::IN_FLIGHT, 13., c.secondary))
+                .child(label("Team", NAV, c.text)),
+            &c,
+        ));
     }
     let header = col()
         .w_full()
@@ -1230,7 +1320,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(margin)
         .gap(18.)
         .items_center()
-        .clip_fade_linear(0., 6., 0., 10.)
+        .clip_fade_linear(0., 8., 0., 14.)
         .scroll(ScrollSpec { stick_bottom: true });
 
     let assistant = if in_worker {
@@ -1277,11 +1367,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .max_w(bubble_width)
                 .shrink()
                 .px(14.)
-                .py(10.)
-                .corners([14., 14., 5., 14.])
+                .py(9.)
+                .corners(if handoff {
+                    [16., 16., 16., 6.]
+                } else {
+                    [16., 16., 6., 16.]
+                })
                 .continuous_corners()
                 .fill(c.raised)
-                .border(1., c.edge)
+                .border_gradient(1., c.shine, c.raised)
                 .items_start()
                 .child(copy);
             if foldable {
@@ -1349,8 +1443,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(
             col()
                 .w(column)
-                .pt(56.)
-                .gap(10.)
+                .pt(64.)
+                .gap(8.)
                 .items_center()
                 .child(mark(s, project, 36., &c))
                 .child(label(title, TITLE, c.text))
@@ -1376,7 +1470,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(column)
                 .px(12.)
                 .py(8.)
-                .radius(9.)
+                .radius(8.)
                 .fill(c.waiting_bg)
                 .border(1., c.waiting.alpha(0.3))
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()),
@@ -1390,14 +1484,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 && s.editor.text.trim().chars().count() <= 20000
                 && !sending;
             let send_icon = if sending {
-                glyph(&icons::SENDING, 15., c.muted)
+                glyph(&icons::SENDING, 14., c.muted)
             } else {
                 glyph(
                     &icons::ARROW_UP,
-                    15.,
+                    14.,
                     if ready { c.on_action } else { c.muted },
                 )
             };
+            let mut send_face = el().size(30., 30.).center().radius(15.).fill(if ready {
+                c.action
+            } else {
+                c.pill
+            });
+            if ready {
+                send_face = send_face.gradient(c.action_top, c.action);
+            }
             let composer = row()
                 .key("composer")
                 .w(column)
@@ -1405,12 +1507,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .items_center()
                 .gap(8.)
                 .pl(16.)
-                .pr(6.)
-                .radius(14.)
+                .pr(4.)
+                .radius(16.)
                 .continuous_corners()
+                .fill(c.composer)
                 .border_gradient(1., c.edge_top, c.edge)
-                .fill(c.card)
-                .shadow(2., 12., c.shadow)
+                .shadow(4., 16., c.shadow)
                 .child(
                     text_input(&s.editor, BODY)
                         .grow(1.)
@@ -1437,14 +1539,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })
                         .focusable(true)
                         .disabled(!ready)
-                        .child(
-                            el().size(32., 32.)
-                                .center()
-                                .radius(10.)
-                                .continuous_corners()
-                                .fill(if ready { c.action } else { c.active })
-                                .child(send_icon),
-                        )
+                        .child(send_face.child(send_icon))
                         .on_press(|s: &mut State| s.send()),
                 );
             body = body.child(
@@ -1452,7 +1547,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .w_full()
                     .px(margin)
                     .pt(6.)
-                    .pb(if narrow { 12. } else { 18. })
+                    .pb(if narrow { 10. } else { 16. })
                     .items_center()
                     .child(composer),
             );
@@ -1461,5 +1556,5 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
 
-    root.child(panel_frame(body, &c, narrow))
+    root.child(panel_frame(body, &c))
 }
