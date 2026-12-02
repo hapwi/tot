@@ -8,7 +8,7 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
-    @State private var showChannels = false
+    @State private var channelsSession: ObjectIdentifier?
     @State private var questionTarget: String?
     @State private var activityLink: URL?
     @State private var activityProject: ProjectActivity?
@@ -17,6 +17,8 @@ struct RootView: View {
     @State private var workerQuestion: String?
 
     var body: some View { content.modifier(CompanionActivity()) }
+
+    private var sessionID: ObjectIdentifier? { store.api.map(ObjectIdentifier.init) }
 
     private var content: some View {
         NavigationStack {
@@ -38,7 +40,8 @@ struct RootView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("Channels", systemImage: "sidebar.left") { showChannels = true }
+                            Button("Channels", systemImage: "sidebar.left") { channelsSession = sessionID }
+                                .accessibilityIdentifier("tot.channels")
                         }
                         // Principal centers on the screen, not between the leading and trailing items.
                         ToolbarItem(placement: .principal) {
@@ -57,17 +60,34 @@ struct RootView: View {
                             moreMenu
                         }.sharedBackgroundVisibility(.hidden)
                     }
+                    .navigationDestination(item: $channelsSession) { selected in
+                        if let api = store.api, ObjectIdentifier(api) == selected {
+                            RuneWorkspaceView(connection: api.record)
+                                .safeAreaInset(edge: .bottom, spacing: 0) {
+                                    HStack {
+                                        Button("Main chat", systemImage: "bubble.left") { channelsSession = nil }
+                                        Spacer()
+                                        Button("Usage", systemImage: "chart.bar") { section = .limits }
+                                        Spacer()
+                                        Button("Settings", systemImage: "gearshape") { section = .settings }
+                                    }
+                                    .font(.tot(.subheadline)).padding(.horizontal, 18)
+                                    .frame(minHeight: 44).background(.bar)
+                                }
+                                .navigationTitle("Channels")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar {
+                                    ToolbarItem(placement: .principal) {
+                                        Text("Channels").font(.tot(.headline)).accessibilityAddTraits(.isHeader)
+                                    }
+                                    ToolbarItem(placement: .topBarTrailing) { moreMenu }
+                                        .sharedBackgroundVisibility(.hidden)
+                                }
+                        }
+                    }
             }
         }
-        .sheet(isPresented: $showChannels) {
-            if let connection = store.connection {
-                NavigationStack {
-                    RuneWorkspaceView(connection: connection)
-                        .id(connection.deviceId)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showChannels = false } } }
-                }
-            }
-        }
+        .id(sessionID)
         .sheet(item: $section) { selected in
             NavigationStack {
                 destination(selected)
@@ -114,22 +134,36 @@ struct RootView: View {
             activityLink = url
             openLiveActivity()
         }
-        .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil } }
-        .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
+        .onChange(of: store.jumpTarget) { _, target in if target != nil { channelsSession = nil; section = nil } }
+        .onChange(of: store.composerFocusRequest) { _, _ in channelsSession = nil; section = nil }
         .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification(); openLiveActivity() } }
         .onChange(of: NativeNotifications.shared.route, initial: true) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
         }
         .onChange(of: store.phase) { _, phase in
+            if phase == "Pairing required" { clearHostNavigation() }
             if phase == "Connected" {
                 openNotification(); openLiveActivity()
                 Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
             }
         }
-        .onChange(of: store.connection?.deviceId) { _, _ in
-            showChannels = false; showPairing = false; section = nil; questionTarget = nil; notificationWorker = nil
-        }
+        .onChange(of: sessionID) { _, _ in clearHostNavigation() }
+    }
+
+    private func clearHostNavigation() {
+        channelsSession = nil
+        showPairing = false
+        section = nil
+        questionTarget = nil
+        notificationWorker = nil
+        workerQuestion = nil
+        notificationRoutine = nil
+        activityProject = nil
+        store.jumpTarget = nil
+        showBrowser = false
+        if browser.started { browser.stop() }
+        browser = BrowserModel()
     }
 
     @ViewBuilder private var moreMenu: some View {
@@ -163,6 +197,7 @@ struct RootView: View {
         guard let instance = items?.first(where: { $0.name == "instance" })?.value,
               instance == store.connection?.instanceId,
               let key = items?.first(where: { $0.name == "project" })?.value else { return }
+        channelsSession = nil
         showBrowser = false; section = nil; notificationWorker = nil; notificationRoutine = nil
         if let group = store.projectActivity.first(where: { $0.id == key }) { activityProject = group }
         else if key.hasPrefix("thread:") {
@@ -183,6 +218,7 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
+        channelsSession = nil
         activityProject = nil; section = nil; showBrowser = false
         notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil

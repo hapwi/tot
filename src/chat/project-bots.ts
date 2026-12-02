@@ -72,8 +72,8 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
   const closed = thread.deletedAt || thread.archivedAt || thread.settledAt || thread.settledOverride === "settled";
   const status = closed ? "closed" : thread.activityRunStatus ?? thread.status;
   const request = !closed && thread.pendingRuntimeRequest?.kind;
-  const attention = request === "user_input" ? "question" :
-    request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" : undefined;
+  const attention = request === "user_input" ? "question" as const :
+    request && ["command", "file-read", "file-change", "permission"].includes(request) ? "approval" as const : undefined;
   const stop = thread.latestRunId && (status === "cancelled" || status === "interrupted")
     ? store.get(`stopped-run:${thread.latestRunId}`) : null;
   const instance = thread.modelSelection?.instanceId ?? thread.providerInstanceId;

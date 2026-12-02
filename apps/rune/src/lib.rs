@@ -1,80 +1,188 @@
 mod host;
+mod transcript;
 pub use host::Connection;
-use host::{Channel, Host, Message};
-use rune::{
-    App, AppSpec, Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input,
-    tok::{self, type_},
+use host::{Catalog, Host};
+mod workspace_view;
+use rune::{App, AppSpec, Latest, TextEdit, Tx};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
 };
-use std::{collections::HashMap, time::Duration};
+use transcript::Message;
+use workspace_view::view;
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 enum Page {
     #[default]
     Main,
     Project(String),
-    Worker(String, String),
+    Worker {
+        project: String,
+        thread: String,
+    },
 }
-struct Workspace {
-    channels: Vec<Channel>,
-    messages: Vec<Message>,
+#[derive(PartialEq, Eq)]
+enum History {
+    Main,
+    Thread(String, bool),
+    Empty,
+    Unavailable,
 }
+
 struct State {
     host: Host,
     page: Page,
-    workspace: Workspace,
+    catalog: Catalog,
+    orb: rune::Pixels,
+    marks: HashMap<String, Option<rune::Image>>,
+    loading_marks: HashMap<String, Latest<Option<rune::Image>>>,
+    messages: Vec<Message>,
+    recent: VecDeque<(History, Vec<Message>)>,
+    worker_title: String,
     editor: TextEdit,
     drafts: HashMap<Page, String>,
     receipts: HashMap<Page, (String, String)>,
     sidebar: bool,
-    error: String,
-    delivery_error: String,
-    refresh: Latest<Result<Workspace, String>>,
-    sending: bool,
+    in_flight: bool,
+    desktop_navigation: bool,
+    project_filter: TextEdit,
+    expanded_messages: HashSet<String>,
+    embedded: bool,
+    can_chat: bool,
+    catalog_error: Option<String>,
+    history_error: Option<String>,
+    delivery_errors: HashMap<Page, String>,
+    refresh: Latest<Result<Catalog, String>>,
+    history: Latest<Result<Vec<Message>, String>>,
+    wake: Option<rune::Waker>,
     next_read: f64,
-    delivery: Latest<(Page, String, Result<(), String>)>,
+    deliveries: HashMap<Page, Latest<(String, Result<(), String>)>>,
 }
 impl State {
-    fn load(&self) {
+    fn target(&self) -> History {
+        let project = |id: &str| self.catalog.project_bots.iter().find(|c| c.id == id);
+        match &self.page {
+            Page::Main if self.embedded => History::Empty,
+            Page::Main => History::Main,
+            Page::Project(id) => match project(id) {
+                Some(c) => c
+                    .thread_id
+                    .as_ref()
+                    .map_or(History::Empty, |t| History::Thread(t.clone(), true)),
+                None => History::Unavailable,
+            },
+            Page::Worker {
+                project: id,
+                thread,
+            } if project(id).is_some() => History::Thread(thread.clone(), false),
+            Page::Worker { .. } => History::Unavailable,
+        }
+    }
+    fn load(&mut self) {
         let host = self.host.clone();
-        self.refresh.request(self.page.clone(), move |page| {
-            let channels = host.channels()?;
-            let messages = match page {
-                Page::Main => host.history(None)?,
-                Page::Worker(id, _) => host.history(Some(&id))?,
-                Page::Project(id) => match channels.iter().find(|c| c.id == id) {
-                    Some(c) => match c.thread_id.as_deref() {
-                        Some(id) => host.history(Some(id))?,
-                        None => vec![],
-                    },
-                    None => return Err("This project channel is unavailable.".into()),
-                },
-            };
-            Ok(Workspace { channels, messages })
-        });
+        match self.target() {
+            target @ (History::Main | History::Thread(..)) => {
+                self.history.request(target, move |target| match target {
+                    History::Main => host.history(None, false),
+                    History::Thread(thread, project) => host.history(Some(&thread), project),
+                    _ => unreachable!(),
+                })
+            }
+            target => {
+                self.history.cancel();
+                self.messages.clear();
+                self.history_error = (target == History::Unavailable)
+                    .then(|| "This project channel is unavailable.".into());
+            }
+        }
+    }
+    fn refresh_catalog(&self) {
+        let host = self.host.clone();
+        self.refresh.request((), move |_| host.catalog());
+    }
+    fn refreshed(&mut self, result: Result<Catalog, String>) {
+        match result {
+            Ok(catalog) => {
+                let previous = self.target();
+                self.catalog = catalog;
+                for channel in &self.catalog.project_bots {
+                    if let Some(id) = &channel.project_id
+                        && !channel.self_source
+                        && !self.marks.contains_key(id)
+                        && !self.loading_marks.contains_key(id)
+                    {
+                        let job = Latest::default();
+                        if let Some(wake) = &self.wake {
+                            job.set_waker(wake.clone());
+                        }
+                        let host = self.host.clone();
+                        job.request(id.clone(), move |id| host.project_mark(&id));
+                        self.loading_marks.insert(id.clone(), job);
+                    }
+                }
+                self.catalog_error = None;
+                if self.target() != previous {
+                    self.messages.clear();
+                    self.load();
+                }
+            }
+            Err(error) => self.catalog_error = Some(format!("Couldn’t refresh channels. {error}")),
+        }
     }
     fn open(&mut self, page: Page) {
         self.sidebar = false;
+        self.in_flight = false;
         if self.page == page {
             return;
         }
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
         self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
+        if let Page::Worker { project, thread } = &page {
+            self.worker_title = self
+                .catalog
+                .project_bots
+                .iter()
+                .find(|c| &c.id == project)
+                .and_then(|c| c.workers.iter().find(|w| &w.thread_id == thread))
+                .map(|w| w.title.clone())
+                .unwrap_or_else(|| "Worker".into());
+        }
+        if !self.messages.is_empty() {
+            self.recent
+                .push_back((self.target(), std::mem::take(&mut self.messages)));
+            if self.recent.len() > 8 {
+                self.recent.pop_front();
+            }
+        }
+        self.expanded_messages.clear();
         self.page = page;
-        self.workspace.messages.clear();
-        self.error.clear();
-        self.delivery_error.clear();
+        let target = self.target();
+        self.messages = self
+            .recent
+            .iter()
+            .position(|(route, _)| *route == target)
+            .and_then(|i| self.recent.remove(i))
+            .map(|(_, messages)| messages)
+            .unwrap_or_default();
+        self.history_error = None;
         self.load();
     }
     fn send(&mut self) {
         let text = self.editor.text.trim().to_owned();
-        if self.sending || text.is_empty() || text.chars().count() > 20000 {
+        if !self.can_chat
+            || self.deliveries.contains_key(&self.page)
+            || text.is_empty()
+            || text.chars().count() > 20000
+        {
             return;
         }
         let recipient = match &self.page {
             Page::Main => None,
-            Page::Project(id) => Some(id.clone()),
-            Page::Worker(..) => return,
+            Page::Project(id) if self.catalog.project_bots.iter().any(|c| c.id == *id) => {
+                Some(id.clone())
+            }
+            _ => return,
         };
         let id = self
             .receipts
@@ -85,335 +193,188 @@ impl State {
         self.receipts
             .insert(self.page.clone(), (text.clone(), id.clone()));
         let host = self.host.clone();
-        self.sending = true;
-        self.delivery_error.clear();
-        self.delivery.request(self.page.clone(), move |page| {
+        self.delivery_errors.remove(&self.page);
+        let pending = Latest::default();
+        if let Some(wake) = &self.wake {
+            pending.set_waker(wake.clone());
+        }
+        pending.request((), move |_| {
             let result = host.send(recipient.as_deref(), &text, &id);
-            (page, text, result)
+            (text, result)
         });
+        self.deliveries.insert(self.page.clone(), pending);
+    }
+    fn delivered(&mut self, page: Page, sent: String, result: Result<(), String>) {
+        self.deliveries.remove(&page);
+        match result {
+            Ok(()) => {
+                self.receipts.remove(&page);
+                if self.page == page && self.editor.text.trim() == sent {
+                    self.editor = TextEdit::new("");
+                }
+                if self
+                    .drafts
+                    .get(&page)
+                    .is_some_and(|draft| draft.trim() == sent)
+                {
+                    self.drafts.remove(&page);
+                }
+                if self.page == page {
+                    self.load();
+                }
+            }
+            Err(error) => {
+                self.delivery_errors.insert(page, error);
+            }
+        }
     }
 }
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(result) = s.refresh.take() {
-        match result {
-            Ok(work) => {
-                s.workspace = work;
-                s.error.clear();
-            }
-            Err(e) => s.error = e,
-        };
-        s.next_read = now + 5.0;
+        s.refreshed(result);
         changed = true;
     }
-    if let Some((page, sent, result)) = s.delivery.take() {
-        s.sending = false;
+    if let Some(result) = s.history.take() {
         match result {
-            Ok(()) => {
-                s.receipts.remove(&page);
-                if s.page == page && s.editor.text.trim() == sent {
-                    s.editor = TextEdit::new("");
-                }
-                if s.drafts
-                    .get(&page)
-                    .is_some_and(|draft| draft.trim() == sent)
-                {
-                    s.drafts.remove(&page);
-                }
-                s.load();
+            Ok(messages) => {
+                s.messages = messages;
+                s.history_error = None;
             }
-            Err(e) => s.delivery_error = e,
+            Err(error) => s.history_error = Some(error),
         }
         changed = true;
     }
-    if now >= s.next_read && !s.refresh.is_pending() {
-        s.load();
+    s.loading_marks.retain(|id, job| {
+        if let Some(mark) = job.take() {
+            s.marks.insert(id.clone(), mark);
+            changed = true;
+            return false;
+        }
+        true
+    });
+    let finished: Vec<_> = s
+        .deliveries
+        .iter()
+        .filter_map(|(page, pending)| pending.take().map(|result| (page.clone(), result)))
+        .collect();
+    for (page, (sent, result)) in finished {
+        s.delivered(page, sent, result);
+        changed = true;
+    }
+    if now >= s.next_read {
+        if !s.refresh.is_pending() {
+            s.refresh_catalog();
+        }
+        if !s.history.is_pending() {
+            s.load();
+        }
         s.next_read = now + 5.0;
     }
     tx.wake_after(Duration::from_secs(5));
     changed
 }
-fn nav_button(label: String, page: Page, s: &State, dark: bool) -> El {
-    let theme = tok::theme(dark);
-    let selected = s.page == page;
-    let mut item = el()
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .h(44.)
-        .w_full()
-        .px(12.)
-        .justify_center()
-        .radius(6.)
-        .child(text(label).font(type_::LABEL).color(theme.text))
-        .on_press(move |s: &mut State| s.open(page.clone()));
-    if selected {
-        item = item.fill(theme.control_off);
-    }
-    item
-}
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
-    let theme = tok::theme(dark);
-    let narrow = cx.window_size().0 < 720.;
-    let [top, right, bottom, left] = cx.safe_area();
-    let mut nav = col()
-        .key("channels")
-        .h_full()
-        .w(if narrow {
-            cx.window_size().0 - left - right
-        } else {
-            220.
-        })
-        .px(12.)
-        .gap(3.)
-        .fill(theme.card)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    nav = nav
-        .child(nav_button("Tot".into(), Page::Main, s, dark))
-        .child(
-            text("Project channels")
-                .font(type_::LABEL)
-                .color(theme.text_secondary)
-                .pt(14.),
-        );
-    for c in &s.workspace.channels {
-        let active = c
-            .workers
-            .iter()
-            .filter(|w| {
-                matches!(
-                    w.status.as_str(),
-                    "preparing" | "pending" | "queued" | "starting" | "running" | "waiting"
-                )
-            })
-            .count();
-        let label = if c.attention.is_some() {
-            format!("{} · Needs you", c.name)
-        } else if active > 0 {
-            format!("{} · {} active", c.name, active)
-        } else if c.working {
-            format!("{} · Working", c.name)
-        } else {
-            c.name.clone()
-        };
-        nav = nav.child(nav_button(label, Page::Project(c.id.clone()), s, dark));
-    }
-    nav = nav.child(
-        text("In progress")
-            .font(type_::LABEL)
-            .color(theme.text_secondary)
-            .pt(14.),
-    );
-    let mut has_work = false;
-    for c in &s.workspace.channels {
-        for w in &c.workers {
-            if !matches!(
-                w.status.as_str(),
-                "preparing" | "pending" | "queued" | "starting" | "running" | "waiting" | "paused"
-            ) {
-                continue;
-            }
-            has_work = true;
-            nav = nav.child(nav_button(
-                format!(
-                    "{} · {} · {}",
-                    w.title,
-                    c.name,
-                    match w.status.as_str() {
-                        "running" => "Working",
-                        "paused" => "Paused",
-                        "waiting" => "Waiting",
-                        _ => "Starting",
-                    }
-                ),
-                Page::Worker(w.thread_id.clone(), w.title.clone()),
-                s,
-                dark,
-            ));
-        }
-    }
-    if !has_work {
-        nav = nav.child(
-            text(
-                if s.refresh.is_pending() && s.workspace.channels.is_empty() {
-                    "Loading…"
-                } else if !s.error.is_empty() {
-                    "Activity unavailable"
-                } else {
-                    "No active work"
-                },
-            )
-            .font(type_::LABEL)
-            .color(theme.text_secondary),
-        );
-    }
-    let title = match &s.page {
-        Page::Main => "Tot",
-        Page::Worker(_, title) => title.as_str(),
-        Page::Project(id) => s
-            .workspace
-            .channels
-            .iter()
-            .find(|c| &c.id == id)
-            .map(|c| c.name.as_str())
-            .unwrap_or("Project"),
-    };
-    let mut header = row().h(46.).gap(12.);
-    if narrow {
-        header = header.child(
-            el().role("button")
-                .label("Open channels")
-                .focusable(true)
-                .h(44.)
-                .px(8.)
-                .child(
-                    text("Channels")
-                        .font(type_::LABEL)
-                        .color(theme.text_secondary),
-                )
-                .on_press(|s: &mut State| s.sidebar = true),
-        );
-    }
-    header = header.child(text(title.to_owned()).font(type_::TITLE).color(theme.text));
-    let mut transcript = col()
-        .key("transcript")
-        .grow(1.)
-        .shrink()
-        .w_full()
-        .gap(14.)
-        .scroll(ScrollSpec { stick_bottom: true });
-    for m in &s.workspace.messages {
-        let speaker = if m.role == "user" { "You" } else { title };
-        let visible = m.text.split("\n\n<tot-act-as>").next().unwrap_or("").trim();
-        if visible.is_empty() {
-            continue;
-        }
-        transcript = transcript.child(
-            col()
-                .w_full()
-                .gap(4.)
-                .child(
-                    text(speaker.to_owned())
-                        .font(type_::LABEL)
-                        .color(theme.text_secondary),
-                )
-                .child(
-                    text(visible.to_owned())
-                        .font(type_::BODY)
-                        .color(theme.text)
-                        .w_full(),
-                ),
-        );
-    }
-    let mut body = col()
-        .grow(1.)
-        .shrink()
-        .h_full()
-        .px(16.)
-        .gap(8.)
-        .child(header)
-        .child(transcript);
-    for error in [&s.error, &s.delivery_error] {
-        if !error.is_empty() {
-            body = body.child(
-                text(error.to_owned())
-                    .font(type_::LABEL)
-                    .color(theme.text_secondary),
-            );
-        }
-    }
-    if !matches!(s.page, Page::Worker(..)) {
-        body = body.child(
-            row()
-                .w_full()
-                .gap(8.)
-                .child(
-                    text_input(&s.editor, type_::BODY)
-                        .key("message")
-                        .label(format!("Message {title}"))
-                        .placeholder(format!("Message {title}"), theme.text_secondary)
-                        .color(theme.text)
-                        .grow(1.)
-                        .shrink()
-                        .h(44.)
-                        .px(10.)
-                        .radius(8.)
-                        .fill(theme.card)
-                        .on_edit(|s: &mut State| &mut s.editor)
-                        .on_submit(|s: &mut State, _| s.send()),
-                )
-                .child(
-                    el().role("button")
-                        .label("Send message")
-                        .focusable(true)
-                        .h(44.)
-                        .px(10.)
-                        .center()
-                        .child(
-                            text(if s.sending { "Sending…" } else { "Send" })
-                                .font(type_::LABEL)
-                                .color(theme.text),
-                        )
-                        .on_press(|s: &mut State| s.send()),
-                ),
-        );
-    }
-    let mut root = row()
-        .w_full()
-        .h_full()
-        .fill(theme.bg)
-        .pt(top + 6.)
-        .pl(left)
-        .pr(right)
-        .pb(bottom.max(cx.keyboard_inset()) + 6.);
-    if !narrow || s.sidebar {
-        root = root.child(nav);
-    }
-    if !narrow || !s.sidebar {
-        root = root.child(body);
-    }
-    root
-}
-fn workspace(connection: Connection) -> Result<App<State>, String> {
-    let host = Host::new(connection)?;
+fn workspace(host: Host, embedded: bool, can_chat: bool, desktop_navigation: bool) -> App<State> {
     let spec = AppSpec {
         fonts: &[
+            include_bytes!("../../native/Shared/Resources/Fonts/Inter-Regular.ttf"),
+            include_bytes!("../../native/Shared/Resources/Fonts/Inter-Medium.ttf"),
             include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Regular.ttf"),
             include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Medium.ttf"),
         ],
-        families: ("OpenMono", "OpenMono"),
+        families: ("Inter", "OpenMono"),
         setup: Some(|s: &mut State, w| {
             s.refresh.set_waker(w.clone());
-            s.delivery.set_waker(w);
+            s.history.set_waker(w.clone());
+            s.wake = Some(w);
+            s.refresh_catalog();
             s.load();
         }),
         poll: Some(poll),
         ..AppSpec::new("Tot", (960., 680.), || unreachable!(), view)
     };
-    Ok(App::new(spec).init(move || State {
-        host,
-        page: Page::Main,
-        workspace: Workspace {
-            channels: vec![],
+    App::new(spec).init(move || {
+        let mut state = State::new(host, embedded, can_chat);
+        state.desktop_navigation = desktop_navigation;
+        state
+    })
+}
+impl State {
+    fn new(host: Host, embedded: bool, can_chat: bool) -> Self {
+        let (width, height, rgba) =
+            rune::image::png_rgba_bytes(include_bytes!("../../../public/assets/tot-marble.png"))
+                .expect("bundled Tot artwork");
+        Self {
+            orb: rune::Pixels::from_rgba(width, height, rgba),
+            marks: HashMap::new(),
+            loading_marks: HashMap::new(),
+            host,
+            embedded,
+            can_chat,
+            page: Page::Main,
+            catalog: Catalog::default(),
             messages: vec![],
-        },
-        editor: TextEdit::new(""),
-        drafts: HashMap::new(),
-        receipts: HashMap::new(),
-        sidebar: cfg!(target_os = "ios"),
-        error: String::new(),
-        delivery_error: String::new(),
-        refresh: Latest::default(),
-        sending: false,
-        next_read: 5.,
-        delivery: Latest::default(),
-    }))
+            recent: VecDeque::new(),
+            worker_title: String::new(),
+            editor: TextEdit::new(""),
+            drafts: HashMap::new(),
+            receipts: HashMap::new(),
+            sidebar: embedded,
+            in_flight: false,
+            desktop_navigation: false,
+            project_filter: TextEdit::new(""),
+            expanded_messages: HashSet::new(),
+            catalog_error: None,
+            history_error: None,
+            delivery_errors: HashMap::new(),
+            refresh: Latest::default(),
+            wake: None,
+            history: Latest::default(),
+            next_read: 5.,
+            deliveries: HashMap::new(),
+        }
+    }
 }
 pub fn run(connection: Connection) -> Result<(), String> {
-    workspace(connection)?.run();
+    workspace(Host::new(connection, None)?, false, true, false).run();
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct PairedConnection {
+    #[serde(flatten)]
+    connection: Connection,
+    origin: Option<String>,
+    scopes: Option<Vec<String>>,
+    #[serde(default, rename = "desktopNavigation")]
+    desktop_navigation: bool,
+}
+impl PairedConnection {
+    fn host(self) -> Result<(Host, bool), String> {
+        if self
+            .scopes
+            .as_ref()
+            .is_some_and(|scopes| !scopes.iter().any(|s| s == "read"))
+        {
+            return Err("Read access is required.".into());
+        }
+        let can_chat = self
+            .scopes
+            .as_ref()
+            .is_none_or(|scopes| scopes.iter().any(|s| s == "chat:write"));
+        Ok((
+            Host::new(self.connection, self.origin.as_deref())?,
+            can_chat,
+        ))
+    }
+}
+/// Starts the desktop workspace using the connection supplied by its launcher.
+pub fn run_from_reader(reader: impl std::io::Read) -> Result<(), String> {
+    let record: PairedConnection =
+        serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
+    let navigation = record.desktop_navigation;
+    let (host, can_chat) = record.host()?;
+    workspace(host, false, can_chat, navigation).run();
     Ok(())
 }
 
@@ -425,9 +386,13 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize) -> *mut st
         return std::ptr::null_mut();
     }
     let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-    serde_json::from_slice(bytes)
+    serde_json::from_slice::<PairedConnection>(bytes)
         .ok()
-        .and_then(|record| workspace(record).ok())
+        .and_then(|record| record.host().ok())
+        .map(|(host, can_chat)| workspace(host, true, can_chat, false))
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())
 }
+
+#[cfg(test)]
+mod tests;

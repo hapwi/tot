@@ -62,7 +62,7 @@ struct MarkdownView: View, Equatable {
                 } else {
                     Link().foregroundStyle(.tint).underline()
                 }
-                CodeBlock().font(.system(.footnote, design: .monospaced))
+                CodeBlock().font(.custom("OpenMono-Regular", size: 13, relativeTo: .footnote))
                     .foregroundStyle(theme.foreground).background(theme.muted).cornerRadius(12)
             }
             .markdownCodeBlockLayout(.scrollable)

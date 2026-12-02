@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+- Rune Project Channels has one searchable project sidebar and a dedicated In flight view for workers. Main chat, Usage and Settings are reachable from Channels. Chat uses Inter for conversation and navigation, OpenMono for code, expandable long messages and clickable Markdown links. On desktop, Project Channels uses the paired host and closes when the host connection changes. On iPhone, Back returns from Project Channels to chat, and switching hosts clears the previous channel view.
+
 - Project workers share the registered local checkout, inherit the selected editing access and can install project dependencies themselves. Foundry records local checkpoints, and project-scoped cleanup preserves the checkout and other projects’ history.
 
-- Project channels put the main Tot conversation, project bots and active workers in one sidebar. Open a channel to message its project bot or select a worker to read the task. Desktop and iPhone also have a native Rune channels view. Tot now bundles OpenMono for its interface.
+- Project channels put the main Tot conversation, project bots and active workers in one sidebar. Open a channel to message its project bot or select a worker to read the task. Desktop and iPhone also have a native Rune channels view. Tot bundles OpenMono for code.
 
 - Project chats show your original message. Project bots recall relevant memory when needed and can answer questions about the checkout by reading its files directly.
 

@@ -189,6 +189,7 @@ export type DesktopBridge = {
   setMiniChatShortcut?(enabled: boolean): Promise<void>;
   subscribeWorkbenchShortcut?(
     listener: (shortcut:
+      | import("../../../desktop/rune-workspace.ts").WorkspaceDestination
       | "close-tab"
       | "new-browser-tab"
       | "show-browser-toolbar"

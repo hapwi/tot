@@ -237,7 +237,7 @@ struct ConversationView: View {
             .onChange(of: questionTarget, initial: true) { _, key in
                 if let key { dockFocus = key; questionTarget = nil }
             }
-            .onChange(of: store.jumpTarget) { _, target in
+            .onChange(of: store.jumpTarget, initial: true) { _, target in
                 // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
                 guard let target else { return }
                 store.jumpTarget = nil

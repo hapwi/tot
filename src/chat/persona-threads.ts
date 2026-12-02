@@ -102,7 +102,7 @@ const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Ru
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "paused"> & {
   threadId: string;
   parentThreadId: string;
   title: string;
@@ -212,7 +212,7 @@ export class PersonaThreads {
   private titles = new Map<string, string>();
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
-  private projectWorkers = new Map<string, Pick<LiveProjectWorker, "threadId" | "title" | "status" | "startedAt" | "driverKind">[]>();
+  private projectWorkers = new Map<string, Omit<LiveProjectWorker, "parentThreadId" | "runId">[]>();
   private workspaceWorkers: Map<string, WorkspaceWorker> | null = null;
   private liveProjectWorkers: Map<string, LiveProjectWorker> | null = null;
 
@@ -315,9 +315,7 @@ export class PersonaThreads {
     const workers = this.liveProjectWorkers
       ? [...this.liveProjectWorkers.values()]
           .filter((worker) => rootIds.has(worker.parentThreadId))
-          .map(({ threadId, title, status, runId, startedAt, driverKind }) => ({
-            threadId, title, status, runId, startedAt, driverKind,
-          }))
+          .map(({ parentThreadId: _parent, ...worker }) => worker)
       : [
           ...new Map(
             pending.flatMap((item) =>
@@ -328,7 +326,7 @@ export class PersonaThreads {
           ).values(),
         ];
     const waitingParents = new Set(this.liveProjectWorkers
-      ? [...this.liveProjectWorkers.values()].map((worker) => worker.parentThreadId)
+      ? [...this.liveProjectWorkers.values()].filter((worker) => !worker.paused && ACTIVE.includes(worker.status)).map((worker) => worker.parentThreadId)
       : pending.filter((item) => this.projectWorkers.get(item.messageId)?.some(
           (worker) => ACTIVE.includes(worker.status),
         )).map((item) => item.threadId));
@@ -964,19 +962,11 @@ export class PersonaThreads {
     return Boolean(owner && (owner.projectBot || (!thread.activeRunId && thread.pullRequests?.length)));
   }
 
-  private liveProjectWorker(thread: ShellThread): LiveProjectWorker | undefined {
-    const parentThreadId = thread.lineage.parentThreadId;
-    const status = thread.activityRunStatus ?? thread.status;
-    if (
-      !parentThreadId?.startsWith("tot-project-bot:") ||
-      thread.lineage.relationshipToParent !== "subagent" ||
-      thread.archivedAt ||
-      thread.deletedAt ||
-      thread.settledAt ||
-      thread.settledOverride === "settled" ||
-      !ACTIVE.includes(status)
-    )
-      return;
+  private liveProjectWorker(thread: ShellThread, state: WorkspaceWorker | null): LiveProjectWorker | undefined {
+    if (!state || !state.parent.startsWith("tot-project-bot:")) return;
+    const { parent: parentThreadId, run } = state;
+    const { status, attention, paused } = run;
+    if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused)) return;
     const owner = this.actAs.threadOwner(parentThreadId);
     if (!owner?.projectBot || owner.projectId !== thread.projectId) return;
     return {
@@ -984,8 +974,10 @@ export class PersonaThreads {
       parentThreadId,
       title: thread.title || "Worker thread",
       status,
+      ...(attention ? { attention } : {}),
+      ...(paused ? { paused } : {}),
       runId: thread.activeRunId,
-      startedAt: thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? null,
+      startedAt: run.startedAt,
       driverKind: this.main.store.get("chat-catalog")?.providers.find(
         (provider) => provider.instanceId === thread.providerInstanceId,
       )?.driver ?? null,
@@ -1033,7 +1025,7 @@ export class PersonaThreads {
         observeBrowser(thread);
         const state = workspaceWorkerState(this.main.store, thread);
         if (state) this.workspaceWorkers.set(thread.id, state);
-        const worker = this.liveProjectWorker(thread);
+        const worker = this.liveProjectWorker(thread, state);
         if (worker) workers.set(worker.threadId, worker);
       }
       const hadWorkers = this.liveProjectWorkers?.size ?? this.projectWorkers.size;
@@ -1059,7 +1051,7 @@ export class PersonaThreads {
         else this.workspaceWorkers?.delete(item.thread.id);
       }
       const changedBot = item.location === "active" && observeBot(item.thread);
-      const worker = item.location === "active" ? this.liveProjectWorker(item.thread) : undefined;
+      const worker = this.liveProjectWorker(item.thread, state);
       if (!worker) {
         if (workers.delete(item.thread.id) || changedWorker || changedBot) this.actAs.changed();
       } else if (JSON.stringify(worker) !== JSON.stringify(workers.get(worker.threadId))) {

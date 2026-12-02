@@ -17,12 +17,18 @@ function connection(value: string) {
   return { mode: origin.startsWith("https:") ? "remote" : "local", origin };
 }
 
-export async function savedConnection() {
+export async function savedConnection(): Promise<ServiceConnection | null> {
   if (process.env.TOT_DESKTOP_SERVICE) return connection(process.env.TOT_DESKTOP_SERVICE);
   try {
     const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
     const selected = connection(saved.origin);
     if (saved.mode === "host" && selected.mode === "local") return { ...selected, mode: "host" };
+    if (
+      selected.mode === "remote" &&
+      typeof saved.pairedInstanceId === "string" &&
+      saved.pairedInstanceId
+    )
+      return { ...selected, pairedInstanceId: saved.pairedInstanceId };
     return selected;
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
@@ -31,7 +37,7 @@ export async function savedConnection() {
   return null;
 }
 
-export type ServiceConnection = { mode: string; origin: string };
+export type ServiceConnection = { mode: string; origin: string; pairedInstanceId?: string };
 let pending: Promise<ServiceConnection | null> | null;
 export function chooseConnection(
   parent?: BrowserWindow | null,
@@ -79,6 +85,7 @@ export function chooseConnection(
             "TOT_DESKTOP_SERVICE overrides this launch. Remove that environment override before changing the saved connection.",
           );
         let next: ServiceConnection;
+        let pairedInstanceId: string | undefined;
         if (value === "host") next = await openLocalHost();
         else if (typeof value === "string" && value.includes("tot-pair=")) {
           const invitation = readPairingLink(value);
@@ -133,9 +140,16 @@ export function chooseConnection(
             path: "/",
           });
           next = connection(endpoint);
-        } else next = connection(value);
+          pairedInstanceId = invitation.instanceId;
+        } else {
+          next = connection(value);
+          const previous = await savedConnection();
+          if (previous?.origin === next.origin) pairedInstanceId = previous.pairedInstanceId;
+        }
         const staged = `${settingsPath()}.next`;
-        await writeFile(staged, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+        await writeFile(staged, JSON.stringify({ ...next, pairedInstanceId }, null, 2) + "\n", {
+          mode: 0o600,
+        });
         await rename(staged, settingsPath());
         result = next;
         setup.close();

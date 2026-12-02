@@ -37,6 +37,7 @@ platforms = {
         'target': 'Tot iOS',
         'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')) + [activity_attributes],
         'resources': [tot_license, 'Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
+                      'Shared/Resources/Fonts/Inter-Regular.ttf', 'Shared/Resources/Fonts/Inter-Medium.ttf', 'Shared/Resources/Fonts/LICENSE.txt',
                       'Shared/Resources/Fonts/OpenMono-Regular.ttf', 'Shared/Resources/Fonts/OpenMono-Medium.ttf', 'Shared/Resources/Fonts/OpenMono-OFL.txt',
                       'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
         'plain': ['iOS/Resources/Info.plist', 'iOS/Tot.entitlements'],
