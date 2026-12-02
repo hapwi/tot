@@ -68,6 +68,8 @@
 
 ## 0.77.1 candidate
 
+- Foundry can open a new app from uncommitted working files and expand a partial import before edits begin.
+
 - Project bots can find the checkout when a dev server has no Foundry assignment. The browser shows a verified private IP link when a running dev server rejects its Tailnet hostname.
 - Project bots get clearer handoff guidance when an active worker owns a different task, so a decision about one part of a request can be handled while other work proceeds.
 

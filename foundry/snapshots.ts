@@ -316,10 +316,15 @@ export function importPaths(store: Store, root: string, paths: unknown[]) {
 }
 
 /** Default managed teams share the tracked working files, including local edits. */
-export function importTrackedFiles(store: Store, root: string) {
+export function importTrackedFiles(store: Store, root: string, includeUntracked = false) {
   let listing: Buffer;
   try {
-    listing = execFileSync("git", ["--no-optional-locks", "-C", root, "ls-files", "--cached", "-z", "--", "."], {
+    const untracked = includeUntracked
+      ? ["--others", "--exclude-standard", "--exclude=node_modules/", "--exclude=.env",
+         "--exclude=.env.*",
+         "--exclude=.npmrc", "--exclude=.envrc", "--exclude=.netrc", "--exclude=*.pem", "--exclude=*.key", "--exclude=*.p8"]
+      : [];
+    listing = execFileSync("git", ["--no-optional-locks", "-C", root, "ls-files", "--cached", ...untracked, "-z", "--", "."], {
       timeout: 15000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     });
   } catch {
