@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.77.1 candidate
+## 0.77.1 - 2026-12-02
+
+Published as [`v0.77.1`](https://github.com/hapwi/tot/releases/tag/v0.77.1) from `5039a5cc8e5adc94e6a243296f2fb8fc6f7183f6`. GitHub release `465726294` was marked Latest stable with twelve verified assets.
 
 - Foundry can open a new app from uncommitted working files and expand a partial import before edits begin.
 
