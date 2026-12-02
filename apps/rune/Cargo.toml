@@ -1,0 +1,27 @@
+[package]
+name = "tot-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+uuid = { version = "1", features = ["v4"] }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e598e8f9b29460df2595942e1da8cd5388531740" }

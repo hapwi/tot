@@ -8,6 +8,7 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
+    @State private var showChannels = false
     @State private var questionTarget: String?
     @State private var activityLink: URL?
     @State private var activityProject: ProjectActivity?
@@ -36,6 +37,9 @@ struct RootView: View {
                     .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Channels", systemImage: "sidebar.left") { showChannels = true }
+                        }
                         // Principal centers on the screen, not between the leading and trailing items.
                         ToolbarItem(placement: .principal) {
                             // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
@@ -53,6 +57,15 @@ struct RootView: View {
                             moreMenu
                         }.sharedBackgroundVisibility(.hidden)
                     }
+            }
+        }
+        .sheet(isPresented: $showChannels) {
+            if let connection = store.connection {
+                NavigationStack {
+                    RuneWorkspaceView(connection: connection)
+                        .id(connection.deviceId)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showChannels = false } } }
+                }
             }
         }
         .sheet(item: $section) { selected in
@@ -115,7 +128,7 @@ struct RootView: View {
             }
         }
         .onChange(of: store.connection?.deviceId) { _, _ in
-            showPairing = false; section = nil; questionTarget = nil; notificationWorker = nil
+            showChannels = false; showPairing = false; section = nil; questionTarget = nil; notificationWorker = nil
         }
     }
 

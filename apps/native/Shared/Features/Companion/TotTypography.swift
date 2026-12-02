@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The same two Inter weights as the desktop, retaining native Dynamic Type scaling.
+/// The same two Open Mono weights as the desktop, retaining native Dynamic Type scaling.
 extension Font {
     static func tot(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {
         let size: CGFloat
@@ -21,13 +21,13 @@ extension Font {
         @unknown default: (size, heading) = (17, false)
         }
         let medium = weight == .medium || (weight == nil && heading)
-        return .custom(medium ? "Inter-Medium" : "Inter-Regular", size: size, relativeTo: style)
+        return .custom(medium ? "OpenMono-Medium" : "OpenMono-Regular", size: size, relativeTo: style)
     }
 }
 
 enum TotTypography {
     static func uiFont(_ style: UIFont.TextStyle, size: CGFloat, medium: Bool = false) -> UIFont {
-        let font = UIFont(name: medium ? "Inter-Medium" : "Inter-Regular", size: size)
+        let font = UIFont(name: medium ? "OpenMono-Medium" : "OpenMono-Regular", size: size)
             ?? UIFont.systemFont(ofSize: size, weight: medium ? .medium : .regular)
         return UIFontMetrics(forTextStyle: style).scaledFont(for: font)
     }

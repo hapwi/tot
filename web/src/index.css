@@ -1,7 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/inter";
+@font-face { font-family: "Open Mono"; font-style: normal; font-weight: 100 499; font-display: swap; src: url("../../public/assets/OpenMono-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Open Mono"; font-style: normal; font-weight: 500 900; font-display: swap; src: url("../../public/assets/OpenMono-Medium.woff2") format("woff2"); }
 
 @custom-variant dark (&:is(.dark *));
 
@@ -352,7 +353,8 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-sans: "Open Mono", ui-monospace, monospace;
+  --font-mono: var(--font-sans);
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 500;
