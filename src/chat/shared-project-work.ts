@@ -88,7 +88,7 @@ export const sharedWorkTool: McpTool = {
           "Native worker target with providerInstanceId, model and optional options. Choose a supported Codex or Claude Agent instance, or omit to inherit the integration owner’s exact selection.",
       },
       paths: { type: "array", items: { type: "string" } },
-      source: { enum: ["working-tree"], description: "Use the registered checkout including local edits when this is the requested source." },
+      source: { enum: ["working-tree"], description: "Import the current project files, including non-ignored new app files. To expand an untouched partial import, open again with its current revision and omit paths." },
       sourceCommit: {
         type: "string",
         description:

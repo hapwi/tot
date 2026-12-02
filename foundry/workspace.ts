@@ -73,7 +73,7 @@ type FileDraft = DraftBase & {
   upload?: { base: string | null; parts: string[]; size: number };
   previous?: DraftBase[];
 };
-type SourceSeed = { paths: string[]; commit?: string; tracked?: true };
+type SourceSeed = { paths: string[]; commit?: string; tracked?: true; workingTree?: true };
 type Completion = { outcome: "reviewed" | "withdrawn"; evidence: string; runId: string; at: string };
 export type Assignment = {
   id: string;
@@ -466,6 +466,7 @@ export function sharedProjectWork(
       paths:
         managed && Array.isArray(args.paths) ? [...new Set(args.paths.map(projectPath))].sort() : [],
       ...(commit === undefined ? {} : { commit: commit.toLowerCase() }),
+      ...(args.source === "working-tree" && args.paths === undefined ? { workingTree: true as const } : {}),
       ...(managed && !fork && (!explicitSeed || (args.source === "working-tree" && args.paths === undefined)) ? { tracked: true as const } : {}),
     };
     const seedSnapshot = (parent: string | null) => {
@@ -479,7 +480,7 @@ export function sharedProjectWork(
         runId: actor.runId,
         files: seed.commit
           ? importCommit(store, sourceRoot, seed.commit, seed.paths, seed.tracked)
-          : seed.tracked ? importTrackedFiles(store, sourceRoot) : importPaths(store, sourceRoot, seed.paths),
+          : seed.tracked ? importTrackedFiles(store, sourceRoot, seed.workingTree) : importPaths(store, sourceRoot, seed.paths),
       }, actor);
     };
     return store.transaction(() => {
@@ -496,6 +497,8 @@ export function sharedProjectWork(
             return visible(old);
           throw new Error("Open a fresh managed workspace to fork a different snapshot.");
         }
+        if (seed.workingTree && old.source?.tracked && !old.source.commit && args.revision === undefined)
+          return visible(old);
         if (
           JSON.stringify(seed) === JSON.stringify(old.source) &&
           !(old.completed?.outcome === "withdrawn" && args.revision !== undefined)
@@ -507,9 +510,7 @@ export function sharedProjectWork(
           old.forkedFrom ||
           old.assignments.length ||
           previewStatus(store, old) ||
-          (old.completed
-            ? old.completed.outcome !== "withdrawn"
-            : snapshotRecord(store, old.head).files.length > 0)
+          (old.completed && old.completed.outcome !== "withdrawn")
         )
           throw new Error(
             "Keep the existing source and recorded work. Open a fresh managed workspace for a different source.",
@@ -517,7 +518,16 @@ export function sharedProjectWork(
         if (!seed.commit && !seed.tracked && !seed.paths.length)
           throw new Error("Provide source paths or a pinned commit to reseed this workspace.");
         revision(old);
-        old.initialSnapshot = old.head = seedSnapshot(old.head);
+        const next = seedSnapshot(old.head);
+        if (!old.completed) {
+          const previous = snapshotRecord(store, old.head).files;
+          const expanded = new Map(snapshotRecord(store, next).files.map((file) => [file.path, file]));
+          if (previous.length && (old.source?.commit !== seed.commit || previous.some((file) => {
+            const after = expanded.get(file.path);
+            return after?.blob !== file.blob || after.mode !== file.mode;
+          }))) throw new Error("Keep the existing source and recorded work. An expanded import must retain every existing file and its mode.");
+        }
+        old.initialSnapshot = old.head = next;
         old.source = seed;
         if (old.completed) {
           (old.withdrawalHistory ??= []).push(old.completed);

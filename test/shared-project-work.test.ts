@@ -176,6 +176,27 @@ test("a local-only Foundry workspace shares all tracked working files by default
   assert.deepEqual(source.call("open"), initial);
 });
 
+test("a working-tree import can widen to include the uncommitted app without replacing a saved file", (t) => {
+  const f = setup(t);
+  const team = managedSource(f);
+  mkdirSync(join(f.root, "src"));
+  writeFileSync(join(f.root, "src/main.tsx"), "export const game = true;");
+  writeFileSync(join(f.root, ".gitignore"), "cache/\n");
+  mkdirSync(join(f.root, "cache"));
+  writeFileSync(join(f.root, "cache/temp"), "ignore");
+  writeFileSync(join(f.root, ".env.local"), "ignore");
+  team.call("open", { source: "working-tree", paths: ["first.js"] });
+  const before = team.board();
+  writeFileSync(join(f.root, "first.js"), "different");
+  assert.throws(() => team.call("open", { source: "working-tree", revision: before.revision }), /retain every existing file/);
+  assert.deepEqual(team.board(), before);
+  writeFileSync(join(f.root, "first.js"), "unfinished user work");
+  team.call("open", { source: "working-tree", revision: before.revision });
+  const files = Reflect.get(team.call("tree"), "files").map((f: {path: string}) => f.path);
+  assert.deepEqual(files, [".gitignore", "first.js", "second.js", "src/main.tsx"]);
+  assert.deepEqual(team.call("open", { source: "working-tree" }), team.board());
+});
+
 test("new project work pins the remote default while in-flight work and local edits keep their source", async (t) => {
   const f = setup(t);
   const { runProjectWork } = await import("../foundry/actions.ts");
