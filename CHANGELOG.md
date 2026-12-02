@@ -66,7 +66,9 @@
 
 - Project bots keep new requests separate from worker handoffs and receive worker blockers in the right assignment. A chat reply alone no longer settles a project worker.
 
-## 0.77.0 candidate
+## 0.77.0 - 2026-12-02
+
+Published as [`v0.77.0`](https://github.com/hapwi/tot/releases/tag/v0.77.0) from `9897d314cb9051157c26d45cae4122d52428c3ea`. GitHub release `465713001` was marked Latest stable with twelve verified assets.
 
 - Ask your project bot to remove all secondary Git worktrees, including dirty or locked ones. Ask separately to delete local branches or include both in the same request. Tot keeps the main checkout.
 - “Reset Foundry to main” stops the project’s workspace workers, clears their workspaces and private snapshots, and starts the next workspace from local main. Files shared with another project stay available there.
