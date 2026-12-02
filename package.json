@@ -1,6 +1,6 @@
 {
   "name": "tot-companion",
-  "version": "0.76.5",
+  "version": "0.77.0",
   "private": true,
   "description": "A persistent local head developer and project lead.",
   "type": "module",
