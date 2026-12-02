@@ -3,7 +3,7 @@ import { Button as Row } from "@ui-sdk/react/button";
 import { ProjectFavicon } from "@/components/agent-task";
 import { Companion } from "@/components/companion";
 import { PanelLeftClose } from "@/components/icons";
-import { usePersonaSettings, refreshPersonas } from "@/lib/act-as";
+import { usePersonaSettings, recordProjectVisit } from "@/lib/act-as";
 import { activityTitle, isPausedWorker } from "@/lib/chat/background-activity";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { personaStatus, personaWorkerActive } from "@/lib/persona-presentation";
@@ -103,7 +103,10 @@ export function ChannelNavigation({
                 key={bot.id}
                 aria-current={selected === bot.id ? "page" : undefined}
                 className={cn(row, selected === bot.id && "bg-sidebar-accent font-medium")}
-                onClick={() => onSelect(bot.id)}
+                onClick={() => {
+                  onSelect(bot.id);
+                  recordProjectVisit({ id: bot.id });
+                }}
               >
                 <ProjectFavicon project={project} className="size-4" />
                 <span className="flex-1 truncate">{bot.name}</span>
@@ -164,6 +167,7 @@ export function ChannelNavigation({
                   key={agent.threadId}
                   className={row}
                   onClick={() => {
+                    if (agent.projectId && agent.environmentId) recordProjectVisit({ projectId: agent.projectId, environmentId: agent.environmentId });
                     nav?.thread(agent.threadId, agent.environmentId ?? undefined, agent);
                     onThreadOpen();
                   }}
@@ -188,6 +192,7 @@ export function ChannelNavigation({
               key={worker.threadId}
               className={row}
               onClick={() => {
+                recordProjectVisit({ id: bot.id });
                 nav?.thread(worker.threadId, session?.environmentId);
                 onThreadOpen();
               }}

@@ -242,7 +242,7 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
     tap(&mut rt, "Open work in flight");
     tap(
         &mut rt,
-        "Check the panel with a long task title · Codex · Working",
+        "Check the panel with a long task title · Working · Codex",
     );
     assert!(matches!(rt.state.page, Page::Worker { .. }));
     assert!(!contains(&rt, "message"));
@@ -270,6 +270,31 @@ fn team_activity_uses_the_recorded_task_and_verified_worker() {
     assert_eq!(c.workers[0].run.activity(), Some("Approval needed"));
     assert_eq!(c.workers[1].run.activity(), Some("Paused"));
     assert_eq!(c.activity(), Some("Approval needed"));
+}
+
+#[test]
+fn worker_names_skip_delegation_boilerplate_and_never_use_the_model() {
+    let worker = |title: &str, run: Value| -> host::Worker {
+        let mut value = json!({"threadId":"t","title":title,"status":"running"});
+        value.as_object_mut().unwrap().extend(run.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    };
+    let cut = worker(
+        "Act as the implementation sub-agent for this task.\n\nCreate and integr...",
+        json!({"model":"claude-opus-5-5","driverKind":"claudeAgent"}),
+    );
+    assert_eq!(cut.task_title(), "Create and…");
+    assert_eq!(cut.role().as_deref(), Some("Implementation sub-agent"));
+    let full = worker(
+        "Act as the design sub-agent for this task.\n\nRefine the browser toolbar. Keep shortcuts working.",
+        json!({}),
+    );
+    assert_eq!(full.task_title(), "Refine the browser toolbar");
+    let bare = worker("Act as the implementation sub-agent for this task.", json!({"model":"gpt-6.2-sol"}));
+    assert_eq!(bare.task_title(), "Untitled task");
+    let plain = worker("Fix Tot icon regression", json!({"driverKind":"codex"}));
+    assert_eq!(plain.task_title(), "Fix Tot icon regression");
+    assert_eq!(plain.role(), None);
 }
 
 #[test]
@@ -439,4 +464,28 @@ fn team_navigation_and_worker_followup_use_the_selected_run() {
     rt.state.send();
     assert!(wait(&rt.state.deliveries[&rt.state.page]).1.is_ok());
     server.join().unwrap();
+}
+
+#[test]
+fn project_order_follows_visits_and_newer_host_work() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let payload = |new_work| serde_json::from_value(json!({"projectBots": [
+        {"id":"z", "name":"Z", "lastActivityAtMs":new_work},
+        {"id":"a", "name":"A"}
+    ]})).unwrap();
+    s.refreshed(Ok(payload(5u64)));
+    assert_eq!(s.catalog.project_bots[0].id, "z");
+    let (send, receive) = std::sync::mpsc::channel();
+    s.visit_sender = Some(send);
+    s.open(Page::Project("a".into()));
+    assert_eq!(receive.try_recv().unwrap(), "a");
+    s.refreshed(Ok(payload(5)));
+    assert_eq!(s.catalog.project_bots[0].id, "a");
+    let newer = s.visits["a"] + 1;
+    s.refreshed(Ok(payload(newer)));
+    assert_eq!(s.catalog.project_bots[0].id, "z");
+    s.open(Page::Worker { project: "z".into(), thread: "worker".into() });
+    assert_eq!(receive.try_recv().unwrap(), "z");
+    s.open(Page::Main);
+    assert!(receive.try_recv().is_err());
 }

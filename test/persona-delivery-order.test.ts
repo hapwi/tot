@@ -1015,6 +1015,13 @@ test("native project workers stay visible while the lead is idle and the shell r
   const paused = { ...worker, status: "interrupted", activeRunId: null, latestRunId: "worker-run" };
   streams[1]!.emit({ kind: "snapshot", snapshot: { threads: [paused] } });
   assert.equal(f.threads.activity(bot.id).workers[0]?.paused, true);
+  const prompt = "Act as the implementation sub-agent for this task.\n\nCreate and integrate the course artwork.";
+  const clipped = prompt.slice(0, 69) + "...";
+  f.childResults.subagents.push({ origin: "app_owned", childThreadId: worker.id, prompt });
+  streams[1]!.emit({ kind: "thread.updated", location: "active", thread: { ...paused, title: clipped } });
+  assert.equal(f.threads.activity(bot.id).workers[0]?.title, clipped);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(f.threads.activity(bot.id).workers[0]?.title, prompt);
   assert.equal(f.threads.activity(bot.id).workers[0]?.attention, undefined);
   assert.ok(!f.threads.activity(bot.id).threads[0]?.waitingForWorkers);
   streams[1]!.emit({ kind: "thread.updated", location: "active", thread: worker });

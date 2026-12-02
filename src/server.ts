@@ -110,6 +110,7 @@ import {
 import { previewCommands, previewCommandAction } from "../foundry/commands.ts";
 import { configurePreviewNetwork, previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
 import { projectTeamActivity, storedBoard } from "../foundry/workspace.ts";
+import { rememberProjectActivity, savedProjectActivity, sortProjectChannels } from "./project-recency.ts";
 import { registeredProjectBotThreads } from "./chat/project-bots.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
@@ -680,7 +681,10 @@ async function refreshAgents() {
     return environmentStreams.stream(slot).agentInventory();
   })
     .then((data) => {
+      const remembered = rememberProjectActivity(store, data.projectActivity);
+      data.projectActivity = remembered.activity;
       agentsCache = data;
+      if (remembered.changed) actAs.changed();
       notify(["agents"]);
       void followLiveActivities(data);
       return data;
@@ -1854,6 +1858,25 @@ const server = createServer(async (req, res) => {
         throw new Error(
           "Projects are owned by Tot. Add or import a project in Settings → Projects.",
         );
+      if (url.pathname === "/api/projects/opened") {
+        const environmentId = store.get("chat-t3-runtime")?.environmentId;
+        const project = actAs.projectBots().find((bot) =>
+          input.id ? bot.id === input.id :
+            environmentId === input.environmentId && bot.projectId === input.projectId
+        );
+        if (!project?.projectId || !environmentId)
+          return json(res, 404, { error: "Project is unavailable on this host." });
+        const { activity, changed } = rememberProjectActivity(store, {
+          environmentId, latestByProject: { [project.projectId]: new Date().toISOString() },
+        });
+        if (agentsCache?.projectActivity.environmentId === environmentId)
+          agentsCache.projectActivity = activity;
+        if (changed) {
+          actAs.changed();
+          notify(["agents"]);
+        }
+        return json(res, 200, { ok: true });
+      }
       if (url.pathname === "/api/projects/add") {
         if (!deviceControls)
           return json(res, 403, { error: "Adding a project requires control access." });
@@ -2983,11 +3006,15 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/act-as") {
       const environment = store.get("chat-t3-runtime")?.environmentId;
+      if (environment && (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 5000))
+        void refreshAgents().catch(() => {});
+      const recent = environment ? savedProjectActivity(store, environment) : {};
       return json(res, 200, {
-        projectBots: actAs.projectBots().map((bot) => {
+        projectBots: sortProjectChannels(actAs.projectBots(), recent).map((bot) => {
           const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId!);
           return {
             ...bot,
+            lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId: actAs.threadOf(bot.id),
             ...personaThreads.activity(bot.id),
             ...projectPreviewActivity(store, environment, bot.projectId!, threads),

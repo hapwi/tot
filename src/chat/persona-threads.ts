@@ -106,6 +106,7 @@ type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "paused"> & 
   threadId: string;
   parentThreadId: string;
   title: string;
+  model?: string;
   status: string;
   runId: string | null;
   startedAt: string | null;
@@ -210,6 +211,7 @@ export class PersonaThreads {
   private liveProjectBotPhases = new Map<string, ProjectBotPhase>();
   // The engine names each thread the way T3 Code's sidebar does; the menu shows those names.
   private titles = new Map<string, string>();
+  private workerNames = new Map<string, { original: string; title: string }>();
   private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
   private projectWorkers = new Map<string, Omit<LiveProjectWorker, "parentThreadId" | "runId">[]>();
@@ -290,6 +292,29 @@ export class PersonaThreads {
     return undefined;
   }
 
+  /** For a clipped role-prefixed thread name, read its recorded assignment once.
+   * Only extend text matching that exact child and original prefix. */
+  private workerTitle(threadId: string, original: string, parentThreadId: string) {
+    if (!original.startsWith("Act as the ") || !original.endsWith("...")) return original;
+    const key = JSON.stringify([parentThreadId, threadId]);
+    const prior = this.workerNames.get(key);
+    if (prior?.original === original) return prior.title;
+    const name = { original, title: original };
+    this.workerNames.set(key, name);
+    void this.main.rpc.request("orchestration.getThreadProjection", { threadId: parentThreadId })
+      .then((projection) => {
+        const task = projection.subagents.find((item) => item.origin === "app_owned" && item.childThreadId === threadId);
+        const prompt = task?.prompt?.trim();
+        if (!prompt?.startsWith(original.slice(0, -3)) || this.workerNames.get(key) !== name) return;
+        const firstLine = prompt.match(/^(Act as the [^\n]+ for this task\.[ \t]*\n\s*[^\n]+)/)?.[1];
+        if (!firstLine) return;
+        name.title = firstLine.length > 240 ? firstLine.slice(0, 239) + "…" : firstLine;
+        this.actAs.changed();
+      })
+      .catch(() => { if (this.workerNames.get(key) === name) this.workerNames.delete(key); });
+    return original;
+  }
+
   activity(id: string) {
     const projectBot = /^project-bot-[a-f0-9]{24}$/.test(id);
     const pending = this.pending(id);
@@ -315,7 +340,9 @@ export class PersonaThreads {
     const workers = this.liveProjectWorkers
       ? [...this.liveProjectWorkers.values()]
           .filter((worker) => rootIds.has(worker.parentThreadId))
-          .map(({ parentThreadId: _parent, ...worker }) => worker)
+          .map(({ parentThreadId, ...worker }) => ({
+            ...worker, title: this.workerTitle(worker.threadId, worker.title, parentThreadId),
+          }))
       : [
           ...new Map(
             pending.flatMap((item) =>
@@ -973,6 +1000,7 @@ export class PersonaThreads {
       threadId: thread.id,
       parentThreadId,
       title: thread.title || "Worker thread",
+      ...(run.model ? { model: run.model } : {}),
       status,
       ...(attention ? { attention } : {}),
       ...(paused ? { paused } : {}),

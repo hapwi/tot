@@ -1,6 +1,6 @@
 import { ChannelNavigation } from "@/components/chat/channel-navigation";
 import { ProjectChannel } from "@/components/chat/project-channel";
-import { usePersonas } from "@/lib/act-as";
+import { recordProjectVisit, usePersonas } from "@/lib/act-as";
 import { PanelLeft } from "@/components/icons";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { AgentTerminalsMenu } from "@/components/agent-terminals";
@@ -992,7 +992,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
 
   const primaryEnvironmentId = useStoreSelector((state) => state.meta?.connection?.environmentId);
   const open = useCallback(
-    (surface: Surface) => dispatch({ type: "open", surface, primaryEnvironmentId }),
+    (surface: Surface) => {
+      dispatch({ type: "open", surface, primaryEnvironmentId });
+      if (surface.kind === "project" && primaryEnvironmentId)
+        recordProjectVisit({ projectId: surface.projectId, environmentId: primaryEnvironmentId });
+    },
     [dispatch, primaryEnvironmentId],
   );
   const returnToComposer = useStableCallback(() => {

@@ -84,7 +84,7 @@ test("one shared inventory refresh covers many projects with exact run metadata 
         { ...thread, id: "main" },
         { ...thread, id: "background" },
         { ...thread, id: "research", lineage: { parentThreadId: "main" } },
-        { ...thread, id: "tot-project-bot:p0", status: "completed", activeRunId: null },
+        { ...thread, id: "tot-project-bot:p0", status: "completed", activeRunId: null, updatedAt: "2026-10-26" },
         { ...thread, id: "project-bot-worker", lineage: { parentThreadId: "tot-project-bot:p0" } },
         { ...thread, id: "tot-project-bot:unbound" },
         { ...thread, id: "unbound-child", lineage: { parentThreadId: "tot-project-bot:unbound" } },
@@ -97,6 +97,7 @@ test("one shared inventory refresh covers many projects with exact run metadata 
     } as never;
   });
   assert.equal(inventoryReads, 1);
+  assert.equal(result.projectActivity.latestByProject.p0, "2026-10-26");
   assert.deepEqual(result.agents.map((row) => row.threadId).sort(), [
     "child",
     "grandchild",

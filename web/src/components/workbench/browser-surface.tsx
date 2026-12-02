@@ -171,7 +171,7 @@ export function Address({
         className={
           startPage
             ? "tot-start-page-search h-12 min-w-0 rounded-2xl border-border bg-card shadow-xs has-disabled:bg-card has-disabled:opacity-100 dark:bg-card dark:has-disabled:bg-card"
-            : "h-8 min-w-0"
+            : "h-8 min-w-0 rounded-full border-transparent bg-muted/60 shadow-none has-[[data-slot=input-group-control]:focus-visible]:bg-background dark:bg-input/40"
         }
       >
         <InputGroupAddon className={startPage ? "pl-4" : undefined}>
@@ -490,7 +490,7 @@ function BrowserChrome({
     <div
       role="toolbar"
       aria-label="Browser controls"
-      className="flex min-h-11 shrink-0 items-center gap-1 px-2 py-1.5 [&_svg]:size-4"
+      className="flex min-h-10 shrink-0 items-center gap-1 px-2 pt-0.5 pb-1.5 shadow-[inset_0_-1px_0_var(--border)] [&_svg]:size-4"
     >
       <div role="group" aria-label="Navigation" className="flex items-center gap-0.5">
         <Button

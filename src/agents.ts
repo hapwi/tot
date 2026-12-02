@@ -171,13 +171,16 @@ export async function agents(
         }),
       );
     }
+  const projectBotThreads = new Set<string>();
   if (store.get("chat-t3-runtime")?.environmentId === environmentId) {
     for (const row of rows) {
       if (
         row.threadId.startsWith("tot-project-bot:") &&
         store.get(`act-as-thread-project:${row.threadId}`) === row.projectId
-      )
+      ) {
         coordinators.add(row.threadId);
+        projectBotThreads.add(row.threadId);
+      }
     }
   }
   const owned = new Set(coordinators),
@@ -221,7 +224,8 @@ export async function agents(
   }
   const latestByProject = new Map<string, string>();
   for (const row of rows) {
-    if (coordinators.has(row.threadId) || (!row.latestRunId && !row.itemCount)) continue;
+    if (coordinators.has(row.threadId) && !projectBotThreads.has(row.threadId)) continue;
+    if (!row.latestRunId && !row.itemCount) continue;
     const at = Date.parse(row.updatedAt ?? "");
     if (!Number.isFinite(at)) continue;
     const previous = latestByProject.get(row.projectId);
