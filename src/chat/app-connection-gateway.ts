@@ -1,3 +1,6 @@
+import { checkpointLocalWork } from "../../foundry/local-checkpoints.ts";
+import { localCheckpointTool, localWorkerKey, type LocalWorker } from "./local-worker-checkpoints.ts";
+import { readPinnedWorkflow, requestWorkflow } from "../hapstack-context.ts";
 import { workspaceDiscussion } from "../../foundry/workspace.ts";
 import { runProjectWork } from "../../foundry/actions.ts";
 import type { TrustedHostPublicationRequest } from "../../foundry/publication.ts";
@@ -167,6 +170,7 @@ export async function appConnectionGateway(
     const name = body.method === "tools/call" && isRecord(body.params) ? body.params.name : null;
     const nativeCall =
       typeof name === "string" &&
+      name !== localCheckpointTool.name &&
       name !== sharedWorkTool.name &&
       !contributor &&
       !protectedWorkspace &&
@@ -241,6 +245,8 @@ export async function appConnectionGateway(
               !isIssueTool(tool.name) &&
               !workerTools.some((worker) => worker.name === tool.name),
           ),
+          ...(session.projection.thread.lineage?.parentThreadId?.startsWith("tot-project-bot:") &&
+              !session.projection.thread.worktreePath ? [localCheckpointTool, sharedWorkTool] : []),
           ...(session.projection.thread.worktreePath &&
           session.projection.thread.lineage?.parentThreadId?.startsWith("tot-project-bot:")
             ? [sharedWorkTool]
@@ -263,6 +269,37 @@ export async function appConnectionGateway(
       if ((contributor || protectedWorkspace) && name !== sharedWorkTool.name) {
         localRequest = true;
         throw new Error("Managed team members use tot_shared_work for project operations.");
+      }
+      if (name === localCheckpointTool.name || (name === sharedWorkTool.name && args.action === "workflow")) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        const thread = projection.thread;
+        const isContributor = Boolean(contributorSlot(thread.id));
+        const parent = thread.lineage?.parentThreadId;
+        const run = projection.runs.findLast(r => r.providerThreadId === source.id &&
+          ["starting", "running", "waiting"].includes(r.status));
+        const binding = actingFor(chat.store, { environmentId: identity.environmentId, threadId: isContributor ? parent ?? "" : thread.id });
+        if (!run || thread.archivedAt || thread.deletedAt || thread.settledAt || thread.settledOverride === "settled" ||
+            thread.lineage?.relationshipToParent !== "subagent" || !parent ||
+            (!isContributor && !parent.startsWith("tot-project-bot:")) ||
+            !binding || binding.stopped || binding.projectId !== thread.projectId ||
+            chat.store.get("stopped-run:" + run.id) || continuationGate(chat.store, binding.originId))
+          throw new Error("The project worker is stopped or unavailable.");
+        if (args.action === "workflow" && name === sharedWorkTool.name) {
+          const workflow = requestWorkflow(chat.store, binding.originId);
+          const text = readPinnedWorkflow(workflow, args.path);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text }] } });
+        }
+        const worker = chat.store.get<LocalWorker>(localWorkerKey(identity.environmentId, thread.id));
+        const project = (await chat.rpc.projectSnapshot()).find(p => p.id === thread.projectId);
+        if (Object.keys(args).length || !worker || worker.parent !== parent || worker.projectId !== thread.projectId ||
+            !project || project.workspaceRoot !== worker.root || (thread.worktreePath && thread.worktreePath !== worker.root) ||
+            thread.runtimeMode !== "full-access" || thread.interactionMode === "plan")
+          throw new Error("This worker has no writable local project checkpoint.");
+        const result = await checkpointLocalWork(chat.store, { environmentId: identity.environmentId,
+          projectId: worker.projectId, root: worker.root, threadId: thread.id, runId: run.id }, "checkpoint");
+        return reply(200, { jsonrpc: "2.0", id: body.id, result: { structuredContent: result,
+          content: [{ type: "text", text: JSON.stringify(result) }] } });
       }
       if (name === sharedWorkTool.name) {
         localRequest = true;

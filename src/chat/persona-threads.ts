@@ -1,3 +1,4 @@
+import { checkpointWorkerResults } from "./local-worker-checkpoints.ts";
 import type { projectTeamActivity } from "./shared-project-work.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
@@ -1208,6 +1209,8 @@ export class PersonaThreads {
           continue;
         if (bot.projectBot) {
           this.deferredProjectResults.delete(threadId);
+          await checkpointWorkerResults(this.main, projection).catch(error =>
+            console.warn("Could not checkpoint finished local project work:", error instanceof Error ? error.message : "unknown error"));
           await this.relayCompletedWorkerResults(bot, projection);
         }
         for (const message of projection.messages) {

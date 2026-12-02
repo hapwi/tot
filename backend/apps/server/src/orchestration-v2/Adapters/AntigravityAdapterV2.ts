@@ -19,6 +19,7 @@ import type { AntigravityAuth } from "../../provider/AntigravityAuth.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityPermissionMode,
+  antigravityProtectedSharedWorkPermissionDisposition,
   applyAntigravityAcpModelSelection,
   type AntigravityAcpRuntimeInput,
 } from "../../provider/acp/AntigravityAcpSupport.ts";
@@ -122,14 +123,16 @@ export function makeAntigravityAcpAdapterFlavor(
     cwd === null ? [options.host.paths.attachmentsDir] : [cwd, options.host.paths.attachmentsDir];
   const makeRuntime = (input: AcpAdapterV2RuntimeInput) =>
     Effect.gen(function* () {
+      const protectedSharedWork = input.protectedSharedWork === true;
       const scope = yield* Scope.fork(yield* Effect.scope);
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
           options.makeRuntime({
             ...input,
-            clientFileSystem: true,
-            additionalDirectories: [options.host.paths.attachmentsDir],
+            protectedSharedWork,
+            clientFileSystem: !protectedSharedWork,
+            additionalDirectories: protectedSharedWork ? [] : [options.host.paths.attachmentsDir],
           }),
         )
         .pipe(Effect.provideService(Scope.Scope, scope));
@@ -139,8 +142,10 @@ export function makeAntigravityAcpAdapterFlavor(
           runtime
             .start()
             .pipe(
-              Effect.tap(
-                (started) => options.onSessionStarted?.(started, input.cwd) ?? Effect.void,
+              Effect.tap((started) =>
+                protectedSharedWork
+                  ? Effect.void
+                  : (options.onSessionStarted?.(started, input.cwd) ?? Effect.void),
               ),
             ),
       };
@@ -156,6 +161,8 @@ export function makeAntigravityAcpAdapterFlavor(
   return {
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
+    supportsProtectedSharedWork: true,
+    protectedSharedWorkPermissionDisposition: antigravityProtectedSharedWorkPermissionDisposition,
     capabilities: AntigravityProviderCapabilitiesV2,
     makeRuntime,
     // Loading history replays every tool call; resume restores the session

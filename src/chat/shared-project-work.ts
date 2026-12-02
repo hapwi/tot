@@ -14,6 +14,7 @@ export const sharedWorkTool: McpTool = {
     properties: {
       action: {
         enum: [
+          "workflow",
           "open",
           "workspaces",
           "history",
@@ -86,7 +87,7 @@ export const sharedWorkTool: McpTool = {
       target: {
         type: "object",
         description:
-          "Native worker target with providerInstanceId, model and optional options. Choose a supported Codex or Claude Agent instance, or omit to inherit the integration owner’s exact selection.",
+          "Native worker target with providerInstanceId, model and optional options. Choose a contributor driver advertised by this host, or omit to inherit the integration owner’s exact selection.",
       },
       paths: { type: "array", items: { type: "string" } },
       source: { enum: ["working-tree", "remote-default"], description: "Import the current project files, including non-ignored new app files. To expand an untouched partial import, open again with its current revision and omit paths." },

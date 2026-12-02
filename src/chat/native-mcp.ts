@@ -9,7 +9,8 @@ import { previewCommandAction, previewCommands } from "../../foundry/commands.ts
 import { previewServices } from "../../foundry/processes.ts";
 import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
 import { canContinueReview, isManagedTeamRoot } from "../../foundry/workspace.ts";
-import { canIsolateProject } from "./project-history.ts";
+import { checkpointLocalWork } from "../../foundry/local-checkpoints.ts";
+import { localWorkerKey, type LocalWorker } from "./local-worker-checkpoints.ts";
 import { projectTeams, projectTeamTitle, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
@@ -136,7 +137,6 @@ export class NativeMcp {
   catalogs = new CatalogMemory();
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
-  private sharedProjectStarts = new Set<string>();
   private managedProjectStarts = new Map<string, Promise<McpResult>>();
   private childStates = new Map<
     string,
@@ -240,9 +240,9 @@ export class NativeMcp {
           if (tool.name === "delegate_task")
             return {
               ...tool,
-              description: `${tool.description ?? "Delegate project work."} Use one managed workspace owner for a cohesive deliverable. Send related follow-ups to that owner. The owner does focused work directly and adds contributors inside the same workspace only for independent work. Use a separate Git worktree only when the task explicitly requires Git checkout semantics. For a separate deliverable that should start concurrently, use parallel:true with its own stable clientRequestId and requested target. A steer refusal is not a reason to create a replacement worker or team.`,
+              description: "Start a native worker in the project's shared local folder with inherited access. Give teammates distinct file responsibilities. A worker handles its own dependency setup and tests. Send related follow-ups to the same worker. Use managed only for an existing private Foundry board or an explicit isolated snapshot request; a committed Git predecessor uses a worktree.",
               inputSchema: { ...tool.inputSchema, properties: { ...(isRecord(tool.inputSchema?.properties) ? tool.inputSchema.properties : {}),
-                parallel: { type: "boolean", description: "Start an independent deliverable concurrently in a separate managed workspace. Requires a stable clientRequestId." },
+                parallel: { type: "boolean", description: "Start an independent assignment alongside active workers. With explicit managed isolation, use a stable clientRequestId for its separate board." },
               } },
             };
           if (tool.name !== "t3_thread_send") return tool;
@@ -805,6 +805,7 @@ export class NativeMcp {
           root: project!.workspaceRoot, managedRoot: managedWorkspaceRoot(runtime.secretFile, project!.id), threadId }, authority, current, refresh);
         return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
       }
+      const discardedPauses = new Map<string, { threadId: string; runId: string; receipt: string }[]>();
       const value = await projectReview(this.chat.store, {
         environmentId: env, projectId: project!.id, root: project!.workspaceRoot,
         threadId, runId: activeRun.id, botThreads: this.chat.actAs!.threadIdsOf(bot!.id),
@@ -820,20 +821,29 @@ export class NativeMcp {
           throw new Error("The project review request changed.");
       }, async () => resolveProjectBotPublicationAuthority(
         this.chat, request, await this.childScope(claims, true), activeRun,
-      ), async (selectedOwner) => {
+      ), async (selectedOwner, paused) => {
         const shell = await this.chat.rpc.shellSnapshot();
         guardReview();
         return (board) => {
+          let pausedOwner = false;
+          const pauses = [];
           for (const worker of shell.threads) {
             if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
             const stop = worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`);
-            if (stop && !(args.action === "discard" && pausedForDiscard(stop, { ...worker, status: worker.activityRunStatus ?? worker.status }, request?.originId, selectedOwner)))
+            const disposable = args.action === "discard" && pausedForDiscard(stop,
+              { ...worker, status: worker.activityRunStatus ?? worker.status }, request?.originId, paused ? worker.id : selectedOwner);
+            if (disposable && worker.latestRunId) {
+              if (worker.id === board.owner) pausedOwner = true;
+              pauses.push({ threadId: worker.id, runId: worker.latestRunId, receipt: JSON.stringify(stop) });
+            }
+            if (stop && !disposable)
               return "A worker was explicitly paused or stopped in this workspace.";
             if (worker.activeRunId || worker.pendingRuntimeRequest ||
                 ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))
               return "A worker still has active or queued work in this workspace.";
           }
-          return null;
+          discardedPauses.set(board.checkout, pauses);
+          return paused === "only" && !pausedOwner ? "This workspace has no paused owner." : null;
         };
       }, async (projectWide) => resolveProjectBotDiscardAuthority(
         this.chat, request, await this.childScope(claims, true), activeRun, projectWide,
@@ -843,6 +853,16 @@ export class NativeMcp {
         if (!("workers" in roster) || !Array.isArray(roster.workers))
           throw new Error("The current worker roster is unavailable.");
         return discardWorkerCandidates(roster.workers, projection, request!.messageId!);
+      }, board => {
+        for (const pause of discardedPauses.get(board.checkout) ?? []) {
+          const key = `stopped-run:${pause.runId}` as const;
+          const stop = this.chat.store.get(key);
+          if (!stop || typeof stop !== "object" || JSON.stringify(stop) !== pause.receipt) continue;
+          this.chat.store.set(key, { ...stop, stopMode: "stop" });
+          const history = this.chat.store.get("paused-agents", []);
+          this.chat.store.set("paused-agents", history.filter(agent => agent.threadId !== pause.threadId ||
+            agent.runId !== pause.runId || agent.environmentId !== env));
+        }
       });
       if (request?.originId && args.action === "audit" && !args.snapshot && !args.snapshots &&
           !args.owner && !args.path && "nextAudit" in value && value.nextAudit !== undefined)
@@ -1173,12 +1193,14 @@ export class NativeMcp {
           const binding = actingFor(store, { environmentId: env, threadId: thread.id });
           const request = bot?.sourceWorkId;
           const board = teamSummary(store, env, thread.worktreePath);
+          const local = store.get<LocalWorker>(localWorkerKey(env, thread.id));
+          const sameLocalWorker = local?.parent === projection.thread.id && local.projectId === thread.projectId;
           if (!request || !thread.projectId || !binding || binding.stopped ||
               binding.projectId !== thread.projectId ||
               continuationGate(store, binding.originId) ||
               ownerRequestId(store, request) !== ownerRequestId(store, binding.originId) ||
-              typeof thread.worktreePath !== "string" ||
-              !isManagedTeamRoot(managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, thread.projectId), thread.worktreePath) ||
+              (!sameLocalWorker && (typeof thread.worktreePath !== "string" ||
+              !isManagedTeamRoot(managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, thread.projectId), thread.worktreePath))) ||
               (board?.completed && !canContinueReview(store, board)))
             throw new Error("This worker cannot queue work for the current request. Check the deliverable in the project roster. For a new assignment, use delegate_task with the requested model and effort. Only steer this worker immediately if the user is correcting its own unfinished task.");
         }
@@ -1187,7 +1209,7 @@ export class NativeMcp {
       const writing = delegate && !["research", "review"].includes(String(args.role));
       let workspace: string | undefined;
       let projectRoot: string | undefined;
-      if (delegate && args.predecessorTaskId !== undefined && isolation === undefined)
+      if (delegate && args.predecessorTaskId !== undefined && (isolation === undefined || isolation === "shared"))
         isolation = "worktree";
       if (writing && (isolation === undefined || isolation === "shared")) {
         const project = (await this.chat.rpc.projectSnapshot()).find(
@@ -1196,16 +1218,16 @@ export class NativeMcp {
         if (!project) throw new Error("The project bot's workspace is unavailable.");
         projectRoot = project.workspaceRoot;
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
-        if (isolation === "shared" && workspace === resolve(projectRoot))
-          isolation = args.predecessorTaskId !== undefined ? "worktree" : "managed";
-        const canUseManaged = projection.thread.runtimeMode === "full-access" &&
-          (args.runtimeMode === undefined || args.runtimeMode === "inherit" || args.runtimeMode === "full-access") &&
-          (args.interactionMode ?? projection.thread.interactionMode) !== "plan";
-        // Managed file writes use the existing full-access gateway. Narrower modes keep their
-        // existing native sandbox and no managed route grants them broader write authority.
-        isolation ??= canUseManaged ? "managed" :
-          (await canIsolateProject(workspace)) ? "worktree" : "managed";
+        isolation ??= "shared";
       }
+      const localWorker = writing && isolation === "shared" && workspace && projectRoot &&
+        workspace === resolve(projectRoot) && projection.thread.runtimeMode === "full-access" &&
+        (args.runtimeMode === undefined || args.runtimeMode === "inherit" || args.runtimeMode === "full-access") &&
+        (args.interactionMode ?? projection.thread.interactionMode) !== "plan" &&
+        bot?.sourceWorkId && projection.thread.projectId && activeRun
+        ? { environmentId: this.chat.requireSession().environmentId, projectId: projection.thread.projectId,
+            root: projectRoot, threadId: projection.thread.id, runId: activeRun.id }
+        : null;
       let managedKey: string | undefined;
       if (writing && isolation === "managed" && bot?.sourceWorkId &&
           projection.thread.projectId && args.predecessorTaskId === undefined) {
@@ -1277,7 +1299,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Use tot_shared_work in this one Tot-managed workspace. Open it once. For a focused change, reserve the paths with assign and self:true, then write, hand off and integrate without a child worker. Delegate exact paths only for independent work that can proceed in parallel. Open the local project by default. Use source remote-default only for an explicitly requested remote base, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Stay in the assigned checkout and follow its repository rules."} If the checkout or source differs from the brief, tell the project bot before writing. ${isolation === "managed" ? "For host dependency setup, use the stable folder from update-preview. Send its exact folder, snapshot and command with tot_shared_work action message-project. Queued means the project bot will return its result asynchronously." : `Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}.`} Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Use tot_shared_work in this one Tot-managed workspace. Open it once. For a focused change, reserve the paths with assign and self:true, then write, hand off and integrate without a child worker. Delegate exact paths only for independent work that can proceed in parallel. Open the local project by default. Use source remote-default only for an explicitly requested remote base, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Work directly in the assigned local project folder with your inherited tools. Install dependencies yourself using the project’s package manager, read its instructions and assets, edit files, run the app and test the result. Coordinate overlapping edits with peers. Use tot_foundry_checkpoint to save local progress. Commit or publish only when requested."} If the checkout or source differs from the brief, tell the project bot before writing. ${isolation === "managed" ? "For host dependency setup, use the stable folder from update-preview. Send its exact folder, snapshot and command with tot_shared_work action message-project. Queued means the project bot will return its result asynchronously." : `Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}.`} Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1300,9 +1322,15 @@ export class NativeMcp {
           { name: operation, arguments: forwarded },
           nativeTimeout(forwarded, operation),
         );
-      const launch = () => writing && isolation === "shared" && workspace && projectRoot
-        ? this.startSharedProjectWorker(projection, workspace, projectRoot, assertCurrent, start)
-        : start();
+      const launch = async () => {
+        if (localWorker) {
+          await checkpointLocalWork(this.chat.store, localWorker, "start");
+          assertCurrent();
+        } else if (writing && isolation === "shared" && workspace && projectRoot && workspace !== resolve(projectRoot)) {
+          return this.startSharedProjectWorker(projection, workspace, projectRoot, assertCurrent, start);
+        }
+        return start();
+      };
       const previous = managedKey && this.managedProjectStarts.get(managedKey);
       if (previous) {
         const result = await previous;
@@ -1338,6 +1366,12 @@ export class NativeMcp {
               typeof receipt.status !== "string" || !receipt.status ||
               !["started", "steered", "queued", "restarted"].some((delivery) => receipt.delivery === delivery)))
           throw new Error("Native worker send acceptance is unconfirmed. Read the exact worker before retrying.");
+        if (localWorker && !result.isError && isRecord(receipt) &&
+            typeof receipt.childThreadId === "string" && typeof receipt.taskId === "string") {
+          this.chat.store.set(localWorkerKey(localWorker.environmentId, receipt.childThreadId), {
+            projectId: localWorker.projectId, root: localWorker.root, parent: projection.thread.id, taskId: receipt.taskId,
+          });
+        }
         if (bot && !result.isError && isRecord(receipt)) {
           const value = receipt;
           const threadId = delegate ? value.childThreadId : args.threadId;
@@ -1420,6 +1454,7 @@ export class NativeMcp {
     return { structuredContent: value, content: [{ type: "text" as const, text: JSON.stringify(value) }] };
   }
 
+  private sharedProjectStarts = new Set<string>();
   private async startSharedProjectWorker<T>(
     projection: ChatProjection,
     workspace: string,

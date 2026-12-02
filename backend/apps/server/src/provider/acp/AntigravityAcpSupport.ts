@@ -23,9 +23,123 @@ import {
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import {
+  unknownRecord,
+  type AcpPermissionDisposition,
+  type AcpRuntimePolicy,
+} from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import packageJson from "../../../package.json" with { type: "json" };
 import { normalizeAntigravitySessionUpdate } from "./AntigravityProtocol.ts";
+
+/**
+ * `agy` 1.5.8+ names the MCP server in permission prompts (`Run mcp_<server>_<tool>`),
+ * supports `excludeDefaultComponents: true` + `inheritCustomizations: false` + `inheritMcp: false`
+ * custom agents, and supports `--process-per-session` for ACP-injected stdio MCP servers.
+ */
+export const ANTIGRAVITY_PROTECTED_SHARED_WORK_MIN_VERSION = [1, 5, 8] as const;
+
+export const ANTIGRAVITY_PROTECTED_SHARED_WORK_REQUIRED_FLAGS = [
+  "--agent",
+  "--include-default-customizations",
+  "--process-per-session",
+  "--gemini-dir",
+  "--app-data-dir",
+] as const;
+
+export function parseAntigravityVersion(
+  version: string | null | undefined,
+): readonly [number, number, number] | undefined {
+  const match = /(?:^|\s)(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)(?:$|\s|[-+])/u.exec(
+    version?.trim() ?? "",
+  );
+  return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareVersions(
+  left: readonly [number, number, number],
+  right: readonly [number, number, number],
+): number {
+  for (let index = 0; index < 3; index++) {
+    const difference = left[index]! - right[index]!;
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+export function isAntigravityProtectedSharedWorkVersion(
+  version: string | null | undefined,
+): boolean {
+  const parsed = parseAntigravityVersion(version);
+  return (
+    parsed !== undefined &&
+    compareVersions(parsed, ANTIGRAVITY_PROTECTED_SHARED_WORK_MIN_VERSION) >= 0
+  );
+}
+
+export function antigravityAcpHelpSupportsProtectedSharedWork(helpOutput: string): boolean {
+  return ANTIGRAVITY_PROTECTED_SHARED_WORK_REQUIRED_FLAGS.every((flag) =>
+    new RegExp(`(?:^|\\s)${flag.replaceAll("-", "\\-")}(?:[=\\s,]|$)`, "m").test(helpOutput),
+  );
+}
+
+export const assertAntigravityProtectedSharedWorkMcpServers = Effect.fn(
+  "assertAntigravityProtectedSharedWorkMcpServers",
+)(function* (
+  mcpServers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined,
+): Effect.fn.Return<ReadonlyArray<EffectAcpSchema.McpServer>, EffectAcpErrors.AcpError> {
+  const tot = mcpServers?.find((server) => server.name === "tot");
+  if (mcpServers === undefined || mcpServers.length !== 1 || tot === undefined) {
+    return yield* new EffectAcpErrors.AcpTransportError({
+      detail: "Protected Antigravity shared-work sessions require only Tot's scoped gateway.",
+      cause: undefined,
+    });
+  }
+  return [tot];
+});
+
+export const assertAntigravityProtectedSharedWorkInitialize = Effect.fn(
+  "assertAntigravityProtectedSharedWorkInitialize",
+)(function* (
+  initializeResult: EffectAcpSchema.InitializeResponse,
+): Effect.fn.Return<void, EffectAcpErrors.AcpError> {
+  const version = initializeResult.agentInfo?.version;
+  if (!isAntigravityProtectedSharedWorkVersion(version)) {
+    return yield* new EffectAcpErrors.AcpTransportError({
+      detail: `Protected Antigravity shared-work sessions require agy CLI 1.5.8 or newer (found ${version ?? "unknown"}).`,
+      cause: new Error(`Unsupported ACP agent version ${version ?? "unknown"}; need 1.5.8 or newer.`),
+    });
+  }
+  if (initializeResult.agentCapabilities?.sessionCapabilities?.resume == null) {
+    return yield* new EffectAcpErrors.AcpTransportError({
+      detail: "Protected Antigravity shared-work sessions require ACP session/resume support.",
+      cause: initializeResult.agentCapabilities,
+    });
+  }
+});
+
+// Only calls explicitly naming Tot's `tot` server and `tot_shared_work` tool may run.
+const ANTIGRAVITY_TOT_SHARED_WORK_DIRECT_TITLE = /^Run mcp_tot_tot_shared_work\??$/;
+const ANTIGRAVITY_TOT_SHARED_WORK_PROXIED_TITLE = /^MCP Tool tot_shared_work\??$/;
+
+export function isAntigravityTotSharedWorkPermissionRequest(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean {
+  const title = request.toolCall.title?.trim() ?? "";
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  if (ANTIGRAVITY_TOT_SHARED_WORK_PROXIED_TITLE.test(title)) {
+    return rawInput?.ServerName === "tot" && rawInput?.ToolName === "tot_shared_work";
+  }
+  if (typeof rawInput?.CommandLine === "string") return false;
+  return ANTIGRAVITY_TOT_SHARED_WORK_DIRECT_TITLE.test(title);
+}
+
+export function antigravityProtectedSharedWorkPermissionDisposition(
+  _policy: AcpRuntimePolicy,
+  request: EffectAcpSchema.RequestPermissionRequest,
+): AcpPermissionDisposition {
+  return isAntigravityTotSharedWorkPermissionRequest(request) ? "allow" : "deny";
+}
 
 export interface AntigravityAcpRuntimeInput extends Omit<
   AcpSessionRuntime.AcpSessionRuntimeOptions,
@@ -44,6 +158,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly clientInfo?: AcpSessionRuntime.AcpSessionRuntimeOptions["clientInfo"];
   readonly onAuthorizationUrl?: (url: string) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   readonly clientFileSystem?: boolean;
+  readonly protectedSharedWork?: boolean;
   readonly authMethod?: AntigravityAuthMethod;
 }
 
@@ -54,9 +169,15 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   EffectAcpErrors.AcpError,
   Crypto.Crypto | Scope.Scope
 > {
+  const protectedSharedWork = input.protectedSharedWork === true;
+  const mcpServers = protectedSharedWork
+    ? yield* assertAntigravityProtectedSharedWorkMcpServers(input.mcpServers)
+    : input.mcpServers;
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
       ...input,
+      ...(mcpServers === undefined ? {} : { mcpServers }),
+      ...(protectedSharedWork ? { acpMcpServers: [], additionalDirectories: [] } : {}),
       authMethodId: input.authMethod ?? "oauth-personal",
       authenticateEagerly: true,
       resumeMethod: "resume",
@@ -67,8 +188,8 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       },
       clientCapabilities: {
         fs: {
-          readTextFile: input.clientFileSystem === true,
-          writeTextFile: input.clientFileSystem === true,
+          readTextFile: !protectedSharedWork && input.clientFileSystem === true,
+          writeTextFile: !protectedSharedWork && input.clientFileSystem === true,
         },
         terminal: false,
       },

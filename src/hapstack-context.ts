@@ -1,8 +1,8 @@
 import type { HapstackBundle, WorkflowPin } from "./shared/settings.ts";
 import type { Store } from "./store.ts";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import {
   localGitHandoffGuidance,
   workerUiGuidance,
@@ -63,9 +63,27 @@ export function privateWorkflowGuidance(workflow: WorkflowPin) {
   return `For engineering changes, Hapstack is ON at ${bundle.version} (${bundle.commit}). Start with Hap Mode at ${bundle.entryPath} and its references/runtime.md, choose the smallest applicable playbook, and apply its actual checks or decisions. Use only this pin.${remote} If unavailable, continue without Hapstack and say so in the handoff. Routine commands and status checks need no workflow. User and repository permissions still apply.`;
 }
 
+export function readPinnedWorkflow(workflow: WorkflowPin, path: unknown = "hap-mode/SKILL.md") {
+  if (!workflow.enabled) throw new Error("Hapstack is off for this request.");
+  if (typeof path !== "string" || !/^(?:[a-zA-Z0-9_-]+\/)+[a-zA-Z0-9_.-]+\.md$/.test(path))
+    throw new Error("Choose a Markdown document relative to the pinned skills folder.");
+  const {root, entryPath} = workflow.bundle;
+  const folder = root ? join(root, "skills") :
+    isAbsolute(entryPath) && entryPath.endsWith(join("skills", "hap-mode", "SKILL.md"))
+      ? dirname(dirname(entryPath)) : null;
+  if (!folder) throw new Error("The pinned Hapstack bundle has no local folder.");
+  const skills = realpathSync(folder);
+  const file = resolve(skills, path);
+  const stat = lstatSync(file);
+  if (!file.startsWith(skills + sep) || realpathSync(file) !== file ||
+      !stat.isFile() || stat.size > 256 * 1024)
+    throw new Error("Choose a document inside the pinned Hapstack skills folder.");
+  return readFileSync(file, "utf8");
+}
+
 export function workerHapmodeGuidance(workflow: WorkflowPin) {
   const handoff = workflow.enabled
-    ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
+    ? " If the local path is unavailable, use tot_shared_work action workflow with path hap-mode/SKILL.md, then hap-mode/references/runtime.md and the named playbook relative to skills/. Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
     : "";
   return privateWorkflowGuidance(workflow) + handoff;
 }

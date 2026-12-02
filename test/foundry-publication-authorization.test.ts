@@ -1,6 +1,10 @@
+import type { ChatProjection } from "../src/chat/contracts.ts";
+import { AgentTerminals } from "../src/chat/agent-terminals.ts";
+import { localWorkerKey } from "../src/chat/local-worker-checkpoints.ts";
+import { snapshotRecord } from "../foundry/snapshots.ts";
 import { discardWorkerCandidates } from "../src/chat/project-worker-control.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -747,6 +751,7 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
     }) },
   } as unknown as Parameters<typeof appConnectionGateway>[0];
   async function call(args: Args, options: {
+    name?: string;
     secret?: string;
     onProjection?: (count: number) => string | void;
   } = {}) {
@@ -765,7 +770,7 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
       end(value: string) { output = value; },
     } as unknown as ServerResponse;
     await appConnectionGateway(chat, {} as never, req, res, {
-      method: "tools/call", id: 1, params: { name: "tot_shared_work", arguments: args },
+      method: "tools/call", id: 1, params: { name: options.name ?? "tot_shared_work", arguments: args },
     }, {} as never);
     return { code, result: JSON.parse(output).result };
   }
@@ -775,8 +780,68 @@ async function signedGateway(f: PublicationFixture, w: PublicationWorkspace) {
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, expected);
   };
-  return { call, refused, recordUserRequest, dispatch, chat, projectBot, botRun, main };
+  return { call, refused, recordUserRequest, dispatch, chat, projectBot, botRun, main, worker };
 }
+
+test("a signed project worker can read its pinned Hapstack playbook locally or from a managed workspace", async (t) => {
+  const f = fixture(t), w = f.workspace("workflow");
+  const gw = await signedGateway(f, w);
+  for (const checkout of [w.checkout, null]) {
+    gw.worker.thread.worktreePath = checkout;
+    for (const path of ["hap-mode/SKILL.md", "hap-mode/references/runtime.md", "hap-mode/playbooks/bug-fix.md"]) {
+      const { result } = await gw.call({ action: "workflow", path });
+      assert.ok(!result.isError, JSON.stringify(result));
+      assert.equal(result.content[0].text, readFileSync(new URL("../vendor/hapstack/skills/" + path, import.meta.url), "utf8"));
+    }
+  }
+  await gw.refused({ action: "workflow", path: "../README.md" }, /relative to the pinned skills/);
+  f.store.set("preferences", { hapstack: false });
+  await gw.refused({ action: "workflow" }, /Hapstack is off/);
+});
+
+test("peer workers install and use a local dependency through their own full-access terminals", async (t) => {
+  if (spawnSync("bun", ["--version"]).error) return t.skip("Bun is unavailable.");
+  const f = fixture(t);
+  const dependency = join(f.root, "fixture-library");
+  mkdirSync(dependency);
+  writeFileSync(join(dependency, "package.json"), JSON.stringify({ name: "local-library", version: "1.0.0", main: "index.js" }));
+  writeFileSync(join(dependency, "index.js"), "module.exports = 'installed by peer'");
+  writeFileSync(join(f.root, "package.json"), JSON.stringify({
+    private: true, dependencies: { "local-library": "file:./fixture-library" },
+  }));
+  const owners = ["setup", "verify"].map(name => f.workspace(name));
+  for (const [index, workspace] of owners.entries()) {
+    const gateway = await signedGateway(f, workspace);
+    gateway.worker.thread.worktreePath = null;
+    const actor = workspace.actor;
+    f.store.set(localWorkerKey(actor.environmentId, actor.threadId), {
+      projectId: actor.projectId, root: f.root, parent: actor.parentId, taskId: "publication-task",
+    });
+    let terminalRoot: string | undefined;
+    const terminals = new AgentTerminals({
+      projectSnapshot: gateway.chat.rpc.projectSnapshot,
+      request: async (method: string, args: { cwd: string; data: string }, opts?: { onItem?: (event: unknown) => void }) => {
+        if (method === "subscribeTerminalMetadata") return opts?.onItem?.({ type: "snapshot", terminals: [] });
+        if (method === "terminal.open") terminalRoot = args.cwd;
+        else if (method === "terminal.write") {
+          assert.equal(terminalRoot, f.root);
+          execFileSync("/bin/sh", ["-c", args.data.trimEnd()], { cwd: terminalRoot, stdio: "pipe" });
+        } else throw new Error("Unexpected terminal method " + method);
+      },
+    } as never);
+    Object.assign(gateway.chat, { terminals });
+    const command = index === 0 ? "bun install --offline --ignore-scripts" :
+      "node -e \"require('node:fs').writeFileSync('verified.txt', require('local-library'))\"";
+    const started = await gateway.call({ action: "start", name: "local", command }, { name: "tot_terminal" });
+    assert.ok(!started.result.isError, JSON.stringify(started.result));
+    const saved = await gateway.call({}, { name: "tot_foundry_checkpoint" });
+    assert.ok(!saved.result.isError, JSON.stringify(saved.result));
+    const paths = snapshotRecord(f.store, saved.result.structuredContent.snapshotId).files.map(f => f.path);
+    assert.ok(!paths.some(path => path.startsWith("node_modules/")));
+    if (index) assert.ok(paths.includes("verified.txt"));
+  }
+  assert.equal(readFileSync(join(f.root, "verified.txt"), "utf8"), "installed by peer");
+});
 
 test("a signed composer ship survives old unrelated decisions but not its own pending decision", async (t) => {
   const f = fixture(t), w = f.workspace("a");
@@ -969,6 +1034,8 @@ test("one signed project-wide cleanup covers all saved workspaces without harves
 });
 
 test("Foundry discard requires a direct and scoped deletion instruction", () => {
+  assert.deepEqual(foundryDiscardIntent("okay there should not be any paused work so get rid of anything that was being worked on in snapshots"), { all: true, paused: "only" });
+  assert.deepEqual(foundryDiscardIntent("Get rid of any paused work. We don't need this work to be done anymore, so make sure that foundry for this project is empty and has no snapshots."), { all: true, paused: "include" });
   assert.deepEqual(foundryDiscardIntent("okay any work in foundry needs to be removed and deleted. we dont need them."), { all: true });
   assert.deepEqual(foundryDiscardIntent("Please delete all Foundry workspaces in this project."), { all: true });
   assert.deepEqual(foundryDiscardIntent("Yeah, get rid of all Foundry drafts in this project, please."), { all: true });
@@ -1012,6 +1079,12 @@ test("a direct reply confirms only the project-wide cleanup the host just refuse
   assert.equal(await authority(true), null, "only the next message can confirm");
   gw.recordUserRequest("okay can we get rid of the workspace stuff now ?", false, "ask-again");
   await assert.rejects(call(), /explicit chat instruction/);
+  gw.recordUserRequest("ask about the design", true, "other-project");
+  const other = gw.main.messages.at(-1)!;
+  other.text = other.text.replace('"invoke":"project-bot"', '"invoke":"other-bot"');
+  const otherReceipt = JSON.parse(f.store.get<string>("project-bot-input:other-project")!);
+  otherReceipt[4] = "other-bot";
+  f.store.set("project-bot-input:other-project", JSON.stringify(otherReceipt));
   gw.recordUserRequest("delete it all", false, "confirm");
   assert.equal(await authority(false), null, "a reply does not authorize a named-workspace discard");
   assert.deepEqual((await authority(true))?.intent, { all: true });

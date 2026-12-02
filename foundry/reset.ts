@@ -2,6 +2,11 @@ import { lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { assertSeparateManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
 import { join, resolve, sep } from "node:path";
 import type { Store } from "../src/store.ts";
+import {
+  localCheckpointKey,
+  localCheckpointStatus,
+  listLocalCheckpointSnapshotIds,
+} from "./local-checkpoints.ts";
 import { localMain } from "../backend/packages/shared/src/projectGitSource.ts";
 import { stopWorkspaceChecks, workspaceCheckInUse } from "./derived-copies.ts";
 import { containsMount, discardTarget, discardWorkspace, type DiscardTarget } from "./discard.ts";
@@ -25,7 +30,7 @@ function reclaim(store: Store, snapshotIds: string[], draftHashes: string[]) {
   const removing = new Set(snapshotIds);
   for (const row of store
     .statement(`SELECT key,value FROM settings WHERE key GLOB 'shared-project-work:*'
-    OR key GLOB 'project-pr-group:*' OR key GLOB 'project-dev-preview:*'`)
+    OR key GLOB 'project-pr-group:*' OR key GLOB 'project-dev-preview:*' OR key GLOB 'foundry-local-checkpoint:*'`)
     .iterate()) {
     hashes(String(row.value), protectedHashes);
   }
@@ -87,7 +92,7 @@ type Result = {
   retained: string[];
   snapshots: number;
   bytes: number;
-  base: string;
+  base: string | null;
 };
 type Orphan = { path: string; identity: string };
 function orphanIdentity(path: string) {
@@ -97,7 +102,15 @@ function orphanIdentity(path: string) {
     : null;
 }
 
-type Batch = { orphans: Orphan[]; snapshots: string[]; targets: Target[]; result?: Result };
+type LocalLane = { key: string; threadId: string; taskId: string };
+type Batch = {
+  workers?: LocalLane[];
+  checkpoint?: { revision: number; head: string } | null;
+  orphans: Orphan[];
+  snapshots: string[];
+  targets: Target[];
+  result?: Result;
+};
 
 export async function resetFoundry(
   store: Store,
@@ -114,7 +127,11 @@ export async function resetFoundry(
 ) {
   const previous = store.get<Batch>(key);
   if (previous?.result) return previous.result;
-  const base = await localMain(actor.root);
+  const base = lstatSync(join(actor.root, ".git"), { throwIfNoEntry: false })
+    ? await localMain(actor.root).catch(() => null)
+    : null;
+  const checkpoint = () => localCheckpointStatus(store, actor.environmentId, actor.projectId);
+  const current = checkpoint();
   guard();
   const boards = store
     .statement(`SELECT value FROM settings WHERE key GLOB 'shared-project-work:*'
@@ -148,9 +165,30 @@ export async function resetFoundry(
       return identity ? [{ path, identity }] : [];
     });
   };
+  const localWorkers = (): LocalLane[] =>
+    store
+      .statement(`SELECT key, json_extract(value,'$.taskId') AS taskId FROM settings
+      WHERE key GLOB 'foundry-local-worker:*' AND json_extract(value,'$.projectId')=? AND json_extract(value,'$.root')=?`)
+      .all(actor.projectId, actor.root)
+      .flatMap((row) => {
+        const key = String(row.key);
+        const [environment, threadId] = JSON.parse(key.slice("foundry-local-worker:".length));
+        return environment === actor.environmentId &&
+          typeof threadId === "string" &&
+          typeof row.taskId === "string"
+          ? [{ key, threadId, taskId: row.taskId }]
+          : [];
+      });
   const batch = store.get<Batch>(key) ?? {
+    workers: localWorkers(),
+    checkpoint: current ? { revision: current.revision, head: current.headSnapshotId } : null,
     orphans: orphanFolders(),
-    snapshots: candidates(),
+    snapshots: [
+      ...new Set([
+        ...candidates(),
+        ...listLocalCheckpointSnapshotIds(store, actor.environmentId, actor.projectId),
+      ]),
+    ],
     targets: boards.map((b) => {
       const drafts = new Set<string>();
       for (const task of b.assignments)
@@ -203,10 +241,15 @@ export async function resetFoundry(
         )
         .map((o) => o.path),
     ],
-    selected.flatMap((b) => [
-      b.owner,
-      ...b.assignments.flatMap((a) => (a.threadId ? [a.threadId] : [])),
-    ]),
+    [
+      ...(batch.workers ?? [])
+        .filter((w) => store.get<{ taskId: string }>(w.key)?.taskId === w.taskId)
+        .map((w) => w.threadId),
+      ...selected.flatMap((b) => [
+        b.owner,
+        ...b.assignments.flatMap((a) => (a.threadId ? [a.threadId] : [])),
+      ]),
+    ],
   );
   guard();
   const previews = selected.map((b) => join(previewDirectory(store, b), "app"));
@@ -253,6 +296,21 @@ export async function resetFoundry(
   }
   guard();
   return store.transaction(() => {
+    const latest = checkpoint();
+    if (
+      latest &&
+      (latest.revision !== batch.checkpoint?.revision ||
+        latest.headSnapshotId !== batch.checkpoint.head)
+    ) {
+      retained.push("New local work was checkpointed during cleanup.");
+    }
+    if (!retained.length) {
+      if (latest) store.delete(localCheckpointKey(actor.environmentId, actor.projectId));
+      for (const worker of batch.workers ?? []) {
+        if (store.get<{ taskId: string }>(worker.key)?.taskId === worker.taskId)
+          store.delete(worker.key);
+      }
+    }
     const { snapshots, bytes } = retained.length
       ? { snapshots: 0, bytes: 0 }
       : reclaim(
@@ -261,14 +319,18 @@ export async function resetFoundry(
           batch.targets.flatMap((t) => t.drafts),
         );
     const result = {
-      workspaces: batch.targets.length + batch.orphans.length - retained.length,
+      workspaces:
+        batch.targets.filter((t) => !store.get(boardKey(actor.environmentId, t.board.checkout)))
+          .length +
+        batch.orphans.filter((o) => !lstatSync(o.path, { throwIfNoEntry: false })).length,
       retained,
       snapshots,
       bytes,
       base,
     };
     if (!retained.length) {
-      store.set(resetBaseKey(actor.environmentId, actor.projectId), key);
+      if (base) store.set(resetBaseKey(actor.environmentId, actor.projectId), key);
+      else store.delete(resetBaseKey(actor.environmentId, actor.projectId));
       store.set(key, { result, targets: [], snapshots: [], orphans: [] });
     }
     return result;

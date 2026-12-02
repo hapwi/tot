@@ -1,6 +1,7 @@
 import type { Store } from "../src/store.ts";
 import { projectGit } from "../backend/packages/shared/src/projectGitSource.ts";
 import { auditWorkspaces } from "./audit.ts";
+import { localCheckpointStatus } from "./local-checkpoints.ts";
 import { alreadyDiscarded, discardTarget, discardWorkspace, type DiscardAuthority, type DiscardTarget } from "./discard.ts";
 import { archiveHistory, historyArchive, unarchiveHistory } from "./archive-record.ts";
 import { reclaimDerivedCopies } from "./derived-copies.ts";
@@ -70,9 +71,10 @@ export async function projectReview(
   assertCurrent: (originId?: string) => void,
   refresh?: () => Promise<void>,
   resolveShipment?: () => Promise<{ request: TrustedHostPublicationRequest; assertCurrent: () => void } | null>,
-  workspaceRetention?: (selectedOwner?: string) => Promise<(board: Pick<Board, "owner" | "checkout">) => string | null>,
+  workspaceRetention?: (selectedOwner?: string, paused?: "include" | "only") => Promise<(board: Pick<Board, "owner" | "checkout">) => string | null>,
   resolveDiscard?: (projectWide: boolean) => Promise<DiscardAuthority | null>,
   currentWorkers?: () => Promise<readonly string[]>,
+  onDiscard?: (board: DiscardTarget) => void,
 ) {
   assertCurrent();
   const { action, group, owner, snapshot } = args;
@@ -88,7 +90,11 @@ export async function projectReview(
     action === "audit" || historyAction)
     .filter((board) => isManagedTeamRoot(actor.managedRoot, board.checkout));
   const boards = projectBoards.filter((board) => owner === undefined || owner === board.owner);
-  if (action === "audit") return auditWorkspaces(store, actor.root, boards, args, assertCurrent);
+  if (action === "audit") {
+    const audit = await auditWorkspaces(store, actor.root, boards, args, assertCurrent);
+    const local = localCheckpointStatus(store, actor.environmentId, actor.projectId);
+    return local ? { ...audit, localCheckpoint: local } : audit;
+  }
   if (historyAction) {
     const ids = allDrafts ? [] : args.snapshots ?? (typeof snapshot === "string" ? [snapshot] : []);
     if (!Array.isArray(ids) || (action !== "discard" && !ids.length) || ids.length > 12 ||
@@ -108,6 +114,8 @@ export async function projectReview(
           (allDrafts ? " Ask the user to confirm deleting all Foundry work in this project. A direct reply such as \"delete it all\" authorizes this cleanup." : ""));
       if (!workspaceRetention)
         throw new Error("Tot could not verify which workspaces are still in use. No workspaces were deleted by this call.");
+      if ("paused" in authority.intent && authority.intent.paused === "only" && !allDrafts)
+        throw new Error("Use the project inventory to match only the paused work.");
       const contextual = "currentWorker" in authority.intent;
       if (!contextual && !allDrafts && !ids.length)
         throw new Error("Choose an exact workspace head snapshot from audit.");
@@ -145,7 +153,8 @@ export async function projectReview(
       const previous = savedBatch()?.result;
       if (previous) return previous;
       const scanUsage = async () => {
-        const retention = await workspaceRetention(selected?.board?.owner ?? (selection !== null ? matches[0]?.owner : undefined));
+        const retention = await workspaceRetention(selected?.board?.owner ?? (selection !== null ? matches[0]?.owner : undefined),
+          allDrafts && "all" in authority.intent ? authority.intent.paused ?? "include" : undefined);
         await refresh?.();
         assertCurrent();
         authority.assertCurrent();
@@ -179,10 +188,12 @@ export async function projectReview(
         }
         const reason = nativeRetention(board);
         if (reason) return retained(reason);
-        return { ...target, ...discardWorkspace(store, board, actor.root, actor.managedRoot, () => {
+        const outcome = discardWorkspace(store, board, actor.root, actor.managedRoot, () => {
           assertCurrent(board.originId);
           authority.assertCurrent();
-        }) };
+        });
+        if (outcome.status === "deleted") onDiscard?.(board);
+        return { ...target, ...outcome };
       };
       const results: ReturnType<typeof applyTarget>[] = [];
       for (const [index, target] of targets.entries()) {
