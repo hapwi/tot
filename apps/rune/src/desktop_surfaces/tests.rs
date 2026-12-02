@@ -584,6 +584,8 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
         release_check: Some(DesktopReleaseCheck {
             available: true,
             version: Some("0.4.3".into()),
+            release_url: None,
+            notes: None,
         }),
         policy: Some(HostUpdatePolicy {
             instance_id: "inst-1".into(),

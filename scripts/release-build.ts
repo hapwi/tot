@@ -1,68 +1,169 @@
 import { releaseFeedName } from "../desktop/release-version.ts";
-import { build } from "electron-builder";
-import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
-import { resolve, join, basename } from "node:path";
+import { SHELL } from "./desktop-build.ts";
+import { Arch } from "builder-util";
+import { getAppImageTools } from "app-builder-lib/out/toolsets/linux.js";
+import { appendBlockmap } from "app-builder-lib/out/targets/differentialUpdateInfoBuilder.js";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import {
+  chmod,
+  copyFile,
+  cp,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-// The ZIP remains supported; Linux also gets an AppImage for in-app updates.
-const root = resolve(import.meta.dirname, "..");
-const artifact = JSON.parse(
-  await readFile(join(root, "out/desktop-artifact-linux-x64.json"), "utf8"),
-);
-if (process.platform !== "linux" || artifact.platform !== "linux" || artifact.arch !== "x64")
-  throw new Error("Build the Linux desktop package first.");
-const output = join(root, "out/install/linux-x64");
-await build({
-  projectDir: join(root, "desktop"),
-  prepackaged: artifact.path,
-  linux: ["AppImage"],
-  x64: true,
-  publish: "never",
-  config: {
-    appId: "com.hapwi.tot",
-    productName: "Tot",
-    executableName: "tot",
-    electronVersion: artifact.electron,
-    directories: { output, buildResources: join(root, "desktop") },
-    artifactName: "Tot-${version}-linux-x64.${ext}",
-    linux: { category: "Development", icon: join(artifact.path, "resources/app/icon.png") },
-    publish: [
-      {
-        provider: "generic",
-        url: "https://tot.invalid/",
-        channel: artifact.version.includes("-alpha.") ? "alpha" : "latest",
-      },
-    ],
-  },
-});
-const appImage = join(output, `Tot-${artifact.version}-linux-x64.AppImage`);
-const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-const bytes = await readFile(appImage);
-const blockMapSize = bytes.readUInt32BE(bytes.length - 4);
-if (blockMapSize < 1 || blockMapSize >= bytes.length - 4)
-  throw new Error("The AppImage is missing its differential update block map.");
-// Produce a relative, exact-version feed, with electron-updater's required SHA-512.
-const name = basename(appImage);
-await writeFile(
-  join(output, releaseFeedName(artifact.version)),
-  `version: ${artifact.version}\nfiles:\n  - url: ${name}\n    sha512: ${createHash("sha512").update(bytes).digest("base64")}\n    size: ${bytes.length}\n    blockMapSize: ${blockMapSize}\npath: ${name}\nsha512: ${createHash("sha512").update(bytes).digest("base64")}\nreleaseDate: '${new Date().toISOString()}'\n`,
-);
-const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
-manifest.appImage = name;
-manifest.appImageSha256 = sha256(bytes);
-await writeFile(artifact.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-await writeFile(
-  artifact.checksumPath,
-  `${artifact.sha256}  ${basename(artifact.archive)}\n${sha256(await readFile(artifact.manifestPath))}  ${basename(artifact.manifestPath)}\n`,
-);
-artifact.appImage = appImage;
-await writeFile(join(root, "out/desktop-artifact.json"), JSON.stringify(artifact, null, 2) + "\n");
-await writeFile(
-  join(root, "out/desktop-artifact-linux-x64.json"),
-  JSON.stringify(artifact, null, 2) + "\n",
-);
-await mkdir(join(root, "out/release"), { recursive: true });
-await copyFile(join(root, "scripts/install.sh"), join(root, "out/release/install.sh"));
-console.log(
-  JSON.stringify({ appImage, version: artifact.version, sha256: manifest.appImageSha256 }),
-);
+export const APP_RUN_SCRIPT = [
+  "#!/bin/sh",
+  "set -eu",
+  'APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"',
+  'exec "$APPDIR/tot" "$@"',
+  "",
+].join("\n");
+
+export function linuxDesktopEntry(version: string) {
+  return `[Desktop Entry]
+Name=Tot
+Exec=AppRun %U
+Terminal=false
+Type=Application
+Icon=tot
+StartupWMClass=tot-desktop
+X-AppImage-Version=${version}
+Comment=Your persistent head developer
+Categories=Development;IDE;
+`;
+}
+
+export async function packNativeAppImage({
+  appDir,
+  output,
+  version,
+  tools,
+}: {
+  appDir: string;
+  output: string;
+  version: string;
+  tools?: { runtime: string; mksquashfs: string };
+}) {
+  const { runtime, mksquashfs } = tools ?? (await getAppImageTools("0.0.0", Arch.x64));
+  const stageDir = await mkdtemp(join(tmpdir(), "tot-appimage-stage-"));
+  try {
+    await cp(appDir, stageDir, { recursive: true, verbatimSymlinks: true });
+    await writeFile(join(stageDir, "AppRun"), APP_RUN_SCRIPT, { mode: 0o755 });
+    await chmod(join(stageDir, "AppRun"), 0o755);
+    await writeFile(join(stageDir, "tot.desktop"), linuxDesktopEntry(version), { mode: 0o644 });
+    const icon = join(stageDir, "resources/app/icon.png");
+    await copyFile(icon, join(stageDir, "tot.png"));
+    await copyFile(icon, join(stageDir, ".DirIcon"));
+
+    const runtimeData = await readFile(runtime);
+    await rm(output, { force: true });
+    execFileSync(
+      mksquashfs,
+      [
+        stageDir,
+        output,
+        "-offset",
+        runtimeData.length.toString(),
+        "-all-root",
+        "-noappend",
+        "-no-progress",
+        "-quiet",
+        "-no-xattrs",
+        "-no-fragments",
+      ],
+      { cwd: stageDir, stdio: "inherit" },
+    );
+    const handle = await open(output, "r+");
+    try {
+      await handle.write(runtimeData, 0, runtimeData.length, 0);
+    } finally {
+      await handle.close();
+    }
+    await chmod(output, 0o755);
+    await appendBlockmap(output);
+  } catch (error) {
+    await rm(output, { force: true }).catch(() => {});
+    throw error;
+  } finally {
+    await rm(stageDir, { recursive: true, force: true });
+  }
+}
+
+export async function buildLinuxReleaseAppImage({
+  root = resolve(import.meta.dirname, ".."),
+  outputDir,
+  artifactPath,
+  tools,
+}: {
+  root?: string;
+  outputDir?: string;
+  artifactPath?: string;
+  tools?: { runtime: string; mksquashfs: string };
+} = {}) {
+  const metadataPath = artifactPath ?? join(root, "out/desktop-artifact-linux-x64.json");
+  const artifact = JSON.parse(await readFile(metadataPath, "utf8"));
+  if (
+    process.platform !== "linux" ||
+    artifact.platform !== "linux" ||
+    artifact.arch !== "x64" ||
+    artifact.shell !== SHELL ||
+    "electron" in artifact
+  )
+    throw new Error("Build the native Linux x64 desktop package first.");
+
+  const output = outputDir ?? join(root, "out/install/linux-x64");
+  await mkdir(output, { recursive: true });
+  const appImage = join(output, `Tot-${artifact.version}-linux-x64.AppImage`);
+  await packNativeAppImage({
+    appDir: artifact.path,
+    output: appImage,
+    version: artifact.version,
+    tools,
+  });
+
+  const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const bytes = await readFile(appImage);
+  const blockMapSize = bytes.readUInt32BE(bytes.length - 4);
+  if (blockMapSize < 1 || blockMapSize >= bytes.length - 4)
+    throw new Error("The AppImage is missing its differential update block map.");
+
+  // Produce a relative, exact-version feed with the required SHA-512 and blockMapSize.
+  const name = basename(appImage);
+  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  await writeFile(
+    join(output, releaseFeedName(artifact.version)),
+    `version: ${artifact.version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512}\n    size: ${bytes.length}\n    blockMapSize: ${blockMapSize}\npath: ${name}\nsha512: ${sha512}\nreleaseDate: '${new Date().toISOString()}'\n`,
+  );
+
+  const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
+  manifest.appImage = name;
+  manifest.appImageSha256 = sha256(bytes);
+  manifest.appImageSize = bytes.length;
+  await writeFile(artifact.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  await writeFile(
+    artifact.checksumPath,
+    `${artifact.sha256}  ${basename(artifact.archive)}\n${sha256(await readFile(artifact.manifestPath))}  ${basename(artifact.manifestPath)}\n`,
+  );
+
+  artifact.appImage = appImage;
+  await writeFile(metadataPath, JSON.stringify(artifact, null, 2) + "\n");
+  if (!artifactPath) {
+    await writeFile(join(root, "out/desktop-artifact.json"), JSON.stringify(artifact, null, 2) + "\n");
+  }
+  await mkdir(join(root, "out/release"), { recursive: true });
+  await copyFile(join(root, "scripts/install.sh"), join(root, "out/release/install.sh"));
+  return { appImage, version: artifact.version, sha256: manifest.appImageSha256 };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  console.log(JSON.stringify(await buildLinuxReleaseAppImage()));
+}

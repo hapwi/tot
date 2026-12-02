@@ -24,6 +24,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeRuneNotices } from "./rune-notices.ts";
 import { assertReleaseSource } from "./release-source.ts";
 
 export const SHELL = "rune-native";
@@ -333,6 +334,7 @@ export async function buildRune({
     await cp(join(root, "desktop/assets/tot-linux-icon.png"), join(directory, "share/icon.png"));
   }
   await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
+  await writeRuneNotices(root, rust, resources);
 
   const baseIdentity = {
     shell: SHELL,

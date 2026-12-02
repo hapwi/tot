@@ -1112,6 +1112,328 @@ fn own_device_pairing_panel<S: 'static>(
 // Updates
 // ---------------------------------------------------------------------------
 
+fn client_self_update_section<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+) -> El {
+    use super::self_update::{ClientUpdatePhase, ErrorContext, is_alpha_version};
+
+    let env = &s.client_update_env;
+    let phase = &s.client_update_phase;
+    let can_read = s.client.scopes().can_read;
+    let busy = matches!(
+        phase,
+        ClientUpdatePhase::Checking
+            | ClientUpdatePhase::Downloading { .. }
+            | ClientUpdatePhase::Installing { .. }
+    );
+    let track_label = if is_alpha_version(&env.app_version) {
+        "alpha"
+    } else {
+        "stable"
+    };
+
+    let mut section = col().w_full().gap(8.).child(
+        row()
+            .w_full()
+            .items_center()
+            .child(txt("THIS DESKTOP APP", SECTION_TITLE, c.muted))
+            .child(el().grow(1.))
+            .child(secondary_button(
+                "client-updates-check".into(),
+                if matches!(phase, ClientUpdatePhase::Checking) {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                },
+                false,
+                !can_read || busy,
+                c,
+                move |root: &mut S| write(root).request_client_update_check(),
+            )),
+    );
+
+    let heading = format!("Tot desktop v{}", env.app_version);
+    let badge = env.badge_label();
+
+    let (status_line, is_error) = match phase {
+        ClientUpdatePhase::Idle => {
+            if let Some(notice) = &s.client_update_last_notice {
+                (notice.clone(), false)
+            } else {
+                (
+                    "Check for updates through your connected Tot host.".to_owned(),
+                    false,
+                )
+            }
+        }
+        ClientUpdatePhase::Checking => (
+            "Checking your Tot host for desktop updates…".to_owned(),
+            false,
+        ),
+        ClientUpdatePhase::Current { .. } => (
+            format!("Up to date on the {track_label} release channel."),
+            false,
+        ),
+        ClientUpdatePhase::Available { offer, .. } => {
+            if let Some(reason) = &env.manual_reason {
+                (
+                    format!("Version v{} is available. {reason}", offer.version),
+                    false,
+                )
+            } else {
+                (
+                    format!(
+                        "Version v{} is available. Download and verify it before installing.",
+                        offer.version
+                    ),
+                    false,
+                )
+            }
+        }
+        ClientUpdatePhase::Downloading {
+            offer,
+            progress,
+            stage,
+        } => (
+            format!(
+                "Downloading v{} ({} · {}%)",
+                offer.version,
+                stage.label(),
+                progress
+            ),
+            false,
+        ),
+        ClientUpdatePhase::Ready { offer, staged } => (
+            format!(
+                "Version v{} is ready to install. {}",
+                offer.version, staged.verified_summary
+            ),
+            false,
+        ),
+        ClientUpdatePhase::Installing { version } => (
+            format!("Applying v{version} and relaunching Tot…"),
+            false,
+        ),
+        ClientUpdatePhase::Error {
+            context, message, ..
+        } => (format!("{}: {message}", context.prefix()), true),
+    };
+
+    let mut header_row = row()
+        .w_full()
+        .gap(10.)
+        .items_center()
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .gap(3.)
+                .child(
+                    row()
+                        .gap(6.)
+                        .items_center()
+                        .child(txt(&heading, LABEL, c.text))
+                        .child(badge_pill(&badge, c.pill, c.secondary)),
+                )
+                .child(
+                    txt(&status_line, META, if is_error { c.error } else { c.secondary })
+                        .w_full()
+                        .wrap(),
+                )
+                .child(txt(&env.verification_summary, META, c.muted).w_full().wrap()),
+        );
+
+    // Explicit primary action control: never auto-downloads or auto-installs.
+    match phase {
+        ClientUpdatePhase::Available { offer, .. } => {
+            if env.manual_reason.is_some() {
+                header_row = header_row.child(external_url_button(
+                    "client-updates-open-release".into(),
+                    "Open release",
+                    &offer.release_url,
+                    c,
+                    move |root: &mut S, res| write(root).record_settings_url_open(res),
+                ));
+            } else {
+                header_row = header_row.child(primary_button(
+                    "client-updates-download",
+                    "Download update",
+                    !can_read,
+                    c,
+                    move |root: &mut S| write(root).request_client_update_download(),
+                ));
+            }
+        }
+        ClientUpdatePhase::Downloading { progress, .. } => {
+            header_row = header_row.child(primary_button(
+                "client-updates-downloading",
+                &format!("Downloading {progress}%"),
+                true,
+                c,
+                move |_: &mut S| {},
+            ));
+        }
+        ClientUpdatePhase::Ready { .. } => {
+            header_row = header_row.child(primary_button(
+                "client-updates-install",
+                if s.client_update_confirm_install {
+                    "Confirm below"
+                } else {
+                    "Install & relaunch…"
+                },
+                s.client_update_confirm_install,
+                c,
+                move |root: &mut S| {
+                    write(root).client_update_confirm_install = true;
+                },
+            ));
+        }
+        ClientUpdatePhase::Installing { .. } => {
+            header_row = header_row.child(primary_button(
+                "client-updates-installing",
+                "Relaunching…",
+                true,
+                c,
+                move |_: &mut S| {},
+            ));
+        }
+        ClientUpdatePhase::Error {
+            context: ErrorContext::Download,
+            retained_offer: Some(_),
+            ..
+        } if env.manual_reason.is_none() => {
+            header_row = header_row.child(primary_button(
+                "client-updates-retry-download",
+                "Retry download",
+                !can_read,
+                c,
+                move |root: &mut S| write(root).request_client_update_download(),
+            ));
+        }
+        ClientUpdatePhase::Error {
+            context: ErrorContext::Install,
+            retained_staged: Some(_),
+            ..
+        } => {
+            header_row = header_row.child(primary_button(
+                "client-updates-retry-install",
+                if s.client_update_confirm_install {
+                    "Confirm below"
+                } else {
+                    "Retry install…"
+                },
+                s.client_update_confirm_install,
+                c,
+                move |root: &mut S| {
+                    write(root).client_update_confirm_install = true;
+                },
+            ));
+        }
+        _ => {}
+    }
+
+    let mut card = col()
+        .key("client-updates-card")
+        .w_full()
+        .padding(12.)
+        .gap(10.)
+        .child(header_row);
+
+    // Visual progress bar while downloading/verifying/unpacking.
+    if let ClientUpdatePhase::Downloading { progress, .. } = phase {
+        let pct = (*progress as f32).clamp(0., 100.);
+        card = card.child(
+            row()
+                .key("client-updates-progress-track")
+                .w_full()
+                .h(6.)
+                .radius(3.)
+                .fill(c.pill)
+                .child(
+                    el().key("client-updates-progress-bar")
+                        .h(6.)
+                        .radius(3.)
+                        .fill(c.accent)
+                        .grow(pct)
+                        .shrink(),
+                )
+                .child(el().grow((100. - pct).max(0.)).shrink()),
+        );
+    }
+
+    // Explicit install confirmation bar (preserves user control before quit & swap).
+    let confirm_version = match phase {
+        ClientUpdatePhase::Ready { staged, .. } => Some(staged.version.as_str()),
+        ClientUpdatePhase::Error {
+            context: ErrorContext::Install,
+            retained_staged: Some(staged),
+            ..
+        } => Some(staged.version.as_str()),
+        _ => None,
+    };
+    if s.client_update_confirm_install
+        && let Some(ver) = confirm_version
+    {
+        card = card.child(confirm_bar(
+            "client-updates-install-confirm",
+            &format!(
+                "Install Tot desktop v{ver} and relaunch? Your saved connection, identity, and settings stay intact, and Tot rolls back automatically if the new app fails to open."
+            ),
+            "Install & relaunch",
+            "Cancel",
+            false,
+            false,
+            c,
+            move |root: &mut S| write(root).client_update_confirm_install = false,
+            move |root: &mut S| write(root).confirm_client_update_install(),
+        ));
+    }
+
+    // Release notes when an offer is active.
+    let offer_for_notes = match phase {
+        ClientUpdatePhase::Available { offer, .. }
+        | ClientUpdatePhase::Downloading { offer, .. }
+        | ClientUpdatePhase::Ready { offer, .. } => Some(offer),
+        ClientUpdatePhase::Error {
+            retained_offer: Some(offer),
+            ..
+        } => Some(offer),
+        _ => None,
+    };
+    if let Some(offer) = offer_for_notes
+        && let Some(notes) = &offer.notes
+    {
+        let mut notes_col = col()
+            .key("client-updates-notes")
+            .w_full()
+            .padding(10.)
+            .gap(4.)
+            .child(txt(
+                &format!("What’s new in v{}", offer.version),
+                META,
+                c.text,
+            ));
+        for item in notes.items.iter().take(8) {
+            notes_col = notes_col.child(txt(&format!("• {item}"), META, c.secondary).w_full().wrap());
+        }
+        if notes.more > 0 || notes.items.len() > 8 {
+            let extra = notes.more + notes.items.len().saturating_sub(8);
+            notes_col = notes_col.child(txt(
+                &format!("+{extra} more changes on GitHub"),
+                META,
+                c.muted,
+            ));
+        }
+        card = card.child(well_box(notes_col, c, 8.));
+    }
+
+    section = section.child(card_box(card, c, 10.));
+    section
+}
+
 pub fn settings_updates_body<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -1120,6 +1442,8 @@ pub fn settings_updates_body<S: 'static>(
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
     let busy = s.updates_load.is_pending() || s.mutation.is_pending();
+
+    body = body.child(client_self_update_section(s, write, c));
 
     body = body.child(
         row()

@@ -6,7 +6,7 @@ The root [MIT license](../LICENSE) covers Tot-owned code. It does not replace th
 | --- | --- |
 | Tot source | Root `LICENSE`. The T3-derived backend retains `backend/LICENSE`. T3-derived client files, vendored components and third-party assets retain their own notices and attribution. |
 | Web and bundled desktop interface | `LICENSE`, `LICENSE.t3`, the Inter and Pierre Diffs notices under `assets/`, and PDF.js and its asset notices under `licenses/pdfjs-dist/`. Pierre Diffs 1.6.4 is the interface dependency. The backend workspace's separate 1.5.2 pin is unchanged. |
-| Linux and macOS desktop | `Tot-LICENSE.txt`, `T3-LICENSE.txt`, Electron and Chromium attribution, and the desktop source bundle's Inter and browser filter-list notices. The filter-list notice gives the exact Ghostery source revision and the EasyList and EasyPrivacy terms. |
+| Linux and macOS desktop | `Tot-LICENSE.txt`, `T3-LICENSE.txt`, the native app’s Rune, Rust dependency and font notices in `Rune-NOTICES.txt`, and the bundled host’s notices. The filter-list notice gives the exact Ghostery source revision and the EasyList and EasyPrivacy terms. |
 | Bundled host | `LICENSE`, the vendored Hapstack and shadcn notices, Node and tailnet notices under `bin/`, and the web and Tot Chat notices inside their bundled directories. |
 | Tot Chat runtime | `LICENSE` for Tot code, `LICENSE.upstream` for T3, `Claude-Agent-SDK-LICENSE.md`, and the notices retained with staged dependencies such as the Cursor SDK. |
 | iOS | `LICENSE` and the existing T3, Inter, EnrichedMarkdown and md4c notices in the app's resources. |

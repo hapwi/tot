@@ -5,7 +5,7 @@ import { serviceOrigin } from "./guards.ts";
 
 const exec = promisify(execFile);
 const unit = "tot-local.service";
-const help = `Inspect the existing user service with systemctl --user status ${unit} and journalctl --user -u ${unit}. Run npm run desktop:electron:install from the complete built Tot checkout to provision its durable user service. Keep that checkout, frontend build and Node 24+ runtime available. Dependencies are not installed automatically; no replacement server was launched.`;
+const help = `Inspect the existing user service with systemctl --user status ${unit} and journalctl --user -u ${unit}. Run npm run desktop:install from the complete built Tot checkout to provision its durable user service. Keep that checkout, frontend build and Node 24+ runtime available. Dependencies are not installed automatically; no replacement server was launched.`;
 
 /** A recovered service reconnects the existing page; only a failed document needs another load. */
 export function servicePage({

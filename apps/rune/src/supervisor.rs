@@ -366,10 +366,12 @@ fn stop(inner: &Arc<Inner>, unit: &str) {
     }
 }
 
-fn process_command(pid: u32) -> Option<String> {
+pub fn process_command(pid: u32) -> Option<String> {
     if cfg!(target_os = "linux") {
+        // An exited process awaiting its parent's reaping reads as an empty command line.
         return fs::read(format!("/proc/{pid}/cmdline"))
             .ok()
+            .filter(|bytes| !bytes.is_empty())
             .map(|bytes| String::from_utf8_lossy(&bytes).replace('\0', " "));
     }
     let output = Command::new("/bin/ps")

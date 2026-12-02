@@ -998,6 +998,107 @@ impl DesktopClient {
         )
     }
 
+    pub fn fetch_desktop_update_check(
+        &self,
+        current_version: &str,
+        refresh: bool,
+    ) -> Result<DesktopReleaseCheck, String> {
+        if !self.scopes.can_read {
+            return Err("Read access is required.".into());
+        }
+        let mut req = self
+            .client
+            .get(self.origin.join("/api/desktop-updates").unwrap())
+            .header("cache-control", "no-store")
+            .query(&[("current", current_version)]);
+        if refresh {
+            req = req.query(&[("refresh", "1")]);
+        }
+        self.execute(req)
+    }
+
+    /// Requests a short-lived direct GitHub release download ticket from the authenticated host.
+    /// Uses `Policy::none()` and verifies `x-tot-instance` so host credentials never leak.
+    pub fn resolve_desktop_update_ticket(
+        &self,
+        version: &str,
+        asset_name: &str,
+    ) -> Result<DownloadTicket, String> {
+        if !self.scopes.can_read {
+            return Err("Read access is required.".into());
+        }
+        let path = format!("/api/desktop-updates/v{version}/direct/{asset_name}");
+        let url = self
+            .origin
+            .join(&path)
+            .map_err(|_| "Invalid desktop update asset path.".to_owned())?;
+        let mut request = self
+            .client
+            .get(url)
+            .header("accept", "application/json")
+            .header("cache-control", "no-store")
+            .header("origin", &self.request_origin);
+        if !self.token.is_empty() {
+            request = request.bearer_auth(&self.token);
+        }
+        if !self.instance.is_empty() {
+            request = request.header("x-tot-instance", &self.instance);
+        }
+        let response = request
+            .send()
+            .map_err(|_| "Could not reach the Tot host.".to_owned())?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Err(
+                "Update this Tot host to authorize direct app downloads. No update file was relayed."
+                    .into(),
+            );
+        }
+        if status.is_redirection() {
+            return Err("The Tot host attempted an unexpected redirect while authorizing the update.".into());
+        }
+        if !status.is_success() {
+            let detail = response
+                .json::<Value>()
+                .ok()
+                .and_then(|v| {
+                    v.get("error")?
+                        .as_str()
+                        .map(str::trim)
+                        .map(str::to_owned)
+                })
+                .filter(|msg| !msg.is_empty());
+            return Err(detail.unwrap_or_else(|| {
+                "The Tot host could not authorize this direct release download.".into()
+            }));
+        }
+        if !self.instance.is_empty()
+            && response
+                .headers()
+                .get("x-tot-instance")
+                .and_then(|s| s.to_str().ok())
+                != Some(&self.instance)
+        {
+            return Err("The host identity changed. Reconnect to Tot.".into());
+        }
+        let is_json = response
+            .headers()
+            .get("content-type")
+            .and_then(|s| s.to_str().ok())
+            .is_some_and(|ct| ct.contains("application/json"));
+        if !is_json {
+            return Err("The Tot host could not authorize this direct release download.".into());
+        }
+        let body = response
+            .text()
+            .map_err(|_| "The host returned an unreadable download ticket.".to_owned())?;
+        if body.len() > 16_000 {
+            return Err("The release download ticket is too large.".into());
+        }
+        serde_json::from_str(&body)
+            .map_err(|_| "The host returned an unreadable download ticket.".to_owned())
+    }
+
     pub fn set_host_update_policy(
         &self,
         instance_id: &str,

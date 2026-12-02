@@ -38,7 +38,11 @@ fn present(name: &str) -> bool {
 pub fn select() -> Result<(), String> {
     let backend = if cfg!(target_os = "linux") {
         let forced = std::env::var(BACKEND_VAR).ok();
-        let backend = choose(forced.as_deref(), present("DISPLAY"), present("WAYLAND_DISPLAY"))?;
+        let backend = choose(
+            forced.as_deref(),
+            present("DISPLAY"),
+            present("WAYLAND_DISPLAY"),
+        )?;
         if backend == Backend::Wayland {
             // SAFETY: single-threaded; keeps the browser setup from switching this window to X11.
             unsafe { std::env::remove_var("DISPLAY") };
@@ -104,7 +108,10 @@ mod tests {
 
     #[test]
     fn honours_and_checks_a_forced_choice() {
-        assert_eq!(choose(Some("wayland"), true, true).unwrap(), Backend::Wayland);
+        assert_eq!(
+            choose(Some("wayland"), true, true).unwrap(),
+            Backend::Wayland
+        );
         assert!(choose(Some("x11"), false, true).is_err());
         assert!(choose(Some("metal"), true, true).is_err());
     }

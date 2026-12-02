@@ -8,3 +8,4 @@ node_modules/
 *.sqlite-shm
 dist/
 out/
+/apps/rune/target/

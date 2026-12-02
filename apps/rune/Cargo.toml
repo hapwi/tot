@@ -14,6 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 
 # Native Work area browser: system WebKit as a child view of the Rune window.

@@ -1,0 +1,294 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  MAC_BUNDLE_ID,
+  MAC_MINIMUM,
+  SHELL,
+  collectNestedMachOFiles,
+  isMachOFile,
+  macInfoPlist,
+  packageDesktop,
+} from "../scripts/desktop-build.ts";
+import {
+  APP_RUN_SCRIPT,
+  buildLinuxReleaseAppImage,
+  linuxDesktopEntry,
+} from "../scripts/release-build.ts";
+import { assertNoElectronEntries, verifyReleaseAssets } from "../scripts/release-verify.ts";
+import {
+  parseChecksums,
+  verifyArchiveEntries,
+  verifyBundleTree,
+  verifyManifest,
+} from "../desktop/mac-update.ts";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const VERSION = "0.80.0";
+
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+async function createIsolatedRepo(t: test.TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "tot-native-build-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "desktop/assets"), { recursive: true });
+  await mkdir(join(root, "scripts"), { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ version: VERSION }) + "\n");
+  await writeFile(join(root, "LICENSE"), "MIT Fixture License\n");
+  await writeFile(join(root, "desktop/T3-LICENSE.txt"), "T3 Fixture License\n");
+  await writeFile(join(root, "desktop/entitlements.mac.plist"), "<plist/>\n");
+  await cp(join(REPO_ROOT, "desktop/icon.png"), join(root, "desktop/icon.png"));
+  await cp(
+    join(REPO_ROOT, "desktop/assets/tot-linux-icon.png"),
+    join(root, "desktop/assets/tot-linux-icon.png"),
+  );
+  await cp(join(REPO_ROOT, "scripts/install.sh"), join(root, "scripts/install.sh"));
+  return root;
+}
+
+function fakeGit(...args: string[]) {
+  if (args[0] === "rev-parse") return COMMIT;
+  if (args[0] === "branch") return "main";
+  if (args[0] === "status") return "";
+  return "";
+}
+
+async function stubHostStage(
+  platform: string,
+  arch: string,
+  _root: string,
+  output: string,
+) {
+  await mkdir(join(output, "bin"), { recursive: true });
+  await writeFile(join(output, "bin/node"), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
+  await chmod(join(output, "bin/node"), 0o755);
+  await writeFile(
+    join(output, "tot-host-release.json"),
+    JSON.stringify({
+      product: "Tot",
+      version: VERSION,
+      sourceCommit: COMMIT,
+      sourceDigest: "d".repeat(64),
+      platform,
+      arch,
+    }) + "\n",
+  );
+}
+
+test("isMachOFile and collectNestedMachOFiles detect Mach-O files and skip symlinks", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tot-macho-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "bin"), { recursive: true });
+  const arm64Bin = join(dir, "bin/node");
+  const script = join(dir, "bin/helper.sh");
+  const link = join(dir, "bin/node-link");
+  await writeFile(arm64Bin, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]));
+  await writeFile(script, "#!/bin/sh\necho ok\n");
+  await symlink(arm64Bin, link);
+
+  assert.equal(await isMachOFile(arm64Bin), true);
+  assert.equal(await isMachOFile(script), false);
+  assert.deepEqual(await collectNestedMachOFiles(dir), [arm64Bin]);
+});
+
+test("assertNoElectronEntries rejects Electron runtime files and accepts native Rune files", () => {
+  assert.doesNotThrow(() =>
+    assertNoElectronEntries(
+      [
+        "Tot.app/Contents/Info.plist",
+        "Tot.app/Contents/MacOS/tot",
+        "Tot.app/Contents/Resources/app/host/bin/node",
+        "Tot-linux-x64/tot",
+        "Tot-linux-x64/resources/app/icon.png",
+      ],
+      "native",
+    ),
+  );
+  for (const bad of [
+    "Tot.app/Contents/Frameworks/Electron Framework.framework/Electron Framework",
+    "Tot.app/Contents/Resources/Electron-LICENSE.txt",
+    "Tot.app/Contents/Resources/LICENSES.chromium.html",
+    "Tot.app/Contents/Resources/app-update.yml",
+    "Tot.app/Contents/Resources/app/main.js",
+    "Tot-linux-x64/chrome-sandbox",
+    "Tot-linux-x64/libffmpeg.so",
+    "Tot-linux-x64/v8_context_snapshot.bin",
+    "Tot-linux-x64/resources/app/main.js",
+  ]) {
+    assert.throws(() => assertNoElectronEntries([bad], "test"), /Electron runtime file/);
+  }
+});
+
+test("darwin-arm64 native release package satisfies old Mac updater and verifyReleaseAssets with zero Electron", async (t) => {
+  const root = await createIsolatedRepo(t);
+  const fakeBinary = join(root, "fake-tot-rune-arm64");
+  await writeFile(fakeBinary, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x01, 0x02, 0x03, 0x04]));
+  await chmod(fakeBinary, 0o755);
+
+  const order: string[] = [];
+  const signedCalls: { bundle: string; identity?: string; hasNotary: boolean }[] = [];
+  const env: NodeJS.ProcessEnv = {
+    TOT_BUILD_CHANNEL: "release",
+    TOT_LOCAL_RELEASE_TAG: `v${VERSION}`,
+    TOT_LOCAL_RELEASE_COMMIT: COMMIT,
+    TOT_MAC_SIGN_IDENTITY: "Developer ID Application: Example Dev (ABCDE12345)",
+    TOT_NOTARY_KEY: "/tmp/notary.p8",
+    TOT_NOTARY_KEY_ID: "KEYID123",
+    TOT_NOTARY_ISSUER: "issuer-uuid",
+  };
+
+  const metadata = await packageDesktop({
+    root,
+    target: "darwin-arm64",
+    environment: env,
+    git: fakeGit,
+    buildRuneBinary: async () => fakeBinary,
+    stageHost: (r, out) => stubHostStage("darwin", "arm64", r, out),
+    writeNotices: async (_r, rustTarget, resources) => {
+      order.push(`notices:${rustTarget}`);
+      await writeFile(join(resources, "Rune-NOTICES.txt"), "fixture notices\n");
+    },
+    hostSourceDigest: () => "d".repeat(64),
+    signMacBundle: async ({ bundle, identity, notary }) => {
+      order.push("sign");
+      signedCalls.push({ bundle, identity, hasNotary: Boolean(notary) });
+    },
+    buildMacBlockMap: async (archive, blockmap) => {
+      const bytes = await readFile(archive);
+      await writeFile(blockmap, Buffer.from("fixture-blockmap"));
+      return {
+        sha512: createHash("sha512").update(bytes).digest("base64"),
+        size: bytes.length,
+      };
+    },
+  });
+
+  assert.equal(metadata.shell, SHELL);
+  assert.equal("electron" in metadata, false);
+  assert.deepEqual(order, ["notices:aarch64-apple-darwin", "sign"]);
+  assert.equal(signedCalls.length, 1);
+  assert.equal(signedCalls[0].identity, env.TOT_MAC_SIGN_IDENTITY);
+  assert.equal(signedCalls[0].hasNotary, true);
+
+  const manifest = JSON.parse(await readFile(metadata.manifestPath, "utf8"));
+  assert.equal(manifest.shell, SHELL);
+  assert.equal("electron" in manifest, false);
+  assert.equal(manifest.bundleId, MAC_BUNDLE_ID);
+  assert.equal(manifest.minimumMacOS, MAC_MINIMUM);
+  assert.equal(manifest.executable, "tot");
+  assert.equal(manifest.executableSha256, sha256(await readFile(fakeBinary)));
+
+  // Existing 0.79.0 Mac in-app updater contract checks:
+  const checksums = parseChecksums(await readFile(metadata.checksumPath, "utf8"), {
+    archive: `Tot-${VERSION}-darwin-arm64.zip`,
+    manifest: `Tot-${VERSION}-darwin-arm64.manifest.json`,
+  });
+  assert.doesNotThrow(() =>
+    verifyManifest(manifest, VERSION, `Tot-${VERSION}-darwin-arm64.zip`, checksums.archive),
+  );
+  const entries = execFileSync("unzip", ["-Z1", metadata.archive], { encoding: "utf8" })
+    .split("\n")
+    .filter(Boolean);
+  assert.doesNotThrow(() => verifyArchiveEntries(entries));
+  assert.doesNotThrow(() => assertNoElectronEntries(entries, "mac zip"));
+
+  const unpacked = await mkdtemp(join(tmpdir(), "tot-mac-tree-"));
+  t.after(() => rm(unpacked, { recursive: true, force: true }));
+  execFileSync("unzip", ["-q", metadata.archive, "-d", unpacked]);
+  await verifyBundleTree(unpacked, join(unpacked, "Tot.app"));
+
+  const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
+  assert.equal(plist, macInfoPlist(VERSION, "Tot"));
+
+  const verified = await verifyReleaseAssets({
+    root,
+    target: "darwin-arm64",
+    environment: env,
+    hostPlatform: "linux",
+    skipSystemChecks: true,
+  });
+  assert.equal(verified.version, VERSION);
+  assert.equal(verified.sourceCommit, COMMIT);
+});
+
+test("linux-x64 native release package + AppImage feed pass verification with zero Electron", async (t) => {
+  const root = await createIsolatedRepo(t);
+  const fakeBinary = join(root, "fake-tot-rune-linux");
+  await writeFile(fakeBinary, "#!/bin/sh\necho 'Usage: tot-rune'\n");
+  await chmod(fakeBinary, 0o755);
+
+  const env: NodeJS.ProcessEnv = {
+    TOT_BUILD_CHANNEL: "release",
+    TOT_LOCAL_RELEASE_TAG: `v${VERSION}`,
+    TOT_LOCAL_RELEASE_COMMIT: COMMIT,
+  };
+
+  const metadata = await packageDesktop({
+    root,
+    target: "linux-x64",
+    environment: env,
+    git: fakeGit,
+    buildRuneBinary: async () => fakeBinary,
+    stageHost: (r, out) => stubHostStage("linux", "x64", r, out),
+    writeNotices: async (_r, rustTarget, resources) => {
+      assert.equal(rustTarget, "x86_64-unknown-linux-gnu");
+      await writeFile(join(resources, "Rune-NOTICES.txt"), "fixture notices\n");
+    },
+    hostSourceDigest: () => "d".repeat(64),
+  });
+
+  assert.equal(metadata.shell, SHELL);
+  assert.equal("electron" in metadata, false);
+  assert.equal(APP_RUN_SCRIPT.includes("--no-sandbox"), false);
+  assert.equal(APP_RUN_SCRIPT.includes("ELECTRON_RUN_AS_NODE"), false);
+  assert.ok(APP_RUN_SCRIPT.includes('exec "$APPDIR/tot" "$@"'));
+  assert.ok(linuxDesktopEntry(VERSION).includes(`X-AppImage-Version=${VERSION}`));
+
+  // Use a local stub mksquashfs + runtime to keep the unit test completely offline and fast.
+  const toolsDir = await mkdtemp(join(tmpdir(), "tot-appimage-tools-"));
+  t.after(() => rm(toolsDir, { recursive: true, force: true }));
+  const fakeRuntime = join(toolsDir, "runtime-x64");
+  const fakeMksquashfs = join(toolsDir, "mksquashfs");
+  await writeFile(fakeRuntime, Buffer.from("FAKE-APPIMAGE-RUNTIME-HEADER----"));
+  await writeFile(
+    fakeMksquashfs,
+    `#!/bin/sh
+set -eu
+src=$1
+out=$2
+# Verify AppRun has no Electron flags and native tot binary is staged.
+test -x "$src/AppRun"
+test -x "$src/tot"
+test -f "$src/resources/app/host/tot-host-release.json"
+head -c 4096 /dev/zero > "$out"
+`,
+    { mode: 0o755 },
+  );
+
+  const built = await buildLinuxReleaseAppImage({
+    root,
+    tools: { runtime: fakeRuntime, mksquashfs: fakeMksquashfs },
+  });
+  assert.equal(built.version, VERSION);
+
+  const feed = await readFile(join(root, "out/install/linux-x64/latest-linux.yml"), "utf8");
+  assert.ok(feed.includes(`version: ${VERSION}\n`));
+  assert.ok(feed.includes(`  - url: Tot-${VERSION}-linux-x64.AppImage\n`));
+  assert.ok(feed.includes(`path: Tot-${VERSION}-linux-x64.AppImage\n`));
+  assert.match(feed, /blockMapSize: \d+/);
+
+  const verified = await verifyReleaseAssets({
+    root,
+    target: "linux-x64",
+    environment: env,
+    hostPlatform: "linux",
+    skipSystemChecks: true,
+  });
+  assert.equal(verified.version, VERSION);
+  assert.equal(verified.sourceCommit, COMMIT);
+});

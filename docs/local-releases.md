@@ -20,12 +20,12 @@ On each native machine:
 npm run release:local -- build 0.62.1 FULL_SOURCE_SHA
 ```
 
-Mac release builds are signed with the Developer ID and notarized, so installed Macs update through Electron's updater (Squirrel.Mac) the way T3 Code does. Set these on the Mac for the build command; the build refuses a Mac release without them:
+The Mac Rune app retains Tot’s bundle identifier and ships with a Developer ID signature and a notarization ticket. Set these on the Mac for the build command; the build refuses a Mac release without them:
 
 - `TOT_MAC_SIGN_IDENTITY`: the full keychain identity name, `Developer ID Application: NAME (TEAMID)` (list it with `security find-identity -v -p codesigning`).
 - `TOT_NOTARY_KEY`, `TOT_NOTARY_KEY_ID`, `TOT_NOTARY_ISSUER`: the path to an App Store Connect API key (`.p8`), its key ID and its issuer ID.
 
-The build signs after every file is in the bundle, with the hardened runtime and `desktop/entitlements.mac.plist`, then notarizes and staples the app before zipping it. The manifest's `signing` field names the identity, and the in-app updater accepts only a manifest signed this way. Macs on an ad-hoc build move onto the first signed release through their existing verified swap; after that they update through Squirrel.Mac.
+The build signs after every file is in the bundle, with the hardened runtime and `desktop/entitlements.mac.plist`, then notarizes and staples the app before zipping it. The manifest's `signing` field names the identity, and the in-app updater accepts only a manifest signed this way. The update archive and blockmap retain their versioned names for existing Mac clients.
 
 The manual GitHub release workflow signs the same way once these repository secrets exist: `TOT_MAC_CERTIFICATE_P12` (the Developer ID Application certificate and private key as a base64 `.p12`), `TOT_MAC_CERTIFICATE_PASSWORD`, `TOT_NOTARY_KEY_P8` (the `.p8` contents), `TOT_NOTARY_KEY_ID` and `TOT_NOTARY_ISSUER`. The Mac job loads them into a temporary keychain, fails if any is missing, and deletes the keychain and key at the end. Development and validation runs keep the ad-hoc signature.
 

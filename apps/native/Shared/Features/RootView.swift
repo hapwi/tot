@@ -38,8 +38,9 @@ struct RootView: View {
             } else if store.state == nil {
                 ConnectionStatusView(showPairing: $showPairing)
             } else if let api = store.api, RuneWorkspaceView.canOpen(api.record) {
-                // Rune is the paired workspace. Tot chat keeps attachments, dictation, approvals and
-                // notification jumps until Rune's iPhone build carries them, so it stays one tap away.
+                // Rune owns the paired iPhone Tot chat, channels and approvals. Native Swift chat
+                // stays available as an explicit secondary action for attachments, dictation and
+                // notification jumps.
                 runeWorkspace(api)
                     .navigationDestination(item: $chatSession) { selected in
                         if ObjectIdentifier(api) == selected { conversation }
@@ -141,6 +142,7 @@ struct RootView: View {
         ConversationView(questionTarget: $questionTarget)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 // Principal centers on the screen, not between the leading and trailing items.
                 ToolbarItem(placement: .principal) {
@@ -156,32 +158,19 @@ struct RootView: View {
                 }.sharedBackgroundVisibility(.hidden)
                 // Hide the bar's automatic capsule so the button's own circle is the only glass.
                 ToolbarItem(placement: .topBarTrailing) {
-                    moreMenu
+                    moreMenu(includeNativeChat: false)
                 }.sharedBackgroundVisibility(.hidden)
             }
     }
 
     private func runeWorkspace(_ api: BackendClient) -> some View {
-        let waiting = store.coordinatorRequests.count
-        return RuneWorkspaceView(connection: api.record)
-            .navigationTitle("Channels")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { chatSession = sessionID } label: {
-                        Label("Tot chat", systemImage: waiting > 0 ? "bubble.left.and.exclamationmark.bubble.right" : "bubble.left")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .font(.tot(.subheadline))
-                    .accessibilityIdentifier("tot.chat")
-                    .accessibilityValue(waiting > 0 ? (waiting == 1 ? "1 question waiting" : "\(waiting) questions waiting") : "")
-                    .accessibilityHint("Opens the main conversation with attachments, dictation and approvals.")
-                }
-                ToolbarItem(placement: .principal) {
-                    Text("Channels").font(.tot(.headline)).accessibilityAddTraits(.isHeader)
-                }
-                ToolbarItem(placement: .topBarTrailing) { moreMenu }
-                    .sharedBackgroundVisibility(.hidden)
+        RuneWorkspaceView(connection: api.record)
+            .ignoresSafeArea(.container)
+            .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .topTrailing) {
+                moreMenu(includeNativeChat: true)
+                    .padding(.top, 8)
+                    .padding(.trailing, 14)
             }
     }
 
@@ -201,13 +190,18 @@ struct RootView: View {
         browser = BrowserModel()
     }
 
-    @ViewBuilder private var moreMenu: some View {
+    @ViewBuilder private func moreMenu(includeNativeChat: Bool) -> some View {
+        let openNativeChat: (() -> Void)? = includeNativeChat ? { chatSession = sessionID } : nil
         #if canImport(UIKit)
-        MoreMenuButton(api: store.api) { section = $0 }
+        MoreMenuButton(api: store.api, onOpenNativeChat: openNativeChat) { section = $0 }
             .frame(width: 44, height: 44)
             .glassEffect(.regular.interactive(), in: .circle)
         #else
         Menu {
+            if let openNativeChat {
+                Button("Attachments & dictation", systemImage: "paperclip", action: openNativeChat)
+                    .accessibilityIdentifier("tot.native-chat")
+            }
             Button("Threads", systemImage: "person.2") { section = .threads }
                 .accessibilityIdentifier("tot.threads")
             Button("Terminals", systemImage: "terminal") { section = .terminals }
@@ -302,10 +296,12 @@ struct RootView: View {
 /// before the menu presents, so the keyboard drops with the menu instead of on a later frame.
 private struct MoreMenuButton: UIViewRepresentable {
     let api: BackendClient?
+    let onOpenNativeChat: (() -> Void)?
     let select: (TotSection) -> Void
 
     @MainActor final class Coordinator {
         var api: BackendClient?
+        var onOpenNativeChat: (() -> Void)?
         var select: ((TotSection) -> Void)?
         var countRequest: Task<Void, Never>?
         var count: Int?
@@ -316,12 +312,23 @@ private struct MoreMenuButton: UIViewRepresentable {
             }
             let terminals = item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals)
             terminals.subtitle = count.map { "\($0) running" } ?? "— running"
-            return UIMenu(children: [
+            var children: [UIMenuElement] = []
+            if onOpenNativeChat != nil {
+                let nativeChat = UIAction(
+                    title: "Attachments & dictation",
+                    image: UIImage(systemName: "paperclip"),
+                    identifier: UIAction.Identifier("tot.native-chat")
+                ) { _ in self.onOpenNativeChat?() }
+                nativeChat.subtitle = "Classic chat"
+                children.append(nativeChat)
+            }
+            children.append(contentsOf: [
                 item("Threads", UIImage(systemName: "person.2"), "tot.threads", .threads),
                 terminals,
                 item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
                 item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
             ])
+            return UIMenu(children: children)
         }
 
         func refreshCount(for button: UIButton) {
@@ -351,6 +358,8 @@ private struct MoreMenuButton: UIViewRepresentable {
         button.accessibilityLabel = "More"
         button.accessibilityIdentifier = "tot.menu"
         let coordinator = context.coordinator
+        coordinator.onOpenNativeChat = onOpenNativeChat
+        coordinator.select = select
         button.menu = coordinator.menu()
         button.addAction(UIAction { [weak button] _ in
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -361,7 +370,10 @@ private struct MoreMenuButton: UIViewRepresentable {
 
     func updateUIView(_ button: UIButton, context: Context) {
         let coordinator = context.coordinator
+        let nativeChatChanged = (coordinator.onOpenNativeChat != nil) != (onOpenNativeChat != nil)
+        coordinator.onOpenNativeChat = onOpenNativeChat
         coordinator.select = select
+        if nativeChatChanged { button.menu = coordinator.menu() }
         guard coordinator.api !== api else { return }
         coordinator.countRequest?.cancel()
         coordinator.countRequest = nil

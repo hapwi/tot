@@ -15,6 +15,8 @@ mod work_area;
 mod work_area_client;
 mod work_area_view;
 pub use host::Connection;
+/// Packaged Tot desktop version (from `TOT_APP_VERSION` or root `package.json`).
+pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 /// Linux: run first in `main`, before any thread, so the Work area browser can embed.
 pub use browser::{Capability as BrowserCapability, prepare_process};
 use host::{Catalog, HistoryCursor, HistoryPage, Host};
@@ -107,7 +109,6 @@ impl State {
     fn target(&self) -> History {
         let project = |id: &str| self.catalog.project_bots.iter().find(|c| c.id == id);
         match &self.page {
-            Page::Main if self.embedded => History::Empty,
             Page::Main => History::Main,
             Page::Project(id) => match project(id) {
                 Some(c) => c
@@ -541,9 +542,9 @@ impl State {
             self.in_flight = false;
         } else if self.show_team {
             self.show_team = false;
-        } else if self.narrow.get() && self.sidebar && !self.embedded {
+        } else if self.narrow.get() && self.sidebar {
             self.pins.close_menu();
-        self.sidebar = false;
+            self.sidebar = false;
         } else if !self.project_filter.text.is_empty() {
             self.project_filter = TextEdit::new("");
         } else if let Page::Worker { project, .. } = &self.page {
@@ -632,6 +633,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         true
     });
     changed |= s.surfaces.poll(now);
+    if s.surfaces.take_pending_quit() {
+        tx.quit();
+        return true;
+    }
     changed |= s.decisions.poll(&s.catalog);
     changed |= s.work_area_state.poll(&s.catalog, s.work_area);
     if let Some(url) = s.work_area_state.take_open_url() {
@@ -697,6 +702,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .orb
         .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
+    if s.surfaces.is_client_update_downloading() {
+        next_wake = next_wake.min(Duration::from_millis(150));
+    }
     if let Some(d) = orb_wake {
         next_wake = next_wake.min(d);
     }
@@ -804,7 +812,7 @@ impl State {
             editor: TextEdit::new(""),
             drafts: HashMap::new(),
             outbox: outbox::Outbox::default(),
-            sidebar: embedded,
+            sidebar: false,
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,

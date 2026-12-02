@@ -7,6 +7,9 @@
 mod client;
 mod models;
 mod qr;
+pub mod self_update;
+#[cfg(test)]
+mod self_update_tests;
 mod settings_integrations;
 mod settings_nav;
 mod settings_personal;
@@ -172,9 +175,15 @@ pub struct DesktopSurfacesState {
     pub(crate) network_port_edit: TextEdit,
     pub(crate) network_port_dirty: bool,
 
-    // Updates
+    // Updates (host + local desktop client self-updater)
     pub(crate) updates_data: Option<UpdatesSnapshot>,
     pub(crate) updates_confirm_install: bool,
+    pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
+    pub(crate) client_update_phase: self_update::ClientUpdatePhase,
+    pub(crate) client_update_confirm_install: bool,
+    pub(crate) client_update_last_notice: Option<String>,
+    pub(crate) client_update_progress: self_update::DownloadProgressTracker,
+    pub(crate) pending_quit: bool,
 
     // Banners
     pub(crate) settings_error: Option<String>,
@@ -198,6 +207,8 @@ pub struct DesktopSurfacesState {
     pub(crate) apps_load: Latest<Result<AppConnectionsView, String>>,
     pub(crate) host_devices_load: Latest<Result<HostDevicesSnapshot, String>>,
     pub(crate) updates_load: Latest<Result<UpdatesSnapshot, String>>,
+    pub(crate) client_update_check: Latest<Result<Option<self_update::ClientUpdateOffer>, String>>,
+    pub(crate) client_update_download: Latest<Result<self_update::StagedUpdate, String>>,
     pub(crate) mutation: Latest<Result<MutationOutcome, String>>,
 
     next_sync: f64,
@@ -209,11 +220,37 @@ impl DesktopSurfacesState {
     }
 
     pub fn with_appearance_store(client: DesktopClient, appearance: AppearanceStore) -> Self {
+        let client_update_env = self_update::ClientUpdateEnvironment::detect();
+        Self::with_stores(client, appearance, client_update_env)
+    }
+
+    pub fn with_stores(
+        client: DesktopClient,
+        appearance: AppearanceStore,
+        client_update_env: self_update::ClientUpdateEnvironment,
+    ) -> Self {
         let appearance_target =
             if appearance.has_device_override() || !client.scopes().can_write_settings {
                 AppearanceTarget::Device
             } else {
                 AppearanceTarget::Host
+            };
+        let (client_update_phase, client_update_last_notice) =
+            match self_update::consume_last_update_result(&client_update_env.work_dir) {
+                Some(self_update::LastUpdateOutcome::Succeeded(ver)) => (
+                    self_update::ClientUpdatePhase::Idle,
+                    Some(format!("Updated to Tot desktop v{ver}.")),
+                ),
+                Some(self_update::LastUpdateOutcome::Failed(msg)) => (
+                    self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Install,
+                        message: msg,
+                        retained_offer: None,
+                        retained_staged: None,
+                    },
+                    None,
+                ),
+                None => (self_update::ClientUpdatePhase::Idle, None),
             };
         Self {
             client,
@@ -307,6 +344,12 @@ impl DesktopSurfacesState {
             network_port_dirty: false,
             updates_data: None,
             updates_confirm_install: false,
+            client_update_env,
+            client_update_phase,
+            client_update_confirm_install: false,
+            client_update_last_notice,
+            client_update_progress: self_update::DownloadProgressTracker::default(),
+            pending_quit: false,
             settings_error: None,
             settings_notice: None,
             usage_error: None,
@@ -326,6 +369,8 @@ impl DesktopSurfacesState {
             apps_load: Latest::default(),
             host_devices_load: Latest::default(),
             updates_load: Latest::default(),
+            client_update_check: Latest::default(),
+            client_update_download: Latest::default(),
             mutation: Latest::default(),
             next_sync: 15.0,
         }
@@ -347,7 +392,20 @@ impl DesktopSurfacesState {
         self.apps_load.set_waker(waker.clone());
         self.host_devices_load.set_waker(waker.clone());
         self.updates_load.set_waker(waker.clone());
+        self.client_update_check.set_waker(waker.clone());
+        self.client_update_download.set_waker(waker.clone());
         self.mutation.set_waker(waker);
+    }
+
+    pub fn take_pending_quit(&mut self) -> bool {
+        std::mem::take(&mut self.pending_quit)
+    }
+
+    pub fn is_client_update_downloading(&self) -> bool {
+        matches!(
+            self.client_update_phase,
+            self_update::ClientUpdatePhase::Downloading { .. }
+        )
     }
 
     pub fn startup_load(&mut self) {
@@ -658,6 +716,82 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                 }
                 Err(error) => self.settings_error = Some(error),
+            }
+            changed = true;
+        }
+
+        if let self_update::ClientUpdatePhase::Downloading {
+            progress, stage, ..
+        } = &mut self.client_update_phase
+        {
+            let (next_pct, next_stage) = self.client_update_progress.snapshot();
+            if *progress != next_pct || *stage != next_stage {
+                *progress = next_pct;
+                *stage = next_stage;
+                changed = true;
+            }
+        }
+
+        if let Some(result) = self.client_update_check.take() {
+            match result {
+                Ok(Some(offer)) => {
+                    let already_ready = match &self.client_update_phase {
+                        self_update::ClientUpdatePhase::Ready { staged, .. }
+                            if staged.version == offer.version =>
+                        {
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !already_ready {
+                        self.client_update_confirm_install = false;
+                        self.client_update_phase = self_update::ClientUpdatePhase::Available {
+                            offer,
+                            checked_at_ms: self_update::now_ms(),
+                        };
+                    }
+                }
+                Ok(None) => {
+                    self.client_update_confirm_install = false;
+                    self.client_update_phase = self_update::ClientUpdatePhase::Current {
+                        checked_at_ms: self_update::now_ms(),
+                    };
+                }
+                Err(message) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Check,
+                        message,
+                        retained_offer: None,
+                        retained_staged: None,
+                    };
+                }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.client_update_download.take() {
+            let current_offer = match &self.client_update_phase {
+                self_update::ClientUpdatePhase::Downloading { offer, .. } => Some(offer.clone()),
+                self_update::ClientUpdatePhase::Error { retained_offer, .. } => {
+                    retained_offer.clone()
+                }
+                _ => None,
+            };
+            match result {
+                Ok(staged) => {
+                    if let Some(offer) = current_offer {
+                        self.client_update_phase =
+                            self_update::ClientUpdatePhase::Ready { offer, staged };
+                    }
+                }
+                Err(message) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Download,
+                        message,
+                        retained_offer: current_offer,
+                        retained_staged: None,
+                    };
+                }
             }
             changed = true;
         }
@@ -2214,6 +2348,97 @@ impl DesktopSurfacesState {
                 "Update recovery policy saved.".into(),
             ))
         });
+    }
+
+    // -----------------------------------------------------------------------
+    // Local desktop client self-update actions (explicit user control)
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn request_client_update_check(&mut self) {
+        if matches!(
+            self.client_update_phase,
+            self_update::ClientUpdatePhase::Checking
+                | self_update::ClientUpdatePhase::Downloading { .. }
+                | self_update::ClientUpdatePhase::Installing { .. }
+        ) {
+            return;
+        }
+        self.client_update_confirm_install = false;
+        self.client_update_last_notice = None;
+        self.client_update_phase = self_update::ClientUpdatePhase::Checking;
+        let client = self.client.clone();
+        let current_version = self.client_update_env.app_version.clone();
+        self.client_update_check.request((), move |_| {
+            self_update::check_client_update(&client, &current_version, true)
+        });
+    }
+
+    pub(crate) fn request_client_update_download(&mut self) {
+        if self.client_update_env.manual_reason.is_some() {
+            return;
+        }
+        let offer = match &self.client_update_phase {
+            self_update::ClientUpdatePhase::Available { offer, .. } => offer.clone(),
+            self_update::ClientUpdatePhase::Error {
+                context: self_update::ErrorContext::Download,
+                retained_offer: Some(offer),
+                ..
+            } => offer.clone(),
+            _ => return,
+        };
+        self.client_update_confirm_install = false;
+        self.client_update_last_notice = None;
+        self.client_update_progress
+            .set(0, self_update::DownloadStage::Authorizing);
+        self.client_update_phase = self_update::ClientUpdatePhase::Downloading {
+            offer: offer.clone(),
+            progress: 0,
+            stage: self_update::DownloadStage::Authorizing,
+        };
+        let client = self.client.clone();
+        let env = self.client_update_env.clone();
+        let progress = self.client_update_progress.clone();
+        let version = offer.version;
+        self.client_update_download.request((), move |_| {
+            self_update::stage_client_update(&client, &env, &version, &progress)
+        });
+    }
+
+    pub(crate) fn confirm_client_update_install(&mut self) {
+        let (offer, staged) = match &self.client_update_phase {
+            self_update::ClientUpdatePhase::Ready { offer, staged } => {
+                (offer.clone(), staged.clone())
+            }
+            self_update::ClientUpdatePhase::Error {
+                context: self_update::ErrorContext::Install,
+                retained_offer: Some(offer),
+                retained_staged: Some(staged),
+                ..
+            } => (offer.clone(), staged.clone()),
+            _ => return,
+        };
+        self.client_update_confirm_install = false;
+        let version = staged.version.clone();
+        self.client_update_phase = self_update::ClientUpdatePhase::Installing {
+            version: version.clone(),
+        };
+        match self_update::start_update_helper(
+            &self.client_update_env,
+            &staged,
+            std::process::id(),
+        ) {
+            Ok(()) => {
+                self.pending_quit = true;
+            }
+            Err(message) => {
+                self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                    context: self_update::ErrorContext::Install,
+                    message,
+                    retained_offer: Some(offer),
+                    retained_staged: Some(staged),
+                };
+            }
+        }
     }
 }
 

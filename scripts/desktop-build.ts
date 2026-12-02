@@ -1,389 +1,564 @@
-import { macPasskeyConfiguration, macPasskeyEntitlements } from "./mac-passkey-signing.ts";
-import type { PasskeyConfiguration } from "../desktop/browser-passkeys.ts";
-import { withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
-import { stageDesktopSource } from "./source-build.ts";
-import { stageDesktopClient } from "./desktop-client.ts";
+import { withBuildLock } from "./build-cleanup.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
-import { stageHostBundle, restoreSymlinks } from "./host-bundle.ts";
-import { packager } from "@electron/packager";
-import { UPDATE_CONFIG } from "../desktop/release-download.ts";
-import { mkdir, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
-import { resolve, join, basename } from "node:path";
+import { stageHostBundle } from "./host-bundle.ts";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type { PathLike } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { writeRuneNotices } from "./rune-notices.ts";
 import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap.js";
 
-const root = resolve(import.meta.dirname, "..");
-const target = process.argv[2] ?? "linux-x64";
-const targets = {
-  "linux-x64": { platform: "linux", arch: "x64" },
-  "darwin-arm64": { platform: "darwin", arch: "arm64" },
+export const SHELL = "rune-native";
+export const MAC_BUNDLE_ID = "com.hapwi.tot";
+export const MAC_MINIMUM = "13.0";
+
+export const targets = {
+  "linux-x64": { platform: "linux", arch: "x64", rust: "x86_64-unknown-linux-gnu" },
+  "darwin-arm64": { platform: "darwin", arch: "arm64", rust: "aarch64-apple-darwin" },
 } as const;
-if (!(target in targets) || process.argv.length > 3)
-  throw new Error(
-    "Usage: node scripts/desktop-build.ts [linux-x64|darwin-arm64]. Intel Mac and universal builds are unsupported.",
-  );
-const { platform, arch } = targets[target as keyof typeof targets];
-const { version, devDependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-const electronVersion = devDependencies.electron;
-const development = process.env.TOT_BUILD_CHANNEL === "development";
-const release = process.env.TOT_BUILD_CHANNEL === "release";
-let buildIdentity: Record<string, string | undefined> | undefined;
-if (development) {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  const identity: Record<string, string | undefined> = {
-    channel: "development",
-    sourceRepository: "hapwi/tot",
-    sourceBranch: git("branch", "--show-current") || process.env.GITHUB_REF_NAME,
-    sourceCommit: git("rev-parse", "HEAD"),
-    workflowRunId: process.env.GITHUB_RUN_ID,
-    workflowRunAttempt: process.env.GITHUB_RUN_ATTEMPT,
-  };
-  buildIdentity = identity;
-  if (
-    target !== "darwin-arm64" ||
-    !(
-      identity.sourceBranch === "feat/tot-0.4.0-local-review" ||
-      (identity.sourceBranch === "main" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch")
-    ) ||
-    process.env.GITHUB_REPOSITORY !== identity.sourceRepository ||
-    process.env.GITHUB_SHA !== identity.sourceCommit ||
-    !/^[1-9][0-9]*$/.test(identity.workflowRunId ?? "") ||
-    !/^[1-9][0-9]*$/.test(identity.workflowRunAttempt ?? "") ||
-    git("status", "--porcelain", "--untracked-files=normal")
-  )
-    throw new Error(
-      "Development packaging requires a clean exact-commit GitHub Actions checkout on the private development branch or a manually requested main snapshot.",
-    );
+export type Target = keyof typeof targets;
+
+const MACHO_MAGICS = new Set([
+  0xfeedface, // MH_MAGIC
+  0xcefaedfe, // MH_CIGAM
+  0xfeedfacf, // MH_MAGIC_64
+  0xcffaedfe, // MH_CIGAM_64
+  0xcafebabe, // FAT_MAGIC
+  0xbebafeca, // FAT_CIGAM
+]);
+
+const plistValue = (value: string) =>
+  value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+export function macInfoPlist(version: string, displayName = "Tot") {
+  const entries: [string, string][] = [
+    ["CFBundleDevelopmentRegion", "en"],
+    ["CFBundleDisplayName", displayName],
+    ["CFBundleExecutable", "tot"],
+    ["CFBundleIconFile", "Tot"],
+    ["CFBundleIdentifier", MAC_BUNDLE_ID],
+    ["CFBundleInfoDictionaryVersion", "6.0"],
+    ["CFBundleName", "Tot"],
+    ["CFBundlePackageType", "APPL"],
+    ["CFBundleShortVersionString", version],
+    ["CFBundleVersion", version],
+    ["LSApplicationCategoryType", "public.app-category.developer-tools"],
+    ["LSMinimumSystemVersion", MAC_MINIMUM],
+    ["NSCameraUsageDescription", "Tot uses the camera to scan a pairing QR code from your Tot host."],
+    ["NSPrincipalClass", "NSApplication"],
+  ];
+  const body = entries
+    .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${plistValue(value)}</string>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+${body}
+\t<key>NSHighResolutionCapable</key>
+\t<true/>
+\t<key>NSSupportsAutomaticGraphicsSwitching</key>
+\t<true/>
+</dict>
+</plist>
+`;
 }
-if (release) {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  const sourceCommit = git("rev-parse", "HEAD");
-  assertReleaseSource(`v${version}`, sourceCommit);
-  if (
-    !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) ||
-    git("status", "--porcelain", "--untracked-files=normal")
-  )
-    throw new Error("Release packaging requires the exact clean authorized source.");
-  buildIdentity = {
-    channel: "release",
-    sourceRepository: "hapwi/tot",
-    sourceTag: `v${version}`,
-    sourceCommit,
-  };
+
+export async function icnsFromPng(pngPath: string, outputPath: string) {
+  const png = await readFile(pngPath);
+  if (png.readUInt32BE(16) !== 512 || png.readUInt32BE(20) !== 512)
+    throw new Error("The Mac icon requires the existing 512px PNG.");
+  const header = Buffer.alloc(16);
+  header.write("icns");
+  header.writeUInt32BE(png.length + 16, 4);
+  header.write("ic09", 8);
+  header.writeUInt32BE(png.length + 8, 12);
+  await writeFile(outputPath, Buffer.concat([header, png]));
 }
-if (process.env.TOT_BUILD_CHANNEL === "validation") {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  if (
-    process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
-    process.env.GITHUB_SHA !== git("rev-parse", "HEAD") ||
-    git("status", "--porcelain", "--untracked-files=normal")
-  )
-    throw new Error("Package validation requires the exact clean GitHub checkout.");
-  buildIdentity = {
-    channel: "validation",
-    sourceRepository: "hapwi/tot",
-    sourceCommit: git("rev-parse", "HEAD"),
-  };
+
+export async function isMachOFile(path: string): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(path, "r");
+    const header = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(header, 0, 4, 0);
+    return bytesRead === 4 && MACHO_MAGICS.has(header.readUInt32BE(0));
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
 }
-await withBuildLock(root, target, async () => {
-  const out = resolve(process.env.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
-  const artifacts = resolve(process.env.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target));
-  await mkdir(artifacts, { recursive: true });
-  let icon = join(root, platform === "linux" ? "desktop/assets/tot-linux-icon.png" : "desktop/icon.png");
-  if (platform === "darwin") {
-    const png = await readFile(icon);
-    if (png.readUInt32BE(16) !== 512 || png.readUInt32BE(20) !== 512)
-      throw new Error("The Mac icon requires the existing 512px PNG.");
-    const header = Buffer.alloc(16);
-    header.write("icns");
-    header.writeUInt32BE(png.length + 16, 4);
-    header.write("ic09", 8);
-    header.writeUInt32BE(png.length + 8, 12);
-    icon = join(artifacts, "Tot.icns");
-    await writeFile(icon, Buffer.concat([header, png]));
-  }
-  const bundleId = platform === "darwin" ? "com.hapwi.tot" : undefined;
-  // Releases are signed with the Developer ID and notarized, so Squirrel.Mac can update them as
-  // T3 Code's app is updated. Local and development builds keep an ad-hoc signature.
-  const macIdentity = platform === "darwin" ? process.env.TOT_MAC_SIGN_IDENTITY : undefined;
-  const notary =
-    macIdentity &&
-    process.env.TOT_NOTARY_KEY &&
-    process.env.TOT_NOTARY_KEY_ID &&
-    process.env.TOT_NOTARY_ISSUER
-      ? {
-          appleApiKey: process.env.TOT_NOTARY_KEY,
-          appleApiKeyId: process.env.TOT_NOTARY_KEY_ID,
-          appleApiIssuer: process.env.TOT_NOTARY_ISSUER,
-        }
-      : undefined;
-  if (platform === "darwin" && release && !(macIdentity && notary))
-    throw new Error(
-      "Mac releases need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
-    );
-  if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
-    throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
-  const provisioningProfile =
-    platform === "darwin" ? process.env.TOT_MAC_PROVISIONING_PROFILE : undefined;
-  let webAuthn: PasskeyConfiguration = {};
-  let macEntitlements = join(root, "desktop/entitlements.mac.plist");
-  if (provisioningProfile) {
-    if (!macIdentity)
-      throw new Error("A Mac passkey provisioning profile requires TOT_MAC_SIGN_IDENTITY.");
-    const team = macIdentity.match(/\(([A-Z0-9]{10})\)$/)![1]!;
-    const decoded = execFileSync("/usr/bin/security", ["cms", "-D", "-i", provisioningProfile]);
-    const extract = (key: string, format: "raw" | "json") =>
-      execFileSync("/usr/bin/plutil", ["-extract", key, format, "-o", "-", "-"], {
-        input: decoded,
-        encoding: "utf8",
-      }).trim();
-    const profile = {
-      ExpirationDate: extract("ExpirationDate", "raw"),
-      TeamIdentifier: JSON.parse(extract("TeamIdentifier", "json")),
-      Entitlements: JSON.parse(extract("Entitlements", "json")),
-    };
-    webAuthn = macPasskeyConfiguration(profile, team, bundleId!);
-    macEntitlements = join(artifacts, "tot-passkey-entitlements.plist");
-    await writeFile(
-      macEntitlements,
-      macPasskeyEntitlements(
-        await readFile(join(root, "desktop/entitlements.mac.plist"), "utf8"),
-        webAuthn,
-        team,
-        bundleId!,
-      ),
-    );
-  }
-  const directory = await withBuildDirectory(
-    join(root, "out/desktop-source"),
-    `${target}-`,
-    async (desktopSource) => {
-      await stageDesktopSource(join(root, "desktop"), desktopSource);
-      if (platform === "linux") await cp(icon, join(desktopSource, "icon.png"));
-      await rm(join(desktopSource, "assets/tot-linux-icon.png"));
-      if (platform === "darwin") {
-        const packagePath = join(desktopSource, "package.json");
-        const metadata = JSON.parse(await readFile(packagePath, "utf8"));
-        await writeFile(
-          packagePath,
-          JSON.stringify({ ...metadata, totWebAuthn: webAuthn }, null, 2) + "\n",
-        );
-        if (webAuthn.browserPasskeys) {
-          // The optional macOS module must actually load in the shipped Electron runtime.
-          execFileSync(
-            join(root, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
-            ["--input-type=module", "-e", 'await import("@electron-webauthn/macos")'],
-            {
-              cwd: desktopSource,
-              env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-              stdio: "pipe",
-            },
-          );
-        }
-      }
-      const runeTarget = platform === "darwin" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-gnu";
-      const runeBuild = join(root, "out/rune");
-      execFileSync("cargo", ["build", "--locked", "--release", "--target", runeTarget,
-        "--manifest-path", join(root, "apps/rune/Cargo.toml"), "--target-dir", runeBuild,
-        "--bin", "tot-rune"], { stdio: "inherit" });
-      await mkdir(join(desktopSource, "bin"), {recursive:true});
-      await cp(join(runeBuild, runeTarget, "release/tot-rune"), join(desktopSource, "bin/tot-rune"));
-      await stageDesktopClient(root, desktopSource);
-      await stageHostBundle(root, join(desktopSource, "host"));
-      const [directory] = await packager({
-        dir: desktopSource,
-        out,
-        name: "Tot",
-        executableName: "tot",
-        platform,
-        arch,
-        electronVersion,
-        appVersion: version,
-        appBundleId: bundleId,
-        appCategoryType: "public.app-category.developer-tools",
-        ...(webAuthn.browserPasskeys && {
-          protocols: [{ name: "Web URL", schemes: ["http", "https"] }],
-        }),
-        // macOS refuses camera access without a usage string; Tot uses it only to scan pairing QR codes.
-        ...(platform === "darwin" && {
-          extendInfo: {
-            NSCameraUsageDescription:
-              "Tot uses the camera to scan a pairing QR code from your Tot host.",
-          },
-        }),
-        overwrite: true,
-        asar: false,
-        derefSymlinks: false,
-        // The packager's fs.cp rewrites relative links to absolute staging paths.
-        afterCopy: [({ buildPath }) => restoreSymlinks(desktopSource, buildPath)],
-        prune: true,
-        icon,
-        ignore: [/^\/verify(?:-workbench|-background-browser)?\.js$/],
-      });
-      return directory;
-    },
-  );
-  const bundle = platform === "darwin" ? join(directory, "Tot.app") : directory;
-  if (development)
-    execFileSync("/usr/bin/plutil", [
-      "-replace",
-      "CFBundleDisplayName",
-      "-string",
-      `Tot Development ${buildIdentity!.sourceCommit!.slice(0, 12)}`,
-      join(bundle, "Contents/Info.plist"),
-    ]);
-  const resources = platform === "darwin" ? join(bundle, "Contents/Resources") : directory;
-  if (development)
-    await writeFile(
-      join(resources, "tot-development.json"),
-      JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
-    );
-  if (release || process.env.TOT_BUILD_CHANNEL === "validation")
-    await writeFile(
-      join(resources, "tot-release.json"),
-      JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
-    );
-  if (platform === "linux") {
-    const git = (...args: string[]) =>
-      execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-    await writeFile(
-      join(resources, "tot-source.json"),
-      JSON.stringify(
-        {
-          product: "Tot",
-          version,
-          platform,
-          arch,
-          sourceCommit: git("rev-parse", "HEAD"),
-          sourceBranch: git("branch", "--show-current"),
-          sourceDirty: Boolean(git("status", "--porcelain", "--untracked-files=normal")),
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-  }
-  await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
-  await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
-  if (platform === "darwin") {
-    await cp(join(directory, "LICENSE"), join(resources, "Electron-LICENSE.txt"));
-    await cp(join(directory, "LICENSES.chromium.html"), join(resources, "LICENSES.chromium.html"));
-  }
-  if (platform === "darwin" && !macIdentity)
+
+/** Finds nested Mach-O binaries inside the bundled host so macOS notarization signs them inside-out. */
+export async function collectNestedMachOFiles(directory: string): Promise<string[]> {
+  const found: string[] = [];
+  const walk = async (dir: string) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const info = await lstat(full);
+      if (info.isSymbolicLink()) continue;
+      if (info.isDirectory()) await walk(full);
+      else if (info.isFile() && (await isMachOFile(full))) found.push(full);
+    }
+  };
+  await walk(directory);
+  return found.sort();
+}
+
+export type MacNotaryConfig = {
+  appleApiKey: string;
+  appleApiKeyId: string;
+  appleApiIssuer: string;
+};
+
+export type PackageDesktopOptions = {
+  root?: string;
+  target?: string;
+  environment?: NodeJS.ProcessEnv;
+  hostPlatform?: NodeJS.Platform;
+  hostArch?: string;
+  git?: (...args: string[]) => string;
+  buildRuneBinary?: (args: { root: string; target: Target; rustTarget: string }) => Promise<string>;
+  stageHost?: (root: string, output: string) => Promise<void>;
+  writeNotices?: (root: string, rustTarget: string, resources: string) => Promise<void>;
+  hostSourceDigest?: () => string;
+  signMacBundle?: (args: {
+    bundle: string;
+    hostDirectory: string;
+    identity?: string;
+    entitlements: string;
+    notary?: MacNotaryConfig;
+    artifacts: string;
+  }) => Promise<void>;
+  buildMacBlockMap?: (archive: string, blockmap: string) => Promise<{ sha512: string; size?: number }>;
+};
+
+async function defaultSignMacBundle({
+  bundle,
+  hostDirectory,
+  identity,
+  entitlements,
+  notary,
+  artifacts,
+}: {
+  bundle: string;
+  hostDirectory: string;
+  identity?: string;
+  entitlements: string;
+  notary?: MacNotaryConfig;
+  artifacts: string;
+}) {
+  if (!identity) {
     execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
       stdio: "inherit",
     });
-  // Electron's updater reads its cache folder from app-update.yml in Resources. electron-builder writes
-  // it for the Linux AppImage; the Mac app is packaged without electron-builder, so write the same file.
-  if (platform === "darwin") await writeFile(join(resources, "app-update.yml"), UPDATE_CONFIG);
-  if (macIdentity) {
-    // Sign last: every file written into the bundle above is part of the sealed signature.
-    const { sign } = await import("@electron/osx-sign");
-    await sign({
-      app: bundle,
-      identity: macIdentity,
-      ...(provisioningProfile ? { provisioningProfile } : {}),
-      optionsForFile: (file) => ({
-        hardenedRuntime: true,
-        entitlements:
-          file === bundle ? macEntitlements : join(root, "desktop/entitlements.mac.plist"),
-      }),
-    });
-    if (notary) {
-      const { notarize } = await import("@electron/notarize");
-      // Submits through notarytool, waits for Apple's answer and staples the ticket to the app.
-      await notarize({ appPath: bundle, ...notary });
-    }
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
       stdio: "inherit",
     });
-    if (notary)
-      execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
+    return;
   }
-  const archiveName = `Tot-${version}-${target}.zip`;
-  const archive = join(artifacts, archiveName);
-  await rm(archive, { force: true });
+  const nested = await collectNestedMachOFiles(hostDirectory);
+  for (const file of nested) {
+    execFileSync(
+      "/usr/bin/codesign",
+      [
+        "--force",
+        "--options",
+        "runtime",
+        "--timestamp",
+        "--entitlements",
+        entitlements,
+        "--sign",
+        identity,
+        file,
+      ],
+      { stdio: "inherit" },
+    );
+  }
   execFileSync(
-    "zip",
-    ["-q", "-r", "-y", archive, platform === "darwin" ? "Tot.app" : basename(directory)],
-    { cwd: platform === "darwin" ? directory : resolve(directory, ".."), stdio: "inherit" },
+    "/usr/bin/codesign",
+    [
+      "--force",
+      "--options",
+      "runtime",
+      "--timestamp",
+      "--entitlements",
+      entitlements,
+      "--sign",
+      identity,
+      bundle,
+    ],
+    { stdio: "inherit" },
   );
-  const hash = async (path: PathLike | FileHandle) =>
-    createHash("sha256")
-      .update(await readFile(path))
-      .digest("hex");
-  const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
-  const differential = blockmap ? await buildBlockMap(archive, "gzip", blockmap) : undefined;
-  const manifest = {
-    schemaVersion: 1,
-    product: "Tot",
-    version,
-    platform,
-    arch,
-    electron: electronVersion,
-    ...buildIdentity,
-    bundleId: bundleId ?? null,
-    archive: archiveName,
-    sha256: await hash(archive),
-    ...(blockmap && differential
-      ? {
-          blockmap: basename(blockmap),
-          blockmapSha256: await hash(blockmap),
-          archiveSha512: differential.sha512,
-          archiveSize: differential.size,
-        }
-      : {}),
-    webAuthn,
-    signing: macIdentity ?? "No application signing performed",
-    notarization: notary ? "Notarized and stapled" : "Not performed",
-    execution: "Not validated on target platform by packaging",
-    hostSourceDigest: sourceIdentity().sourceDigest,
-    serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
-    ...(platform === "darwin"
-      ? {
-          minimumMacOS:
-            (await readFile(join(bundle, "Contents/Info.plist"), "utf8")).match(
-              /<key>LSMinimumSystemVersion<\/key>\s*<string>([^<]+)<\/string>/,
-            )?.[1] ?? null,
-        }
-      : {}),
-  };
-  const manifestPath = join(artifacts, `Tot-${version}-${target}.manifest.json`);
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-  const checksumPath = join(artifacts, `Tot-${version}-${target}.sha256`);
-  await writeFile(
-    checksumPath,
-    `${manifest.sha256}  ${archiveName}\n${await hash(manifestPath)}  ${basename(manifestPath)}\n`,
-  );
-  const metadata = {
-    sourceCommit: sourceIdentity().sourceCommit,
-    path: directory,
-    bundle,
-    platform,
-    arch,
-    service: platform === "linux" ? "http://127.0.0.1:4317" : null,
-    electron: electronVersion,
-    version,
-    archive,
-    manifestPath,
-    checksumPath,
-    sha256: manifest.sha256,
-  };
-  await mkdir(join(root, "out"), { recursive: true });
-  await writeFile(
-    join(root, `out/desktop-artifact-${target}.json`),
-    JSON.stringify(metadata, null, 2) + "\n",
-  );
-  if (target === "linux-x64")
+  if (notary) {
+    const submission = join(artifacts, `Tot-notary-${Date.now()}.zip`);
+    await rm(submission, { force: true });
+    execFileSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", bundle, submission]);
+    try {
+      execFileSync(
+        "/usr/bin/xcrun",
+        [
+          "notarytool",
+          "submit",
+          submission,
+          "--key",
+          notary.appleApiKey,
+          "--key-id",
+          notary.appleApiKeyId,
+          "--issuer",
+          notary.appleApiIssuer,
+          "--wait",
+        ],
+        { stdio: "inherit" },
+      );
+    } finally {
+      await rm(submission, { force: true });
+    }
+    execFileSync("/usr/bin/xcrun", ["stapler", "staple", bundle], { stdio: "inherit" });
+    execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
+  }
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
+    stdio: "inherit",
+  });
+}
+
+
+
+export async function packageDesktop({
+  root = resolve(import.meta.dirname, ".."),
+  target: requested = "linux-x64",
+  environment = process.env,
+  hostPlatform = process.platform,
+  hostArch = process.arch,
+  git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim(),
+  buildRuneBinary,
+  stageHost = stageHostBundle,
+  writeNotices = writeRuneNotices,
+  hostSourceDigest = () => sourceIdentity().sourceDigest,
+  signMacBundle = defaultSignMacBundle,
+  buildMacBlockMap = (archive, blockmap) => buildBlockMap(archive, "gzip", blockmap),
+}: PackageDesktopOptions = {}) {
+  if (!(requested in targets))
+    throw new Error(
+      "Usage: node scripts/desktop-build.ts [linux-x64|darwin-arm64]. Intel Mac and universal builds are unsupported.",
+    );
+  const target = requested as Target;
+  const { platform, arch, rust } = targets[target];
+  if (!buildRuneBinary && (platform !== hostPlatform || arch !== hostArch))
+    throw new Error(
+      `Build the ${target} native Tot package on a ${platform} ${arch} computer. Intel Mac and universal builds are unsupported.`,
+    );
+
+  const { version } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  const development = environment.TOT_BUILD_CHANNEL === "development";
+  const release = environment.TOT_BUILD_CHANNEL === "release";
+  const validation = environment.TOT_BUILD_CHANNEL === "validation";
+  const sourceCommit = git("rev-parse", "HEAD");
+  const sourceBranch = git("branch", "--show-current") || environment.GITHUB_REF_NAME || "";
+  const sourceDirty = Boolean(git("status", "--porcelain", "--untracked-files=normal"));
+
+  let buildIdentity: Record<string, string | undefined> | undefined;
+  if (development) {
+    const identity: Record<string, string | undefined> = {
+      channel: "development",
+      sourceRepository: "hapwi/tot",
+      sourceBranch,
+      sourceCommit,
+      workflowRunId: environment.GITHUB_RUN_ID,
+      workflowRunAttempt: environment.GITHUB_RUN_ATTEMPT,
+    };
+    buildIdentity = identity;
+    if (
+      target !== "darwin-arm64" ||
+      !(
+        identity.sourceBranch === "feat/tot-0.4.0-local-review" ||
+        (identity.sourceBranch === "main" && environment.GITHUB_EVENT_NAME === "workflow_dispatch")
+      ) ||
+      environment.GITHUB_REPOSITORY !== identity.sourceRepository ||
+      environment.GITHUB_SHA !== identity.sourceCommit ||
+      !/^[1-9][0-9]*$/.test(identity.workflowRunId ?? "") ||
+      !/^[1-9][0-9]*$/.test(identity.workflowRunAttempt ?? "") ||
+      sourceDirty
+    )
+      throw new Error(
+        "Development packaging requires a clean exact-commit GitHub Actions checkout on the private development branch or a manually requested main snapshot.",
+      );
+  }
+  if (release) {
+    assertReleaseSource(`v${version}`, sourceCommit, environment);
+    if (!/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) || sourceDirty)
+      throw new Error("Release packaging requires the exact clean authorized source.");
+    buildIdentity = {
+      channel: "release",
+      sourceRepository: "hapwi/tot",
+      sourceTag: `v${version}`,
+      sourceCommit,
+    };
+  }
+  if (validation) {
+    if (
+      environment.GITHUB_REPOSITORY !== "hapwi/tot" ||
+      environment.GITHUB_SHA !== sourceCommit ||
+      sourceDirty
+    )
+      throw new Error("Package validation requires the exact clean GitHub checkout.");
+    buildIdentity = {
+      channel: "validation",
+      sourceRepository: "hapwi/tot",
+      sourceCommit,
+    };
+  }
+
+  return withBuildLock(root, target, async () => {
+    const out = resolve(environment.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
+    const artifacts = resolve(
+      environment.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target),
+    );
+    await mkdir(out, { recursive: true });
+    await mkdir(artifacts, { recursive: true });
+
+    const bundleId = platform === "darwin" ? MAC_BUNDLE_ID : undefined;
+    const macIdentity = platform === "darwin" ? environment.TOT_MAC_SIGN_IDENTITY : undefined;
+    const hasAnyNotary = Boolean(
+      environment.TOT_NOTARY_KEY || environment.TOT_NOTARY_KEY_ID || environment.TOT_NOTARY_ISSUER,
+    );
+    const hasAllNotary = Boolean(
+      environment.TOT_NOTARY_KEY && environment.TOT_NOTARY_KEY_ID && environment.TOT_NOTARY_ISSUER,
+    );
+    if (platform === "darwin" && hasAnyNotary && (!macIdentity || !hasAllNotary))
+      throw new Error(
+        "Mac notarization requires TOT_MAC_SIGN_IDENTITY, TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER together.",
+      );
+    const notary: MacNotaryConfig | undefined =
+      macIdentity && hasAllNotary
+        ? {
+            appleApiKey: environment.TOT_NOTARY_KEY!,
+            appleApiKeyId: environment.TOT_NOTARY_KEY_ID!,
+            appleApiIssuer: environment.TOT_NOTARY_ISSUER!,
+          }
+        : undefined;
+    if (platform === "darwin" && release && !(macIdentity && notary))
+      throw new Error(
+        "Mac releases need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
+      );
+    if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
+      throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
+
+    const runeBinary = buildRuneBinary
+      ? await buildRuneBinary({ root, target, rustTarget: rust })
+      : (() => {
+          const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ?? join(root, "out/rune"));
+          execFileSync(
+            "cargo",
+            [
+              "build",
+              "--locked",
+              "--release",
+              "--target",
+              rust,
+              "--manifest-path",
+              join(root, "apps/rune/Cargo.toml"),
+              "--target-dir",
+              runeBuild,
+              "--bin",
+              "tot-rune",
+            ],
+            { stdio: "inherit" },
+          );
+          return join(runeBuild, rust, "release/tot-rune");
+        })();
+
+    const directory = join(out, platform === "darwin" ? "Tot-darwin-arm64" : "Tot-linux-x64");
+    await rm(directory, { recursive: true, force: true });
+    const bundle = platform === "darwin" ? join(directory, "Tot.app") : directory;
+    const resources = platform === "darwin" ? join(bundle, "Contents/Resources") : directory;
+    const executable =
+      platform === "darwin" ? join(bundle, "Contents/MacOS/tot") : join(directory, "tot");
+    const hostDirectory =
+      platform === "darwin"
+        ? join(resources, "app/host")
+        : join(directory, "resources/app/host");
+
+    await mkdir(join(executable, ".."), { recursive: true });
+    await mkdir(resources, { recursive: true });
+    await cp(runeBinary, executable);
+    await chmod(executable, 0o755);
+
+    if (platform === "darwin") {
+      const displayName = development ? `Tot Development ${sourceCommit.slice(0, 12)}` : "Tot";
+      const plistPath = join(bundle, "Contents/Info.plist");
+      await writeFile(plistPath, macInfoPlist(version, displayName));
+      await writeFile(join(bundle, "Contents/PkgInfo"), "APPL????");
+      await icnsFromPng(join(root, "desktop/icon.png"), join(resources, "Tot.icns"));
+    } else {
+      await mkdir(join(directory, "resources/app"), { recursive: true });
+      await cp(
+        join(root, "desktop/assets/tot-linux-icon.png"),
+        join(directory, "resources/app/icon.png"),
+      );
+    }
+
+    await stageHost(root, hostDirectory);
+
+    if (development)
+      await writeFile(
+        join(resources, "tot-development.json"),
+        JSON.stringify(
+          { shell: SHELL, product: "Tot", version, platform, arch, ...buildIdentity },
+          null,
+          2,
+        ) + "\n",
+      );
+    if (release || validation)
+      await writeFile(
+        join(resources, "tot-release.json"),
+        JSON.stringify(
+          { shell: SHELL, product: "Tot", version, platform, arch, ...buildIdentity },
+          null,
+          2,
+        ) + "\n",
+      );
+    if (platform === "linux") {
+      await writeFile(
+        join(resources, "tot-source.json"),
+        JSON.stringify(
+          {
+            shell: SHELL,
+            product: "Tot",
+            version,
+            platform,
+            arch,
+            sourceCommit,
+            sourceBranch,
+            sourceDirty,
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+    }
+
+    await cp(join(root, "LICENSE"), join(resources, "Tot-LICENSE.txt"));
+    await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
+    await writeNotices(root, rust, resources);
+
+    if (platform === "darwin") {
+      await signMacBundle({
+        bundle,
+        hostDirectory,
+        identity: macIdentity,
+        entitlements: join(root, "desktop/entitlements.mac.plist"),
+        notary,
+        artifacts,
+      });
+    }
+
+    const hash = async (path: PathLike | FileHandle) =>
+      createHash("sha256")
+        .update(await readFile(path))
+        .digest("hex");
+
+    const executableSha256 = await hash(executable);
+    const archiveName = `Tot-${version}-${target}.zip`;
+    const archive = join(artifacts, archiveName);
+    await rm(archive, { force: true });
+    // Keep only Tot.app/... or Tot-linux-x64/... entries (no __MACOSX metadata) for existing updaters.
+    execFileSync(
+      "zip",
+      ["-q", "-r", "-y", archive, platform === "darwin" ? "Tot.app" : basename(directory)],
+      { cwd: platform === "darwin" ? directory : resolve(directory, ".."), stdio: "inherit" },
+    );
+
+    const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
+    const differential = blockmap ? await buildMacBlockMap(archive, blockmap) : undefined;
+    const manifest = {
+      schemaVersion: 1,
+      shell: SHELL,
+      product: "Tot",
+      version,
+      platform,
+      arch,
+      ...buildIdentity,
+      bundleId: bundleId ?? null,
+      executable: "tot",
+      executableSha256,
+      archive: archiveName,
+      sha256: await hash(archive),
+      ...(blockmap && differential
+        ? {
+            blockmap: basename(blockmap),
+            blockmapSha256: await hash(blockmap),
+            archiveSha512: differential.sha512,
+            archiveSize: differential.size,
+          }
+        : {}),
+      webAuthn: {},
+      signing:
+        platform === "darwin"
+          ? (macIdentity ?? "Ad-hoc signature")
+          : "No application signing performed",
+      notarization: notary ? "Notarized and stapled" : "Not performed",
+      execution: "Not validated on target platform by packaging",
+      hostSourceDigest: hostSourceDigest(),
+      serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
+      ...(platform === "darwin" ? { minimumMacOS: MAC_MINIMUM } : {}),
+    };
+    const manifestPath = join(artifacts, `Tot-${version}-${target}.manifest.json`);
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    const checksumPath = join(artifacts, `Tot-${version}-${target}.sha256`);
     await writeFile(
-      join(root, "out/desktop-artifact.json"),
+      checksumPath,
+      `${manifest.sha256}  ${archiveName}\n${await hash(manifestPath)}  ${basename(manifestPath)}\n`,
+    );
+    const metadata = {
+      shell: SHELL,
+      sourceCommit,
+      path: directory,
+      bundle,
+      executable,
+      executableSha256,
+      platform,
+      arch,
+      service: platform === "linux" ? "http://127.0.0.1:4317" : null,
+      version,
+      archive,
+      manifestPath,
+      checksumPath,
+      sha256: manifest.sha256,
+    };
+    await mkdir(join(root, "out"), { recursive: true });
+    await writeFile(
+      join(root, `out/desktop-artifact-${target}.json`),
       JSON.stringify(metadata, null, 2) + "\n",
     );
-  console.log(JSON.stringify(metadata, null, 2));
-});
+    if (target === "linux-x64")
+      await writeFile(
+        join(root, "out/desktop-artifact.json"),
+        JSON.stringify(metadata, null, 2) + "\n",
+      );
+    return metadata;
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  if (process.argv.length > 3)
+    throw new Error(
+      "Usage: node scripts/desktop-build.ts [linux-x64|darwin-arm64]. Intel Mac and universal builds are unsupported.",
+    );
+  console.log(JSON.stringify(await packageDesktop({ target: process.argv[2] ?? "linux-x64" }), null, 2));
+}

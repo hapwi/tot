@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { promisify } from "node:util";
-import { smokeDesktopEntry } from "./desktop-entry-smoke.ts";
+
 const exec = promisify(execFile);
 
 const target = process.argv[2];
@@ -20,6 +20,10 @@ const host =
   target === "darwin-arm64"
     ? join(artifact.bundle, "Contents/Resources/app/host")
     : join(artifact.path, "resources/app/host");
+const executable =
+  target === "darwin-arm64"
+    ? join(artifact.bundle, "Contents/MacOS/tot")
+    : join(artifact.path, "tot");
 const temporary = await mkdtemp(join(tmpdir(), "tot-release-smoke-"));
 const children: ChildProcess[] = [];
 const freePort = async () => {
@@ -55,12 +59,17 @@ try {
   if (target === "linux-x64") {
     const cwd = join(temporary, "foundry-project");
     await mkdir(cwd);
-    await writeFile(join(cwd, "package.json"), JSON.stringify({
-      scripts: { presmoke: "echo foundry-pre", smoke: "echo foundry-ready" },
-    }));
-    const { stdout } = await exec(node, [
-      join(host, "lib/node_modules/npm/bin/npm-cli.js"), "--offline", "run", "smoke",
-    ], { cwd, env: { HOME: temporary, PATH: join(host, "bin") + ":/usr/bin:/bin" } });
+    await writeFile(
+      join(cwd, "package.json"),
+      JSON.stringify({
+        scripts: { presmoke: "echo foundry-pre", smoke: "echo foundry-ready" },
+      }),
+    );
+    const { stdout } = await exec(
+      node,
+      [join(host, "lib/node_modules/npm/bin/npm-cli.js"), "--offline", "run", "smoke"],
+      { cwd, env: { HOME: temporary, PATH: join(host, "bin") + ":/usr/bin:/bin" } },
+    );
     if (!/^foundry-pre$/m.test(stdout) || !/^foundry-ready$/m.test(stdout))
       throw new Error("Packaged npm did not run the project's declared scripts.");
   }
@@ -113,19 +122,43 @@ try {
     throw new Error("Old conversation links do not return to Tot.");
   if ((await fetch(`http://127.0.0.1:${port}/code/assets/retired.js`)).status !== 404)
     throw new Error("Retired chat client chunks must stay unavailable.");
-  if (process.platform === "darwin" || local) {
-    console.log("Starting the real desktop entry against an isolated fixture host.");
-    await smokeDesktopEntry(
-      join(
-        root,
-        "node_modules/electron/dist",
-        process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron",
-      ),
-      process.platform === "darwin"
-        ? join(artifact.bundle, "Contents/Resources/app")
-        : join(artifact.path, "resources/app"),
-    );
+
+  // Smoke-check the packaged native Rune entry directly (no Electron runtime).
+  const help = await exec(executable, ["--help"], {
+    env: { ...environment, HOME: temporary },
+    timeout: 15000,
+  });
+  if (!help.stdout.includes("Usage: tot-rune"))
+    throw new Error("The packaged native Tot executable did not answer --help.");
+  let refusedPairingArg = false;
+  try {
+    await exec(executable, ["https://host.ts.net/#tot-pair=%7B%7D"], {
+      env: { ...environment, HOME: temporary },
+      timeout: 15000,
+    });
+  } catch (error) {
+    const stderr =
+      error && typeof error === "object" && "stderr" in error ? String(error.stderr) : "";
+    refusedPairingArg = stderr.includes("never go on the command line");
   }
+  if (!refusedPairingArg)
+    throw new Error("The packaged native Tot executable did not refuse pairing links on argv.");
+  if (target === "linux-x64" && typeof artifact.appImage === "string") {
+    const appImageTmp = join(temporary, "appimage-tmp");
+    await mkdir(appImageTmp, { recursive: true });
+    const appImageHelp = await exec(artifact.appImage, ["--help"], {
+      env: {
+        ...environment,
+        HOME: temporary,
+        TMPDIR: appImageTmp,
+        APPIMAGE_EXTRACT_AND_RUN: "1",
+      },
+      timeout: 30000,
+    });
+    if (!appImageHelp.stdout.includes("Usage: tot-rune"))
+      throw new Error("The packaged Linux AppImage did not launch the native Tot executable.");
+  }
+
   // launchd labels share the logged-in user's domain even with an isolated HOME.
   // Local verification must never replace or stop an installed hosting app's services.
   if (process.platform === "darwin" && !local) {
@@ -173,7 +206,7 @@ try {
     }
   }
   console.log(
-    `Packaged ${target} host and native backend started with isolated state; no provider turn or external connection was created.`,
+    `Packaged ${target} native Tot client, host and backend started with isolated state; no Electron runtime, provider turn or external connection was created.`,
   );
 } finally {
   for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");

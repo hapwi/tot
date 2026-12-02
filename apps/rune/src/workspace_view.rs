@@ -25,6 +25,15 @@ const INSET: f32 = 8.;
 const PHONE_INSET: f32 = 6.;
 const PANEL_RADIUS: f32 = 12.;
 
+/// Desktop top chrome band & sidebar toggle geometry. Kept identical across open/closed
+/// sidebar, narrow desktop, and Work area states so the toggle never jumps.
+const CHROME_TOP_OFFSET: f32 = INSET;
+const CHROME_BAND_H: f32 = 42.;
+const CHROME_LEADING_X: f32 = 10.;
+const CHROME_LIGHTS_GAP: f32 = 8.;
+const SIDEBAR_TOGGLE_W: f32 = 34.;
+const SIDEBAR_TOGGLE_H: f32 = 28.;
+
 /// Theme tokens from the user's Tot appearance (bundled themes, light and dark).
 type Colors = crate::appearance::ThemeColors;
 
@@ -453,8 +462,8 @@ fn worker_button(
     node
 }
 
-/// `lead` is the room the macOS traffic lights take from the rail's leading edge.
-fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, lead: f32) -> El {
+/// `toggle_lead` is the toggle's x offset from the rail's leading edge.
+fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, toggle_lead: f32) -> El {
     let row_h = if narrow { 44. } else { 32. };
     let pad = if narrow { 4. } else { 10. };
     let mut nav = col()
@@ -467,25 +476,32 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, lead: f32) -> El 
 
     // On a narrow window the band runs across the window's top instead.
     if !s.embedded && !narrow {
-        nav = nav.child(chrome_band(s, c, (lead - pad).max(0.) + 4.));
+        nav = nav.child(chrome_band(
+            s,
+            c,
+            (toggle_lead - pad).max(0.),
+            0.,
+            SIDEBAR_TOGGLE_H + 2.,
+        ));
     }
     let mut primary = col().w_full().gap(1.).pt(if s.embedded { 0. } else { 4. });
     // One orb row is both Tot's identity and the way back to the main conversation.
-    let home_selected = !s.embedded && !s.in_flight && s.page == Page::Main;
-    let home = if s.embedded {
-        row().w_full().min_h(if narrow { 48. } else { 42. }).px(8.).gap(10.).items_center()
+    let home_selected = !s.in_flight && s.page == Page::Main;
+    let home = button(Page::Main, s, c, "Tot chat".into())
+        .min_h(row_h + 4.)
+        .py(4.)
+        .key("main")
+        .child(mark(s, None, 22., c))
+        .child(label(
+            "Tot chat",
+            if home_selected { NAV } else { NAV_ITEM },
+            if home_selected { c.text } else { c.secondary },
+        ));
+    primary = primary.child(if narrow && s.embedded {
+        row().w_full().pr(56.).child(home)
     } else {
-        button(Page::Main, s, c, "Tot chat".into()).min_h(row_h + 4.).py(4.)
-    };
-    primary = primary.child(
-        home.key(if s.embedded { "brand" } else { "main" })
-            .child(mark(s, None, 22., c))
-            .child(label(
-                if s.embedded { "Tot" } else { "Tot chat" },
-                if home_selected || s.embedded { NAV } else { NAV_ITEM },
-                if home_selected || s.embedded { c.text } else { c.secondary },
-            )),
-    );
+        home
+    });
 
     let mut task_count = 0usize;
     let mut any_attention = false;
@@ -807,36 +823,64 @@ pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> S
         .map_or_else(|| format!("entry/{index}"), |id| format!("entry/{id}"))
 }
 
-/// Shows or hides navigation, at the size of the window's other titlebar controls.
-fn sidebar_toggle(s: &State, c: &Colors, size: f32) -> El {
-    let open = if s.narrow.get() { s.sidebar } else { !s.rail_hidden };
-    let shortcut = if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" };
-    el().key("sidebar-toggle")
-        .size(size, size)
-        .center()
-        .radius(7.)
-        .continuous_corners()
-        .role("button")
-        .label(if open { "Hide sidebar" } else { "Show sidebar" })
-        .help(format!("{} ({shortcut})", if open { "Hide sidebar" } else { "Show sidebar" }))
-        .focusable(true)
-        .hover_fill(c.hover)
-        .cursor(Cursor::Pointer)
-        .child(glyph(&icons::SIDEBAR, 15., c.secondary))
-        .on_press(|s: &mut State| s.toggle_sidebar())
+/// Window-relative leading x for the desktop sidebar toggle: clears native macOS traffic lights
+/// (or left-side desktop caption controls) with native breathing room, and aligns cleanly to the
+/// sidebar's leading edge when no leading window controls are present.
+fn sidebar_toggle_x(left: f32, leading_chrome: f32) -> f32 {
+    if leading_chrome > 0. {
+        left + (leading_chrome + CHROME_LIGHTS_GAP).max(CHROME_LEADING_X)
+    } else {
+        left + CHROME_LEADING_X
+    }
 }
 
-/// The band under the macOS traffic lights: drags the window and holds the sidebar toggle
-/// clear of the lights (`lead` is the room they take from this band's leading edge).
-fn chrome_band(s: &State, c: &Colors, lead: f32) -> El {
-    row()
-        .key("chrome-band")
-        .w_full()
-        .h(30.)
-        .pl(lead)
-        .items_center()
-        .window_drag()
-        .child(sidebar_toggle(s, c, 28.))
+/// Shows or hides navigation with a quiet Rune inset hit target that stays visually
+/// discoverable at rest, on hover, and under keyboard focus.
+fn sidebar_toggle(s: &State, c: &Colors) -> El {
+    let open = if s.narrow.get() { s.sidebar } else { !s.rail_hidden };
+    let action = if open { "Hide sidebar" } else { "Show sidebar" };
+    let shortcut = if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" };
+    let icon_color = if open { c.secondary } else { c.text };
+    well(
+        el().key("sidebar-toggle")
+            .size(SIDEBAR_TOGGLE_W, SIDEBAR_TOGGLE_H)
+            .center()
+            .role("button")
+            .label(action)
+            .help(format!("{action} ({shortcut})"))
+            .focusable(true)
+            .no_window_drag()
+            .on_press(|s: &mut State| s.toggle_sidebar())
+            .child(glyph(&icons::SIDEBAR, 15., icon_color)),
+        c,
+        8.,
+    )
+    .hover_fill(c.well_hover)
+    .focus_fill(c.well_hover)
+    .focus_ring(2., 1.5, c.secondary)
+    .cursor(Cursor::Pointer)
+}
+
+/// The top chrome band holding the sidebar toggle and surrounding window-drag regions.
+/// The toggle sits outside any `.window_drag()` ancestor so every pixel of its hit target
+/// toggles cleanly while surrounding chrome remains draggable.
+fn chrome_band(s: &State, c: &Colors, lead: f32, top_pad: f32, height: f32) -> El {
+    let mut toggle_col = col().w(SIDEBAR_TOGGLE_W).h_full().items_start();
+    if top_pad > 0. {
+        toggle_col = toggle_col.child(el().w_full().h(top_pad).window_drag());
+    }
+    toggle_col = toggle_col.child(sidebar_toggle(s, c));
+    let bottom_pad = (height - top_pad - SIDEBAR_TOGGLE_H).max(0.);
+    if bottom_pad > 0. {
+        toggle_col = toggle_col.child(el().w_full().h(bottom_pad).window_drag());
+    }
+
+    let mut band = row().key("chrome-band").w_full().h(height).items_start();
+    if lead > 0. {
+        band = band.child(el().key("chrome-band-lead").w(lead).h_full().window_drag());
+    }
+    band.child(toggle_col)
+        .child(el().key("chrome-band-drag").grow(1.).h_full().window_drag())
 }
 
 fn panel_frame(panel: El, c: &Colors) -> El {
@@ -1233,11 +1277,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = cx.safe_area();
     // Rune's real window chrome: the macOS traffic lights over the content's leading edge,
     // and the menu bar a full-screen window reveals at the top.
-    let lights = cx.titlebar_inset();
+    let lights = cx.titlebar_inset().max(cx.chrome_insets().leading);
     let chrome_top = cx.chrome_insets().top;
     let keyboard = cx.keyboard_inset();
     let rail_width = (width * 0.205).clamp(232., 256.);
     let inset = if narrow { PHONE_INSET } else { INSET };
+    let toggle_x = sidebar_toggle_x(left, lights);
     let rail = !narrow && !s.rail_hidden;
     let mut root = row()
         .w_full()
@@ -1267,7 +1312,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(top + chrome_top + if window_band { 0. } else { inset })
             .pb(bottom.max(keyboard) + inset);
         if window_band {
-            window = window.child(chrome_band(s, &c, left + lights.max(inset) + 4.).h(38.));
+            window = window.child(chrome_band(s, &c, toggle_x, CHROME_TOP_OFFSET, CHROME_BAND_H));
         }
         window = window.child(root);
         if let Some(menu) = &s.pins.menu
@@ -1301,7 +1346,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             &c,
             if narrow { content_width } else { rail_width },
             narrow,
-            if narrow { 0. } else { lights },
+            if narrow { 0. } else { toggle_x - left },
         ));
     }
     if narrow && s.sidebar {

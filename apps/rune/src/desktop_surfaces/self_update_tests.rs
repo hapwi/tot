@@ -1,0 +1,1579 @@
+//! Isolated unit, security, headless Rune UI, and realistic end-to-end package update tests
+//! for native Rune desktop self-updates (Linux & macOS fixtures, scratch state only).
+
+use super::client::DesktopClient;
+use super::models::{DesktopSurface, SettingsTab};
+use super::self_update::*;
+use super::*;
+use crate::appearance::AppearanceStore;
+use rune::{Env, Runtime};
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::thread;
+use std::time::{Duration, Instant};
+
+struct ScratchDir(PathBuf);
+impl ScratchDir {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tot-rune-upd-{prefix}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct HarnessState {
+    surfaces: DesktopSurfacesState,
+}
+
+fn click_key(rt: &mut Runtime<HarnessState>, key: &str) {
+    let elem = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing element {key}"));
+    let [x, y, w, h] = elem.rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(1. / 60.);
+}
+
+fn has_key(rt: &Runtime<HarnessState>, key: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|el| el.key.as_deref() == Some(key))
+}
+
+fn pump_until(rt: &mut Runtime<HarnessState>, mut pred: impl FnMut(&HarnessState) -> bool) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        rt.update(|s, _| {
+            s.surfaces.poll(start.elapsed().as_secs_f64());
+        });
+        rt.frame(1. / 60.);
+        if pred(&rt.state) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    panic!("timed out waiting for Rune state condition");
+}
+
+#[derive(Clone)]
+struct RecordedReq {
+    path: String,
+    headers: HashMap<String, String>,
+}
+
+fn spawn_http_server<F>(handler: F) -> (String, Arc<Mutex<Vec<RecordedReq>>>)
+where
+    F: Fn(&RecordedReq) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_clone = recorded.clone();
+    let handler = Arc::new(handler);
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
+                continue;
+            }
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .to_owned();
+            let mut headers = HashMap::new();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim().to_owned();
+                    if key == "content-length" {
+                        content_len = val.parse().unwrap_or(0);
+                    }
+                    headers.insert(key, val);
+                }
+            }
+            if content_len > 0 {
+                let mut discard = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut discard);
+            }
+            let req = RecordedReq { path, headers };
+            recorded_clone.lock().unwrap().push(req.clone());
+            let (status, reason, extra_headers, body) = handler(&req);
+            let mut out = stream;
+            let mut resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            for (k, v) in extra_headers {
+                resp.push_str(&format!("{k}: {v}\r\n"));
+            }
+            resp.push_str("\r\n");
+            let _ = out.write_all(resp.as_bytes());
+            let _ = out.write_all(&body);
+            let _ = out.flush();
+        }
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), recorded)
+}
+
+/// Compiles a tiny real native Linux ELF binary using `cc` that prints `tot-rune <version>`
+/// on `--version`, and when invoked with `TOT_TEST_MARKER=<file>` writes `<version>` there.
+fn compile_test_elf(out_path: &Path, version: &str) {
+    let src_path = out_path.with_extension("c");
+    let code = format!(
+        r#"#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {{
+    if (argc > 1 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {{
+        printf("tot-rune %s\n", "{version}");
+        return 0;
+    }}
+    const char *marker = getenv("TOT_TEST_MARKER");
+    if (marker && marker[0]) {{
+        FILE *f = fopen(marker, "w");
+        if (f) {{
+            fprintf(f, "%s\n", "{version}");
+            fclose(f);
+        }}
+    }}
+    return 0;
+}}
+"#
+    );
+    fs::write(&src_path, code).unwrap();
+    let status = Command::new("cc")
+        .arg(&src_path)
+        .arg("-o")
+        .arg(out_path)
+        .status()
+        .expect("cc must be available to compile test ELF fixture");
+    assert!(status.success(), "cc failed to compile test ELF fixture");
+    let _ = fs::remove_file(&src_path);
+}
+
+fn create_zip(cwd: &Path, archive: &Path, entry: &str) {
+    let status = Command::new("zip")
+        .args(["-q", "-r", "-y"])
+        .arg(archive)
+        .arg(entry)
+        .current_dir(cwd)
+        .status()
+        .expect("zip must be available");
+    assert!(status.success(), "zip failed");
+}
+
+fn valid_commit() -> String {
+    "a".repeat(40)
+}
+
+fn sample_manifest_json(
+    version: &str,
+    platform: &str,
+    arch: &str,
+    archive: &str,
+    archive_sha: &str,
+    exe_sha: &str,
+    signing: &str,
+) -> String {
+    json!({
+        "schemaVersion": 1,
+        "shell": "rune-native",
+        "product": "Tot",
+        "version": version,
+        "platform": platform,
+        "arch": arch,
+        "channel": "release",
+        "sourceRepository": "hapwi/tot",
+        "sourceTag": format!("v{version}"),
+        "sourceCommit": valid_commit(),
+        "bundleId": if platform == "darwin" { json!("com.hapwi.tot") } else { json!(null) },
+        "executable": "tot",
+        "executableSha256": exe_sha,
+        "archive": archive,
+        "sha256": archive_sha,
+        "signing": signing,
+    })
+    .to_string()
+}
+
+fn wait_for_file(path: &Path, timeout: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if path.is_file() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out waiting for {}", path.display());
+}
+
+// ---------------------------------------------------------------------------
+// 1. Version comparison & release notes sanitization
+// ---------------------------------------------------------------------------
+
+#[test]
+fn version_comparison_and_notes_sanitization() {
+    assert!(is_newer_version("0.81.0", "0.80.0"));
+    assert!(!is_newer_version("0.80.0", "0.80.0"));
+    assert!(!is_newer_version("0.79.9", "0.80.0"));
+    assert!(is_newer_version("0.1.0", "0.9.9-alpha.5")); // stable transition
+    assert!(!is_newer_version("0.9.9-alpha.5", "0.1.0")); // never downgrade to alpha
+    assert!(is_newer_version("0.1.0-alpha.10", "0.1.0-alpha.2"));
+    assert!(!is_release_version("01.0.0"));
+    assert!(!is_release_version("0.1.0-alpha.0"));
+
+    let raw = "## 0.81.0\n\
+        - Native **Rune** updater with [link](https://evil.example) and <script>alert(1)</script>clean text\n\
+        - Strips\u{202E}bidi\u{0007}controls\n\
+        ## 0.80.0\n\
+        - Older release bullet must not appear\n";
+    let notes = sanitize_release_notes(Some(raw), Some("0.81.0")).unwrap();
+    assert_eq!(notes.more, 0);
+    assert_eq!(
+        notes.items,
+        vec![
+            "Native Rune updater with link and clean text",
+            "Strips bidi controls",
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Manifest, checksum, archive entry & extracted tree security validation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn manifest_checksum_archive_and_tree_validation() {
+    let names = asset_names("0.81.0", TargetPlatform::DarwinArm64).unwrap();
+    assert_eq!(names.archive, "Tot-0.81.0-darwin-arm64.zip");
+    assert_eq!(names.manifest, "Tot-0.81.0-darwin-arm64.manifest.json");
+    assert_eq!(names.checksums, "Tot-0.81.0-darwin-arm64.sha256");
+
+    let arch_sha = "1".repeat(64);
+    let man_sha = "2".repeat(64);
+    let exe_sha = "3".repeat(64);
+    let checksums = format!("{arch_sha}  {}\n{man_sha}  {}\n", names.archive, names.manifest);
+    let parsed = parse_checksums(&checksums, &names).unwrap();
+    assert_eq!(parsed.archive, arch_sha);
+    assert_eq!(parsed.manifest, man_sha);
+
+    // Extra or malformed checksum lines rejected.
+    assert!(parse_checksums(&format!("{checksums}{arch_sha}  extra.bin\n"), &names).is_err());
+    assert!(parse_checksums("not-a-checksum\n", &names).is_err());
+
+    // Valid Developer ID Mac manifest passes.
+    let valid_mac: ReleaseManifest = serde_json::from_str(&sample_manifest_json(
+        "0.81.0",
+        "darwin",
+        "arm64",
+        &names.archive,
+        &arch_sha,
+        &exe_sha,
+        "Developer ID Application: Tot Inc (TEAM123)",
+    ))
+    .unwrap();
+    verify_manifest(&valid_mac, "0.81.0", TargetPlatform::DarwinArm64, &names, &arch_sha, true)
+        .unwrap();
+
+    // Developer ID downgrade to ad-hoc is rejected!
+    let adhoc_mac: ReleaseManifest = serde_json::from_str(&sample_manifest_json(
+        "0.81.0",
+        "darwin",
+        "arm64",
+        &names.archive,
+        &arch_sha,
+        &exe_sha,
+        "Ad-hoc signature",
+    ))
+    .unwrap();
+    assert!(
+        verify_manifest(&adhoc_mac, "0.81.0", TargetPlatform::DarwinArm64, &names, &arch_sha, true)
+            .is_err()
+    );
+    // Ad-hoc -> ad-hoc is allowed when current app is not Developer ID signed.
+    verify_manifest(&adhoc_mac, "0.81.0", TargetPlatform::DarwinArm64, &names, &arch_sha, false)
+        .unwrap();
+
+    // Rejects legacy Electron manifest (electron field or wrong shell).
+    let mut electron_val: serde_json::Value =
+        serde_json::from_str(&sample_manifest_json(
+            "0.81.0",
+            "darwin",
+            "arm64",
+            &names.archive,
+            &arch_sha,
+            &exe_sha,
+            "Developer ID Application: Tot Inc",
+        ))
+        .unwrap();
+    electron_val["electron"] = json!("35.0.0");
+    let electron_manifest: ReleaseManifest = serde_json::from_value(electron_val).unwrap();
+    assert!(
+        verify_manifest(
+            &electron_manifest,
+            "0.81.0",
+            TargetPlatform::DarwinArm64,
+            &names,
+            &arch_sha,
+            false
+        )
+        .is_err()
+    );
+
+    // Archive entry validation rejects traversal, absolute, and out-of-bundle paths.
+    assert!(
+        verify_archive_entries(&["Tot.app/Contents/MacOS/tot".into()], TargetPlatform::DarwinArm64)
+            .is_ok()
+    );
+    assert!(verify_archive_entries(&["../escape".into()], TargetPlatform::LinuxX64).is_err());
+    assert!(verify_archive_entries(&["/etc/passwd".into()], TargetPlatform::LinuxX64).is_err());
+    assert!(
+        verify_archive_entries(&["Other/file".into()], TargetPlatform::DarwinArm64).is_err()
+    );
+
+    // Extracted tree validation rejects escaping symlinks and allows safe internal symlinks.
+    #[cfg(unix)]
+    {
+        let scratch = ScratchDir::new("tree");
+        let root = scratch.path().join("stage");
+        fs::create_dir_all(root.join("app/sub")).unwrap();
+        fs::write(root.join("app/file.txt"), b"ok").unwrap();
+        std::os::unix::fs::symlink("../file.txt", root.join("app/sub/good-link")).unwrap();
+        verify_extracted_tree(&root).unwrap();
+
+        std::os::unix::fs::symlink("../../../etc/passwd", root.join("app/sub/bad-link")).unwrap();
+        assert!(verify_extracted_tree(&root).is_err());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Direct download URL validation & zero credential leakage on redirects
+// ---------------------------------------------------------------------------
+
+#[test]
+fn direct_download_enforces_auth_instance_and_no_redirect_credential_leak() {
+    assert!(
+        validate_release_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123",
+            None
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_release_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/456",
+            None
+        )
+        .is_ok()
+    );
+    assert!(validate_release_download_url("http://objects.githubusercontent.com/x", None).is_err());
+    assert!(validate_release_download_url("https://evil.example/Tot.zip", None).is_err());
+    assert!(
+        validate_release_download_url("https://user:pass@objects.githubusercontent.com/x", None)
+            .is_err()
+    );
+    assert!(
+        validate_release_download_url("https://objects.githubusercontent.com:8443/x", None)
+            .is_err()
+    );
+
+    // Host redirect on /direct/ must be rejected without following (no credential leak!).
+    let (host_origin, host_reqs) = spawn_http_server(|req| {
+        if req.path.contains("/direct/") {
+            (
+                302,
+                "Found",
+                vec![("Location".into(), "https://evil.example/steal".into())],
+                Vec::new(),
+            )
+        } else {
+            (404, "Not Found", vec![], Vec::new())
+        }
+    });
+    let client = DesktopClient::new(&host_origin, "inst-1", "", None, None).unwrap();
+    let err = client
+        .resolve_desktop_update_ticket("0.81.0", "Tot-0.81.0-linux-x64.manifest.json")
+        .unwrap_err();
+    assert!(err.contains("redirect"), "unexpected error: {err}");
+    assert_eq!(host_reqs.lock().unwrap().len(), 1);
+
+    // Wrong x-tot-instance header on host ticket must be rejected.
+    let (bad_inst_origin, _) = spawn_http_server(|_| {
+        (
+            200,
+            "OK",
+            vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("x-tot-instance".into(), "wrong-instance".into()),
+            ],
+            br#"{"name":"Tot-0.81.0-linux-x64.manifest.json","url":"https://objects.githubusercontent.com/a","size":10}"#.to_vec(),
+        )
+    });
+    let client_inst = DesktopClient::new(&bad_inst_origin, "inst-expected", "", None, None).unwrap();
+    let err = client_inst
+        .resolve_desktop_update_ticket("0.81.0", "Tot-0.81.0-linux-x64.manifest.json")
+        .unwrap_err();
+    assert!(err.contains("host identity changed"), "unexpected error: {err}");
+}
+
+// ---------------------------------------------------------------------------
+// 4. Realistic E2E Linux package update (old -> new, Rune UI, launch & verify version)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
+    if TargetPlatform::current() != TargetPlatform::LinuxX64 {
+        return;
+    }
+    let scratch = ScratchDir::new("linux-e2e");
+
+    // 1. Set up isolated old v0.80.0 installation + simulated user config & host store.
+    let install_root = scratch.path().join("install");
+    let app_dir = install_root.join("Tot-linux-x64");
+    fs::create_dir_all(app_dir.join("resources/app/host/bin")).unwrap();
+    fs::create_dir_all(app_dir.join("resources/app/host/scripts")).unwrap();
+    let old_exe = app_dir.join("tot");
+    compile_test_elf(&old_exe, "0.80.0");
+    fs::write(
+        app_dir.join("resources/tot-release.json"),
+        json!({ "product": "Tot", "version": "0.80.0", "platform": "linux", "arch": "x64" }).to_string(),
+    )
+    .unwrap();
+
+    // Simulated saved connection, identity, and host store (must stay 100% untouched).
+    let config_file = scratch.path().join("config/tot-rune/connection.json");
+    fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    let saved_conn = r#"{"version":1,"mode":"paired","endpoint":"https://tot.ts.net","instanceId":"inst-42","deviceId":"dev-1","accessToken":"secret-token","scopes":["read"]}"#;
+    fs::write(&config_file, saved_conn).unwrap();
+
+    let host_store_file = scratch.path().join("host-store/identity.json");
+    fs::create_dir_all(host_store_file.parent().unwrap()).unwrap();
+    let saved_identity = r#"{"instanceId":"inst-42","owner":"Test User"}"#;
+    fs::write(&host_store_file, saved_identity).unwrap();
+
+    // 2. Build realistic v0.81.0 Linux release package (zip + manifest.json + sha256).
+    let build_dir = scratch.path().join("pkg-build");
+    let new_pkg_dir = build_dir.join("Tot-linux-x64");
+    fs::create_dir_all(new_pkg_dir.join("resources/app/host/bin")).unwrap();
+    fs::create_dir_all(new_pkg_dir.join("resources/app/host/scripts")).unwrap();
+    let new_exe = new_pkg_dir.join("tot");
+    compile_test_elf(&new_exe, "0.81.0");
+    let new_exe_sha = sha256_file(&new_exe).unwrap();
+    fs::write(
+        new_pkg_dir.join("resources/tot-release.json"),
+        json!({ "product": "Tot", "version": "0.81.0", "platform": "linux", "arch": "x64" }).to_string(),
+    )
+    .unwrap();
+    fs::write(new_pkg_dir.join("resources/app/host/bin/node"), b"stub-node").unwrap();
+    fs::write(
+        new_pkg_dir.join("resources/app/host/scripts/host-install.ts"),
+        b"// host-install",
+    )
+    .unwrap();
+
+    let artifacts_dir = scratch.path().join("artifacts");
+    fs::create_dir_all(&artifacts_dir).unwrap();
+    let names = asset_names("0.81.0", TargetPlatform::LinuxX64).unwrap();
+    let zip_path = artifacts_dir.join(&names.archive);
+    create_zip(&build_dir, &zip_path, "Tot-linux-x64");
+    let zip_bytes = fs::read(&zip_path).unwrap();
+    let zip_sha = sha256_file(&zip_path).unwrap();
+
+    let manifest_text = sample_manifest_json(
+        "0.81.0",
+        "linux",
+        "x64",
+        &names.archive,
+        &zip_sha,
+        &new_exe_sha,
+        "No application signing performed",
+    );
+    let manifest_path = artifacts_dir.join(&names.manifest);
+    fs::write(&manifest_path, &manifest_text).unwrap();
+    let manifest_sha = sha256_file(&manifest_path).unwrap();
+    let checksums_text = format!(
+        "{zip_sha}  {}\n{manifest_sha}  {}\n",
+        names.archive, names.manifest
+    );
+    let checksums_bytes = checksums_text.as_bytes().to_vec();
+    let manifest_bytes = manifest_text.as_bytes().to_vec();
+
+    // 3. Spin up disposable CDN server (simulates 401 once on archive to test ticket renewal,
+    //    and asserts ZERO auth/cookie/instance headers ever reach CDN).
+    let archive_hits = Arc::new(AtomicUsize::new(0));
+    let archive_hits_srv = archive_hits.clone();
+    let zip_bytes_srv = zip_bytes.clone();
+    let manifest_bytes_srv = manifest_bytes.clone();
+    let checksums_bytes_srv = checksums_bytes.clone();
+    let names_cdn = names.clone();
+    let (cdn_origin, cdn_reqs) = spawn_http_server(move |req| {
+        if req.path == format!("/cdn/{}", names_cdn.archive) {
+            if archive_hits_srv.fetch_add(1, Ordering::SeqCst) == 0 {
+                return (401, "Unauthorized", vec![], Vec::new());
+            }
+            return (
+                200,
+                "OK",
+                vec![("Content-Type".into(), "application/octet-stream".into())],
+                zip_bytes_srv.clone(),
+            );
+        }
+        if req.path == format!("/cdn/{}", names_cdn.manifest) {
+            return (
+                200,
+                "OK",
+                vec![("Content-Type".into(), "application/json".into())],
+                manifest_bytes_srv.clone(),
+            );
+        }
+        if req.path == format!("/cdn/{}", names_cdn.checksums) {
+            return (
+                200,
+                "OK",
+                vec![("Content-Type".into(), "text/plain".into())],
+                checksums_bytes_srv.clone(),
+            );
+        }
+        (404, "Not Found", vec![], Vec::new())
+    });
+
+    // 4. Spin up disposable Tot host server.
+    let cdn_origin_host = cdn_origin.clone();
+    let names_host = names.clone();
+    let zip_len = zip_bytes.len();
+    let manifest_len = manifest_bytes.len();
+    let checksums_len = checksums_bytes.len();
+    let zip_sha_host = zip_sha.clone();
+    let manifest_sha_host = manifest_sha.clone();
+    let (host_origin, _) = spawn_http_server(move |req| {
+        let inst = ("x-tot-instance".into(), "inst-42".into());
+        let json_ct = ("Content-Type".into(), "application/json".into());
+        if req.path.starts_with("/api/desktop-updates?") {
+            let body = json!({
+                "available": true,
+                "version": "0.81.0",
+                "releaseUrl": "https://github.com/hapwi/tot/releases/tag/v0.81.0",
+                "notes": "## 0.81.0\n- Faster native Rune startup\n- Verified self-update flow\n"
+            })
+            .to_string();
+            return (200, "OK", vec![json_ct, inst], body.into_bytes());
+        }
+        if let Some(asset) = req.path.strip_prefix("/api/desktop-updates/v0.81.0/direct/") {
+            let (size, digest) = if asset == names_host.archive {
+                (zip_len, Some(format!("sha256:{zip_sha_host}")))
+            } else if asset == names_host.manifest {
+                (manifest_len, Some(format!("sha256:{manifest_sha_host}")))
+            } else if asset == names_host.checksums {
+                (checksums_len, None)
+            } else {
+                return (404, "Not Found", vec![json_ct, inst], b"{}".to_vec());
+            };
+            let body = json!({
+                "name": asset,
+                "url": format!("{cdn_origin_host}/cdn/{asset}"),
+                "size": size,
+                "digest": digest,
+            })
+            .to_string();
+            return (200, "OK", vec![json_ct, inst], body.into_bytes());
+        }
+        if req.path == "/api/host-app-update" {
+            let body = json!({
+                "instanceId": "inst-42",
+                "backendVersion": "0.80.0",
+                "available": true
+            })
+            .to_string();
+            return (200, "OK", vec![json_ct, inst], body.into_bytes());
+        }
+        if req.path == "/api/host-app-update-policy" {
+            let body = json!({
+                "instanceId": "inst-42",
+                "available": true,
+                "enabled": false
+            })
+            .to_string();
+            return (200, "OK", vec![json_ct, inst], body.into_bytes());
+        }
+        (404, "Not Found", vec![json_ct, inst], b"{}".to_vec())
+    });
+
+    // 5. Exercise real headless Rune Settings -> Updates UI (check -> download -> confirm).
+    let work_dir = scratch.path().join("updates-work");
+    let marker_file = scratch.path().join("relaunched-version.txt");
+    let env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::LinuxX64,
+        target: detect_linux_target_for_exe(&old_exe).unwrap(),
+        work_dir: work_dir.clone(),
+        manual_reason: None,
+        verification_summary:
+            "SHA-256 checksum and release manifest verified (Linux packages are not code-signed)."
+                .into(),
+        test_cdn_origin: Some(cdn_origin),
+        test_relaunch_cmd: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "TOT_TEST_MARKER=\"$2\" \"$1\"".into(),
+            "tot-test-relaunch".into(),
+            old_exe.to_string_lossy().into_owned(),
+            marker_file.to_string_lossy().into_owned(),
+        ]),
+    };
+
+    let client = DesktopClient::new(&host_origin, "inst-42", "", None, None).unwrap();
+    let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
+    let mut surfaces = DesktopSurfacesState::with_stores(client, appearance, env.clone());
+    surfaces.open(DesktopSurface::Settings);
+    surfaces.select_settings_tab(SettingsTab::Updates);
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            super::view(
+                s,
+                |st| &st.surfaces,
+                |st| &mut st.surfaces,
+                &c,
+                false,
+            )
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(1. / 60.);
+
+    // Explicit control: Check button present; Download/Install NOT started automatically.
+    assert!(has_key(&rt, "client-updates-check"));
+    assert!(!has_key(&rt, "client-updates-download"));
+    assert!(!has_key(&rt, "client-updates-install"));
+
+    // Step A: User clicks Check for updates.
+    click_key(&mut rt, "client-updates-check");
+    pump_until(&mut rt, |s| {
+        matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Available { .. })
+    });
+    assert!(has_key(&rt, "client-updates-download"));
+    assert!(has_key(&rt, "client-updates-notes"));
+    assert!(!has_key(&rt, "client-updates-install"));
+
+    // Step B: User clicks Download update.
+    click_key(&mut rt, "client-updates-download");
+    pump_until(&mut rt, |s| {
+        matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. })
+    });
+    assert!(has_key(&rt, "client-updates-install"));
+
+    // Verify ZERO credentials or host headers leaked to CDN!
+    for req in cdn_reqs.lock().unwrap().iter() {
+        assert!(!req.headers.contains_key("authorization"), "Authorization leaked to CDN!");
+        assert!(!req.headers.contains_key("cookie"), "Cookie leaked to CDN!");
+        assert!(!req.headers.contains_key("x-tot-instance"), "x-tot-instance leaked to CDN!");
+    }
+    // Verify 401 retry happened once.
+    assert_eq!(archive_hits.load(Ordering::SeqCst), 2);
+
+    // Running v0.80.0 on disk is still untouched before Install!
+    let pre_ver = Command::new(&old_exe).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&pre_ver.stdout).trim(), "tot-rune 0.80.0");
+
+    // Step C: User clicks Install & relaunch... -> confirm bar appears (still not applied).
+    click_key(&mut rt, "client-updates-install");
+    assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
+    assert!(!rt.state.surfaces.pending_quit);
+
+    // Step D: Execute detached swap helper against a short-lived dummy exiting PID.
+    let staged = match &rt.state.surfaces.client_update_phase {
+        ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    let mut dummy = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.2"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    start_update_helper(&env, &staged, dummy.id()).unwrap();
+    let _ = dummy.wait();
+
+    // Wait for helper to finish swap + relaunch and write result.
+    let result_file = work_dir.join("last-update.txt");
+    wait_for_file(&result_file, Duration::from_secs(10));
+    wait_for_file(&marker_file, Duration::from_secs(5));
+
+    // Verify the updated executable launches and reports v0.81.0!
+    let post_ver = Command::new(&old_exe).arg("--version").output().unwrap();
+    assert!(post_ver.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&post_ver.stdout).trim(),
+        "tot-rune 0.81.0"
+    );
+    assert_eq!(fs::read_to_string(&marker_file).unwrap().trim(), "0.81.0");
+    assert!(app_dir.join("resources/app/host/scripts/host-install.ts").is_file());
+    let release_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(app_dir.join("resources/tot-release.json")).unwrap())
+            .unwrap();
+    assert_eq!(release_json["version"], "0.81.0");
+
+    // Verify outcome consumption & clean state preservation.
+    assert_eq!(
+        consume_last_update_result(&work_dir),
+        Some(LastUpdateOutcome::Succeeded("0.81.0".into()))
+    );
+    assert_eq!(consume_last_update_result(&work_dir), None);
+    assert_eq!(fs::read_to_string(&config_file).unwrap(), saved_conn);
+    assert_eq!(fs::read_to_string(&host_store_file).unwrap(), saved_identity);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Rollback on relaunch failure
+// ---------------------------------------------------------------------------
+
+#[test]
+fn update_helper_rolls_back_on_relaunch_failure_and_reports_honestly() {
+    if TargetPlatform::current() != TargetPlatform::LinuxX64 {
+        return;
+    }
+    let scratch = ScratchDir::new("rollback");
+    let install_root = scratch.path().join("install");
+    let app_dir = install_root.join("Tot-linux-x64");
+    fs::create_dir_all(app_dir.join("resources")).unwrap();
+    let old_exe = app_dir.join("tot");
+    compile_test_elf(&old_exe, "0.80.0");
+    fs::write(
+        app_dir.join("resources/tot-release.json"),
+        json!({ "version": "0.80.0" }).to_string(),
+    )
+    .unwrap();
+
+    let stage_dir = install_root.join(".Tot-update-rollback-test");
+    let staged_app = stage_dir.join("Tot-linux-x64");
+    fs::create_dir_all(staged_app.join("resources")).unwrap();
+    compile_test_elf(&staged_app.join("tot"), "0.81.0");
+
+    let work_dir = scratch.path().join("work");
+    let env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::LinuxX64,
+        target: detect_linux_target_for_exe(&old_exe).unwrap(),
+        work_dir: work_dir.clone(),
+        manual_reason: None,
+        verification_summary: "test".into(),
+        test_cdn_origin: None,
+        // Simulate new binary failing to open/launch!
+        test_relaunch_cmd: Some(vec!["/bin/sh".into(), "-c".into(), "exit 1".into()]),
+    };
+    let staged = StagedUpdate {
+        version: "0.81.0".into(),
+        stage_dir,
+        staged_payload: staged_app,
+        payload_is_dir: true,
+        verified_summary: "test".into(),
+    };
+
+    let mut dummy = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.1"])
+        .spawn()
+        .unwrap();
+    start_update_helper(&env, &staged, dummy.id()).unwrap();
+    let _ = dummy.wait();
+
+    wait_for_file(&work_dir.join("last-update.txt"), Duration::from_secs(10));
+
+    // Must have rolled back to v0.80.0!
+    let ver = Command::new(&old_exe).arg("--version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&ver.stdout).trim(), "tot-rune 0.80.0");
+
+    match consume_last_update_result(&work_dir) {
+        Some(LastUpdateOutcome::Failed(msg)) => {
+            assert!(
+                msg.contains("previous version was restored"),
+                "expected rollback notice, got: {msg}"
+            );
+        }
+        other => panic!("expected Failed outcome, got {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. macOS support checks, honest manual-only UI, and bundle swap/rollback fixture
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mac_update_support_ui_and_bundle_swap_fixture() {
+    let scratch = ScratchDir::new("mac-fixture");
+
+    // Support checks for translocated, read-only /Volumes, symlink, and valid writable bundle.
+    assert!(mac_update_support(Path::new("/Volumes/Tot/Tot.app")).is_err());
+    assert!(
+        mac_update_support(Path::new(
+            "/private/var/folders/xx/AppTranslocation/1234/d/Tot.app"
+        ))
+        .is_err()
+    );
+    let mac_apps = scratch.path().join("Applications");
+    let app_bundle = mac_apps.join("Tot.app");
+    fs::create_dir_all(app_bundle.join("Contents/MacOS")).unwrap();
+    fs::create_dir_all(app_bundle.join("Contents/Resources")).unwrap();
+    fs::write(app_bundle.join("Contents/Resources/tot-release.json"), r#"{"version":"0.80.0"}"#)
+        .unwrap();
+    mac_update_support(&app_bundle).unwrap();
+
+    #[cfg(unix)]
+    {
+        let link = mac_apps.join("Linked.app");
+        std::os::unix::fs::symlink(&app_bundle, &link).unwrap();
+        assert!(mac_update_support(&link).is_err());
+    }
+
+    // Manual-only Mac environment (e.g. translocated) shows Open release, never Download update.
+    let work_dir = scratch.path().join("mac-work");
+    let manual_env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::DarwinArm64,
+        target: InstallTarget::ManualOnly,
+        work_dir: work_dir.clone(),
+        manual_reason: Some(
+            "Tot is running from a temporary or read-only location. Move Tot.app to your Applications folder, reopen it, then update."
+                .into(),
+        ),
+        verification_summary: "Developer ID signed app · Code signature, manifest, and SHA-256 verified.".into(),
+        test_cdn_origin: None,
+        test_relaunch_cmd: None,
+    };
+    let client = DesktopClient::new("http://127.0.0.1:4317", "inst-1", "", None, None).unwrap();
+    let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
+    let mut surfaces = DesktopSurfacesState::with_stores(client, appearance, manual_env);
+    surfaces.open(DesktopSurface::Settings);
+    surfaces.select_settings_tab(SettingsTab::Updates);
+    surfaces.client_update_phase = ClientUpdatePhase::Available {
+        offer: ClientUpdateOffer {
+            version: "0.81.0".into(),
+            release_url: "https://github.com/hapwi/tot/releases/tag/v0.81.0".into(),
+            notes: None,
+        },
+        checked_at_ms: 1,
+    };
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(1. / 60.);
+    assert!(has_key(&rt, "client-updates-open-release"));
+    assert!(!has_key(&rt, "client-updates-download"));
+
+    // Exercise macOS `Tot.app` directory swap helper using scratch bundle fixture.
+    let stage_dir = mac_apps.join(".Tot-update-mac-test");
+    let staged_app = stage_dir.join("Tot.app");
+    fs::create_dir_all(staged_app.join("Contents/MacOS")).unwrap();
+    fs::create_dir_all(staged_app.join("Contents/Resources")).unwrap();
+    fs::write(staged_app.join("Contents/Resources/tot-release.json"), r#"{"version":"0.81.0"}"#)
+        .unwrap();
+
+    let marker = scratch.path().join("mac-relaunch.txt");
+    let mac_env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::DarwinArm64,
+        target: InstallTarget::MacApp {
+            app_path: app_bundle.clone(),
+            developer_id_signed: true,
+        },
+        work_dir: work_dir.clone(),
+        manual_reason: None,
+        verification_summary: "Developer ID signed".into(),
+        test_cdn_origin: None,
+        test_relaunch_cmd: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "cat \"$1/Contents/Resources/tot-release.json\" > \"$2\"".into(),
+            "mac-open".into(),
+            app_bundle.to_string_lossy().into_owned(),
+            marker.to_string_lossy().into_owned(),
+        ]),
+    };
+    let staged = StagedUpdate {
+        version: "0.81.0".into(),
+        stage_dir,
+        staged_payload: staged_app,
+        payload_is_dir: true,
+        verified_summary: "Verified Developer ID signature".into(),
+    };
+    let mut dummy = Command::new("/bin/sh").args(["-c", "sleep 0.1"]).spawn().unwrap();
+    start_update_helper(&mac_env, &staged, dummy.id()).unwrap();
+    let _ = dummy.wait();
+
+    wait_for_file(&work_dir.join("last-update.txt"), Duration::from_secs(10));
+    wait_for_file(&marker, Duration::from_secs(5));
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim(),
+        r#"{"version":"0.81.0"}"#
+    );
+    assert_eq!(
+        consume_last_update_result(&work_dir),
+        Some(LastUpdateOutcome::Succeeded("0.81.0".into()))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 7. Auth scope boundary: read-only paired client can update local app, not host
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_only_paired_client_can_check_local_update_but_cannot_update_host() {
+    let read_only = DesktopClient::new(
+        "https://tot.example",
+        "inst-1",
+        "tok-1",
+        None,
+        Some(&["read".to_owned()]),
+    )
+    .unwrap();
+    assert!(read_only.scopes().can_read);
+    assert!(!read_only.scopes().can_manage_limits);
+    // Remote host update stays blocked without full control.
+    assert!(read_only.start_host_update("inst-1", "0.81.0").is_err());
+
+    // Local client check button is enabled for read-only paired devices.
+    let scratch = ScratchDir::new("scope");
+    let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
+    let env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::LinuxX64,
+        target: InstallTarget::ManualOnly,
+        work_dir: scratch.path().join("work"),
+        manual_reason: Some("Manual".into()),
+        verification_summary: "test".into(),
+        test_cdn_origin: None,
+        test_relaunch_cmd: None,
+    };
+    let mut surfaces = DesktopSurfacesState::with_stores(read_only, appearance, env);
+    surfaces.open(DesktopSurface::Settings);
+    surfaces.select_settings_tab(SettingsTab::Updates);
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(1. / 60.);
+    assert!(has_key(&rt, "client-updates-check"));
+}
+
+// ---------------------------------------------------------------------------
+// 8. Linux AppImage installs: detection, manifest binding, swap, relaunch and rollback
+// ---------------------------------------------------------------------------
+
+/// `scripts/release-build.ts` APP_RUN_SCRIPT.
+const APP_RUN_SCRIPT: &str =
+    "#!/bin/sh\nset -eu\nAPPDIR=\"${APPDIR:-$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)}\"\nexec \"$APPDIR/tot\" \"$@\"\n";
+
+/// `desktop/appimage-launcher.ts` appImageLauncher(image, cache), as `scripts/desktop-install.ts` writes it.
+fn installer_appimage_launcher(image: &Path, cache: &Path) -> String {
+    let q = |p: &Path| shell_single_quote(p.to_str().unwrap());
+    let extracted = cache.join("extracted");
+    format!(
+        r#"#!/bin/sh
+# Tot managed desktop launcher
+umask 077
+tot_extracted={extracted}
+mkdir -p "$tot_extracted" || exit 1
+rmdir {cache}/run.* 2>/dev/null
+tot_digest=$(md5sum {image} 2>/dev/null | cut -d' ' -f1)
+if [ -n "$tot_digest" ] && [ ! -e "$tot_extracted/appimage_extracted_$tot_digest/AppRun" ]; then
+  tot_work=$(mktemp -d "$tot_extracted/prepare.XXXXXX") &&
+    (cd "$tot_work" && env -u APPIMAGE_EXTRACT_AND_RUN {image} --appimage-extract >/dev/null 2>&1) &&
+    mv "$tot_work/squashfs-root" "$tot_extracted/appimage_extracted_$tot_digest"
+  [ -n "$tot_work" ] && rm -rf "$tot_work"
+fi
+(cd "$tot_extracted" && ls -1dt appimage_extracted_* 2>/dev/null | tail -n +3 | while IFS= read -r tot_old; do rm -rf -- "$tot_old"; done) >/dev/null 2>&1 &
+exec env -u ELECTRON_RUN_AS_NODE -u APPDIR -u APPIMAGE -u APPIMAGE_EXIT_AFTER_INSTALL -u APPIMAGE_SILENT_INSTALL TMPDIR="$tot_extracted" NO_CLEANUP=1 APPIMAGE_EXTRACT_AND_RUN=1 {image} "$@"
+"#,
+        extracted = q(&extracted),
+        cache = q(cache),
+        image = q(image),
+    )
+}
+
+/// The electron-builder AppImage runtime and mksquashfs that `packNativeAppImage` uses.
+fn appimage_tools() -> Option<(PathBuf, PathBuf)> {
+    let root = PathBuf::from(std::env::var_os("HOME")?).join(".cache/electron-builder");
+    for outer in fs::read_dir(root).ok()?.flatten() {
+        if !outer.file_name().to_string_lossy().starts_with("appimage-") {
+            continue;
+        }
+        for inner in fs::read_dir(outer.path()).ok()?.flatten() {
+            let runtime = inner.path().join("runtime-x64");
+            let mksquashfs = inner.path().join("linux-x64/mksquashfs");
+            if runtime.is_file() && mksquashfs.is_file() {
+                return Some((runtime, mksquashfs));
+            }
+        }
+    }
+    None
+}
+
+/// Packs `app_dir` exactly as `packNativeAppImage` does (offset squashfs + runtime header).
+fn pack_appimage(tools: &(PathBuf, PathBuf), app_dir: &Path, out: &Path) {
+    let (runtime, mksquashfs) = tools;
+    let runtime_bytes = fs::read(runtime).unwrap();
+    let status = Command::new(mksquashfs)
+        .env("LD_LIBRARY_PATH", mksquashfs.parent().unwrap().join("lib"))
+        .arg(app_dir)
+        .arg(out)
+        .args(["-offset", &runtime_bytes.len().to_string()])
+        .args(["-all-root", "-noappend", "-no-progress", "-quiet", "-no-xattrs", "-no-fragments"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "mksquashfs failed");
+    let mut file = fs::OpenOptions::new().write(true).open(out).unwrap();
+    file.write_all(&runtime_bytes).unwrap();
+    drop(file);
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(out, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A Tot executable that passes the staged `--version` check but exits with an error whenever the
+/// AppImage runtime starts it (the runtime sets `APPIMAGE`), like a release that crashes at launch.
+fn compile_failing_in_appimage_elf(out_path: &Path, version: &str) {
+    let src_path = out_path.with_extension("c");
+    fs::write(
+        &src_path,
+        format!(
+            "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\nint main(int argc, char **argv) {{\n  if (getenv(\"APPIMAGE\")) return 3;\n  if (argc > 1 && strcmp(argv[1], \"--version\") == 0) {{ printf(\"tot-rune %s\\n\", \"{version}\"); return 0; }}\n  return 0;\n}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(Command::new("cc").arg(&src_path).arg("-o").arg(out_path).status().unwrap().success());
+    let _ = fs::remove_file(&src_path);
+}
+
+fn make_app_dir(dir: &Path, version: &str, failing: bool) {
+    fs::create_dir_all(dir.join("resources/app")).unwrap();
+    if failing {
+        compile_failing_in_appimage_elf(&dir.join("tot"), version);
+    } else {
+        compile_test_elf(&dir.join("tot"), version);
+    }
+    fs::write(
+        dir.join("resources/tot-release.json"),
+        json!({ "product": "Tot", "version": version, "platform": "linux", "arch": "x64" }).to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("resources/app/icon.png"), b"icon").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(dir.join("AppRun"), APP_RUN_SCRIPT).unwrap();
+    fs::set_permissions(dir.join("AppRun"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.join("tot.desktop"), "[Desktop Entry]\nName=Tot\nExec=AppRun %U\nType=Application\nIcon=tot\nCategories=Development;IDE;\n").unwrap();
+    fs::write(dir.join("tot.png"), b"icon").unwrap();
+    fs::write(dir.join(".DirIcon"), b"icon").unwrap();
+}
+
+struct AppImageFixture {
+    /// `$XDG_DATA_HOME/tot-desktop/app-*/Tot.AppImage` as installed by desktop-install.
+    installed: PathBuf,
+    launcher: PathBuf,
+    home: PathBuf,
+    good: PathBuf,
+    broken: PathBuf,
+}
+
+/// Uses fixtures from the real TypeScript packer and installer when `TOT_APPIMAGE_E2E_FIXTURES`
+/// names them (`install.json` from installDesktop with `home`, plus `new.AppImage`, `broken.AppImage`);
+/// otherwise builds the same layout here.
+fn appimage_fixture(scratch: &Path) -> Option<AppImageFixture> {
+    if let Some(dir) = std::env::var_os("TOT_APPIMAGE_E2E_FIXTURES").map(PathBuf::from) {
+        let install: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("install.json")).unwrap()).unwrap();
+        let installed = PathBuf::from(install["destination"].as_str().unwrap()).join("Tot.AppImage");
+        return Some(AppImageFixture {
+            installed: fs::canonicalize(installed).unwrap(),
+            launcher: PathBuf::from(install["launcher"].as_str().unwrap()),
+            home: dir.join("home"),
+            good: dir.join("new.AppImage"),
+            broken: dir.join("broken.AppImage"),
+        });
+    }
+    let Some(tools) = appimage_tools() else {
+        eprintln!("skipping AppImage e2e: electron-builder AppImage tools are not cached");
+        return None;
+    };
+    let build = scratch.join("build");
+    for (name, version, failing) in [
+        ("old", "0.80.0", false),
+        ("new", "0.81.0", false),
+        ("broken", "0.81.0", true),
+    ] {
+        make_app_dir(&build.join(name), version, failing);
+        pack_appimage(&tools, &build.join(name), &build.join(format!("{name}.AppImage")));
+    }
+    let home = scratch.join("home");
+    let destination = home.join(".local/share/tot-desktop/app-test");
+    fs::create_dir_all(destination.join("resources/app")).unwrap();
+    fs::copy(build.join("old.AppImage"), destination.join("Tot.AppImage")).unwrap();
+    fs::write(destination.join("resources/app/icon.png"), b"icon").unwrap();
+    let installed = fs::canonicalize(destination.join("Tot.AppImage")).unwrap();
+    let launcher = home.join(".local/bin/tot-desktop");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    fs::write(
+        &launcher,
+        installer_appimage_launcher(&installed, &home.join(".cache/tot-desktop/tmp")),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    Some(AppImageFixture {
+        installed,
+        launcher,
+        home,
+        good: build.join("new.AppImage"),
+        broken: build.join("broken.AppImage"),
+    })
+}
+
+/// Unpacks the installed image the way the launcher's extract-and-run start does and returns the
+/// running executable inside that writable cache copy.
+fn simulate_running_appimage(image: &Path, home: &Path) -> (PathBuf, PathBuf) {
+    let extracted = home.join(".cache/tot-desktop/tmp/extracted");
+    let work = extracted.join(format!("prepare.{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&work).unwrap();
+    let status = Command::new(image)
+        .arg("--appimage-extract")
+        .current_dir(&work)
+        .env_remove("APPIMAGE_EXTRACT_AND_RUN")
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let appdir = extracted.join(format!("appimage_extracted_{}", uuid::Uuid::new_v4().simple()));
+    fs::rename(work.join("squashfs-root"), &appdir).unwrap();
+    let _ = fs::remove_dir_all(&work);
+    (appdir.join("tot"), appdir)
+}
+
+fn appimage_release(image: &Path, version: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let names = asset_names(version, TargetPlatform::LinuxX64).unwrap();
+    let bytes = fs::read(image).unwrap();
+    let scratch = ScratchDir::new("appimage-release");
+    let unpack = scratch.path();
+    assert!(
+        Command::new(image)
+            .arg("--appimage-extract")
+            .current_dir(unpack)
+            .env_remove("APPIMAGE_EXTRACT_AND_RUN")
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let exe_sha = sha256_file(&unpack.join("squashfs-root/tot")).unwrap();
+    let zip_sha = "c".repeat(64);
+    let mut manifest: serde_json::Value = serde_json::from_str(&sample_manifest_json(
+        version,
+        "linux",
+        "x64",
+        &names.archive,
+        &zip_sha,
+        &exe_sha,
+        "No application signing performed",
+    ))
+    .unwrap();
+    manifest["appImage"] = json!(appimage_asset_name(version));
+    manifest["appImageSha256"] = json!(sha256_file(image).unwrap());
+    manifest["appImageSize"] = json!(bytes.len());
+    let manifest_bytes = manifest.to_string().into_bytes();
+    let manifest_path = unpack.join("m.json");
+    fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let checksums = format!(
+        "{zip_sha}  {}\n{}  {}\n",
+        names.archive,
+        sha256_file(&manifest_path).unwrap(),
+        names.manifest
+    );
+    (manifest_bytes, checksums.into_bytes(), bytes)
+}
+
+type ReleaseAssets = Arc<Mutex<(Vec<u8>, Vec<u8>, Vec<u8>)>>;
+
+fn spawn_release_servers(version: &'static str, assets: ReleaseAssets) -> (String, String, Arc<Mutex<Vec<RecordedReq>>>) {
+    let names = asset_names(version, TargetPlatform::LinuxX64).unwrap();
+    let image_name = appimage_asset_name(version);
+    let pick = {
+        let names = names.clone();
+        let image_name = image_name.clone();
+        move |assets: &ReleaseAssets, asset: &str| -> Option<Vec<u8>> {
+            let a = assets.lock().unwrap();
+            if asset == names.manifest {
+                Some(a.0.clone())
+            } else if asset == names.checksums {
+                Some(a.1.clone())
+            } else if asset == image_name {
+                Some(a.2.clone())
+            } else {
+                None
+            }
+        }
+    };
+    let cdn_assets = assets.clone();
+    let cdn_pick = pick.clone();
+    let (cdn_origin, cdn_reqs) = spawn_http_server(move |req| {
+        match req.path.strip_prefix("/cdn/").and_then(|a| cdn_pick(&cdn_assets, a)) {
+            Some(body) => (200, "OK", vec![], body),
+            None => (404, "Not Found", vec![], Vec::new()),
+        }
+    });
+    let cdn = cdn_origin.clone();
+    let (host_origin, _) = spawn_http_server(move |req| {
+        let inst = ("x-tot-instance".into(), "inst-42".into());
+        let json_ct = ("Content-Type".into(), "application/json".into());
+        if req.path.starts_with("/api/desktop-updates?") {
+            let body = json!({
+                "available": true,
+                "version": version,
+                "releaseUrl": format!("https://github.com/hapwi/tot/releases/tag/v{version}"),
+                "notes": format!("## {version}\n- AppImage update\n"),
+            });
+            return (200, "OK", vec![json_ct, inst], body.to_string().into_bytes());
+        }
+        let prefix = format!("/api/desktop-updates/v{version}/direct/");
+        if let Some(asset) = req.path.strip_prefix(&prefix)
+            && let Some(body) = pick(&assets, asset)
+        {
+            let ticket = json!({
+                "name": asset,
+                "url": format!("{cdn}/cdn/{asset}"),
+                "size": body.len(),
+                "digest": format!("sha256:{}", hex_digest(&body)),
+            });
+            return (200, "OK", vec![json_ct, inst], ticket.to_string().into_bytes());
+        }
+        (404, "Not Found", vec![json_ct, inst], b"{}".to_vec())
+    });
+    (host_origin, cdn_origin, cdn_reqs)
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn wait_for_outcome(work_dir: &Path, install_dir: &Path, want_prefix: &str) -> String {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) {
+        let text = fs::read_to_string(work_dir.join("last-update.txt")).unwrap_or_default();
+        let settled = fs::read_dir(install_dir).unwrap().flatten().all(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            !n.contains(".update-backup-") && !n.starts_with(".Tot-update-")
+        });
+        if text.starts_with(want_prefix) && settled {
+            return text;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!(
+        "timed out waiting for {want_prefix}: {:?}",
+        fs::read_to_string(work_dir.join("last-update.txt"))
+    );
+}
+
+#[test]
+fn appimage_detection_never_targets_the_mount_or_extracted_copy() {
+    if TargetPlatform::current() != TargetPlatform::LinuxX64 {
+        return;
+    }
+    let scratch = ScratchDir::new("appimage-detect");
+    let Some(fx) = appimage_fixture(scratch.path()) else {
+        return;
+    };
+    assert_eq!(
+        fs::read_to_string(&fx.launcher).unwrap(),
+        installer_appimage_launcher(&fx.installed, &fx.home.join(".cache/tot-desktop/tmp")),
+        "test launcher must match desktop-install's appImageLauncher output"
+    );
+    let (exe, appdir) = simulate_running_appimage(&fx.installed, &fx.home);
+    let ctx = AppImageContext {
+        appimage: Some(fx.installed.clone()),
+        appdir: Some(appdir.clone()),
+        home: Some(fx.home.clone()),
+    };
+    assert_eq!(
+        detect_linux_target(&exe, &ctx).unwrap(),
+        InstallTarget::LinuxAppImage {
+            image_path: fx.installed.clone(),
+            launcher: Some(fx.launcher.clone()),
+        }
+    );
+    // The extracted copy is writable and carries tot-release.json; it must never be the target.
+    assert!(detect_linux_target_for_exe(&exe).is_err());
+    assert!(
+        detect_linux_target(&exe, &AppImageContext { appimage: None, ..ctx.clone() }).is_err()
+    );
+    // A FUSE mount path is recognised even without APPDIR.
+    assert!(detect_linux_target_for_exe(Path::new("/tmp/.mount_TotAbc/tot")).is_err());
+    // APPIMAGE pointing into the AppDir, through a symlink, or at a non-AppImage is refused.
+    let inside = AppImageContext { appimage: Some(appdir.join("tot")), ..ctx.clone() };
+    assert!(detect_linux_target(&exe, &inside).is_err());
+    let link = scratch.path().join("Linked.AppImage");
+    std::os::unix::fs::symlink(&fx.installed, &link).unwrap();
+    let linked = AppImageContext { appimage: Some(link), ..ctx.clone() };
+    assert!(detect_linux_target(&exe, &linked).is_err());
+    let plain = scratch.path().join("Plain.AppImage");
+    compile_test_elf(&plain, "0.80.0");
+    let not_image = AppImageContext { appimage: Some(plain), ..ctx.clone() };
+    assert!(detect_linux_target(&exe, &not_image).unwrap_err().contains("type 2 AppImage"));
+    // An unrelated or foreign launcher is not used for relaunch.
+    assert_eq!(managed_appimage_launcher(&fx.installed, Some(scratch.path())), None);
+    assert_eq!(managed_appimage_launcher(&fx.good, Some(&fx.home)), None);
+    assert_eq!(
+        appimage_relaunch_command(&fx.installed, Some(&fx.launcher)),
+        vec![fx.launcher.to_string_lossy().into_owned()]
+    );
+    let direct = appimage_relaunch_command(&fx.installed, None);
+    assert_eq!(direct.last().unwrap(), &fx.installed.to_string_lossy().into_owned());
+    assert!(direct.windows(2).any(|w| w == ["-u", "APPIMAGE"]));
+}
+
+#[test]
+fn appimage_manifest_binds_name_digest_and_size() {
+    let base: serde_json::Value = serde_json::from_str(&sample_manifest_json(
+        "0.81.0", "linux", "x64", "Tot-0.81.0-linux-x64.zip", &"a".repeat(64), &"b".repeat(64), "none",
+    ))
+    .unwrap();
+    let with = |patch: serde_json::Value| -> ReleaseManifest {
+        let mut m = base.clone();
+        for (k, v) in patch.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        serde_json::from_value(m).unwrap()
+    };
+    let ok = with(json!({"appImage": "Tot-0.81.0-linux-x64.AppImage", "appImageSha256": "d".repeat(64), "appImageSize": 42}));
+    assert_eq!(
+        verify_appimage_manifest(&ok, "0.81.0").unwrap(),
+        ("Tot-0.81.0-linux-x64.AppImage".into(), "d".repeat(64), Some(42))
+    );
+    assert!(verify_appimage_manifest(&with(json!({})), "0.81.0").is_err());
+    assert!(verify_appimage_manifest(&with(json!({"appImage": "Tot-0.80.0-linux-x64.AppImage", "appImageSha256": "d".repeat(64)})), "0.81.0").is_err());
+    assert!(verify_appimage_manifest(&with(json!({"appImage": "Tot-0.81.0-linux-x64.AppImage", "appImageSha256": "D".repeat(64)})), "0.81.0").is_err());
+    assert!(verify_appimage_manifest(&with(json!({"appImage": "Tot-0.81.0-linux-x64.AppImage", "appImageSha256": "d".repeat(64), "appImageSize": 0})), "0.81.0").is_err());
+}
+
+#[test]
+fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
+    if TargetPlatform::current() != TargetPlatform::LinuxX64 {
+        return;
+    }
+    let scratch = ScratchDir::new("appimage-e2e");
+    let Some(fx) = appimage_fixture(scratch.path()) else {
+        return;
+    };
+    let install_dir = fx.installed.parent().unwrap().to_path_buf();
+    let old_sha = sha256_file(&fx.installed).unwrap();
+    let launcher_text = fs::read_to_string(&fx.launcher).unwrap();
+    let icon = fs::read(install_dir.join("resources/app/icon.png")).unwrap();
+
+    // Saved connection and host identity stay untouched across both attempts.
+    let config_file = fx.home.join(".config/tot-rune/connection.json");
+    fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    let saved_conn = r#"{"version":1,"mode":"paired","endpoint":"https://tot.ts.net","instanceId":"inst-42","deviceId":"dev-1","accessToken":"secret-token","scopes":["read"]}"#;
+    fs::write(&config_file, saved_conn).unwrap();
+
+    let (exe, appdir) = simulate_running_appimage(&fx.installed, &fx.home);
+    let target = detect_linux_target(
+        &exe,
+        &AppImageContext {
+            appimage: Some(fx.installed.clone()),
+            appdir: Some(appdir),
+            home: Some(fx.home.clone()),
+        },
+    )
+    .unwrap();
+    assert!(matches!(&target, InstallTarget::LinuxAppImage { launcher: Some(l), .. } if *l == fx.launcher));
+
+    let assets: ReleaseAssets = Arc::new(Mutex::new(appimage_release(&fx.broken, "0.81.0")));
+    let (host_origin, cdn_origin, cdn_reqs) = spawn_release_servers("0.81.0", assets.clone());
+    let work_dir = scratch.path().join("updates-work");
+    let marker = scratch.path().join("relaunched.txt");
+    // Start through the installer's launcher, as the desktop entry does; `--version` keeps the
+    // probe headless while still running AppRun and the packaged executable from the image.
+    let env = ClientUpdateEnvironment {
+        app_version: "0.80.0".into(),
+        platform: TargetPlatform::LinuxX64,
+        target,
+        work_dir: work_dir.clone(),
+        manual_reason: None,
+        verification_summary: APPIMAGE_VERIFICATION_SUMMARY.into(),
+        test_cdn_origin: Some(cdn_origin),
+        test_relaunch_cmd: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "\"$1\" --version > \"$2\" 2>&1".into(),
+            "tot-relaunch".into(),
+            fx.launcher.to_string_lossy().into_owned(),
+            marker.to_string_lossy().into_owned(),
+        ]),
+    };
+
+    let run_settings_update = |env: &ClientUpdateEnvironment| -> StagedUpdate {
+        let client = DesktopClient::new(&host_origin, "inst-42", "", None, None).unwrap();
+        let appearance = AppearanceStore::new(Some(scratch.path().join("appearance.json")));
+        let mut surfaces = DesktopSurfacesState::with_stores(client, appearance, env.clone());
+        surfaces.open(DesktopSurface::Settings);
+        surfaces.select_settings_tab(SettingsTab::Updates);
+        let mut rt = Runtime::new(
+            HarnessState { surfaces },
+            |s: &HarnessState, cx| {
+                let c = s.surfaces.colors(cx.system_dark());
+                super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            },
+            (1100., 1200.),
+            Env::new(false, 1.),
+        );
+        rt.frame(1. / 60.);
+        click_key(&mut rt, "client-updates-check");
+        pump_until(&mut rt, |s| matches!(s.surfaces.client_update_phase, ClientUpdatePhase::Available { .. }));
+        click_key(&mut rt, "client-updates-download");
+        pump_until(&mut rt, |s| {
+            matches!(
+                s.surfaces.client_update_phase,
+                ClientUpdatePhase::Ready { .. } | ClientUpdatePhase::Error { .. }
+            )
+        });
+        let staged = match &rt.state.surfaces.client_update_phase {
+            ClientUpdatePhase::Ready { staged, .. } => staged.clone(),
+            other => panic!("expected Ready, got {other:?}"),
+        };
+        click_key(&mut rt, "client-updates-install");
+        assert!(has_key(&rt, "client-updates-install-confirm-confirm"));
+        staged
+    };
+    let apply = |staged: &StagedUpdate| {
+        assert_eq!(staged.staged_payload.parent().unwrap().parent().unwrap(), install_dir);
+        let mut dummy = Command::new("/bin/sh").args(["-c", "sleep 0.2"]).spawn().unwrap();
+        start_update_helper(&env, staged, dummy.id()).unwrap();
+        let _ = dummy.wait();
+    };
+
+    // A. Failed update: the new image verifies but cannot start, so the old image is restored.
+    let staged = run_settings_update(&env);
+    assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha, "staging must not touch the install");
+    apply(&staged);
+    let outcome = wait_for_outcome(&work_dir, &install_dir, "failed");
+    assert!(outcome.contains("previous version was restored"), "{outcome}");
+    assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha);
+    wait_for_file(&marker, Duration::from_secs(10));
+    let start = Instant::now();
+    while !fs::read_to_string(&marker).unwrap_or_default().contains("tot-rune 0.80.0")
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fs::read_to_string(&marker).unwrap().contains("tot-rune 0.80.0"));
+    assert!(matches!(consume_last_update_result(&work_dir), Some(LastUpdateOutcome::Failed(_))));
+
+    // B. Tampered download: the CDN serves different bytes than the manifest binds.
+    {
+        let mut a = assets.lock().unwrap();
+        *a = appimage_release(&fx.good, "0.81.0");
+        a.2 = fs::read(&fx.broken).unwrap();
+    }
+    let client = DesktopClient::new(&host_origin, "inst-42", "", None, None).unwrap();
+    let err = stage_client_update(&client, &env, "0.81.0", &DownloadProgressTracker::default()).unwrap_err();
+    assert!(err.contains("AppImage failed its SHA-256"), "{err}");
+    assert_eq!(sha256_file(&fx.installed).unwrap(), old_sha);
+
+    // C. Successful update from Settings -> Updates.
+    *assets.lock().unwrap() = appimage_release(&fx.good, "0.81.0");
+    let staged = run_settings_update(&env);
+    let _ = fs::remove_file(&marker);
+    apply(&staged);
+    assert_eq!(wait_for_outcome(&work_dir, &install_dir, "ok").trim(), "ok 0.81.0");
+    assert_eq!(sha256_file(&fx.installed).unwrap(), sha256_file(&fx.good).unwrap());
+    wait_for_file(&marker, Duration::from_secs(10));
+    let start = Instant::now();
+    while !fs::read_to_string(&marker).unwrap_or_default().contains("tot-rune 0.81.0")
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(fs::read_to_string(&marker).unwrap().contains("tot-rune 0.81.0"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(&fx.installed).unwrap().permissions().mode() & 0o777, 0o755);
+
+    // Launcher, icon, connection and install folder contents are preserved; no zip was fetched.
+    assert_eq!(fs::read_to_string(&fx.launcher).unwrap(), launcher_text);
+    assert_eq!(fs::read(install_dir.join("resources/app/icon.png")).unwrap(), icon);
+    assert_eq!(fs::read_to_string(&config_file).unwrap(), saved_conn);
+    let mut left: Vec<String> = fs::read_dir(&install_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, vec!["Tot.AppImage".to_owned(), "resources".to_owned()]);
+    for req in cdn_reqs.lock().unwrap().iter() {
+        assert!(!req.path.ends_with(".zip"), "AppImage update must not download the zip");
+        assert!(!req.headers.contains_key("authorization"));
+        assert!(!req.headers.contains_key("x-tot-instance"));
+    }
+}
+
+#[test]
+fn mac_developer_id_team_identity_and_provenance() {
+    let out = "Executable=/Applications/Tot.app/Contents/MacOS/tot\nIdentifier=com.hapwi.tot\nAuthority=Developer ID Application: Example Dev (ABCDE12345)\nAuthority=Developer ID Certification Authority\nAuthority=Apple Root CA\nTeamIdentifier=ABCDE12345\n";
+    let id = parse_mac_signing_identity(out).unwrap();
+    assert_eq!(id.team_id, "ABCDE12345");
+    assert!(parse_mac_signing_identity("Signature=adhoc\nTeamIdentifier=not set\n").is_none());
+    assert!(parse_mac_signing_identity(&out.replace("TeamIdentifier=ABCDE12345", "TeamIdentifier=ZZZZZ99999")).is_none());
+
+    let manifest = |signing: &str, notarization: &str| -> ReleaseManifest {
+        let mut m: serde_json::Value = serde_json::from_str(&sample_manifest_json(
+            "0.81.0", "darwin", "arm64", "Tot-0.81.0-darwin-arm64.zip", &"a".repeat(64), &"b".repeat(64), signing,
+        ))
+        .unwrap();
+        m["notarization"] = json!(notarization);
+        serde_json::from_value(m).unwrap()
+    };
+    verify_mac_release_provenance(&manifest("Developer ID Application: Example Dev (ABCDE12345)", "Notarized and stapled"), &id).unwrap();
+    assert!(verify_mac_release_provenance(&manifest("Developer ID Application: Someone Else (ZZZZZ99999)", "Notarized and stapled"), &id).is_err());
+    assert!(verify_mac_release_provenance(&manifest("Developer ID Application: Example Dev (ABCDE12345)", "Not performed"), &id).is_err());
+    let requirement = mac_designated_requirement(&id.team_id);
+    assert!(requirement.contains("identifier \"com.hapwi.tot\""));
+    assert!(requirement.contains("certificate leaf[subject.OU] = \"ABCDE12345\""));
+}

@@ -189,18 +189,23 @@ fn paired_scope_and_approved_origin_are_validated() {
         }))
         .unwrap()
     };
-    assert!(
-        !record("https://client.example:8443", json!(["read"]))
+    let (_, _, _, can_answer, can_chat, can_operate) =
+        record("https://client.example:8443", json!(["read"]))
             .host()
-            .unwrap()
-            .3
-    );
-    assert!(
+            .unwrap();
+    assert!(!can_answer && !can_chat && !can_operate);
+    let (_, _, _, can_answer, can_chat, can_operate) = record(
+        "https://client.example",
+        json!(["read", "chat:write", "approvals:answer", "agents:operate"]),
+    )
+    .host()
+    .unwrap();
+    assert!(can_answer && can_chat && can_operate);
+    let (_, _, _, can_answer, can_chat, can_operate) =
         record("https://client.example", json!(["read", "chat:write"]))
             .host()
-            .unwrap()
-            .3
-    );
+            .unwrap();
+    assert!(!can_answer && can_chat && !can_operate);
     assert!(
         record("https://client.example", json!(["chat:write"]))
             .host()
@@ -230,8 +235,8 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
             .iter()
             .any(|el| el.key.as_deref() == Some(key))
     };
-    assert!(!contains(&rt, "main"));
-    assert!(!contains(&rt, "work-area"));
+    assert!(contains(&rt, "open-channels"));
+    assert!(contains(&rt, "message"));
     let tap = |rt: &mut Runtime<State>, label: &str| {
         let button = rt
             .elements()
@@ -242,8 +247,11 @@ fn narrow_layout_opens_worker_and_returns_to_its_project() {
         assert!(x >= 0. && x + w <= 390.1 && h >= 44.);
         rt.pointer_down(x + w / 2., y + h / 2.);
         rt.pointer_up(x + w / 2., y + h / 2.);
-        rt.frame(0.);
+        rt.frame(1.);
     };
+    tap(&mut rt, "Open channels");
+    assert!(contains(&rt, "main"));
+    assert!(!contains(&rt, "work-area"));
     tap(&mut rt, "Open work in flight");
     tap(
         &mut rt,
@@ -579,6 +587,167 @@ fn sidebar_toggles_by_button_and_chord_and_stays_clear_of_the_traffic_lights() {
     rt.frame(0.);
     assert!(!rt.state.rail_hidden);
     assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("project-search")));
+}
+
+#[test]
+fn sidebar_toggle_keeps_exact_position_across_open_closed_work_area_and_platforms() {
+    let toggle_nodes = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.key.as_deref() == Some("sidebar-toggle"))
+            .collect::<Vec<_>>()
+    };
+
+    // Simulated macOS traffic lights (67pt): stable exact x/y across rail open/closed & Work area.
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.set_titlebar_inset(67.);
+    settle(&mut rt);
+
+    let initial = toggle_nodes(&rt);
+    assert_eq!(initial.len(), 1, "desktop must render exactly one sidebar toggle");
+    assert_eq!(initial[0].role, "button");
+    assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
+    let rect = initial[0].rect;
+    assert!(rect[0] >= 67. + 8., "toggle at {} must clear macOS traffic lights with native gap", rect[0]);
+    assert!(rect[2] >= 32. && rect[3] >= 28., "toggle hit target {:?} should stay comfortable", rect);
+
+    // Close sidebar on chat.
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    assert!(rt.state.rail_hidden);
+    let closed = toggle_nodes(&rt);
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].label.as_deref(), Some("Show sidebar"));
+    assert_eq!(closed[0].rect, rect, "toggle must not shift when sidebar closes");
+
+    // Open Work area with sidebar closed.
+    rt.state.open_work_area();
+    rt.invalidate();
+    settle(&mut rt);
+    let work_closed = toggle_nodes(&rt);
+    assert_eq!(work_closed.len(), 1);
+    assert_eq!(work_closed[0].label.as_deref(), Some("Show sidebar"));
+    assert_eq!(work_closed[0].rect, rect, "toggle must not shift when Work area opens");
+
+    // Reopen sidebar while Work area is open.
+    press(&mut rt, "sidebar-toggle");
+    settle(&mut rt);
+    assert!(!rt.state.rail_hidden);
+    let work_open = toggle_nodes(&rt);
+    assert_eq!(work_open.len(), 1);
+    assert_eq!(work_open[0].label.as_deref(), Some("Hide sidebar"));
+    assert_eq!(work_open[0].rect, rect, "toggle must not shift when sidebar reopens in Work area");
+
+    // Platforms without leading traffic lights (Linux / Windows / macOS full-screen): left-aligned & stable.
+    let mut non_mac = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+    non_mac.on_key = Some(on_key);
+    non_mac.set_titlebar_inset(0.);
+    settle(&mut non_mac);
+    let open_rect = toggle_nodes(&non_mac)[0].rect;
+    assert_eq!(open_rect[0], 10., "without traffic lights, toggle should align with sidebar leading edge");
+    press(&mut non_mac, "sidebar-toggle");
+    settle(&mut non_mac);
+    assert_eq!(toggle_nodes(&non_mac)[0].rect, open_rect, "non-mac toggle must not shift when sidebar closes");
+
+    // Narrow desktop window: single toggle at the exact same x/y across sidebar closed & open.
+    let mut narrow_rt = Runtime::new(state("http://127.0.0.1:1", false), view, (495., 760.), Env::new(true, 1.));
+    narrow_rt.on_key = Some(on_key);
+    narrow_rt.set_titlebar_inset(67.);
+    settle(&mut narrow_rt);
+    let narrow_closed = toggle_nodes(&narrow_rt);
+    assert_eq!(narrow_closed.len(), 1);
+    assert_eq!(narrow_closed[0].label.as_deref(), Some("Show sidebar"));
+    assert_eq!(narrow_closed[0].rect, rect, "narrow desktop toggle must match wide desktop x/y");
+    press(&mut narrow_rt, "sidebar-toggle");
+    settle(&mut narrow_rt);
+    assert!(narrow_rt.state.sidebar);
+    let narrow_open = toggle_nodes(&narrow_rt);
+    assert_eq!(narrow_open.len(), 1);
+    assert_eq!(narrow_open[0].label.as_deref(), Some("Hide sidebar"));
+    assert_eq!(narrow_open[0].rect, rect, "narrow desktop toggle must not shift when sidebar opens");
+
+    // Embedded iPhone layout must not render the desktop sidebar toggle.
+    let mut phone = Runtime::new(state("http://127.0.0.1:1", true), view, (390., 844.), Env::new(true, 1.));
+    settle(&mut phone);
+    assert!(toggle_nodes(&phone).is_empty(), "embedded iPhone layout should not render desktop sidebar-toggle");
+}
+
+#[test]
+fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
+    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1180., 760.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.set_titlebar_inset(67.);
+    settle(&mut rt);
+
+    let [x, y, w, h] = find(&rt, "sidebar-toggle").unwrap();
+    let click_at = |rt: &mut Runtime<State>, px: f32, py: f32| {
+        rt.pointer_move(px, py);
+        rt.frame(0.);
+        rt.pointer_down(px, py);
+        rt.frame(0.);
+        rt.pointer_up(px, py);
+        settle(rt);
+    };
+
+    // Hover sets pointer cursor across the inset hit target.
+    rt.pointer_move(x + 1., y + 1.);
+    rt.frame(0.);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+
+    // Every edge of the hit target toggles reliably and never starts a window drag.
+    let edges = [
+        (x + 1., y + 1.),
+        (x + w - 1., y + 1.),
+        (x + 1., y + h - 1.),
+        (x + w - 1., y + h - 1.),
+    ];
+    let mut expected_hidden = false;
+    for (px, py) in edges {
+        click_at(&mut rt, px, py);
+        expected_hidden = !expected_hidden;
+        assert_eq!(rt.state.rail_hidden, expected_hidden, "edge click ({px}, {py}) must toggle sidebar");
+        assert!(rt.take_titlebar_action().is_none(), "clicking sidebar-toggle must not trigger window drag");
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [x, y, w, h]);
+    }
+
+    // Repeated close/reopen clicks at the exact same center point work every time.
+    for _ in 0..4 {
+        click_at(&mut rt, x + w / 2., y + h / 2.);
+        expected_hidden = !expected_hidden;
+        assert_eq!(rt.state.rail_hidden, expected_hidden);
+        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), [x, y, w, h]);
+    }
+
+    // Keyboard focus traversal reaches sidebar-toggle and activates it via Space.
+    for _ in 0..20 {
+        if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("sidebar-toggle")) {
+            break;
+        }
+        rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
+        rt.frame(0.);
+    }
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("sidebar-toggle")));
+    rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Default::default() });
+    settle(&mut rt);
+    expected_hidden = !expected_hidden;
+    assert_eq!(rt.state.rail_hidden, expected_hidden);
+
+    // Drag area outside the toggle does not toggle the sidebar and stays draggable.
+    let drag_x = x + w + 24.;
+    let drag_y = y + h / 2.;
+    rt.pointer_move(drag_x, drag_y);
+    rt.frame(0.);
+    assert_ne!(rt.cursor(), rune::Cursor::Pointer);
+    rt.pointer_down(drag_x, drag_y);
+    rt.frame(0.);
+    rt.pointer_move(drag_x + 16., drag_y);
+    rt.frame(0.);
+    let drag_action = rt.take_titlebar_action();
+    rt.pointer_up(drag_x + 16., drag_y);
+    settle(&mut rt);
+    assert_eq!(rt.state.rail_hidden, expected_hidden, "dragging chrome band must not toggle sidebar");
+    assert_eq!(drag_action, Some(rune::TitlebarAction::Drag), "area outside sidebar toggle must drag window");
 }
 
 #[test]
@@ -1100,4 +1269,138 @@ fn sidebar_spinners_align_and_pending_paused_stopped_never_show_working() {
     rt.invalidate();
     settle(&mut rt);
     assert!(find(&rt, "working-indicator").is_some());
+}
+
+#[test]
+fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
+    let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = socket.accept() else {
+                break;
+            };
+            let mut first = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if reader.read_line(&mut first).is_err() {
+                break;
+            }
+            let mut content_length = 0usize;
+            for line in std::io::Read::by_ref(&mut reader).lines() {
+                let line = line.unwrap_or_default();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(val) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_length > 0 {
+                let mut buf = vec![0u8; content_length];
+                let _ = std::io::Read::read_exact(&mut reader, &mut buf);
+            }
+            let path = first.split_whitespace().nth(1).unwrap_or("");
+            let body = match path {
+                "/api/messages?limit=50" => json!({
+                    "messages": [{"id":"m1","role":"assistant","text":"Hello from Tot"}],
+                    "hasMore": false
+                })
+                .to_string(),
+                "/api/messages" => json!({"ok": true}).to_string(),
+                "/api/state?messages=0" => json!({
+                    "preferences": {
+                        "theme": "dark",
+                        "lightPalette": "tot-bot",
+                        "darkPalette": "t3-code",
+                        "motion": true
+                    }
+                })
+                .to_string(),
+                "/api/profile/name" => json!({"name": "Owner"}).to_string(),
+                _ => json!({}).to_string(),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+
+    let mut s = state(&endpoint, true);
+    assert_eq!(s.page, Page::Main);
+    assert!(!s.sidebar, "Embedded iPhone should open directly in Tot chat");
+    assert!(s.target() == History::Main, "Embedded Page::Main must load main history");
+
+    s.load();
+    s.surfaces.startup_load();
+    let mut rt = Runtime::new(s, view, (390., 844.), Env::default());
+    rt.poll = Some(poll);
+    rt.set_safe_area([59., 0., 34., 0.]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while (rt.state.messages.is_empty()
+        || rt.state.surfaces.appearance().host().palettes.dark != "t3-code")
+        && Instant::now() < deadline
+    {
+        rt.frame(1. / 60.);
+        thread::sleep(Duration::from_millis(10));
+    }
+    settle(&mut rt);
+
+    assert_eq!(rt.state.messages.len(), 1);
+    assert_eq!(rt.state.messages[0].text, "Hello from Tot");
+    assert_eq!(rt.state.surfaces.appearance().host().palettes.dark, "t3-code");
+
+    // Embedded Tot chat exposes Channels navigation, transcript and composer inside iPhone safe areas.
+    let [_, channels_y, _, _] = find(&rt, "open-channels").expect("open-channels button");
+    assert!(channels_y >= 59., "open-channels must sit below the top safe area (y={channels_y})");
+    let [_, composer_y, _, composer_h] = find(&rt, "composer").expect("main chat composer");
+    assert!(
+        composer_y + composer_h <= 844. - 34.,
+        "composer must stay above the bottom home-indicator safe area"
+    );
+    assert!(find(&rt, "message").is_some());
+    assert!(find(&rt, "send-button").is_some());
+
+    // Keyboard inset lifts the composer above the software keyboard.
+    rt.set_keyboard_inset(310.);
+    rt.invalidate();
+    settle(&mut rt);
+    let [_, kb_composer_y, _, kb_composer_h] = find(&rt, "composer").expect("composer with keyboard");
+    assert!(
+        kb_composer_y + kb_composer_h <= 844. - 310.,
+        "composer must stay above the keyboard inset"
+    );
+
+    // Sending from embedded Page::Main enqueues immediately in the outbox.
+    rt.state.editor = TextEdit::new("Hello from iPhone Rune");
+    assert!(rt.state.send());
+    assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 1);
+
+    // Opening Channels shows a clickable Tot chat ("main") row clear of the top-right native menu,
+    // and tapping it or calling back() returns to Tot chat.
+    press(&mut rt, "open-channels");
+    settle(&mut rt);
+    assert!(rt.state.sidebar);
+    assert!(find(&rt, "brand").is_none());
+    let [main_x, _, main_w, _] = find(&rt, "main").expect("clickable Tot chat row in embedded sidebar");
+    assert!(
+        main_x + main_w <= 390. - 56.,
+        "Tot chat row should stay clear of the top-right native menu button"
+    );
+    assert!(rt.state.back());
+    assert!(!rt.state.sidebar);
+    rt.invalidate();
+    settle(&mut rt);
+
+    press(&mut rt, "open-channels");
+    settle(&mut rt);
+    press(&mut rt, "main");
+    settle(&mut rt);
+    assert!(!rt.state.sidebar);
+    assert_eq!(rt.state.page, Page::Main);
+
+    drop(rt);
+    let _ = server.join();
 }

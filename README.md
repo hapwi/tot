@@ -138,13 +138,10 @@ The current package scripts include:
 npm run build          # companion frontend
 npm run chat:build     # pinned Tot Chat backend
 npm run start         # companion service, default port 4317
-npm run desktop            # standalone Tot window from source
-npm run desktop:build      # standalone Tot window artifact for this platform
-npm run desktop:build:mac  # standalone Tot window artifact for Apple Silicon Mac
-npm run desktop:verify     # verify standalone Tot window archive and provenance
-npm run desktop:install    # install standalone Tot window without launching
-npm run desktop:electron:build     # Electron Linux client packaging (release path)
-npm run desktop:electron:build:mac # Electron Apple Silicon client packaging (release path)
+npm run desktop            # open the native Rune workspace
+npm run desktop:build      # package the Rune app and bundled host for this platform
+npm run desktop:build:mac  # package on an Apple Silicon Mac
+npm run desktop:verify -- linux-x64  # verify staged Linux release assets
 ```
 
 These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `npm run dev` runs Vite; `npm run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.

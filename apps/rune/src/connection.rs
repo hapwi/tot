@@ -200,7 +200,7 @@ fn https_origin(value: &str) -> Option<String> {
     .then(|| url.origin().ascii_serialization())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Invitation {
     protocol: String,

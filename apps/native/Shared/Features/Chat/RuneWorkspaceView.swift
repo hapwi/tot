@@ -4,6 +4,9 @@ import UIKit
 @_silgen_name("tot_rune_create")
 private func createRuneWorkspace(_ bytes: UnsafePointer<UInt8>, _ length: Int) -> UnsafeMutableRawPointer?
 
+@_silgen_name("rune_ios_view_set_keyboard_inset")
+private func setRuneKeyboardInset(_ view: UnsafeMutableRawPointer, _ points: Float)
+
 @_silgen_name("rune_ios_view_destroy")
 private func destroyRuneWorkspace(_ view: UnsafeMutableRawPointer)
 
@@ -13,6 +16,40 @@ struct RuneWorkspaceView: UIViewRepresentable {
     @MainActor final class Coordinator {
         // Keep Rune's original +1 until dismantle. SwiftUI holds its own reference to the UIView.
         var ownedView: UnsafeMutableRawPointer?
+        var keyboardObservers: [NSObjectProtocol] = []
+
+        func observeKeyboard(for view: UIView) {
+            stopObservingKeyboard()
+            let center = NotificationCenter.default
+            let update: @Sendable (Notification) -> Void = { [weak self, weak view] notification in
+                let endFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                let hiding = notification.name == UIResponder.keyboardWillHideNotification
+                MainActor.assumeIsolated {
+                    guard let self, let view, let pointer = self.ownedView else { return }
+                    let overlap: CGFloat
+                    if hiding || endFrame == nil {
+                        overlap = 0
+                    } else if let window = view.window, let endFrame {
+                        let keyboardInWindow = window.convert(endFrame, from: nil)
+                        let viewInWindow = view.convert(view.bounds, to: window)
+                        overlap = max(0, viewInWindow.maxY - keyboardInWindow.minY)
+                    } else {
+                        overlap = 0
+                    }
+                    setRuneKeyboardInset(pointer, Float(overlap))
+                }
+            }
+            keyboardObservers = [
+                center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main, using: update),
+                center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main, using: update),
+            ]
+        }
+
+        func stopObservingKeyboard() {
+            let center = NotificationCenter.default
+            for observer in keyboardObservers { center.removeObserver(observer) }
+            keyboardObservers.removeAll()
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -34,10 +71,12 @@ struct RuneWorkspaceView: UIViewRepresentable {
                return createRuneWorkspace(start, bytes.count)
            }) {
             context.coordinator.ownedView = pointer
-            return Unmanaged<UIView>.fromOpaque(pointer).takeUnretainedValue()
+            let view = Unmanaged<UIView>.fromOpaque(pointer).takeUnretainedValue()
+            context.coordinator.observeKeyboard(for: view)
+            return view
         }
         let label = UILabel()
-        label.text = "Reconnect to your Tot host to open channels."
+        label.text = "Reconnect to your Tot host to open chat and channels."
         label.font = TotTypography.uiFont(.body, size: 17)
         label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
@@ -48,6 +87,7 @@ struct RuneWorkspaceView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.stopObservingKeyboard()
         guard let pointer = coordinator.ownedView else { return }
         coordinator.ownedView = nil
         destroyRuneWorkspace(pointer)
