@@ -146,7 +146,8 @@ try {
   if (target === "linux-x64" && typeof artifact.appImage === "string") {
     const appImageTmp = join(temporary, "appimage-tmp");
     await mkdir(appImageTmp, { recursive: true });
-    const appImageHelp = await exec(artifact.appImage, ["--help"], {
+    const appImage = spawn(artifact.appImage, ["--help"], {
+      stdio: ["ignore", "pipe", "inherit"],
       env: {
         ...environment,
         HOME: temporary,
@@ -155,7 +156,17 @@ try {
       },
       timeout: 30000,
     });
-    if (!appImageHelp.stdout.includes("Usage: tot-rune"))
+    // Extract-and-run prints each unpacked path. Check the help text as it streams.
+    const expected = "Usage: tot-rune";
+    let previous = "";
+    let sawHelp = false;
+    appImage.stdout.on("data", (chunk: Buffer) => {
+      const text = previous + chunk.toString();
+      sawHelp ||= text.includes(expected);
+      previous = text.slice(1 - expected.length);
+    });
+    const [code] = await once(appImage, "close");
+    if (code !== 0 || !sawHelp)
       throw new Error("The packaged Linux AppImage did not launch the native Tot executable.");
   }
 
