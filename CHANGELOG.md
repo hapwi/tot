@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.1.0
+
 - Show Stop immediately after sending a desktop chat message and check promptly for the first reply, then return to the normal refresh interval. Stop targets the displayed run and holds queued follow-ups. Follow-up messages carry earlier requests from the same turn.
 - Route single-project status questions to the owning project bot. Show a small unread dot beside Tot chat and direct project conversations until the latest reply is viewed on this desktop.
 - Keep bot-controlled browser pages under explicit Take control and Hand back controls, identify them in the tab strip, and remove the element annotation hint.
