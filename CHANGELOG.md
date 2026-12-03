@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.84.3
+## 0.84.3 - 2026-12-03
+
+GitHub published release `467411810` as Latest stable from `bab21ecb83e0c547d64f0dc058919b1ec4a86d0f` with twelve verified assets. [Tot 0.84.3](https://github.com/hapwi/tot/releases/tag/v0.84.3)
 
 - Unblock host updates when an idle session has an orphaned unconfirmed routine notification receipt, and retire stale orphaned uncertain tool-result receipts on reconcile.
 - Detect when a Linux desktop window shares the local host with a background hosting updater session so Settings › Updates shows one unified computer card with real hostnames across the fleet instead of conflicting "This desktop" and "Hosting computer" cards, and recover cleanly if the local supervisor restarts mid-handshake.
