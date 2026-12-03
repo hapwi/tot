@@ -28,6 +28,7 @@ const inputId = (run: RoutineRun) =>
 /** Uses Tot Chat's existing durable command journal. Never calls the regular T3 scheduler. */
 export class RoutineChatRunner implements RoutineRunner {
   readonly chat: T3ChatCoordinator;
+  private nextReconciliation = 0;
   readonly resolveProject?: (id: string) => Promise<RoutineProjectTarget>;
   constructor(
     chat: T3ChatCoordinator,
@@ -99,6 +100,17 @@ export class RoutineChatRunner implements RoutineRunner {
       };
     return { status: "running", error: null };
   }
+  async reconcileUnconfirmed(run: RoutineRun) {
+    const session = this.chat.session();
+    const receipt = this.chat.store.get<InputReceipt>(`provider-input:${inputId(run)}`);
+    // Wait for an idle host and verify the original send against the authoritative thread.
+    if (!session || !this.chat.active() || !this.chat.synchronized || session.activeRunId ||
+        receipt?.sessionId !== session.id || receipt.phase !== "uncertain" || receipt.runId ||
+        Date.now() < this.nextReconciliation) return;
+    this.nextReconciliation = Date.now() + 60_000;
+    await this.chat.reconcile(session.id);
+  }
+
   async start(run: RoutineRun) {
     if (!this.ready() || this.inspect(run).status !== "pending") return;
     if (run.event?.taskId && continuationGate(this.chat.store, run.event.taskId)) return;

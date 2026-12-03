@@ -9,6 +9,39 @@
 - Interrupt Tot in Live Voice by talking. On iPhone you can talk over Tot at any time, and the separate Interrupt button is gone. On the desktop, Rune listens for your voice over Tot's echo, stops Tot and keeps your first words. A small stop button remains while Tot speaks, for loud speakers that drown out your voice.
 - Talk with Tot in Live Voice from the desktop or iPhone. Start it from the microphone in an empty main chat composer on the desktop, or the waveform button on iPhone. Each spoken request is sent to Tot chat in order, and Tot reads its reply aloud as it arrives, skipping code, cards and links. Approvals stay in the chat. Live Voice uses your own OpenAI API key. Save it in Rune under Settings › Providers › Live Voice on the computer that hosts Tot. The key stays on the host, and saving or removing it takes effect without a restart. `TOT_OPENAI_VOICE_API_KEY` still overrides it. Talk over Tot to interrupt it. On iPhone, calls continue with the screen locked.
 
+## 1.4.2 - 2026-12-03
+
+GitHub published release `468411165` as Latest stable from `c128bb2a1686f0e876fe5b68d71d619d54eab339` with twelve verified assets. [Tot 1.4.2](https://github.com/hapwi/tot/releases/tag/v1.4.2)
+
+- Tot reconnects to this computer when you reopen it, even if the previous window is still shutting down. If it needs another try, you can retry in the same window without going back to setup.
+
+## 1.4.1 - 2026-12-03
+
+GitHub published release `468378926` as Latest stable from `4f2094da1dd7bc76e9ffffb06a2b20804cf14ff8` with twelve verified assets. [Tot 1.4.1](https://github.com/hapwi/tot/releases/tag/v1.4.1)
+
+Find personas in one place, see agent screenshots in chat, and keep more room for files and diffs.
+
+- Open Personas from one sidebar button to see all saved personas and start a private chat. Active personas still appear in In flight.
+- Expanding the Work area leaves mini chat closed until you open it. In flight keeps worker rows flat beneath raised project headers.
+- Chat headers stay centered in narrow desktop windows. Files and Changes put their actions in compact icon toolbars beside Refresh.
+- Screenshots posted by agents display in chat when the original image is available on the Tot host.
+- Project bots can use Tot's browser on the device that sent the request. They use web search first when available, and open the browser when search falls short or you ask for it.
+
+## 1.4.0 - 2026-12-03
+
+GitHub published release `468337690` as Latest stable from `5277e3dacf5a0bed8b47eb2b3b2f0bf287802a90` with twelve verified assets. [Tot 1.4.0](https://github.com/hapwi/tot/releases/tag/v1.4.0)
+
+- Open saved personas from Channels and follow active personas in In flight. Direct persona chats stay in their own conversation.
+- On iPhone, the fallback Channels drawer shows project icons and opens In flight. The native composer and Liquid Glass controls stay available.
+- A due Claude reset routine checks its previous unconfirmed send against the host before running the next occurrence.
+
+## 1.3.2 - 2026-12-03
+
+GitHub published release `467828515` as Latest stable from `d22897432e928d5c83449b599908159256a48fa3` with twelve verified assets. [Tot 1.3.2](https://github.com/hapwi/tot/releases/tag/v1.3.2)
+
+- Removed the extra Channels button in narrow desktop windows. Use the sidebar toggle to open your channels.
+- Team and other chat controls keep their desktop size in narrow windows. The Team panel has an inset Close button that opens without a blue focus ring.
+
 ## 1.3.1 - 2026-12-03
 
 GitHub published release `467757941` as Latest stable from `7ca87c6fdc0b9923edd824c4dd9b6c2d979799c5` with twelve verified assets. [Tot 1.3.1](https://github.com/hapwi/tot/releases/tag/v1.3.1)

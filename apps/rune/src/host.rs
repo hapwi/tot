@@ -333,6 +333,47 @@ pub struct Persona {
     pub name: String,
     pub icon: Option<String>,
     pub updated_at: Option<String>,
+    pub thread_id: Option<String>,
+    pub latest_reply_id: Option<String>,
+    pub attention: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub working: bool,
+    #[serde(default, skip_serializing)]
+    pub threads: Vec<PersonaThread>,
+}
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaThread {
+    pub thread_id: String,
+    pub title: Option<String>,
+    pub attention: Option<String>,
+    #[serde(default)]
+    pub working: bool,
+}
+impl PersonaThread {
+    pub fn status(&self) -> Option<&'static str> {
+        persona_status(self.attention.as_deref(), self.working)
+    }
+}
+impl Persona {
+    pub fn status(&self) -> Option<&'static str> {
+        persona_status(self.attention.as_deref(), self.working)
+    }
+
+    pub fn thread_status(&self, thread: Option<&str>) -> Option<&'static str> {
+        let id = thread.or(self.thread_id.as_deref());
+        self.threads.iter().find(|t| Some(t.thread_id.as_str()) == id)
+            .map_or_else(|| if thread.is_none() { self.status() } else { None }, PersonaThread::status)
+    }
+}
+
+fn persona_status(attention: Option<&str>, working: bool) -> Option<&'static str> {
+    match attention {
+        Some("approval") => Some("Approval needed"),
+        Some("question") => Some("Needs your response"),
+        _ if working => Some("Working"),
+        _ => None,
+    }
 }
 #[derive(Deserialize)]
 struct PendingInputsEnvelope {
@@ -635,6 +676,22 @@ impl Host {
         }
         Ok(bytes)
     }
+    pub(crate) fn chat_image(&self, message_id: &str, src: &str) -> Result<(Vec<u8>, String), String> {
+        use std::io::Read;
+        const LIMIT: u64 = 40 * 1024 * 1024;
+        let request = self.client.get(self.origin.join("/api/media").unwrap())
+            .query(&[("messageId", message_id), ("src", src)]);
+        let response = self.response(request)?;
+        let mime = response.headers().get("content-type").and_then(|v| v.to_str().ok())
+            .filter(|v| matches!(*v, "image/png" | "image/jpeg" | "image/webp" | "image/gif"))
+            .ok_or("This chat preview is not a supported image.")?.to_owned();
+        let mut bytes = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| "The image was interrupted.")?;
+        if bytes.is_empty() || bytes.len() as u64 > LIMIT {
+            return Err("The image is empty or exceeds the preview limit.".into());
+        }
+        Ok((bytes, mime))
+    }
     /// A missing icon removes the cached one. A failed request leaves it available offline.
     pub fn artwork(&self, persona: bool, id: &str) -> Result<Option<(Vec<u8>, String)>, String> {
         use std::io::Read;
@@ -802,6 +859,18 @@ impl Host {
         } else {
             body["photos"] = json!(photos);
             "/api/act-as/photo-message"
+        };
+        self.deliver_message(path, body, photos, reply, true)
+    }
+    pub fn send_persona(
+        &self, id: &str, thread: Option<&str>, text: &str, message_id: &str,
+        photos: &[String], reply: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = json!({"id":id,"messageId":message_id,"text":text});
+        if let Some(thread) = thread { body["threadId"] = json!(thread); }
+        let path = if photos.is_empty() { "/api/persona-chat/message" } else {
+            body["photos"] = json!(photos);
+            "/api/persona-chat/photo-message"
         };
         self.deliver_message(path, body, photos, reply, true)
     }

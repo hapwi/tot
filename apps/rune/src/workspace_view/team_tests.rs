@@ -57,15 +57,20 @@ fn team_opens_beside_the_split_work_area_and_closes_without_closing_it() {
 
 #[test]
 fn team_with_an_empty_roster_shows_an_empty_state_and_closes() {
-    for size in [(900., 760.), (390., 844.)] {
-        let mut s = state("http://127.0.0.1:1", false);
+    for (size, embedded) in [((900., 760.), false), ((390., 844.), false), ((390., 844.), true)] {
+        let mut s = state("http://127.0.0.1:1", embedded);
         s.page = Page::Project("project".into());
         s.catalog.project_bots[0].workers.clear();
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         rt.on_key = Some(on_key);
         rt.frame(0.);
+        let button_size = if embedded { 44. } else { 28. };
+        assert_eq!(find(&rt, "open-team").unwrap()[3], button_size);
         press(&mut rt, "open-team");
         settle(&mut rt);
+        let close = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("close-team")).unwrap();
+        assert_eq!(&close.rect[2..], &[button_size, button_size]);
+        assert!(close.focused && !close.focus_visible);
         assert!(find(&rt, "project-team").is_some(), "{size:?}");
         assert!(find(&rt, "team-empty").is_some(), "{size:?}");
         press(&mut rt, "close-team");

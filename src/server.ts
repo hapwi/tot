@@ -1464,13 +1464,17 @@ const server = createServer(async (req, res) => {
           }),
         );
       }
-      const projectConversation = url.pathname === "/api/project-chat/message" || url.pathname === "/api/project-chat/photo-message";
-      if (projectConversation || url.pathname === "/api/act-as/message" || url.pathname === "/api/act-as/photo-message") {
+      const projectChat = url.pathname === "/api/project-chat/message" || url.pathname === "/api/project-chat/photo-message";
+      const personaChat = url.pathname === "/api/persona-chat/message" || url.pathname === "/api/persona-chat/photo-message";
+      const directConversation = projectChat || personaChat;
+      if (directConversation || url.pathname === "/api/act-as/message" || url.pathname === "/api/act-as/photo-message") {
         // A message to a persona: recorded in the conversation for Tot to see, then delivered
         // straight to the persona's thread. Tot takes no turn for it.
         const persona = actAs.recipient(input.id);
-        if (projectConversation && !persona.projectBot)
+        if (projectChat && !persona.projectBot)
           return json(res, 400, { error: "Choose a project conversation." });
+        if (personaChat && persona.projectBot)
+          return json(res, 400, { error: "Choose a saved persona." });
         const text = typeof input.text === "string" ? input.text.trim() : "";
         const messageId =
           typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId)
@@ -1493,10 +1497,15 @@ const server = createServer(async (req, res) => {
           return json(res, 400, {
             error: "The original reply is unreadable. Your draft is retained.",
           });
-        const threadId =
-          typeof input.replyTo === "string"
-            ? await personaThreads.replyThread(persona.id, input.replyTo)
-            : undefined;
+        if (personaChat && input.threadId !== undefined &&
+            (typeof input.threadId !== "string" || !actAs.threadIdsOf(persona.id).includes(input.threadId)))
+          return json(res, 400, { error: "That thread does not belong to this persona." });
+        const explicitThread = personaChat && typeof input.threadId === "string" ? input.threadId : undefined;
+        const threadId = typeof input.replyTo === "string"
+          ? await personaThreads.replyThread(persona.id, input.replyTo)
+          : explicitThread;
+        if (explicitThread && threadId !== explicitThread)
+          return json(res, 400, { error: "Choose a message in this persona conversation." });
         let attachments = (
           Array.isArray(input.attachments) ? input.attachments : []
         ) as ChatMessage["attachments"];
@@ -1593,7 +1602,7 @@ const server = createServer(async (req, res) => {
           }
           checkSession();
         }
-        if (persona.projectBot) {
+        if (persona.projectBot || personaChat) {
           const session = chatProvider.requireSession();
           const key = `project-bot-input:${messageId}`;
           // Preserve the original recipient, participants and device on outbox retry.
@@ -1608,12 +1617,12 @@ const server = createServer(async (req, res) => {
             participantIds,
             attachments,
             context,
-            ...(projectConversation ? ["project-chat"] : []),
+            ...(projectChat ? ["project-chat"] : personaChat ? ["persona-chat", explicitThread ?? null] : []),
           ]);
           store.transaction(() => {
             const saved = store.get<string>(key);
             if (saved !== null && saved !== identity)
-              throw new Error("This message already has a different project bot delivery receipt.");
+              throw new Error("This message already has a different conversation delivery receipt.");
             if (saved === null) {
               if (store.get(`act-as-delivered:${messageId}`))
                 throw new Error("This message already has a different recipient.");
@@ -1623,10 +1632,10 @@ const server = createServer(async (req, res) => {
           });
         } else {
           if (store.get(`project-bot-input:${messageId}`))
-            throw new Error("This message already belongs to a project bot.");
+            throw new Error("This message already belongs to a direct conversation.");
           bindChatWindow(messageId, input, access);
         }
-        if (!projectConversation) {
+        if (!directConversation) {
           const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
             "<",
             "\\u003c",
@@ -1643,7 +1652,7 @@ const server = createServer(async (req, res) => {
           if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
         }
         const delivery = await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
-          context, threadId, participants, projectConversation,
+          context, threadId, participants, projectConversation: directConversation,
         });
         orderedAccepted = delivery.delivered;
         return json(res, 200, delivery);
@@ -3212,6 +3221,7 @@ const server = createServer(async (req, res) => {
         personas: actAs.list().map((persona) => ({
           ...persona,
           threadId: actAs.threadOf(persona.id),
+          latestReplyId: store.get(`project-last-reply:${actAs.threadOf(persona.id)}`)?.id ?? null,
           ...personaThreads.activity(persona.id),
           routineIds: routines
             .list()

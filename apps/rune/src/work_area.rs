@@ -391,9 +391,8 @@ pub struct MiniChat {
 }
 
 impl Default for MiniChat {
-    /// Shown whenever the Work area fills the panel, until hidden (as the web composer overlay).
     fn default() -> Self {
-        Self { open: true, minimized: false, position: None, drag_origin: [0.; 2] }
+        Self { open: false, minimized: false, position: None, drag_origin: [0.; 2] }
     }
 }
 
@@ -631,7 +630,7 @@ pub fn on_key(wa: &mut WorkAreaState, browser: &mut crate::browser::Browser, ev:
         return true;
     }
     if ev.is_command('b') && ev.mods.shift && !ev.mods.alt {
-        return wa.bench.toggle_expanded();
+        return wa.toggle_expanded();
     }
     // Rune also sets `cmd` for the same physical Ctrl key off macOS.
     if ev.key == Key::Tab && ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo
@@ -662,6 +661,12 @@ pub fn close_browser(wa: &mut WorkAreaState, browser: &mut crate::browser::Brows
 }
 
 impl WorkAreaState {
+    pub fn toggle_expanded(&mut self) -> bool {
+        if !self.bench.toggle_expanded() { return false; }
+        self.mini_chat.open = false;
+        true
+    }
+
     pub fn new(client: WorkAreaClient, host: Host) -> Self {
         let hidden_agent_storage = crate::project_visits::ProjectVisits::for_host(&format!("hidden-agent-tabs:{}", host.project_visit_identity()));
         let hidden_agents = hidden_agent_storage.as_ref().map(|store| store.read()).unwrap_or_default();

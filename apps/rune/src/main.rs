@@ -13,7 +13,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     // Rune ends the process when its window quits, so services this window supervises stop here.
-    rune::fast_exit(local_host::release_owned);
+    rune::fast_exit(local_host::shutdown);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match entry::run(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,

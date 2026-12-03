@@ -1966,20 +1966,6 @@ pub fn dev_link_buttons<S: 'static>(
         .collect()
 }
 
-/// "Reference in message": puts `` `path` in Project `` into the conversation's draft.
-pub fn reference_button<S: 'static>(
-    key: &str,
-    path: &str,
-    project_title: &str,
-    c: &ThemeColors,
-    get_mut: fn(&mut S) -> &mut WorkAreaState,
-) -> El {
-    let text = format!("`{path}` in {project_title}");
-    chip(key, "Reference in message", false, c, move |s: &mut S| {
-        get_mut(s).reference(text.clone())
-    })
-}
-
 /// Copies the shown file or diff to the clipboard.
 pub fn copy_button<S: 'static>(key: &str, label: &str, content: String, c: &ThemeColors) -> El {
     row()

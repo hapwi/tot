@@ -115,6 +115,7 @@ function fixture(t: test.TestContext) {
     input,
     calls,
     states,
+    runner,
     now: (value: string) => (at = Date.parse(value)),
     ready: (value: boolean) => (ready = value),
     create: () => scheduler.command(input, "user-source") as Routine,
@@ -951,6 +952,39 @@ test("a provider-reset routine follows verified account windows, deduplicates ac
     f.scheduler.view().routines.find((r) => r.id === job.id)?.nextRunAt,
     "2026-10-21T21:07:00.000Z",
   );
+});
+
+test("a due provider reset reconciles the original uncertain occurrence before sending the next one", async (t) => {
+  const f = fixture(t);
+  const job = f.scheduler.command({
+    ...f.input,
+    clientRequestId: "recover-reset",
+    schedule: { type: "provider_reset", instanceId: "claude", windowId: "five_hour", delayMinutes: 0 },
+  }, "user-source") as Routine;
+  const schedule = (nextRunAt: string) => f.store.statement("UPDATE tot_routines SET value=? WHERE id=?")
+    .run(JSON.stringify({ ...job, nextRunAt }), job.id);
+  schedule("2026-10-21T16:00:00.000Z");
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  const [previous] = f.calls;
+  f.states.set(previous!.id, "unconfirmed");
+  schedule("2026-10-21T21:00:00.000Z");
+  let attempts = 0;
+  f.runner.reconcileUnconfirmed = async (run) => {
+    assert.equal(run.id, previous!.id);
+    if (++attempts === 2) f.states.set(run.id, "failed");
+  };
+  await f.scheduler.tick();
+  assert.equal(attempts, 0);
+  f.now("2026-10-21T21:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1, "an unresolved receipt still holds delivery");
+  await f.scheduler.tick();
+  await f.scheduler.tick();
+  assert.equal(attempts, 2);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[1]?.scheduledFor, "2026-10-21T21:00:00.000Z");
+  assert.notEqual(f.calls[1]?.id, previous!.id);
 });
 
 test("a Claude session reset waits for a verified exhausted weekly allowance", async (t) => {

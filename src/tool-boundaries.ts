@@ -39,8 +39,8 @@ export const projectToolAllowed = (name: string) =>
 export const toolBoundaryMessage =
   "Use Tot's contract-bound project route, verified cleanup, question or stop controls for that mutation. Raw thread/workspace/schedule mutations are unavailable through this gateway.";
 
-/** Project leads manage assignments and read their evidence. Checkout and device tools belong to workers. */
+/** Project leads manage assignments and read their evidence. Direct browser use retains the request’s device. Checkout and simulator tools belong to workers. */
 export function projectBotExecutionTool(name: string) {
   return name === "t3_project_create" ||
-    /^(?:preview_|html_|device_|tot_browser_|browser_|git_|workspace_|t3_workspace_|t3_project_file)/.test(name);
+    /^(?:html_|device_|browser_|git_|workspace_|t3_workspace_|t3_project_file)/.test(name);
 }

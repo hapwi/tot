@@ -6,7 +6,7 @@ use crate::{
     activity,
     decisions::{self, DecisionTarget, DrawerScope},
     desktop_surfaces::{self, DesktopSurface},
-    host::{Channel, Worker},
+    host::{Channel, Persona, PersonaThread, Worker},
     icons, outbox, project_pin, provider_icons,
     work_area_view::{self, CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button},
 };
@@ -209,6 +209,41 @@ fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &C
     identity_mark(&to.name, image, icon, size, c)
 }
 
+fn persona_mark(s: &State, p: &Persona, size: f32, c: &Colors) -> El {
+    recipient_mark(s, &composer_commands::Recipient {
+        id: p.id.clone(), name: p.name.clone(), project: false,
+    }, size, c)
+}
+
+fn persona_row(
+    s: &State, p: &Persona, c: &Colors, height: f32, in_flight: bool, run: Option<&PersonaThread>,
+) -> El {
+    let side = run.filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref());
+    let page = Page::Persona { id: p.id.clone(), thread: side.map(|t| t.thread_id.clone()) };
+    let mut identity = col().grow(1.).min_w(0.)
+        .child(label(&p.name, NAV, c.text).max_lines(1));
+    if let Some(title) = side.and_then(|t| t.title.as_deref()) {
+        identity = identity.child(label(title, META, c.muted).max_lines(1));
+    }
+    let selected = conversation_shown(s) && s.page == page;
+    let mut row = button(page, s, c, format!("Open {}", p.name))
+        .key(format!("{}/{}", if in_flight { "flight-persona" } else { "persona" },
+            side.map_or(p.id.as_str(), |t| t.thread_id.as_str())))
+        .min_h(height).pl(RAIL_ROW_PAD).py(4.)
+        .child(rail_mark(persona_mark(s, p, 22., c)))
+        .child(identity);
+    if let Some(status) = run.and_then(PersonaThread::status).or_else(|| p.status()) {
+        row = row.child(if in_flight { status_pill(s, status, c) }
+            else { activity::status_slot(&s.activity, status, 13., 16., c).label(status) });
+    } else {
+        row = row.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
+    }
+    if !in_flight {
+        row = row.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
+    }
+    if selected || in_flight { rail_selected(row, c) } else { row }
+}
+
 pub(crate) fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Option<&'static rune::Icon>, size: f32, colors: &Colors) -> El {
     let radius = (size * 0.27).clamp(4.5, 8.5);
     let shadow_alpha = if colors.dark { 0.52 } else { 0.16 };
@@ -399,6 +434,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
     let key = match &page {
         Page::Main => "main".to_owned(),
         Page::Project(id) => format!("project/{id}"),
+        Page::Persona { id, .. } => format!("persona/{id}"),
         Page::Worker { thread, .. } => format!("worker/{thread}"),
     };
     let selected = conversation_shown(s) && page == s.page;
@@ -610,8 +646,7 @@ fn worker_button(
         project: project.id.clone(),
         thread: worker.thread_id.clone(),
     };
-    let selected = page == s.page;
-    let mut node = col()
+    col()
         .key(format!("worker/{}", worker.thread_id))
         .w_full()
         .min_h(if narrow { 56. } else { 50. })
@@ -623,15 +658,11 @@ fn worker_button(
         .role("button")
         .label(description.join(" · "))
         .focusable(true)
-        .hover_fill(if selected { c.active } else { c.well_hover })
+        .hover_fill(c.well_hover)
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| s.open(page.clone()))
         .child(label(&title, LABEL, c.text).w_full().max_lines(2))
-        .child(worker_footer(s, worker, status, role.as_deref().filter(|_| !narrow), c));
-    if selected {
-        node = selected_fill(node, c);
-    }
-    node
+        .child(worker_footer(s, worker, status, role.as_deref().filter(|_| !narrow), c))
 }
 
 const RAIL_ROW_PAD: f32 = 10.;
@@ -645,7 +676,7 @@ fn rail_mark(icon: El) -> El {
 /// its row may read as selected. In flight, the Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 pub(crate) fn conversation_shown(s: &State) -> bool {
-    !s.in_flight && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
+    !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
 }
 
 /// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
@@ -662,7 +693,7 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
-    let row_h = if narrow { 44. } else { 32. };
+    let row_h = if s.embedded { 44. } else { 32. };
     let pad = if narrow { 4. } else { 10. };
     let mut nav = col()
         .key("channels")
@@ -719,6 +750,12 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         }
     }
 
+    for status in s.catalog.personas.iter().filter_map(Persona::status) {
+        task_count += 1;
+        any_attention |= Colors::needs_attention(status);
+        any_working |= status == "Working";
+    }
+
     let flight_icon_color = if any_attention {
         c.waiting
     } else if any_working {
@@ -744,10 +781,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .focusable(true)
         .on_press(|s: &mut State| {
             s.surfaces.close();
-            s.show_companion_pane();
+            s.leave_for_surface();
             s.in_flight = true;
-            s.show_team = false;
-            s.sidebar = false;
         })
         .child(
             rail_mark(glyph(&icons::IN_FLIGHT, 14., flight_icon_color)),
@@ -769,7 +804,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     primary = primary.child(flight);
     if !s.embedded {
         let open = s.work_area;
-        let mut work = utility("work-area", "Work area", c)
+        let work = utility("work-area", "Work area", c)
             .on_press(|s: &mut State| {
                 // A toggle, like ⌘E. Other sidebar rows leave the Work area open beside them.
                 if s.work_area {
@@ -790,12 +825,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                 if open { c.text } else { c.secondary },
             )))
             .child(label("Work area", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }));
-        if open {
-            work = rail_selected(work, c);
-        }
         primary = primary.child(work);
     }
-    nav = nav.child(primary);
+    let foreground = if s.show_personas { c.text } else { c.secondary };
+    let mut personas = utility("open-personas", "Personas", c)
+        .min_h(row_h)
+        .on_press(State::open_personas)
+        .child(rail_mark(glyph(&icons::PERSONAS, 17., foreground)))
+        .child(label("Personas", if s.show_personas { NAV } else { NAV_ITEM }, foreground).grow(1.));
+    if s.catalog.personas.iter().any(|p| unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c).is_some()) {
+        personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
+            .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
+    }
+    nav = nav.child(primary.child(if s.show_personas { rail_selected(personas, c) } else { personas }));
 
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
@@ -985,15 +1027,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         nav = nav.children(voice_strip::docked(s, c));
     }
     if shows_sidebar_footer(s) {
-        nav = nav.child(sidebar_footer(s, c, narrow));
+        nav = nav.child(sidebar_footer(s, c));
     }
     nav
 }
 
-fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
+fn sidebar_footer(s: &State, c: &Colors) -> El {
     use crate::desktop_surfaces::fleet::SidebarUpdateVisual;
 
-    let hit = if narrow { 44. } else { 32. };
+    let hit = if s.embedded { 44. } else { 32. };
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
@@ -1246,6 +1288,30 @@ fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str) -> El {
         .child(label(title, LABEL, c.secondary))
 }
 
+fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
+    let side = if narrow { 12. } else { 24. };
+    let mut header = col().w_full().px(side).items_center()
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+    if s.embedded {
+        header = header.child(row().w_full().max_w(640.).pt(4.).child(open_channels(c)));
+    }
+    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).gap(8.).items_center()
+        .child(label("Personas", LABEL, c.text))
+        .child(label(&s.catalog.personas.len().to_string(), META, c.muted)));
+    let body = if s.catalog.personas.is_empty() {
+        empty_state(c, &icons::PERSONAS, "No saved personas yet")
+    } else {
+        list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
+            .children(s.catalog.personas.iter().map(|p| persona_row(s, p, c, 48., false, None)))
+    };
+    panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
+        .child(header)
+        .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
+            .items_center().px(side).pt(12.).pb(24.)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(body)), c)
+}
+
 fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
     let mut needs_you = 0usize;
     let mut working = 0usize;
@@ -1261,6 +1327,9 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
                 None => {}
             }
         }
+    }
+    for status in s.catalog.personas.iter().filter_map(Persona::status) {
+        if Colors::needs_attention(status) { needs_you += 1; } else { working += 1; }
     }
     let total = needs_you + working + paused + queued;
 
@@ -1311,7 +1380,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         .px(side)
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft);
-    if narrow {
+    if s.embedded {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
     let header = if total > 0 { top.child(heading) } else { top };
@@ -1344,6 +1413,15 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         list = list.child(section);
     }
     let mut groups = 0;
+    for p in s.catalog.personas.iter().filter(|p| p.status().is_some()) {
+        let mut rows = p.threads.iter().filter(|t| t.status().is_some()).peekable();
+        let targets = if rows.peek().is_none() { Vec::from([None]) } else { rows.map(Some).collect() };
+        for thread in targets {
+            list = list.child(well(col(), c, 12.).w_full().max_w(720.).padding(4.)
+                .child(persona_row(s, p, c, if s.embedded { 44. } else { 36. }, true, thread)));
+            groups += 1;
+        }
+    }
     for p in &s.catalog.project_bots {
         let active: Vec<_> = p
             .workers
@@ -1356,7 +1434,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         let mut lead = row()
             .key(format!("flight-project/{}", p.id))
             .w_full()
-            .min_h(if narrow { 44. } else { 36. })
+            .min_h(if s.embedded { 44. } else { 36. })
             .px(8.)
             .gap(9.)
             .items_center()
@@ -1453,7 +1531,7 @@ mod team_tests;
 
 /// The project roster. `dismiss` adds a Close control for the roster shown in place of the
 /// conversation (narrow windows, beside the Work area); the wide split keeps it permanently.
-fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, dismiss: bool) -> El {
+fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool) -> El {
     let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
     if dismiss {
         pane = pane.on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
@@ -1464,7 +1542,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             true
         });
     }
-    if compact {
+    if s.embedded {
         pane = pane.child(row().w_full().px(4.).child(open_channels(c)));
     }
     let active_count = p
@@ -1477,15 +1555,10 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
         header = header.child(label(&active_count.to_string(), META, c.muted));
     }
     if dismiss {
-        let size = if compact { 44. } else { 28. };
+        let size = if s.embedded { 44. } else { 28. };
         header = header.child(el().grow(1.)).child(
-            el().key("close-team")
-                .size(size, size)
-                .center()
-                .radius(8.)
-                .continuous_corners()
-                .hover_fill(c.hover)
-                .focus_fill(c.hover)
+            well(el().key("close-team").size(size, size).center(), c, 8.)
+                .hover_fill(c.well_hover)
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .label("Close project team")
@@ -1496,7 +1569,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
         );
     }
     pane = pane.child(header);
-    let row_h = if compact { 52. } else { 44. };
+    let row_h = if s.embedded { 52. } else { 44. };
     let project = Page::Project(p.id.clone());
     let mut bot = row()
         .key("team-chat")
@@ -1962,13 +2035,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 true
             })
             .child(el().size(2., 28.).radius(1.).fill(c.edge));
-    if s.surfaces.is_open() || s.in_flight {
+    if s.surfaces.is_open() || s.in_flight || s.show_personas {
         let left_width = if bench_split { bench_row - bench_width } else { content_width };
         let left_pane = if s.surfaces.is_open() {
             let compact = narrow || left_width < 680.;
             panel_frame(desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact, &s.marks)
                 .key("desktop-surface"), &c)
-        } else { flight_view(s, &c, narrow) };
+        } else if s.show_personas { persona_directory(s, &c, narrow) } else { flight_view(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
         if bench_split {
             panels = panels.child(work_space()).child(split_handle());
@@ -1976,8 +2049,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(panels, None);
     }
 
+    let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
+        (s.persona(id), thread.as_deref())
+    } else { (None, None) };
     let project = match &s.page {
-        Page::Main => None,
+        Page::Main | Page::Persona { .. } => None,
         Page::Project(id) | Page::Worker { project: id, .. } => {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
@@ -1993,15 +2069,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
             if work_beside {
-                let team = project_team(s, p, &c, bench_row - bench_width, false, true);
+                let team = project_team(s, p, &c, bench_row - bench_width, true);
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()).child(split_handle()) } else { root };
                 return finish(root, None);
             }
-            return finish(root.child(slot(project_team(s, p, &c, content_width, narrow, true))), None);
+            return finish(root.child(slot(project_team(s, p, &c, content_width, true))), None);
         }
         if split {
-            root = root.child(slot(project_team(s, p, &c, team_width, false, false)));
+            root = root.child(slot(project_team(s, p, &c, team_width, false)));
         }
     }
     let in_worker = matches!(s.page, Page::Worker { .. });
@@ -2014,6 +2090,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_title = worker.map(Worker::task_title);
     let title = match &s.page {
         Page::Main => "Tot",
+        Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
         Page::Worker { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
@@ -2031,11 +2108,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let mut header_col = col()
         .w(column)
-        .pt(if narrow { 2. } else { 9. })
-        .pb(if narrow { 10. } else { 9. })
+        .pt(if s.embedded { 2. } else if narrow { 8. } else { 9. })
+        .pb(if s.embedded { 10. } else if narrow { 8. } else { 9. })
         .gap(if narrow { 2. } else { 4. })
         .items_start();
-    if narrow {
+    if s.embedded {
         header_col = header_col.child(open_channels(&c));
     }
     if !split
@@ -2046,7 +2123,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         header_col = header_col.child(recessed(
             row()
                 .key("open-project")
-                .h(if narrow { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { 28. })
                 .shrink()
                 .min_w(0.)
                 .role("button")
@@ -2079,6 +2156,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         heading = heading.child(
             activity::status_slot(&s.activity, st, 16., 24., &c).label(st.to_owned()),
         );
+    } else if let Some(p) = persona {
+        heading = heading.child(persona_mark(s, p, 24., &c).key("conversation-persona-mark"));
     } else {
         heading = heading.child(mark(s, project, 24., &c));
     }
@@ -2090,13 +2169,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         worker_role.as_deref()
     } else if project.is_some() {
         Some("Project bot")
+    } else if persona.is_some() {
+        Some("Persona")
     } else {
         None
     };
     let live_status = if in_worker {
         worker.and_then(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run))
     } else {
-        project.and_then(|p| s.decisions.reconcile_channel_activity(p))
+        persona.and_then(|p| p.thread_status(persona_thread)).or_else(|| project.and_then(|p| s.decisions.reconcile_channel_activity(p)))
     };
     let paused_workers = if !in_worker {
         project
@@ -2230,13 +2311,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         heading = heading.child(capsule(
             row()
                 .key("open-team")
-                .h(if narrow { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { 28. })
                 .role("button")
                 .label("Show project team")
                 .focusable(true)
                 .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
                     s.show_team = true;
-                    tx.focus_when_shown("close-team", true);
+                    tx.focus_when_shown("close-team", false);
                 })
                 .child(glyph(&icons::IN_FLIGHT, 13., c.secondary))
                 .child(label("Team", NAV, c.text)),
@@ -2244,6 +2325,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     let header = col()
+        .key("conversation-header")
         .w_full()
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
@@ -2298,7 +2380,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(
             row()
                 .key("load-earlier")
-                .h(if narrow { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { 28. })
                 .px(12.)
                 .gap(6.)
                 .items_center()
@@ -2363,7 +2445,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 bubble = bubble.child(
                     row()
                         .key(format!("more/{ident}"))
-                        .h(if narrow { 44. } else { 24. })
+                        .h(if s.embedded { 44. } else { 24. })
                         .mt(4.)
                         .ml(-6.)
                         .px(6.)
@@ -2409,7 +2491,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
             }
         } else {
-            let content = result_cards::markdown(body, &prose, &c, s, &entry);
+            let content = result_cards::markdown(body, &prose, &c, s, &entry, message);
             if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
                 let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                 if let Some(id) = sender_id {
@@ -2457,7 +2539,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 &c,
                 column,
                 bubble_width,
-                narrow,
             ));
             rendered_entries += 1;
         }
@@ -2513,7 +2594,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(
                     row()
                         .key("jump-latest")
-                        .h(if narrow { 44. } else { 30. })
+                        .h(if s.embedded { 44. } else { 30. })
                         .px(12.)
                         .gap(6.)
                         .items_center()
@@ -2547,7 +2628,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(mini_chat_header(s, project, &c, work_area_size));
     } else if s.page != Page::Main {
         body = body.child(header);
-    } else if narrow {
+    } else if s.embedded {
         body = body.child(open_channels(&c));
     }
     // Compact keeps only the draft and its controls.
@@ -2586,6 +2667,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
         Page::Worker { thread, .. } => Some(DrawerScope::Thread(thread.clone())),
+        Page::Persona { .. } => persona_thread.map(str::to_owned)
+            .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(DrawerScope::Thread),
         Page::Project(_) => project.map(|p| DrawerScope::Project {
             project_id: p.project_id.clone().unwrap_or_else(|| p.id.clone()),
             thread_ids: p
@@ -2610,7 +2693,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    if !in_worker && (s.page == Page::Main || project.is_some()) || s.steer_target().is_some() {
+    if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) || s.steer_target().is_some() {
         if s.can_chat || s.steer_target().is_some() {
             let sending = s.outbox.is_sending(&s.page);
             let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);
@@ -2848,7 +2931,6 @@ fn outgoing_bubble(
     c: &Colors,
     column: f32,
     bubble_width: f32,
-    narrow: bool,
 ) -> El {
     let error = entry.error();
     let bubble = col()
@@ -2902,7 +2984,7 @@ fn outgoing_bubble(
         let action = |key: String, name: &'static str, primary: bool| {
             let node = row()
                 .key(key)
-                .h(if narrow { 36. } else { 26. })
+                .h(if s.embedded { 36. } else { 26. })
                 .px(10.)
                 .items_center()
                 .radius(8.)

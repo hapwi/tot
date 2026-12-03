@@ -18,6 +18,7 @@ pub enum DeliveryTarget {
     Main,
     Addressed(crate::workspace_view::composer_commands::Recipient),
     Project(String),
+    Persona { id: String, thread: Option<String> },
     Worker { thread: String, run: String },
 }
 
@@ -405,6 +406,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                         let reply = reply.as_ref().filter(|r| r.recipient.as_deref() == Some(&to.id));
                         host.send_addressed(&to.id, &text, &req_id, &photos, reply.map(|r| r.id.as_str()))
                     }
+                    DeliveryTarget::Persona { id, thread } => host.send_persona(&id, thread.as_deref(), &text, &req_id, &photos, reply_id),
                     DeliveryTarget::Project(channel) => {
                         host.send_ordered(Some(&channel), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
                     }
