@@ -137,6 +137,20 @@ pub fn danger_button<S: 'static>(
         .on_press(on_press)
 }
 
+pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeColors) -> El {
+    if disabled {
+        return node.fill(c.card).border(1., c.edge_soft);
+    }
+    if selected {
+        return node.fill(c.active).border(1., c.accent).hover_fill(c.active)
+            .focus_fill(c.active);
+    }
+    node.fill(c.well)
+        .border_gradient(1., c.well_top, c.well_rim)
+        .hover_fill(c.well_hover)
+        .focus_fill(c.well_hover)
+}
+
 pub fn secondary_button<S: 'static>(
     key: String,
     label_text: &str,
@@ -145,29 +159,9 @@ pub fn secondary_button<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    let bg = if selected { c.active } else { c.card };
-    let fg = if disabled {
-        c.muted
-    } else if selected {
-        c.text
-    } else {
-        c.secondary
-    };
-    row()
-        .key(key)
-        .h(28.)
-        .px(10.)
-        .items_center()
-        .justify_center()
-        .radius(7.)
-        .continuous_corners()
-        .fill(bg)
-        .hover_fill(if disabled { bg } else { c.hover })
-        .border_gradient(
-            1.,
-            if selected { c.edge_top } else { c.edge_soft },
-            c.edge,
-        )
+    let fg = if disabled { c.muted } else { c.text };
+    inset_control(row().key(key).h(28.).px(10.).items_center().justify_center()
+        .radius(7.).continuous_corners(), selected, disabled, c)
         .role("button")
         .label(label_text)
         .focusable(true)
@@ -192,19 +186,9 @@ pub fn external_url_button<S: 'static>(
 ) -> El {
     let validated = valid_external_url(url);
     let disabled = validated.is_none();
-    let bg = c.card;
     let fg = if disabled { c.muted } else { c.text };
-    row()
-        .key(key)
-        .h(28.)
-        .px(10.)
-        .items_center()
-        .justify_center()
-        .radius(7.)
-        .continuous_corners()
-        .fill(bg)
-        .hover_fill(if disabled { bg } else { c.hover })
-        .border_gradient(1., c.edge_soft, c.edge)
+    inset_control(row().key(key).h(28.).px(10.).items_center().justify_center()
+        .radius(7.).continuous_corners(), false, disabled, c)
         .role("link")
         .label(label_text)
         .focusable(true)
@@ -303,11 +287,10 @@ pub fn input_field<S: 'static>(
     on_edit: impl Fn(&mut S) -> &mut TextEdit + 'static,
 ) -> El {
     well_box(
-        text_input(edit, BODY)
+        text_input(edit, BODY).single_line()
             .key(key.into())
             .w_full()
-            .h(30.)
-            .py(5.)
+            .py(8.)
             .color(c.text)
             .label(aria_label)
             .placeholder(placeholder, c.muted)
@@ -316,7 +299,7 @@ pub fn input_field<S: 'static>(
         8.,
     )
     .px(10.)
-    .h(32.)
+    .min_h(36.)
     .grow(1.)
     .shrink()
     .min_w(0.)

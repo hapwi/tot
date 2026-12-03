@@ -167,13 +167,13 @@ fn button(key: &'static str, title: &str, c: &Colors) -> El {
 pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, right: f32) -> El {
     let menu = &s.terminals_menu;
     let running = menu.count();
-    let title = row()
+    let mut title = row()
         .w_full()
         .gap(6.)
         .items_center()
         .px(8.)
-        .child(label("Agent terminals", LABEL, c.text).grow(1.))
-        .child(label(&format!("{running} running"), META, c.muted));
+        .child(label("Agent terminals", LABEL, c.text).grow(1.));
+    if running > 0 { title = title.child(label(&format!("{running} running"), META, c.muted)); }
     let mut rows = col()
         .w_full()
         .gap(4.)
@@ -254,8 +254,8 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, right: 
             }
             rows = rows.child(row);
         }
-        if running == 0 {
-            rows = rows.child(label("No running agent terminals", META, c.muted).padding(10.));
+        if running == 0 && menu.error.is_none() {
+            rows = rows.child(empty_state(c, &ICON_TERMINAL, "No active terminals", "Terminals started by project workers appear here."));
         }
     } else if menu.error.is_none() {
         rows = rows.child(

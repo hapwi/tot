@@ -31,6 +31,8 @@ pub(crate) struct Action {
 )]
 pub(crate) enum Target {
     Conversation,
+    #[serde(rename = "removeProject")]
+    RemoveProject { project_id: String },
     Project {
         project_id: String,
         view: String,
@@ -94,6 +96,7 @@ pub(crate) struct Worker {
 
 enum Surface {
     Conversation,
+    ProjectRemoval(String),
     Tab(u64),
     Browser(u64, u64),
 }
@@ -174,6 +177,12 @@ fn open(s: &mut State, a: &mut Action) -> Result<Surface, String> {
     if matches!(a.target, Target::Conversation) {
         s.open(Page::Main);
         return Ok(Surface::Conversation);
+    }
+    if let Target::RemoveProject { project_id } = &a.target {
+        if !s.surfaces.scopes().can_manage_limits { return Err("Full control is required to manage projects.".into()); }
+        s.open_surface(crate::desktop_surfaces::DesktopSurface::Settings);
+        s.surfaces.request_project_removal(project_id.clone());
+        return Ok(Surface::ProjectRemoval(project_id.clone()));
     }
     s.changes_menu.open = false;
     s.terminals_menu.open = false;
@@ -287,8 +296,11 @@ fn observed(s: &State, o: &Observing) -> Result<Option<Value>, String> {
     if s.window_actions.frame.get() == o.frame {
         return Ok(None);
     }
+    if let Surface::ProjectRemoval(id) = surface {
+        return s.surfaces.observe_project_removal(id);
+    }
     if matches!(surface, Surface::Conversation) {
-        if s.page != Page::Main || s.work_area || s.in_flight || s.surfaces.active().is_some() {
+        if s.page != Page::Main || (s.work_area && s.work_area_state.bench.expanded) || s.in_flight || s.surfaces.active().is_some() {
             return Err(moved());
         }
         return Ok(Some(

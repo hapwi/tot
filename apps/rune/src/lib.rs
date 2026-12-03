@@ -90,8 +90,11 @@ struct State {
     history_prefetch_remaining: usize,
     worker_title: String,
     editor: TextEdit,
+    #[cfg(target_os = "macos")]
+    previous_space: Option<(std::time::Instant, usize)>,
     composer_commands: workspace_view::composer_commands::Commands,
     drafts: HashMap<Page, String>,
+    references: HashMap<Page, Vec<String>>,
     outbox: outbox::Outbox<Page>,
     /// Files attached to each conversation's unsent draft.
     attachments: attachments::Drafts<Page>,
@@ -121,7 +124,6 @@ struct State {
     media: workspace_view::chat_media::Media,
     reply_drafts: HashMap<Page, workspace_view::message_actions::Reply>,
     message_actions: Option<(Page,String)>,
-    usage_overlay: bool,
     refresh_epoch: u64,
     expanded_messages: HashSet<String>,
     embedded: bool,
@@ -338,6 +340,7 @@ impl State {
         }
         // This is not a new catalog response and must not overwrite an in-flight pin baseline.
         project_pin::sort_projects(&mut self.catalog.project_bots, &self.visits);
+        self.work_area_state.sync_catalog(&self.catalog);
         if let Some(sender) = &self.visit_sender {
             let _ = sender.send(bot_id.to_owned());
         }
@@ -379,9 +382,8 @@ impl State {
         self.sidebar = false;
         self.show_team = false;
         self.in_flight = false;
-        self.work_area = false;
+        self.show_companion_pane();
         self.work_area_chat_return = None;
-        self.usage_overlay = false;
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.surfaces.close();
@@ -395,6 +397,8 @@ impl State {
         self.drafts
             .insert(self.page.clone(), self.editor.text.clone());
         self.composer_commands.reset_picker();
+        #[cfg(target_os = "macos")]
+        { self.previous_space = None; }
         self.editor = TextEdit::new(self.drafts.get(&page).map(String::as_str).unwrap_or(""));
         if let Page::Worker { project, thread } = &page {
             self.worker_title = self
@@ -460,6 +464,11 @@ impl State {
             run.active_run_id.as_deref().or(run.run_id.as_deref())?,
         ))
     }
+    fn composed_text(&self) -> String {
+        std::iter::once(self.editor.text.trim())
+            .chain(self.references.get(&self.page).into_iter().flatten().map(String::as_str))
+            .filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+    }
     /// Sends the composer's text immediately: clears the draft, displays the bubble at once,
     /// and dispatches in FIFO order per thread. Returns whether a message was enqueued.
     fn send(&mut self) -> bool {
@@ -472,11 +481,13 @@ impl State {
             workspace_view::composer_commands::open_creator(self);
             return false;
         }
+        let text = self.composed_text();
         if !self.deliver(text) {
             return false;
         }
         self.editor = TextEdit::new("");
         self.drafts.remove(&self.page);
+        self.references.remove(&self.page);
         if self.page == Page::Main {
             self.composer_commands.selected = None;
             self.composer_commands.reset_picker();
@@ -700,9 +711,17 @@ impl State {
         self.leave_for_surface();
         self.surfaces.open(surface);
     }
+    fn show_companion_pane(&mut self) {
+        if self.work_area && self.work_area_state.bench.wide.get() {
+            self.work_area_state.bench.expanded = false;
+            self.sync_work_area_chat();
+        } else {
+            self.close_work_area();
+        }
+    }
+
     fn leave_for_surface(&mut self) {
-        self.close_work_area();
-        self.usage_overlay = false;
+        self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.in_flight = false;
@@ -712,37 +731,15 @@ impl State {
     }
     fn open_project_changes(&mut self) {
         self.terminals_menu.open = false;
-        self.close_usage_overlay();
         self.pins.close_menu();
         self.changes_menu.toggle(&self.host, self.wake.as_ref());
     }
     fn toggle_agent_terminals(&mut self) {
-        self.close_usage_overlay();
         self.changes_menu.open = false;
         self.pins.close_menu();
         self.terminals_menu.toggle(self.work_area_state.client(), self.wake.as_ref());
     }
-    fn toggle_usage_overlay(&mut self) {
-        if !self.close_usage_overlay() {
-            self.terminals_menu.open = false;
-            self.changes_menu.open = false;
-            self.pins.close_menu();
-            self.surfaces.open(desktop_surfaces::DesktopSurface::Usage);
-            self.usage_overlay = true;
-        }
-    }
-    fn close_usage_overlay(&mut self) -> bool {
-        if !std::mem::take(&mut self.usage_overlay) || self.surfaces.active() != Some(desktop_surfaces::DesktopSurface::Usage) {
-            return false;
-        }
-        self.surfaces.close();
-        true
-    }
-    fn usage_overlay_open(&self) -> bool {
-        self.usage_overlay && self.surfaces.active() == Some(desktop_surfaces::DesktopSurface::Usage)
-    }
     fn open_work_area(&mut self) {
-        self.usage_overlay = false;
         self.surfaces.close();
         self.in_flight = false;
         self.show_team = false;
@@ -784,7 +781,6 @@ impl State {
             self.terminals_menu.open = false;
         } else if self.changes_menu.open {
             self.changes_menu.open = false;
-        } else if self.close_usage_overlay() {
         } else if self.pins.close_menu() {
         } else if self.surfaces.close() {
         } else if self.narrow.get() && self.sidebar {
@@ -810,6 +806,12 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
+        && s.surfaces.active().is_none() && !s.in_flight && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
+    {
+        workspace_view::composer_stash::save(s);
+        return true;
+    }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
         tx.quit();
         return true;
@@ -818,10 +820,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.open_surface(desktop_surfaces::DesktopSurface::Settings);
         return true;
     }
-    if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && (s.changes_menu.open || s.terminals_menu.open || s.usage_overlay_open()) {
+    if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && (s.changes_menu.open || s.terminals_menu.open) {
         return s.back();
     }
-    if s.changes_menu.open || s.terminals_menu.open || s.usage_overlay_open() {
+    if s.changes_menu.open || s.terminals_menu.open {
         return false;
     }
     if s.work_area && !(ev.is_command('m') && s.narrow.get())
@@ -922,10 +924,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.visit_work_area_project(&project_id);
     }
     if let Some(reference) = s.work_area_state.take_reference() {
-        let start = s.editor.anchor.min(s.editor.focus);
-        let before = s.editor.text.get(..start).unwrap_or_default();
-        let prefix = if before.is_empty() || before.ends_with(char::is_whitespace) { "" } else { " " };
-        s.editor.insert(&format!("{prefix}{reference}"));
+        let references = s.references.entry(s.page.clone()).or_default();
+        if !references.contains(&reference) { references.push(reference); }
         if s.work_area_state.bench.overlay() && !s.narrow.get() {
             s.work_area_state.mini_chat.open = true;
         } else if s.narrow.get() {
@@ -979,7 +979,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= work_window::poll(s, now, tx);
-    let browser_visible = s.window_actions.visible && !s.changes_menu.open && !s.terminals_menu.open && !s.usage_overlay_open() && s.work_area && s.work_area_state.is_browser_visible();
+    let browser_visible = s.window_actions.visible && !s.changes_menu.open && !s.terminals_menu.open && s.work_area && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
@@ -1233,8 +1233,11 @@ impl State {
             history_prefetch_remaining: 3,
             worker_title: String::new(),
             editor: TextEdit::new(""),
+            #[cfg(target_os = "macos")]
+            previous_space: None,
             composer_commands: Default::default(),
             drafts: HashMap::new(),
+            references: HashMap::new(),
             outbox: outbox::Outbox::default(),
             attachments: attachments::Drafts::default(),
             attachment_note: None,
@@ -1257,7 +1260,6 @@ impl State {
             media: Default::default(),
             reply_drafts: HashMap::new(),
             message_actions: None,
-            usage_overlay: false,
             refresh_epoch: 0,
             expanded_messages: HashSet::new(),
             catalog_error: None,

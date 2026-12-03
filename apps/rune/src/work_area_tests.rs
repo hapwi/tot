@@ -1137,10 +1137,19 @@ fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
     let [x, y, w, h] = rt.state.browser.occluder().expect("the page makes room for the chat");
     assert!(w == 384. && h > 100. && x > 0. && y > 0.);
 
+    let composer_inside = |rt: &Runtime<crate::State>| {
+        let [cx, cy, cw, ch] = crate::tests::find(rt, "message").unwrap();
+        let [x, y, w, h] = rt.state.browser.occluder().unwrap();
+        assert!(cx >= x && cy >= y && cx + cw <= x + w + 1. && cy + ch <= y + h + 1.,
+            "composer {cx},{cy},{cw},{ch} outside browser cutout {x},{y},{w},{h}");
+    };
+    composer_inside(&rt);
+
     // Compact keeps only the draft; expand brings the history back.
     click_app(&mut rt, "mini-chat-size");
     assert!(on(&rt, "message") && !on(&rt, "transcript"));
     let compact = crate::tests::find(&rt, "mini-chat").unwrap();
+    composer_inside(&rt);
     assert!(compact[3] > 92. && compact[3] < h && (compact[1] + compact[3] - y - h).abs() < 1., "compact frame {compact:?}");
     click_app(&mut rt, "mini-chat-size");
     assert!(on(&rt, "transcript"));
@@ -1196,7 +1205,8 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
         let nodes = rt.elements();
         let strips: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some("work-area-tabs") && !e.exiting).collect();
         assert_eq!(strips.len(), 1);
-        for key in ["sidebar-toggle", "work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes", "chrome-usage"] {
+        assert!(!on(rt, "chrome-usage"));
+        for key in ["sidebar-toggle", "work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes"] {
             let [x, y, _, h] = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
             assert!(x >= 76. && (y + h / 2. - 26.).abs() < 0.5, "{key} is at {x}, {y} with height {h}");
         }
@@ -1204,14 +1214,6 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
     inspect(&rt);
     click_app(&mut rt, "work-area-size-toggle");
     inspect(&rt);
-    click_app(&mut rt, "chrome-usage");
-    assert!(on(&rt, "usage-overlay-panel") && on(&rt, "work-area-page"));
-    click_app(&mut rt, "usage-close");
-    assert!(!on(&rt, "usage-overlay-panel") && rt.state.work_area);
-    click_app(&mut rt, "chrome-usage");
-    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
-    settle_app(&mut rt);
-    assert!(!on(&rt, "usage-overlay-panel") && rt.state.work_area);
     click_app(&mut rt, "chrome-project-changes");
     assert!(on(&rt, "changes-menu"));
     click_app(&mut rt, "chrome-project-changes");

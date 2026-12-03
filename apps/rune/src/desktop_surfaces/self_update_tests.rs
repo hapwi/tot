@@ -664,6 +664,7 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
                 |st| &mut st.surfaces,
                 &c,
                 false,
+                &Default::default(),
             )
         },
         (1100., 1200.),
@@ -888,7 +889,7 @@ fn mac_update_support_ui_and_bundle_swap_fixture() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -988,7 +989,7 @@ fn read_only_paired_client_can_check_local_update_but_cannot_update_host() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -1460,7 +1461,7 @@ fn appimage_settings_update_old_to_new_with_failed_update_rollback() {
             HarnessState { surfaces },
             |s: &HarnessState, cx| {
                 let c = s.surfaces.colors(cx.system_dark());
-                super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+                super::view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
             },
             (1100., 1200.),
             Env::new(false, 1.),

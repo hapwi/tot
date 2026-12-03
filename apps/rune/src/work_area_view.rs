@@ -18,6 +18,8 @@ use rune::{
 mod chrome;
 mod launcher;
 mod simulator;
+#[cfg(test)]
+mod layout_tests;
 pub use chrome::{CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button};
 use launcher::launcher_view;
 
@@ -28,6 +30,38 @@ const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
 const BODY: TextStyle = TextStyle::new(13., 400.).lh(19.);
 const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
 const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
+
+/// Below this pane width the project tools show one view at a time, as narrow windows do.
+const COMPACT_PANE_W: f32 = 600.;
+
+thread_local! {
+    /// Laid-out widths from the last frame: the Work area body and the tab strip's free space.
+    /// The window's `narrow` misses a Work area split beside the conversation, so layouts read
+    /// the space they actually got.
+    static BODY_W: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) };
+    static STRIP_W: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::INFINITY) };
+}
+
+fn measured(cell: &'static std::thread::LocalKey<std::cell::Cell<f32>>, w: f32) {
+    cell.with(|c| c.set(w));
+}
+
+/// Project tools lay out for one pane at a time: a narrow window, or a split pane too slim
+/// for a list beside its viewer.
+fn compact_pane(wa: &WorkAreaState, narrow: bool) -> bool {
+    narrow || (wa.bench.split() && BODY_W.with(|w| w.get()) < COMPACT_PANE_W)
+}
+
+/// Each strip tab's widest size: shared out so many tabs truncate their titles instead of
+/// running off the strip, but never smaller than an icon, a few letters and the close button.
+fn strip_tab_max_w(count: usize, narrow: bool) -> f32 {
+    let (min, max) = if narrow { (84., 136.) } else { (96., 200.) };
+    let free = STRIP_W.with(|w| w.get()) - 34.;
+    if count == 0 || !free.is_finite() {
+        return max;
+    }
+    ((free - 2. * count as f32) / count as f32).clamp(min, max)
+}
 
 const ICON_FOLDER: Icon = Icon {
     name: "wa-folder",
@@ -150,10 +184,11 @@ fn action_button<S: 'static>(
         .role("button")
         .label(label)
         .child(txt(label, TAB_FONT, fg));
+    let b = if primary { b } else { crate::desktop_surfaces::ui::inset_control(b, false, !enabled, c) };
     if enabled {
         b.cursor(Cursor::Pointer)
             .focusable(true)
-            .hover_fill(if primary { c.action_top } else { c.hover })
+            .hover_fill(if primary { c.action_top } else { c.well_hover })
             .on_press(on_press)
     } else {
         b
@@ -186,7 +221,7 @@ pub fn view<S: 'static>(
                     browser::view(get_browser(state), get_browser_mut, &live_pages(wa), c)
                 }
                 WorkTabKind::Project(project) => {
-                    project_view(wa, tab.id, project, c, narrow, get_mut)
+                    project_view(wa, tab.id, project, c, compact_pane(wa, narrow), get_mut)
                 }
                 WorkTabKind::Record(record) => record_view(tab.id, record, wa, c, get_mut),
                 WorkTabKind::File(file) => file_viewer_pane(tab.id, file, c, false, true, get_mut),
@@ -209,6 +244,7 @@ pub fn view<S: 'static>(
                 .grow(1.)
                 .min_w(0.)
                 .min_h(0.)
+                .on_layout(|_: &mut S, [_, _, w, _]| measured(&BODY_W, w))
                 .child(body),
         )
 }
@@ -248,7 +284,7 @@ fn strip_tab<S: 'static>(
     glyph: &'static Icon,
     selected: bool,
     busy: bool,
-    narrow: bool,
+    max_w: f32,
     height: f32,
     c: &ThemeColors,
     select: impl Fn(&mut S) + 'static,
@@ -260,7 +296,7 @@ fn strip_tab<S: 'static>(
     let pill = row()
         .key(&key)
         .min_w(0.)
-        .max_w(if narrow { 136. } else { 200. })
+        .max_w(max_w)
         .h(height)
         .pl(9.)
         .pr(4.)
@@ -367,7 +403,10 @@ fn top_tab_bar<S: 'static>(
         .role("tablist")
         .gap(2.)
         .items_center();
-    for stop in super::work_area::stops(wa, b) {
+    let stops = super::work_area::stops(wa, b);
+    let tab_count = stops.len();
+    let tab_w = strip_tab_max_w(tab_count, narrow);
+    for stop in stops {
         match stop {
             super::work_area::Stop::Page(i, p) => {
                 let (pages, active) = b.pages();
@@ -378,7 +417,7 @@ fn top_tab_bar<S: 'static>(
                         &browser::GLOBE,
                         wa.active == Some(i) && wa.picker.is_none() && p == active,
                         page.loading && !page.blank(),
-                        narrow,
+                        tab_w,
                         pill_height,
                         c,
                         move |s: &mut S| {
@@ -410,7 +449,7 @@ fn top_tab_bar<S: 'static>(
                 };
                 strip = strip.child(strip_tab(
                     format!("work-area-tab-{}", tab.id), &tab.title(), glyph,
-                    wa.active == Some(i) && wa.picker.is_none(), false, narrow, pill_height, c,
+                    wa.active == Some(i) && wa.picker.is_none(), false, tab_w, pill_height, c,
                     move |s: &mut S| get_mut(s).select_tab(i),
                     move |s: &mut S| get_mut(s).close_tab(i),
                 ));
@@ -419,11 +458,14 @@ fn top_tab_bar<S: 'static>(
     }
 
     let launcher_selected = wa.active.is_none() && wa.picker.is_none();
+    // With no tabs the add button stands alone as one square frame; beside tabs it sits inside
+    // the strip's well, inset by the same 2 pt as the tabs.
+    let add_size = if tab_count == 0 { height } else { pill_height };
     let add = el()
         .key("work-area-add")
-        .size(pill_height, pill_height)
+        .size(add_size, add_size)
         .center()
-        .radius(8.)
+        .radius(if tab_count == 0 { 10. } else { 8. })
         .continuous_corners()
         .role("button")
         .label("New browser tab")
@@ -433,18 +475,29 @@ fn top_tab_bar<S: 'static>(
         .no_window_drag()
         .focus_ring(1., 0., c.secondary)
         .on_press(move |s: &mut S| get_mut(s).open_browser())
-        .hover_fill(c.hover)
         .child(icon(&ICON_PLUS, 14.).color(c.secondary));
+    let add = if tab_count == 0 {
+        add.fill(c.well).border_gradient(1., c.well_top, c.well_rim).hover_fill(c.well_hover)
+    } else {
+        add.hover_fill(c.hover)
+    };
 
     let reveal = super::work_area::active_strip_key(wa, b).map(|key| {
         el().key(format!("reveal-{key}")).size(0., 0.).absolute(0., 0.)
             .on_mount(move |_: &mut S, tx| tx.scroll_into_view_in("work-area-strip", &key))
     });
-    let tabs = row().grow(1.).min_w(0.).items_center()
-        .child(row().h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center().radius(10.)
+    let well = if tab_count == 0 {
+        add
+    } else {
+        row().h(height).min_w(0.).shrink().padding(2.).gap(2.).items_center().radius(10.)
             .continuous_corners().fill(c.well).border_gradient(1., c.well_top, c.well_rim)
-            .child(el().key("work-area-strip").h(pill_height).min_w(0.).shrink().scroll_x().child(strip).children(reveal))
-            .child(add));
+            .child(el().key("work-area-strip").h(pill_height).min_w(0.).shrink().scroll_x().scroll_edge_fade(12.)
+                .child(strip).children(reveal))
+            .child(add)
+    };
+    let tabs = row().grow(1.).min_w(0.).items_center()
+        .child(well)
+        .on_layout(|_: &mut S, [_, _, w, _]| measured(&STRIP_W, w));
     let bar = row().key("work-area-tabs").w_full().gap(6.).items_center().child(tabs);
     let bar = if chrome {
         bar
@@ -709,46 +762,96 @@ fn picker_view<S: 'static>(
                     filter_text.is_empty()
                         || a.title.to_lowercase().contains(&filter_text)
                         || a.project_name.to_lowercase().contains(&filter_text)
+                        || a.status.to_lowercase().contains(&filter_text)
                 })
-                .cloned()
                 .collect();
             if agents.is_empty() {
+                let (headline, hint) = if wa.catalog_agents.is_empty() {
+                    ("No project workers yet", "Workers Tot starts for your projects appear here with their status.")
+                } else {
+                    ("No matching workers", "Try a project name, title or status.")
+                };
                 list = list.child(
-                    el().padding(16.)
-                        .child(txt("No active or recent agent threads found.", BODY, c.muted)),
+                    col().key("pick-agent-empty").w_full().padding(16.).gap(4.)
+                        .child(txt(headline, LABEL, c.text).wrap().w_full())
+                        .child(txt(hint, META, c.muted).wrap().w_full()),
                 );
             } else {
+                list = list.child(
+                    txt(
+                        format!("{} worker{}", agents.len(), if agents.len() == 1 { "" } else { "s" }),
+                        META,
+                        c.muted,
+                    )
+                    .key("pick-agent-count")
+                    .px(10.)
+                    .pb(2.),
+                );
                 for a in agents {
                     let cand = a.clone();
-                    let subtitle = match &a.role {
-                        Some(role) => format!("{} · {} · {}", a.project_name, role, a.status),
-                        None => format!("{} · {}", a.project_name, a.status),
+                    let hide_id = a.thread_id.clone();
+                    let detail = match &a.role {
+                        Some(role) => format!("{} · {}", a.project_name, role),
+                        None => a.project_name.clone(),
                     };
+                    let status = a.attention.as_deref().unwrap_or(&a.status);
+                    let status_pill = el()
+                        .px(7.)
+                        .py(1.)
+                        .radius(6.)
+                        .fill(c.status_bg(status))
+                        .child(txt(status, BADGE, c.status(status)).single_line());
+                    let hide = el()
+                        .key(format!("pick-agent-hide-{}", a.thread_id))
+                        .size(26., 26.)
+                        .center()
+                        .radius(7.)
+                        .role("button")
+                        .label(format!("Hide {} from list", a.title))
+                        .help("Hide from list. The worker keeps running.")
+                        .cursor(Cursor::Pointer)
+                        .focusable(true)
+                        .focus_ring(1., 0., c.secondary)
+                        .hover_fill(c.well_hover)
+                        .on_press(move |s: &mut S| get_mut(s).hide_agent_from_picker(&hide_id))
+                        .child(icon(&icons::CLEAR, 10.).color(c.muted));
                     list = list.child(
                         row()
                             .key(&format!("pick-agent-{}", a.thread_id))
                             .w_full()
                             .min_h(44.)
-                            .px(10.)
+                            .pl(10.)
+                            .pr(6.)
                             .py(6.)
                             .gap(8.)
                             .items_center()
                             .radius(8.)
-                            .role("button")
-                            .label(&a.title)
-                            .cursor(Cursor::Pointer)
-                            .focusable(true)
                             .hover_fill(c.hover)
-                            .on_press(move |s: &mut S| get_mut(s).open_agent(&cand))
-                            .child(icon(&icons::IN_FLIGHT, 14.).color(c.secondary))
                             .child(
-                                col()
+                                row()
+                                    .key(format!("pick-agent-open-{}", a.thread_id))
                                     .grow(1.)
                                     .min_w(0.)
-                                    .gap(1.)
-                                    .child(txt(&a.title, LABEL, c.text).single_line())
-                                    .child(txt(&subtitle, META, c.muted).single_line()),
-                            ),
+                                    .gap(8.)
+                                    .items_center()
+                                    .role("button")
+                                    .label(format!("Open {}, {}", a.title, status))
+                                    .cursor(Cursor::Pointer)
+                                    .focusable(true)
+                                    .focus_ring(1., 0., c.secondary)
+                                    .on_press(move |s: &mut S| get_mut(s).open_agent(&cand))
+                                    .child(icon(&icons::IN_FLIGHT, 14.).color(c.status(status)))
+                                    .child(
+                                        col()
+                                            .grow(1.)
+                                            .min_w(0.)
+                                            .gap(1.)
+                                            .child(txt(&a.title, LABEL, c.text).truncate().help(a.title.clone()))
+                                            .child(txt(&detail, META, c.muted).truncate()),
+                                    )
+                                    .child(status_pill),
+                            )
+                            .child(hide),
                     );
                 }
             }
@@ -906,7 +1009,8 @@ fn files_list_pane<S: 'static>(
         }));
         crumbs = crumbs.child(
             txt(&p.path, META, c.muted)
-                .single_line()
+                .truncate_head()
+                .help(p.path.clone())
                 .grow(1.)
                 .min_w(0.),
         );
@@ -994,7 +1098,8 @@ fn files_list_pane<S: 'static>(
                 ).color(if is_dir { c.action } else { c.muted }))
                 .child(
                     txt(&entry.name, BODY, if selected { c.text } else { c.secondary })
-                        .single_line()
+                        .truncate_middle()
+                        .help(entry.name.clone())
                         .grow(1.)
                         .min_w(0.),
                 );
@@ -1157,7 +1262,7 @@ fn file_viewer_pane<S: 'static>(
                     let link_file = selected_path.clone();
                     body = body.child(
                         rune_kit::Markdown::new(p.extra.document.markdown.as_deref().unwrap_or(text_body))
-                            .autolink(true)
+                            .wrap_anywhere(true).autolink(true)
                             .selectable(true)
                             .images(move |src| ProjectDocument::image(&images, &image_file, src))
                             .on_link(move |s: &mut S, href| {
@@ -1257,7 +1362,7 @@ fn changes_view<S: 'static>(
             }
             _ => p.changes_branch.clone(),
         };
-        controls = controls.child(txt(meta, META, c.muted).single_line());
+        controls = controls.child(txt(meta.clone(), META, c.muted).truncate().help(meta).shrink().min_w(0.));
     }
     controls = controls.child(el().grow(1.)).child(
         el().key("changes-refresh")
@@ -1342,10 +1447,6 @@ fn changes_list_pane<S: 'static>(
                 _ => ("M", c.secondary),
             };
             let path = ch.path.clone();
-            let stats = match (ch.additions, ch.deletions) {
-                (Some(a), Some(d)) => format!("+{a} -{d}"),
-                _ => String::new(),
-            };
             let mut item = row()
                 .key(&format!("change-entry-{}", ch.path))
                 .w_full()
@@ -1366,12 +1467,14 @@ fn changes_list_pane<S: 'static>(
                 )
                 .child(
                     txt(&ch.path, BODY, if selected { c.text } else { c.secondary })
-                        .single_line()
+                        .key(format!("change-path-{}", ch.path))
+                        .truncate_middle()
+                        .help(ch.path.clone())
                         .grow(1.)
                         .min_w(0.),
                 );
-            if !stats.is_empty() {
-                item = item.child(txt(stats, META, c.muted));
+            if let (Some(a), Some(d)) = (ch.additions, ch.deletions) {
+                item = item.child(change_counts(a, d, c));
             }
             item = if selected {
                 item.fill(c.active)
@@ -1382,6 +1485,15 @@ fn changes_list_pane<S: 'static>(
         }
     }
     list
+}
+
+/// A file's added and removed line counts, green and red, kept whole beside a truncating path.
+fn change_counts(additions: u64, deletions: u64, c: &ThemeColors) -> El {
+    row()
+        .gap(5.)
+        .items_center()
+        .child(txt(format!("+{additions}"), META, c.status("Finished")).single_line())
+        .child(txt(format!("−{deletions}"), META, c.error).single_line())
 }
 
 fn diff_viewer_pane<S: 'static>(
@@ -1402,17 +1514,14 @@ fn diff_viewer_pane<S: 'static>(
     };
 
     let open_path = path.clone();
-    let mut header = row()
-        .key("diff-viewer-header")
+    // The path has a line of its own, so the actions below never run over it in a slim pane.
+    let mut title = row()
+        .key("diff-viewer-title")
         .w_full()
-        .flex_wrap()
-        .px(10.)
-        .py(6.)
         .gap(6.)
-        .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft);
+        .items_center();
     if narrow {
-        header = header.child(chip_button(
+        title = title.child(chip_button(
             "diff-back-to-list",
             "← Changes",
             false,
@@ -1420,19 +1529,38 @@ fn diff_viewer_pane<S: 'static>(
             move |s: &mut S| get_mut(s).clear_selected_change(tab_id),
         ));
     }
+    title = title.child(
+        txt(path, LABEL, c.text)
+            .key("diff-viewer-path")
+            .truncate_head()
+            .help(path.clone())
+            .grow(1.)
+            .min_w(0.),
+    );
+    if let Some(file) = p.changes_files.iter().find(|file| file.path == *path)
+        && let (Some(a), Some(d)) = (file.additions, file.deletions)
+    {
+        title = title.child(change_counts(a, d, c));
+    }
     let can_open = !p.changes_files.iter().any(|file| file.path == *path && file.status == "deleted");
-    header = header
-        .child(txt(path, LABEL, c.text).single_line().grow(1.).min_w(0.))
-        .child(if can_open { chip_button(
+    let mut actions = row()
+        .key("diff-viewer-actions")
+        .w_full()
+        .flex_wrap()
+        .gap(4.)
+        .items_center();
+    if can_open {
+        actions = actions.child(chip_button(
             "diff-open-file",
             "Open file",
             false,
             c,
             move |s: &mut S| get_mut(s).open_change_file(tab_id, &open_path),
-        ) } else { el() })
-        .child(project_tools::reference_button("diff-reference", path, &p.project_title, c, get_mut));
+        ));
+    }
+    actions = actions.child(project_tools::reference_button("diff-reference", path, &p.project_title, c, get_mut));
     if let Some(diff) = &p.change_diff {
-        header = header
+        actions = actions
             .child(chip_button(
                 "diff-toggle-wrap",
                 if p.wrap_lines { "Wrap: On" } else { "Wrap: Off" },
@@ -1442,6 +1570,15 @@ fn diff_viewer_pane<S: 'static>(
             ))
             .child(project_tools::copy_button::<S>("diff-copy", "Copy diff", diff.clone(), c));
     }
+    let header = col()
+        .key("diff-viewer-header")
+        .w_full()
+        .px(10.)
+        .py(6.)
+        .gap(6.)
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(title)
+        .child(actions);
 
     let body = col()
         .key("diff-viewer-body")
@@ -1555,7 +1692,7 @@ fn changelog_view<S: 'static>(
         let content = file.text.as_deref().unwrap_or("");
         body = body.child(
             rune_kit::Markdown::new(content)
-                .autolink(true)
+                .wrap_anywhere(true).autolink(true)
                 .selectable(true)
                 .render(&prose)
                 .w_full(),
@@ -1786,7 +1923,7 @@ fn agent_view<S: 'static>(
                 .child(txt(speaker, SECTION, c.muted))
                 .child(
                     rune_kit::Markdown::new(&msg.text)
-                        .autolink(true)
+                        .wrap_anywhere(true).autolink(true)
                         .selectable(true)
                         .render(&prose)
                         .w_full(),

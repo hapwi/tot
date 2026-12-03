@@ -20,7 +20,7 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
 
 fn decorated(body: &str, c: Colors, scope: String, expanded: HashSet<String>) -> Markdown {
     // The fenced-code hook keeps surrounding Markdown, ordinary code, links and streaming intact.
-    Markdown::new(body).autolink(true).selectable(true)
+    Markdown::new(body).wrap_anywhere(true).autolink(true).selectable(true)
         .on_link_tx(|_: &mut State, target, tx| {
             if reqwest::Url::parse(target).is_ok_and(|u| matches!(u.scheme(), "https" | "http")) {
                 let _ = tx.open_url(target);

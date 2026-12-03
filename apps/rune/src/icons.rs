@@ -176,3 +176,12 @@ pub const SPARK: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 2.2C8.5 5.4 10.6 7.5 13.8 8C10.6 8.5 8.5 10.6 8 13.8C7.5 10.6 5.4 8.5 2.2 8C5.4 7.5 7.5 5.4 8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
 };
+
+pub const ARCHIVE: Icon = Icon {
+    name: "archive", view: 16.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 3h12v3H2zM3.5 6v7h9V6M6.5 8.5h3"/></g>"#,
+};
+pub const ANNOTATE: Icon = Icon {
+    name: "annotate", view: 16.,
+    body: r#"<path d="m3 10 7.6-7.6 3 3L6 13l-3.8.8zM9.5 3.5l3 3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};

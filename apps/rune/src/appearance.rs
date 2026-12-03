@@ -289,7 +289,7 @@ impl AppearanceStore {
     }
 }
 
-fn default_device_storage_path() -> Option<PathBuf> {
+pub(crate) fn default_device_storage_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {

@@ -153,6 +153,27 @@ async function peer(t: test.TestContext, access = "control") {
   return { links, pairing, chat, fleet, invitation };
 }
 
+test("host updates verify the selected instance and require a control grant to install", async t => {
+  const { links } = await peer(t);
+  const { id, instanceId } = links.view().hosts[0]!;
+  const requests: string[] = [];
+  let identity = instanceId;
+  t.mock.method(links, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, endpoint + "/api/host-app-update");
+    requests.push(init.method!);
+    return Response.json({instanceId, backendVersion: "0.82.0"}, {headers: {"x-tot-instance": identity}});
+  });
+  assert.equal((await links.hostUpdate(id)).backendVersion, "0.82.0");
+  await assert.rejects(links.hostUpdate(id, {instanceId: "another", version: "0.83.0"}), /permissions/);
+  await links.hostUpdate(id, {instanceId, version: "0.83.0"});
+  identity = "another";
+  await assert.rejects(links.hostUpdate(id), /verify/);
+  assert.deepEqual(requests, ["GET", "POST", "GET"]);
+  const reader = (await peer(t, "read")).links;
+  const read = reader.view().hosts[0]!;
+  await assert.rejects(reader.hostUpdate(read.id, {instanceId: read.instanceId, version: "0.83.0"}), /permissions/);
+});
+
 test("Tot hosts pair through the supported grant flow, keep credentials off views, and exclude private threads", async (t) => {
   const { links, pairing } = await peer(t);
   const host = links.view().hosts[0]!;

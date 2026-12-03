@@ -1271,7 +1271,11 @@ fn work_area_opens_natively_by_row_and_chord_and_escape_returns() {
     settle(&mut rt);
     assert!(rt.state.work_area);
     press(&mut rt, "main");
-    assert!(!rt.state.work_area);
+    settle(&mut rt);
+    assert!(rt.state.work_area && find(&rt, "message").is_some());
+    press(&mut rt, "open-flight");
+    settle(&mut rt);
+    assert!(rt.state.work_area && rt.state.in_flight && find(&rt, "work-area-page").is_some());
 }
 
 #[test]
@@ -1538,7 +1542,7 @@ fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
                 })
                 .to_string(),
                 "/api/messages" => json!({"ok": true}).to_string(),
-                "/api/state?messages=0" => json!({
+                "/api/state?messages=1" => json!({
                     "preferences": {
                         "theme": "dark",
                         "lightPalette": "tot-bot",
@@ -1775,19 +1779,19 @@ fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
 }
 
 #[test]
-fn accepted_message_says_sent_without_claiming_work() {
+fn accepted_message_has_no_delivery_caption_or_premature_work_indicator() {
     let mut s = state("http://127.0.0.1:1", false);
     s.editor = TextEdit::new("Start the review");
     assert!(s.send());
     let id = s.outbox.entries(&Page::Main)[0].id.clone();
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.frame(0.);
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
     rt.state.outbox.clear_in_flight(&Page::Main);
     rt.state.outbox.apply_result(&Page::Main, &id, Ok(()), &rt.state.host.clone(), None);
     rt.invalidate();
     settle(&mut rt);
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
     assert!(find(&rt, "working-indicator").is_none());
     // Working shows only once the coordinator's run is confirmed.
     rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {

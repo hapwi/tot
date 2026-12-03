@@ -250,6 +250,7 @@ export class WorkArea {
       typeof input.kind !== "string" ||
       ![
         "conversation",
+        "removeProject",
         "worker",
         "assignment",
         "project",
@@ -340,6 +341,7 @@ export class WorkArea {
       };
     }
     const projectId = this.project(input.projectId);
+    if (input.kind === "removeProject") return { kind: "removeProject", projectId };
     if (input.kind === "preview") {
       const url = browserUrl(input.url, this.origin);
       if (!/^https?:/.test(url)) throw new Error("Use an HTTP(S) preview URL.");

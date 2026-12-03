@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
+import { safeIcon } from "./project-icons.ts";
+import { resolveProjectScripts } from "../backend/packages/shared/src/projectScripts.ts";
 import { T3, validateEndpoint } from "./t3.ts";
 import type { Store } from "./store.ts";
 import type { ConnectionRecord, RuntimeRecord } from "./shared/settings.ts";
@@ -359,6 +361,59 @@ export class TotProjects {
     return count;
   }
 
+  async preferences(id: string, change?: Record<string, unknown>): Promise<{ projectId: string; title: string; icon: string; checkout: string; pull: boolean | null; actions: readonly { id: string; name: string; command: string }[]; revision: string }> {
+    const { project } = await this.owned(id);
+    if (!project) throw new Error("This project is no longer registered.");
+    const { settings } = await this.rpc.config();
+    const override = settings.projectSettingsOverrides?.[id] ?? {};
+    const actions = resolveProjectScripts({
+      defaultProjectScripts: settings.defaultProjectScripts ?? [],
+      projectScriptOverrides: settings.projectScriptOverrides ?? {},
+      projectSettingsOverrides: settings.projectSettingsOverrides ?? {},
+      projectSettingsFolded: settings.projectSettingsFolded,
+    }, project);
+    const revision = hash(JSON.stringify([project.title, project.faviconPath, override, actions]));
+    if (!change) return { projectId: id, title: project.title, icon: project.faviconPath ?? "",
+      checkout: override.defaultThreadEnvMode ?? "inherit", pull: override.defaultAutoPull ?? null,
+      actions, revision };
+    if (change.revision !== revision) throw new Error("Project settings changed. Reopen the project to edit the latest values.");
+    if (change.kind === "identity") {
+      if (typeof change.title !== "string" || !change.title.trim() || change.title.length > 160 ||
+          typeof change.icon !== "string" || change.icon.length > 4096) throw new Error("Enter a project name and an optional image path.");
+      const icon = change.icon.trim();
+      if (icon && icon !== project.faviconPath && !safeIcon(await realpath(project.workspaceRoot), icon))
+        throw new Error("Choose an image file inside this repository.");
+      await this.rpc.request("projects.mutate", { type: "project.update", projectId: id,
+        commandId: randomUUID(), title: change.title.trim(), faviconPath: icon || null }, { mutation: true });
+      await this.client.discover();
+    } else {
+      const next = { ...override };
+      if (change.kind === "checkout") {
+        if (change.value === "inherit") delete next.defaultThreadEnvMode;
+        else if (change.value === "local" || change.value === "worktree") next.defaultThreadEnvMode = change.value;
+        else throw new Error("Choose a supported checkout.");
+      } else if (change.kind === "pull") {
+        if (change.value === null) delete next.defaultAutoPull;
+        else if (typeof change.value === "boolean") next.defaultAutoPull = change.value;
+        else throw new Error("Choose an automatic pull setting.");
+      } else if (change.kind === "inheritActions") {
+        delete next.defaultProjectScripts;
+      } else if (change.kind === "addAction") {
+        if (typeof change.name !== "string" || !change.name.trim() || change.name.length > 160 ||
+            typeof change.command !== "string" || !change.command.trim() || change.command.length > 8192)
+          throw new Error("Enter an action name and command.");
+        next.defaultProjectScripts = [...actions, { id: randomUUID(), name: change.name.trim(),
+          command: change.command.trim(), icon: "play", runOnWorktreeCreate: false }];
+      } else if (change.kind === "removeAction" && actions.some(a => a.id === change.id)) {
+        next.defaultProjectScripts = actions.filter(a => a.id !== change.id);
+      } else throw new Error("Unknown project setting.");
+      await this.rpc.request("server.updateSettings", { patch: { projectSettingsOverrides: {
+        [id]: Object.keys(next).length ? next : null,
+      } } }, { mutation: true });
+    }
+    return this.preferences(id);
+  }
+
   async inspect(projectId: string): Promise<ProjectInspection> {
     const { snapshot, project } = await this.owned(projectId);
     if (!project) throw new Error("This project is no longer registered in Tot.");
@@ -418,18 +473,20 @@ export class TotProjects {
    * Removes this project's eligible Tot-managed worktrees under the existing retention and ownership
    * rules. Never falls back to a host-wide sweep: older backends would ignore the project scope.
    */
-  async cleanStorage(projectId: string): Promise<ProjectStorageCleanupResult> {
+  async cleanStorage(projectId: string, review?: { preview: boolean; paths: string[] }): Promise<ProjectStorageCleanupResult> {
     const { project } = await this.owned(projectId);
     if (!project) throw new Error("This project is no longer registered in Tot.");
     const descriptor = await this.rpc.descriptor();
     if (descriptor.capabilities?.totProjectStorageCleanup !== true)
       throw new Error("Update the Tot host to clean one project's storage. Nothing was removed.");
+    if (review && !descriptor.capabilities.totProjectStorageReview)
+      throw new Error("Update the Tot host to review project storage.");
     const report = await this.rpc.request(
       "server.runStorageCleanup",
-      { projectId },
+      { projectId, ...(review ? { review } : {}) },
       { mutation: true, timeoutMs: 300000 },
     );
-    const entries = report.entries.map(({ path, outcome, reason }) => ({ path, outcome, reason }));
+    const entries = review ? report.entries : report.entries.map(({ path, outcome, reason }) => ({ path, outcome, reason }));
     return {
       projectId,
       removed: entries.filter((entry) => entry.outcome === "removed").length,

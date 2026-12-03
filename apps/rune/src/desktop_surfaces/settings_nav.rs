@@ -197,7 +197,11 @@ pub fn settings_view<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
 ) -> El {
+    if s.settings_tab == SettingsTab::Projects && let Some(insp) = &s.project_inspection {
+        return super::settings_workspace::remove_dialog(s, insp, write, c);
+    }
     let mut heading = row().items_center().gap(8.).child(txt(s.settings_tab.label(), TITLE, c.text));
     if s.settings_tab == SettingsTab::Apps {
         heading = heading.child(badge_pill("Alpha", c.paused_bg, c.paused));
@@ -207,7 +211,7 @@ pub fn settings_view<S: 'static>(
         .child(txt(description(s.settings_tab), BODY, c.secondary).w_full().wrap());
     let mut content = col().w_full().max_w(720.).gap(18.).pb(24.).child(heading);
 
-    if let Some(err) = &s.settings_error {
+    if let Some(err) = &s.settings_error && !(s.settings_tab == SettingsTab::Updates && super::fleet::disconnected(err)) {
         content = content.child(banner(err, true, c));
     } else if let Some(note) = &s.settings_notice {
         content = content.child(banner(note, false, c));
@@ -217,7 +221,7 @@ pub fn settings_view<S: 'static>(
         SettingsTab::General => settings_general_body(s, write, c, content, narrow),
         SettingsTab::Memory => settings_memory_body(s, write, c, content),
         SettingsTab::Appearance => settings_appearance_body(s, write, c, content),
-        SettingsTab::Projects => settings_projects_body(s, write, c, content),
+        SettingsTab::Projects => settings_projects_body(s, write, c, content, marks),
         SettingsTab::Personas => settings_personas_body(s, write, c, content, narrow),
         SettingsTab::Routines => settings_routines_body(s, write, c, content, narrow),
         SettingsTab::Hapstack => settings_hapstack_body(s, write, c, content),
@@ -234,6 +238,14 @@ pub fn settings_view<S: 'static>(
     let page = col().key("settings-scroll").w_full().grow(1.).min_h(0.)
         .scroll(ScrollSpec { stick_bottom: false }).child(content);
 
+    let page = if s.settings_tab == SettingsTab::Appearance && s.appearance_toast_until.is_some() {
+        col().w_full().grow(1.).min_h(0.).child(page).child(
+            row().pin(Some(0.), None, Some(0.), Some(14.)).justify_center()
+                .child(super::ui::card_box(row().px(14.).py(8.).gap(7.).items_center(), c, 12.)
+                    .key("appearance-sync-toast").role("status")
+                    .child(icon(&icons::STATUS_DONE, 14.).color(c.working))
+                    .child(txt("Appearance saved and synced across devices", META, c.text))))
+    } else { page };
     if narrow {
         let show_directory = s.settings_directory_open || !s.settings_search.text.trim().is_empty();
         let label = if show_directory { "Show current page" } else { "All settings" };

@@ -33,7 +33,7 @@ block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAppearance", "NSEvent", "NSBitmapImageRep", "NSGraphics", "NSImage", "NSImageRep", "NSSavePanel", "NSView", "NSWindow", "objc2-quartz-core", "block2"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGPath"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSSet", "NSString", "NSURL", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSNotification", "NSUserDefaults", "NSOperation", "NSSet", "NSString", "NSURL", "block2"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKContentRuleList", "WKContentRuleListStore", "WKFindConfiguration", "WKFindResult", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKUserContentController", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "block2"] }
 

@@ -141,9 +141,9 @@ impl Browser {
         let (Some(target), Some(tab), Some(address)) = (self.annotation_target.clone(), self.tab(), self.annotation_address()) else { return; };
         let (id, url) = (tab.id, tab.url.clone());
         let request = next_tab_id();
-        let mut context = format!("Browser annotation from {address}");
+        let mut context = if self.panel == Some(Panel::Annotate) { format!("Browser annotation from {address}") } else { format!("Screenshot from {address}") };
         let comment: String = self.annotation_comment.text.trim().chars().take(2000).collect();
-        if !comment.is_empty() {
+        if self.panel == Some(Panel::Annotate) && !comment.is_empty() {
             context.push(char::from(10));
             context.push_str(&comment);
         }
@@ -277,8 +277,12 @@ pub(super) fn page_actions<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Brow
             .on_press_tx(move |s: &mut S, tx| {
                 if let Err(error) = tx.open_url(&page.url) { get(s).notice = Some(error.to_string()); }
             });
-        [super::tool("browser-toolbar-screenshot", "Save page screenshot", &CAMERA, b.tab().is_some_and(|tab| tab.error.is_none()), c,
-            move |s: &mut S| get(s).on_active(|id| Cmd::Screenshot { id })), external]
+        let ready = b.tab().is_some_and(|tab| tab.error.is_none());
+        [super::tool("browser-toolbar-annotate", "Annotate page", &crate::icons::ANNOTATE, ready, c,
+             move |s: &mut S| get(s).begin_annotation()),
+         super::tool("browser-toolbar-screenshot", "Attach screenshot to draft", &CAMERA,
+             ready && b.annotation_target.is_some() && b.annotation_pending.is_none(), c,
+             move |s: &mut S| get(s).attach_annotation()), external]
     }).into_iter().flatten()
 }
 

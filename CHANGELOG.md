@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Candidate: 0.83.0
+
+- Browse repository folders on the connected host, import T3 project registrations, edit project names, icons, actions and checkout defaults, and choose eligible worktrees to remove. Tot can open the project removal confirmation in the requesting window.
+- Floating chat stays visible and interactive at the same position over native Mac browser tabs when moved or minimized.
+- Keep Work area open alongside chat or In flight. Attach file references to drafts and browse recently used projects.
+- The Rune composer shows the selected provider and model, with favorites, access and model options in the picker. Chat has more room and reports delivery failures inline.
+- Refreshed provider settings, usage meters, inset controls, empty states and project changes. Appearance saves use a toast.
+- Settings can check and coordinate updates for the desktop and connected Tot hosts.
+
 ## 0.82.0 - 2026-12-03
 
 GitHub published release `467182224` as Latest stable from `3ee5d4f2d58a86596c73bf5d166289802ffa2398` with twelve verified assets. [Tot 0.82.0](https://github.com/hapwi/tot/releases/tag/v0.82.0)

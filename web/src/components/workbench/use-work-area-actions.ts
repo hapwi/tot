@@ -14,6 +14,8 @@ export function surfaceForTarget(
   target: Exclude<WorkAreaTarget, { kind: "conversation" } | { kind: "preview" }>,
 ): Surface {
   switch (target.kind) {
+    case "removeProject":
+      throw new Error("Open Projects in Settings to review and confirm removal.");
     case "worker":
       return surfaces.agent(target.agent);
     case "assignment":

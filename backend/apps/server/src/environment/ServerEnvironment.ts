@@ -273,6 +273,7 @@ export const make = Effect.gen(function* () {
       totSharedProjectDrivers: [...sharedContributorDrivers],
       totProjectBotWorktreeCleanup: true,
       totProjectStorageCleanup: true,
+      totProjectStorageReview: true,
     },
   };
 

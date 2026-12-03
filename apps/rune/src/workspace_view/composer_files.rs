@@ -39,7 +39,7 @@ const REMOVE: Icon = Icon {
 
 /// Whether Send may go: words or files, every file uploaded, and within the length limit.
 pub(crate) fn send_ready(s: &State) -> bool {
-    let text = s.editor.text.trim();
+    let text = s.composed_text();
     let files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
     if files && !s.attachments.all_ready(&s.page) {
         return false;
@@ -116,6 +116,24 @@ pub(crate) fn with_draft_files(s: &State, c: &Colors, width: f32, composer: El) 
             let page = s.page.clone();
             s.attach(page, paths);
         });
+    if let Some(refs) = s.references.get(&s.page) && !refs.is_empty() {
+        let mut chips = row().w_full().flex_wrap().gap(6.).role("list").label("Project references");
+        for (index, reference) in refs.iter().enumerate() {
+            let short = reference.split('`').nth(1).and_then(|p| p.rsplit('/').next()).unwrap_or(reference);
+            let page = s.page.clone();
+            chips = chips.child(row().max_w(width.min(280.)).min_w(0.).items_center().px(8.).h(30.).gap(6.)
+                .radius(7.).fill(c.well).border(1., c.edge).help(reference.clone())
+                .child(icon(&FILE, 14.).color(c.secondary))
+                .child(text(short.to_owned()).font(NAME).color(c.text).shrink().min_w(0.).truncate())
+                .child(el().size(22., 24.).center().key(format!("remove-reference-{index}"))
+                    .label(format!("Remove reference {short}")).role("button").focusable(true)
+                    .hover_fill(c.hover).cursor(Cursor::Pointer).child(icon(&REMOVE, 12.).color(c.secondary))
+                    .on_press(move |s: &mut State| {
+                        if let Some(refs) = s.references.get_mut(&page) && index < refs.len() { refs.remove(index); }
+                    })));
+        }
+        stack = stack.child(chips);
+    }
     if !entries.is_empty() {
         let mut chips = row()
             .key("draft-attachments")

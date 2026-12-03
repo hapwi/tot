@@ -529,7 +529,12 @@ mod imp {
         let width = rect[2].clamp(1, i16::MAX.into());
         let height = rect[3].clamp(1, i16::MAX.into());
         let scale = view.scale_factor();
-        let mut rows = rounded_bands([0, 0, width, height], super::VIEWPORT_RADIUS * scale);
+        let radius = (super::VIEWPORT_RADIUS * scale).min(width / 2).min(height / 2);
+        let mut rows = rounded_bands([0, 0, width, height], radius);
+        // The toolbar shares the top edge. Only the panel's bottom corners are exposed.
+        if radius > 0 {
+            rows.push(x11_dl::xlib::XRectangle { x: 0, y: 0, width: width as u16, height: radius as u16 });
+        }
         // GDK does not apply widget shapes to wry's foreign X window. Set its
         // bounding region on the owning GTK thread, in X11 physical pixels.
         unsafe {
@@ -971,6 +976,13 @@ mod imp {
         let web = view.webview();
         web.setWantsLayer(true);
         if let Some(layer) = web.layer() {
+            use objc2_quartz_core::CACornerMask as Corners;
+            let bottom = if web.isFlipped() {
+                Corners::LayerMinXMaxYCorner | Corners::LayerMaxXMaxYCorner
+            } else {
+                Corners::LayerMinXMinYCorner | Corners::LayerMaxXMinYCorner
+            };
+            layer.setMaskedCorners(bottom);
             layer.setCornerRadius(f64::from(super::VIEWPORT_RADIUS));
             layer.setMasksToBounds(true);
         }

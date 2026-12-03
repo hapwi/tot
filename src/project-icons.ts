@@ -26,7 +26,7 @@ const candidates = [
   ".idea/icon",
 ].flatMap((stem) => [".svg", ".ico", ".png"].map((extension) => stem + extension));
 
-function safeIcon(root: string, candidate: string) {
+export function safeIcon(root: string, candidate: string) {
   try {
     const file = realpathSync(resolve(root, candidate));
     const child = relative(root, file);
