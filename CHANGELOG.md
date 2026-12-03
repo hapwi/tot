@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.84.2
+
 - Unlock lead model, option, and access settings on idle Tot Chat sessions instead of locking on historical work rows, and speed up message dispatch and startup polling on long conversations.
 - Present a modern desktop browser User-Agent in the embedded Work area browser, inset the web viewport inside the panel frame with continuous bottom corners, hide the native web view behind full-window modals (including image previews), and cut out floating composer popovers in Mini Chat.
 - Lift floating composer popovers off the thread surface and place Saved prompts entries inside a recessed inset well.
