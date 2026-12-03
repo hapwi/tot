@@ -101,22 +101,6 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
     }
 }
 
-fn description(tab: SettingsTab) -> &'static str {
-    match tab {
-        SettingsTab::General => "Choose what Tot calls you and how it replies.",
-        SettingsTab::Memory => "Review what Tot remembers across conversations.",
-        SettingsTab::Appearance => "Make Tot look and feel right on this device.",
-        SettingsTab::Projects => "Manage the repositories available to Tot.",
-        SettingsTab::Personas => "Create reusable instructions you can call by name in chat.",
-        SettingsTab::Routines => "Review your scheduled reminders and recurring work.",
-        SettingsTab::Hapstack => "Manage the way Tot plans and carries out engineering work.",
-        SettingsTab::Providers => "Connect providers and choose the models Tot can use.",
-        SettingsTab::Apps => "Find and manage the tools available to your providers.",
-        SettingsTab::Browser => "Manage browser sessions and saved sign-ins.",
-        SettingsTab::HostDevices => "Manage the Tot host, paired devices, and where work runs.",
-        SettingsTab::Updates => "Check for updates to Tot and its host.",
-    }
-}
 
 fn back_to_app<S: 'static>(write: fn(&mut S) -> &mut DesktopSurfacesState, c: &ThemeColors) -> El {
     row().key("settings-close").h(34.).px(7.).gap(8.).items_center()
@@ -254,9 +238,7 @@ pub fn settings_view<S: 'static>(
     if s.settings_tab == SettingsTab::Apps {
         heading = heading.child(badge_pill("Alpha", c.paused_bg, c.paused));
     }
-    let heading = col().key("settings-header").w_full().gap(4.)
-        .child(heading)
-        .child(txt(description(s.settings_tab), BODY, c.secondary).w_full().wrap());
+    let heading = col().key("settings-header").w_full().child(heading);
     let mut content = col().w_full().max_w(720.).gap(18.).pb(24.).child(heading);
 
     if let Some(err) = &s.settings_error && !(s.settings_tab == SettingsTab::Updates && super::fleet::disconnected(err)) {

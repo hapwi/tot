@@ -375,7 +375,7 @@ pub fn brief_view<S: 'static>(
                     .gap(2.)
                     .child(para(&title, TITLE, c.text))
                     .child(para(
-                        "Your project bot can recall these details when they matter to a request.",
+                        "What the project bot remembers.",
                         META,
                         c.muted,
                     )),
@@ -403,16 +403,7 @@ pub fn brief_view<S: 'static>(
                 .items_center()
                 .radius(12.)
                 .border(1., c.edge)
-                .child(txt("No brief yet", LABEL, c.text))
-                .child(
-                    para(
-                        "Tell Tot where this project is going, what’s decided and how you like the work done. It fills in as work finishes.",
-                        META,
-                        c.muted,
-                    )
-                    .align(rune::Align::Center)
-                    .max_w(380.),
-                )
+                .child(txt("No brief yet", LABEL, c.secondary))
                 .child(button("brief-set-direction", "Set direction with Tot", true, false, c, move |s: &mut S| {
                     get_mut(s).reference(ask.clone())
                 })),
@@ -465,7 +456,7 @@ fn brief_sections<S: 'static>(
             col().key("brief-suggested").w_full().gap(8.)
                 .child(section(
                     "Suggested next",
-                    Some("From open goals, unfinished work and commitments. Nothing starts until you ask."),
+                    Some("Nothing starts until you ask."),
                     c,
                 ))
                 .child(list),

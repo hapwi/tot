@@ -322,12 +322,7 @@ pub(super) fn overlay(s: &State, c: &Colors, narrow: bool) -> El {
                 .child(segment("add-project-place-local".into(), "This computer", a.place == Place::ThisComputer, busy, c,
                     |s: &mut State| { let client = s.surfaces.client.clone(); s.add_project.choose(&client, Place::ThisComputer) })));
         }
-        Local::Unavailable(reason) => {
-            card = card.child(label(
-                &format!("Folders on {}. {reason} To add folders from this computer, set up Tot's host here.", place_name(a, Place::Connected)),
-                META, c.secondary).wrap().px(6.).key("add-project-local-unavailable"));
-        }
-        Local::Same => {
+        Local::Unavailable(_) | Local::Same => {
             card = card.child(label(&format!("Folders on {}", place_name(a, Place::Connected)), META, c.secondary).px(6.));
         }
     }

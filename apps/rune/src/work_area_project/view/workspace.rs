@@ -187,7 +187,7 @@ impl Workspace {
         if !current {
             return (
                 "No preview yet",
-                Some("The project bot has not started a preview for this workspace.".into()),
+                None,
             );
         }
         let missing: Vec<_> = self
@@ -408,8 +408,7 @@ pub fn workspace_view<S: 'static>(
         .or_else(|| items.first())
     else {
         return scroll(body.child(
-            card(c).padding(12.).gap(4.).child(txt("No workspace yet", LABEL, c.text))
-                .child(para("The project bot’s workspace and running app appear here when it starts building.", META, c.muted)),
+            card(c).padding(12.).child(txt("No workspace yet", LABEL, c.secondary)),
         ));
     };
     let live = |w: &Workspace| w.owner == default.owner || w.active();

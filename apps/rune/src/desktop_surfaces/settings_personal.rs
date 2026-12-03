@@ -55,12 +55,12 @@ pub fn settings_appearance_body<S: 'static>(
     }
 
     let target_caption = if !can_write_host {
-        "Read-only host connection: theme changes save for this device only."
+        "Saved on this device only."
     } else if s.appearance_target == AppearanceTarget::Device || s.appearance.has_device_override()
     {
-        "Device override active: changes stay on this device without overwriting your host."
+        "Saved on this device only."
     } else {
-        "Changes save to your Tot host and sync across connected clients."
+        "Syncs across your devices."
     };
 
     body = body.child(
@@ -199,7 +199,7 @@ pub fn settings_appearance_body<S: 'static>(
             .gap(8.)
             .child(txt("THEMES", SECTION_TITLE, c.muted))
             .child(txt(
-                "Choose a theme for both modes, or pick Light and Dark palettes independently.",
+                "Pick one theme, or separate Light and Dark palettes.",
                 META,
                 c.secondary,
             ))
@@ -494,12 +494,8 @@ pub fn settings_memory_body<S: 'static>(
         if page_data.entries.is_empty() {
             let empty_msg = match s.memory_view {
                 MemoryViewTab::Current => "No current memories here.",
-                MemoryViewTab::Review => {
-                    "All caught up. Conflicting facts and project memories older than 90 days appear here."
-                }
-                MemoryViewTab::History => {
-                    "Earlier versions, archived facts and work notes appear here."
-                }
+                MemoryViewTab::Review => "All caught up.",
+                MemoryViewTab::History => "No history yet."
             };
             body = body.child(card_box(
                 col()
