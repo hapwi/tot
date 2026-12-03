@@ -73,3 +73,110 @@ fn team_with_an_empty_roster_shows_an_empty_state_and_closes() {
         assert!(find(&rt, "project-team").is_none() && find(&rt, "open-team").is_some(), "{size:?}");
     }
 }
+
+#[test]
+fn team_and_in_flight_cards_show_compact_subagent_counts_only_when_nonzero() {
+    use crate::host::{Channel, Worker};
+    use serde_json::json;
+
+    // 1. Decoding absent, null, 0, 1, and plural activeSubagentCount + preserving through merge_team_runs.
+    let mut channel: Channel = serde_json::from_value(json!({
+        "id": "project",
+        "name": "Tot",
+        "workers": [
+            { "threadId": "w-none", "title": "Check lint", "status": "running", "driverKind": "codex", "model": "gpt-5" },
+            { "threadId": "w-null", "title": "Check types", "status": "running", "driverKind": "codex", "model": "gpt-5", "activeSubagentCount": null },
+            { "threadId": "w-zero", "title": "Run build", "status": "running", "driverKind": "codex", "model": "gpt-5", "activeSubagentCount": 0 },
+            { "threadId": "w-one", "title": "Audit providers", "status": "running", "driverKind": "codex", "model": "gpt-5", "activeSubagentCount": 1, "timing": { "startMs": 10_000 } },
+            { "threadId": "w-many", "title": "Refactor settings", "status": "running", "driverKind": "claudeAgent", "model": "claude-opus-4-6", "activeSubagentCount": 3, "timing": { "startMs": 10_000 } }
+        ],
+        "teams": [
+            {
+                "owner": "w-many",
+                "title": "Refactor settings",
+                "ownerRun": { "status": "running", "driverKind": "claudeAgent", "model": "claude-opus-4-6", "timing": { "startMs": 10_000 } },
+                "assignments": []
+            }
+        ]
+    }))
+    .unwrap();
+    let count_of = |workers: &[Worker], id: &str| {
+        workers
+            .iter()
+            .find(|w| w.thread_id == id)
+            .unwrap()
+            .run
+            .active_subagent_count()
+    };
+    assert_eq!(count_of(&channel.workers, "w-none"), 0);
+    assert_eq!(count_of(&channel.workers, "w-null"), 0);
+    assert_eq!(count_of(&channel.workers, "w-zero"), 0);
+    assert_eq!(count_of(&channel.workers, "w-one"), 1);
+    assert_eq!(count_of(&channel.workers, "w-many"), 3);
+    // Merging team runs that omit activeSubagentCount must preserve the worker's decoded count.
+    channel.merge_team_runs();
+    assert_eq!(count_of(&channel.workers, "w-many"), 3);
+
+    // 2. Render in both Team and In flight across narrow and wide desktop widths.
+    for width in [390., 720., 1180.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.server_time_ms = 94_000;
+        s.catalog.project_bots[0].workers = channel.workers.clone();
+        s.page = Page::Project("project".into());
+        let mut rt = Runtime::new(s, view, (width, 900.), Env::new(true, 1.));
+        rt.on_key = Some(on_key);
+        settle(&mut rt);
+
+        // Open Team (when not already in wide split).
+        if find(&rt, "project-team").is_none() {
+            press(&mut rt, "open-team");
+            settle(&mut rt);
+        }
+        for (in_flight, prefix) in [(false, "team"), (true, "worker")] {
+            rt.state.in_flight = in_flight;
+            rt.invalidate();
+            settle(&mut rt);
+
+            let elements = rt.elements();
+            let texts: Vec<&str> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
+            let row_label = |id: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(&format!("{prefix}/{id}")))
+                    .and_then(|e| e.label.as_deref())
+                    .unwrap_or_else(|| panic!("missing {prefix}/{id} at width {width}"))
+            };
+
+            // Zero / absent / null hide the indicator and omit subagent text from labels.
+            for hidden in ["w-none", "w-null", "w-zero"] {
+                assert!(
+                    find(&rt, &format!("subagents/{hidden}")).is_none(),
+                    "{prefix}/{hidden} should hide subagent indicator at {width}"
+                );
+                assert!(
+                    !row_label(hidden).contains("subagent"),
+                    "{prefix}/{hidden} label should omit subagent text: {}",
+                    row_label(hidden)
+                );
+            }
+
+            // Singular & plural render cleanly and appear in accessible labels.
+            assert!(find(&rt, "subagents/w-one").is_some(), "{prefix}/w-one indicator missing at {width}");
+            assert!(find(&rt, "subagents/w-many").is_some(), "{prefix}/w-many indicator missing at {width}");
+            assert!(texts.contains(&"1 subagent"), "missing singular text at {width}: {texts:?}");
+            assert!(texts.contains(&"3 subagents"), "missing plural text at {width}: {texts:?}");
+            assert!(row_label("w-one").contains("1 subagent"), "{}", row_label("w-one"));
+            assert!(row_label("w-many").contains("3 subagents"), "{}", row_label("w-many"));
+
+            // Timer stays inside the card right edge even with subagent metadata shown.
+            for id in ["w-one", "w-many"] {
+                let card = find(&rt, &format!("{prefix}/{id}")).unwrap();
+                let time = find(&rt, &format!("elapsed/{id}")).unwrap();
+                assert!(
+                    time[0] + time[2] <= card[0] + card[2] - 6.,
+                    "{prefix}/{id} at {width}: timer {time:?} overflows card {card:?}"
+                );
+            }
+        }
+    }
+}

@@ -479,12 +479,38 @@ fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
     Some(timing.elapsed(now))
 }
 
+/// Compact singular/plural metadata for active subagents working under a worker.
+fn subagent_text(worker: &Worker) -> Option<String> {
+    match worker.run.active_subagent_count() {
+        0 => None,
+        1 => Some("1 subagent".into()),
+        n => Some(format!("{n} subagents")),
+    }
+}
+
+fn subagent_indicator(text_value: &str, thread_id: &str, c: &Colors) -> El {
+    row()
+        .key(format!("subagents/{thread_id}"))
+        .h(18.)
+        .px(6.)
+        .gap(4.)
+        .items_center()
+        .radius(5.)
+        .continuous_corners()
+        .fill(c.pill)
+        .child(el().size(5., 5.).radius(3.).fill(c.working))
+        .child(label(text_value, BADGE, c.secondary))
+}
+
 /// The footer keeps the title clear of the model and clock, even on a narrow card.
 fn worker_footer(s: &State, worker: &Worker, status: &str, role: Option<&str>, c: &Colors) -> El {
     let mut footer = row().w_full().items_center().gap(6.)
         .child(activity::status_slot(&s.activity, status, 13., 14., c))
         .child(agent_line(s, worker, c));
     if let Some(role) = role { footer = footer.child(role_pill(role, c)); }
+    if let Some(subagents) = subagent_text(worker) {
+        footer = footer.child(subagent_indicator(&subagents, &worker.thread_id, c));
+    }
     footer = footer.child(el().grow(1.));
     if let Some(time) = elapsed_text(s, worker) {
         footer = footer.child(label(&time, CODE_META, c.muted)
@@ -556,6 +582,9 @@ fn worker_button(
     description.push(provider.to_string());
     if let Some(model) = worker.run.model.as_deref().filter(|m| !m.is_empty()) {
         description.push(model.to_string());
+    }
+    if let Some(subagents) = subagent_text(worker) {
+        description.push(subagents);
     }
     if let Some(time) = elapsed_text(s, worker) {
         description.push(time);
@@ -1537,6 +1566,9 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             let title = worker.task_title();
             let model = worker_model_label(worker);
             let provider = worker.run.driver_kind.as_deref().map_or("Unknown provider", driver_label);
+            let subagents = subagent_text(worker)
+                .map(|text| format!(" · {text}"))
+                .unwrap_or_default();
             let time = elapsed_text(s, worker).map(|t| format!(" · {t}")).unwrap_or_default();
             let selected = s.page == page;
             let confirming_delete = s.confirm_delete_worker.as_deref() == Some(worker.thread_id.as_str());
@@ -1639,7 +1671,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
                 .radius(8.).continuous_corners()
                 .hover_fill(if selected { c.active } else { c.well_hover })
                 .role("button")
-                .label(format!("{title} · {state} · {provider} · {model}{time}"))
+                .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
                 .focusable(true).cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| {
                     s.confirm_delete_worker = None;

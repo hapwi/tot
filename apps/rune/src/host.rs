@@ -102,6 +102,8 @@ pub struct Run {
     pub driver_kind: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub active_subagent_count: Option<usize>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -252,6 +254,9 @@ impl Run {
             .filter(|id| !id.trim().is_empty())
             .or_else(|| self.run_id.as_deref().filter(|id| !id.trim().is_empty()))
     }
+    pub fn active_subagent_count(&self) -> usize {
+        self.active_subagent_count.unwrap_or(0)
+    }
 }
 impl Channel {
     pub(super) fn merge_team_runs(&mut self) {
@@ -276,6 +281,9 @@ impl Channel {
                         && existing.title.len() > worker.title.len()
                     {
                         worker.title = existing.title.clone();
+                    }
+                    if worker.run.active_subagent_count.is_none() {
+                        worker.run.active_subagent_count = existing.run.active_subagent_count;
                     }
                     *existing = worker;
                 } else {

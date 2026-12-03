@@ -10,6 +10,7 @@ import type { TaskCheckVerifier } from "./task-checks.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
+import { appReferenceSchema } from "./shared/app-references.ts";
 import type { RoutineScheduler } from "./routines.ts";
 
 const capability = {
@@ -133,7 +134,7 @@ export const workerTools = [
         prompt: { type: "string" },
         timeZone: { type: "string" },
         schedule: { type: "object" },
-        apps: { type: "array" },
+        apps: { type: "array", items: appReferenceSchema, maxItems: 12 },
       },
       required: ["capability", "action"],
       additionalProperties: false,

@@ -257,6 +257,8 @@ test("HTTP-only worker guidance supplies a valid handoff shape and exact evidenc
   const toolsReply = await send(port, "/mcp", { id: 1, method: "tools/list" });
   const tools = (toolsReply.body.result as { tools: { name: string; description: string }[] })
     .tools;
+  const routine = (toolsReply.body.result as { tools: { name: string; inputSchema: { properties: { apps?: { items?: { type: string } } } } }[] }).tools.find(tool => tool.name === "tot_routine");
+  assert.equal(routine?.inputSchema.properties.apps?.items?.type, "object");
   assert.match(
     tools.find((tool) => tool.name === "tot_report")!.description,
     /result must be "passed", "failed" or "not-run"/,
