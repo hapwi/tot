@@ -646,7 +646,7 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
-    let row_h = if narrow { 44. } else { 32. };
+    let row_h = if s.embedded { 44. } else { 32. };
     let pad = if narrow { 4. } else { 10. };
     let mut nav = col()
         .key("channels")
@@ -964,15 +964,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     nav = nav.child(el().grow(1.));
 
     if shows_sidebar_footer(s) {
-        nav = nav.child(sidebar_footer(s, c, narrow));
+        nav = nav.child(sidebar_footer(s, c));
     }
     nav
 }
 
-fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
+fn sidebar_footer(s: &State, c: &Colors) -> El {
     use crate::desktop_surfaces::fleet::SidebarUpdateVisual;
 
-    let hit = if narrow { 44. } else { 32. };
+    let hit = if s.embedded { 44. } else { 32. };
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
@@ -1335,7 +1335,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         let mut lead = row()
             .key(format!("flight-project/{}", p.id))
             .w_full()
-            .min_h(if narrow { 44. } else { 36. })
+            .min_h(if s.embedded { 44. } else { 36. })
             .px(8.)
             .gap(9.)
             .items_center()
@@ -1432,7 +1432,7 @@ mod team_tests;
 
 /// The project roster. `dismiss` adds a Close control for the roster shown in place of the
 /// conversation (narrow windows, beside the Work area); the wide split keeps it permanently.
-fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, dismiss: bool) -> El {
+fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, dismiss: bool) -> El {
     let mut pane = col().key("project-team").w(width).h_full().role("region").label("Project team");
     if dismiss {
         pane = pane.on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
@@ -1456,15 +1456,10 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
         header = header.child(label(&active_count.to_string(), META, c.muted));
     }
     if dismiss {
-        let size = if compact { 44. } else { 28. };
+        let size = if s.embedded { 44. } else { 28. };
         header = header.child(el().grow(1.)).child(
-            el().key("close-team")
-                .size(size, size)
-                .center()
-                .radius(8.)
-                .continuous_corners()
-                .hover_fill(c.hover)
-                .focus_fill(c.hover)
+            well(el().key("close-team").size(size, size).center(), c, 8.)
+                .hover_fill(c.well_hover)
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .label("Close project team")
@@ -1475,7 +1470,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
         );
     }
     pane = pane.child(header);
-    let row_h = if compact { 52. } else { 44. };
+    let row_h = if s.embedded { 52. } else { 44. };
     let project = Page::Project(p.id.clone());
     let mut bot = row()
         .key("team-chat")
@@ -1961,15 +1956,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // the Work area, its tabs and this conversation's draft stay as they are.
         if !split && s.show_team {
             if work_beside {
-                let team = project_team(s, p, &c, bench_row - bench_width, false, true);
+                let team = project_team(s, p, &c, bench_row - bench_width, true);
                 let root = root.child(slot(team));
                 let root = if bench_split { root.child(work_space()).child(split_handle()) } else { root };
                 return finish(root, None);
             }
-            return finish(root.child(slot(project_team(s, p, &c, content_width, narrow, true))), None);
+            return finish(root.child(slot(project_team(s, p, &c, content_width, true))), None);
         }
         if split {
-            root = root.child(slot(project_team(s, p, &c, team_width, false, false)));
+            root = root.child(slot(project_team(s, p, &c, team_width, false)));
         }
     }
     let in_worker = matches!(s.page, Page::Worker { .. });
@@ -2014,7 +2009,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         header_col = header_col.child(recessed(
             row()
                 .key("open-project")
-                .h(if narrow { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { 28. })
                 .shrink()
                 .min_w(0.)
                 .role("button")
@@ -2198,13 +2193,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         heading = heading.child(capsule(
             row()
                 .key("open-team")
-                .h(if narrow { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { 28. })
                 .role("button")
                 .label("Show project team")
                 .focusable(true)
                 .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
                     s.show_team = true;
-                    tx.focus_when_shown("close-team", true);
+                    tx.focus_when_shown("close-team", false);
                 })
                 .child(glyph(&icons::IN_FLIGHT, 13., c.secondary))
                 .child(label("Team", NAV, c.text)),
@@ -2266,7 +2261,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(
             row()
                 .key("load-earlier")
-                .h(if narrow { 44. } else { 28. })
+                .h(if s.embedded { 44. } else { 28. })
                 .px(12.)
                 .gap(6.)
                 .items_center()
@@ -2331,7 +2326,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 bubble = bubble.child(
                     row()
                         .key(format!("more/{ident}"))
-                        .h(if narrow { 44. } else { 24. })
+                        .h(if s.embedded { 44. } else { 24. })
                         .mt(4.)
                         .ml(-6.)
                         .px(6.)
@@ -2425,7 +2420,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 &c,
                 column,
                 bubble_width,
-                narrow,
             ));
             rendered_entries += 1;
         }
@@ -2481,7 +2475,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(
                     row()
                         .key("jump-latest")
-                        .h(if narrow { 44. } else { 30. })
+                        .h(if s.embedded { 44. } else { 30. })
                         .px(12.)
                         .gap(6.)
                         .items_center()
@@ -2815,7 +2809,6 @@ fn outgoing_bubble(
     c: &Colors,
     column: f32,
     bubble_width: f32,
-    narrow: bool,
 ) -> El {
     let error = entry.error();
     let bubble = col()
@@ -2869,7 +2862,7 @@ fn outgoing_bubble(
         let action = |key: String, name: &'static str, primary: bool| {
             let node = row()
                 .key(key)
-                .h(if narrow { 36. } else { 26. })
+                .h(if s.embedded { 36. } else { 26. })
                 .px(10.)
                 .items_center()
                 .radius(8.)
