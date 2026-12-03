@@ -2,10 +2,15 @@
 
 ## Unreleased
 
-- Open all saved personas from a single sidebar destination, with direct chat and In flight still available. Chat headers have balanced padding in narrow desktop windows.
-- Expanding the Work area keeps mini chat closed until opened explicitly. In flight keeps worker rows flat under raised project headers.
-- Project bots can use the request’s Tot browser directly. Agents use web search first when available and turn to the browser when needed or requested.
-- Agent-posted screenshots load inline from their original chat message. Files and Changes use compact icon toolbars with readable filenames.
+Candidate: 1.4.1
+
+Find personas in one place, see agent screenshots in chat, and keep more room for files and diffs.
+
+- Open Personas from one sidebar button to see all saved personas and start a private chat. Active personas still appear in In flight.
+- Expanding the Work area leaves mini chat closed until you open it. In flight keeps worker rows flat beneath raised project headers.
+- Chat headers stay centered in narrow desktop windows. Files and Changes put their actions in compact icon toolbars beside Refresh.
+- Screenshots posted by agents display in chat when the original image is available on the Tot host.
+- Project bots can use Tot's browser on the device that sent the request. They use web search first when available, and open the browser when search falls short or you ask for it.
 
 ## 1.4.0 - 2026-12-03
 
