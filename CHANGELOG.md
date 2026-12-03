@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.84.1
+## 0.84.1 - 2026-12-03
+
+GitHub published release `467324921` as Latest stable from `cb8fce570d270653db87b7561dc946907fa9b1ed` with twelve verified assets. [Tot 0.84.1](https://github.com/hapwi/tot/releases/tag/v0.84.1)
 
 - The composer’s model picker has a recessed search field, matches model names with spaces or hyphens, and lifts the selected Access setting.
 - The Work area launcher shows project icons and keeps search visible above a compact, scrollable project list.
