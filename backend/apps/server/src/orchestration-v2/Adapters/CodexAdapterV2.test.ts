@@ -425,15 +425,6 @@ describe("CodexAdapterV2 runtime policy", () => {
         assert.equal(lead.sandboxPolicy?.type, "dangerFullAccess");
         const approvalLead = yield* build("tot-project-bot:calendar", "/tmp/other-project");
         assert.equal(approvalLead.sandboxPolicy?.type, "readOnly");
-        const contributor = yield* CodexAdapterV2.buildCodexTurnStartParams({
-          nativeThreadId: "native-contributor",
-          threadId: "thread:delegated-task:command%3Amcp%3Atest%3Adelegate-task%3Atot-team-" + "a".repeat(32),
-          codexInput: [{ type: "text", text: "Prepare the shared change." }],
-          runtimePolicy: { runtimeMode: "full-access", interactionMode: "default", cwd: "/tmp/shared" },
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.2-astra" },
-        });
-        assert.equal(contributor.approvalPolicy, "never");
-        assert.deepEqual(contributor.sandboxPolicy, { type: "readOnly", networkAccess: false });
         const unrelated = yield* build("project-worker", "/tmp/other-project");
         assert.equal(unrelated.approvalPolicy, "untrusted");
         const explicit = yield* build("tot-persona:day-planner", "/tmp/tot-persona-policy/workspace", "never");

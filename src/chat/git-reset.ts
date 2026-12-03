@@ -1,9 +1,25 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { localMain, projectGit } from "../../backend/packages/shared/src/projectGitSource.ts";
-import { containsMount } from "../../foundry/discard.ts";
 import type { Store } from "../store.ts";
 import type { ResetScope } from "./project-reset-intent.ts";
+
+/** A mount inside a worktree must never be removed with it. */
+function containsMount(path: string) {
+  if (process.platform === "linux") {
+    return readFileSync("/proc/self/mountinfo", "utf8").split("\n").some((line) => {
+      const mount = line.split(" ")[4]?.replace(/\\([0-7]{3})/g, (_, n: string) => String.fromCharCode(parseInt(n, 8)));
+      return mount === path || mount?.startsWith(path + "/");
+    });
+  }
+  const device = lstatSync(dirname(path)).dev;
+  function mounted(dir: string): boolean {
+    if (lstatSync(dir).dev !== device) return true;
+    return readdirSync(dir, { withFileTypes: true }).some((entry) =>
+      entry.isDirectory() && mounted(join(dir, entry.name)));
+  }
+  return mounted(path);
+}
 
 type Tree = { path: string; head?: string; branch?: string };
 async function trees(root: string): Promise<Tree[]> {
@@ -41,7 +57,7 @@ export async function resetGit(
   store: Store,
   key: string,
   root: string,
-  scope: Exclude<ResetScope, "foundry">,
+  scope: ResetScope,
   registered: readonly string[],
   guard: () => void,
   stop: (paths: string[]) => Promise<void>,

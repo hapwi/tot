@@ -1,5 +1,3 @@
-import { isManagedWorkspace } from "../backend/packages/shared/src/totManagedWorkspace.ts";
-import { openWorkspaceCredential, sealWorkspaceCredential } from "../backend/packages/shared/src/totWorkspaceCredential.ts";
 import { mintWorkerCapability } from "../src/worker-capability.ts";
 import { WorkerGateway } from "../src/worker-gateway.ts";
 import { T3 } from "../src/t3.ts";
@@ -165,6 +163,12 @@ test("project gateway preserves native tools and enforces signed environment, pr
       gateway,
     );
     return { status, ...result };
+  }
+  for (const claims of [
+    { sealedWorkspaceCredential: "retired" },
+    { threadId: "thread:delegated-task:command%3Amcp%3Aold%3Adelegate-task%3Atot-team-" + "a".repeat(32) },
+  ]) {
+    assert.equal((await request("tools/call", "native_tool", claims)).status, 403);
   }
   assert.deepEqual(
     (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
@@ -578,8 +582,6 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
     "createHmac",
     "readFileSync",
     "isTotConversationThread",
-    "isManagedWorkspace",
-    "sealWorkspaceCredential",
     "Effect",
     "Ref",
     "Context",
@@ -589,8 +591,6 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
     createHmac,
     (await import("node:fs")).readFileSync,
     policy.isTotConversationThread,
-    isManagedWorkspace,
-    sealWorkspaceCredential,
     Effect,
     Ref,
     Context,
@@ -635,11 +635,6 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
     ).nativeAuthorizationHeader,
     config.authorizationHeader,
   );
-  const managed = join(directory, "project-workspaces", "a".repeat(64), "b".repeat(64));
-  layer.set(config, "runtime-session", managed);
-  const managedClaims = JSON.parse(Buffer.from(saved.authorizationHeader.slice(7).split(".")[0], "base64url").toString());
-  assert.equal(managedClaims.nativeAuthorizationHeader, undefined);
-  assert.equal(openWorkspaceCredential(secret, managedClaims.sealedWorkspaceCredential), config.authorizationHeader);
   layer.set(config, "runtime-session", join(directory, "workspace"));
   assert.equal(saved.endpoint, "http://127.0.0.1:4317/chat/mcp");
   delete process.env.TOT_CHAT_GATEWAY_URL;

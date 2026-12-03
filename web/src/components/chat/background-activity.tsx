@@ -27,11 +27,6 @@ import {
   waitingForDelegation,
   type BackgroundActivityItem,
 } from "@/lib/chat/background-activity";
-import {
-  workspaceSummary,
-  workspaceThreads,
-  type WorkspaceGroup,
-} from "@/lib/chat/workspace-activity";
 import { cn } from "@/lib/utils";
 import { useCompanionMood } from "@/hooks/use-companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
@@ -46,14 +41,17 @@ import {
   personaThreads,
   personaWorkerActive,
 } from "@/lib/persona-presentation";
-import {
-  ProjectEntryPoints,
-  ProjectWorkspaceDetails,
-  nativeThreads,
-  projectWorkspaceGroups,
-} from "./project-workspace-activity";
 
 const subscribeNothing = () => () => {};
+
+/** Exact native threads in this chat's environment, keyed by thread id. */
+function nativeThreads(agents: readonly Agent[], environmentId: string | undefined) {
+  return new Map(
+    agents
+      .filter((agent) => Boolean(environmentId) && agent.environmentId === environmentId)
+      .map((agent) => [agent.threadId, agent]),
+  );
+}
 const noChat = () => null;
 
 /** A grouped activity row is working unless every member waits on the user or is paused. */
@@ -99,30 +97,16 @@ export function BackgroundActivity() {
         persona.projectBot && environmentId
           ? projectBotActivityAgents(persona, agents, environmentId)
           : undefined;
-      // A project's workspaces count only while their owner or contributors genuinely run, wait
-      // on the user, or wait for review; an idle board or an available preview is not activity.
-      const groups = persona.projectBot
-        ? projectWorkspaceGroups(persona, threads, agentsLive)
-        : [];
-      const managed = new Set((persona.teams ?? []).flatMap((team) => [
-        team.owner,
-        ...team.assignments.flatMap((task) =>
-          task.threadId && task.status !== "integrated" && task.status !== "withdrawn" ? [task.threadId] : [],
-        ),
-      ]));
-      for (const id of managed) groupedThreads.add(id);
-      const section = personaDetails(persona, agents, projectAgents, environmentId, managed);
-      const summary = workspaceSummary(groups);
+      const section = personaDetails(persona, agents, projectAgents, environmentId);
       if (persona.projectBot)
         for (const root of personaThreads(persona)) groupedThreads.add(root.threadId);
-      if (!section.active && !summary && !delivery.has(persona.id)) return [];
+      if (!section.active && !delivery.has(persona.id)) return [];
       for (const root of section.roots) groupedThreads.add(root.threadId);
       for (const id of section.workers.keys()) groupedThreads.add(id);
-      for (const id of workspaceThreads(groups)) groupedThreads.add(id);
-      return [{ persona, projectAgents, groups, summary, ...section }];
+      return [{ persona, projectAgents, ...section }];
     });
     return { sections, groupedThreads, threads };
-  }, [agents, agentsLive, delivery, environmentId, personas]);
+  }, [agents, delivery, environmentId, personas]);
   const sectionIds = new Set(sections.map(({ persona }) => persona.id));
   const { projection, run, local, rows } = chatActivityRows({
     chat,
@@ -211,7 +195,7 @@ export function BackgroundActivity() {
         )}
       </WorkingCard>
       {sections.map((section) => {
-        const { persona, groups: workspaces, summary, ...work } = section;
+        const { persona, ...work } = section;
         const isProject = persona.projectBot && persona.projectId;
         const key = isProject
           ? `project:${JSON.stringify([environmentId ?? null, persona.projectId])}`
@@ -222,16 +206,14 @@ export function BackgroundActivity() {
           persona.projectBot && persona.name.toLowerCase() === name.toLowerCase()
             ? `${persona.name} project`
             : persona.name;
-        // A project whose bot rests keeps its card only for live workspace work; the label and
-        // mood then describe that work instead of claiming the bot is working.
         const extraWorking = Boolean(extra && groupWorking(extra.members));
         const request = work.roots.find((root) => root.attention)?.attention ??
           [...work.workers.values()].find((worker) => worker.attention)?.attention;
         const busy = work.roots.some((root) => root.working && !root.attention) ||
           [...work.workers.values()].some((worker) => !worker.attention && !worker.paused) ||
-          extraWorking || Boolean(summary?.working);
-        const label = attentionLabel(request) ?? (summary?.attention ? summary.label : null) ??
-          (extra?.row.attention ? extra.row.label : null) ?? delivery.get(persona.id)?.label ?? summary?.label ??
+          extraWorking;
+        const label = attentionLabel(request) ??
+          (extra?.row.attention ? extra.row.label : null) ?? delivery.get(persona.id)?.label ??
           (busy ? `${persona.name} is working` : work.waiting ? "Waiting for worker results" :
             [...work.workers.values()].some((worker) => worker.paused) ? "Worker paused" : extra?.row.label ?? "Working");
         return (
@@ -242,7 +224,7 @@ export function BackgroundActivity() {
             label={label}
             avatar={<PersonaIcon persona={persona} className="size-4 shrink-0 rounded-sm" />}
             attention={
-              Boolean(request || summary?.attention || extra?.row.attention)
+              Boolean(request || extra?.row.attention)
             }
             animate={animate}
             mood={busy ? mood : "idle"}
@@ -250,27 +232,17 @@ export function BackgroundActivity() {
             {(close) => (
               <>
                 {stale}
-                {(work.active || workspaces.length > 0 || work.roots.some((root) => root.queued)) && (
+                {(work.active || work.roots.some((root) => root.queued)) && (
                   <PersonaActivityDetails
                     {...work}
                     persona={persona}
                     environmentId={environmentId}
                     close={close}
                     onAgentAction={onAgentAction}
-                    workspaces={workspaces}
                     threads={threads}
                   />
                 )}
                 {extra && details(extra.members, close)}
-                {isProject && (
-                  <ProjectEntryPoints
-                    persona={persona}
-                    close={close}
-                    preview={Boolean(
-                      persona.hasWorkspacePreview || workspaces.some((group) => group.preview),
-                    )}
-                  />
-                )}
               </>
             )}
           </WorkingCard>
@@ -338,7 +310,6 @@ function personaDetails(
   agents: Agent[],
   projectAgents?: Agent[],
   environmentId?: string,
-  managed: ReadonlySet<string> = new Set(),
 ) {
   const roots = persona.projectBot
     ? personaThreads(persona).map((root) => {
@@ -350,11 +321,11 @@ function personaDetails(
       })
     : personaActivityThreads(persona);
   const rootIds = new Set(roots.map((root) => root.threadId));
-  const activeWorkers = personaActivityWorkers(persona.workers).filter((worker) => !managed.has(worker.threadId));
+  const activeWorkers = personaActivityWorkers(persona.workers);
   const children =
     projectAgents?.filter(
       (agent) =>
-        !managed.has(agent.threadId) && !rootIds.has(agent.threadId) &&
+        !rootIds.has(agent.threadId) &&
         (personaWorkerActive(agent.status) || agent.attention || isPausedWorker(agent)),
     ) ??
     (environmentId
@@ -392,9 +363,6 @@ function personaDetails(
   };
 }
 
-/** Workspace rows whose native run can still be paused or resumed from the card. */
-const controllable = new Set(["working", "waiting", "queued", "attention", "paused"]);
-
 function PersonaActivityDetails({
   persona,
   roots,
@@ -403,7 +371,6 @@ function PersonaActivityDetails({
   environmentId,
   close,
   onAgentAction,
-  workspaces = [],
   threads,
 }: ReturnType<typeof personaDetails> & {
   persona: PersonaSummary;
@@ -411,14 +378,11 @@ function PersonaActivityDetails({
   environmentId?: string;
   close: () => void;
   onAgentAction: (agent: Agent) => Promise<void>;
-  /** Named workspaces; their owner and contributors appear only beneath their heading. */
-  workspaces?: WorkspaceGroup[];
   threads?: ReadonlyMap<string, Agent>;
 }) {
   const navigation = useContext(LocalNavigationContext);
   const { pending, error, act } = useActivityAction(onAgentAction);
-  const claimed = workspaceThreads(workspaces);
-  const listed = [...workers.values()].filter((worker) => !claimed.has(worker.threadId));
+  const listed = [...workers.values()];
   const agentFor = (threadId: string) =>
     projectAgents?.find((agent) => agent.threadId === threadId) ??
     workers.get(threadId)?.agent ??
@@ -494,30 +458,6 @@ function PersonaActivityDetails({
           </span>
         </button>
       ))}
-      {workspaces.length > 0 && (
-        <ProjectWorkspaceDetails
-          groups={workspaces}
-          agentFor={agentFor}
-          disabled={!navigation || !environmentId}
-          rowClassName={personaThreadRow}
-          onOpen={visit}
-          onOpenPreview={
-            navigation?.workspacePreview && projectId
-              ? () => {
-                  close();
-                  navigation.workspacePreview!(projectId);
-                }
-              : undefined
-          }
-          action={(row, agent) =>
-            agent?.ownedByTot &&
-            agent.runId && (!row.runId || row.runId === agent.runId) &&
-            controllable.has(row.tone) && (
-              <ActivityCardDetails agent={agent} title={row.title} pending={pending} act={act} />
-            )
-          }
-        />
-      )}
       {persona.projectBot && listed.length > 0 && (
         <span className="px-2 pt-1.5 text-ui-xs font-medium text-muted-foreground">
           {listed.length === 1 ? "Worker" : `${listed.length} workers`}

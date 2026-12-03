@@ -1,11 +1,7 @@
 import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
-import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
 import { freshProjectCommit } from "@t3tools/shared/projectGitSource";
-import { assertSeparateManagedWorkspace, managedWorkspaceRoot } from "@t3tools/shared/totManagedWorkspace";
 import {
   CommandId,
   type RunId,
@@ -1404,11 +1400,11 @@ const make = Effect.gen(function* () {
             : taskStatusForRun(taskResultRun ?? childRun) === "queued"
               ? "queued"
               : "running";
-      const failure =
+      const providerFailure =
         status === "failed"
           ? latestRootProviderFailure(taskResultRun ?? childRun ?? null, childProjection.turnItems)
           : null;
-      const usageLimitResetAt = failure?.class === "usage_limit" ? failure.resetAt : null;
+      const usageLimitResetAt = providerFailure?.class === "usage_limit" ? providerFailure.resetAt : null;
       const derivedResult =
         task.result !== null
           ? task.result
@@ -2032,27 +2028,6 @@ const make = Effect.gen(function* () {
           input.interactionMode,
         );
         let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-        if (input.isolation === "managed") {
-          const secret = process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
-          if (!secret || !process.env.TOT_CHAT_GATEWAY_URL ||
-              !scope.thread.threadId.startsWith("tot-project-bot:") || input.predecessorTaskId)
-            return yield* failure("invalid_request", "A Tot project bot can create a managed workspace for a new assignment.");
-          const path = join(
-            managedWorkspaceRoot(secret, parent.thread.projectId),
-            createHash("sha256").update(commandId).digest("hex"),
-          );
-          if (!isRetryOfAcceptedDelegation) {
-            const project = yield* requireProject(parent.thread.projectId);
-            yield* Effect.tryPromise({
-              try: () => {
-                assertSeparateManagedWorkspace(project.workspaceRoot, path);
-                return mkdir(path, { recursive: true, mode: 0o700 });
-              },
-              catch: () => failure("invalid_request", "Could not create the private project workspace."),
-            });
-            workspaceStrategy = { type: "existing_worktree", worktreePath: path };
-          }
-        }
         if ((input.isolation === "worktree" || input.predecessorTaskId !== undefined) && !isRetryOfAcceptedDelegation) {
           const project = yield* requireProject(parent.thread.projectId);
           let cwd = parent.thread.worktreePath ?? project.workspaceRoot;

@@ -81,7 +81,7 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
-Find the current desktop installers on the [latest stable release](https://github.com/hapwi/tot/releases/latest). [Foundry](foundry/README.md) adds shared project workspaces, versioned handoffs and a combined development preview. Tot supports an ongoing conversation, durable project knowledge, project threads, local file and Git views, and pull request and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation before in-app updates can select official stable releases. iPhone uses independent development builds.
+Find the current desktop installers on the [latest stable release](https://github.com/hapwi/tot/releases/latest). Tot supports an ongoing conversation, durable project knowledge, project threads, local file and Git views, and pull request and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation before in-app updates can select official stable releases. iPhone uses independent development builds.
 
 - Optional built-in Tailscale hosting gives the Tot host its own private HTTPS address. Connecting devices keep using Tailscale and pair with the same host. See [private connections](docs/private-network.md).
 - Threads shows project work and its current activity. Result cards open the exact worker run. Follow-ups retain their next step, and routines are available in Settings.

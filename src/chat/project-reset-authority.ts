@@ -1,0 +1,113 @@
+import { createHash } from "node:crypto";
+import { actingFor, type ActingFor } from "../acting-for.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
+import { selectedChatProject } from "../shared/chat-recipients.ts";
+import { isRecord } from "../shared/json.ts";
+import type { ChatMessage, ChatProjection, ChatRun } from "./contracts.ts";
+import type { T3ChatCoordinator } from "./coordinator.ts";
+import { projectBotOriginRun } from "./project-bots.ts";
+import { projectResetIntent } from "./project-reset-intent.ts";
+
+// Destructive project cleanup is authorized only by the user's original chat message.
+async function verifiedProjectBotInput(
+  chat: Pick<T3ChatCoordinator, "rpc" | "session" | "store">,
+  binding: (ActingFor & { stopped: boolean }) | null,
+  projection: ChatProjection,
+  run: ChatRun,
+) {
+  const session = chat.session();
+  if (!session || !binding || binding.stopped || binding.route !== "persona" ||
+      !binding.messageId || !binding.projectId || binding.threadId !== projection.thread.id ||
+      binding.projectId !== projection.thread.projectId || binding.environmentId !== session.environmentId)
+    return null;
+  const { environmentId, originId, threadId: owner, messageId } = binding;
+  const target = { environmentId, threadId: owner, messageId };
+  const main = await chat.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
+  const message = main.messages.find((item) => item.id === originId);
+  if (!message || main.thread.id !== session.threadId || main.thread.archivedAt || main.thread.deletedAt)
+    return null;
+  const composerKey = "project-bot-input:" + originId;
+  const receipt = chat.store.get<string>(composerKey);
+  const text = userRequestText(message, session, binding, receipt);
+  if (!text) return null;
+  const assertCurrent = () => {
+    const live = chat.session();
+    if (!live || live.id !== session.id || live.epoch !== session.epoch ||
+        live.threadId !== session.threadId || live.environmentId !== environmentId ||
+        chat.rpc.runtime().environmentId !== environmentId ||
+        JSON.stringify(actingFor(chat.store, target)) !== JSON.stringify(binding) ||
+        chat.store.get("stopped-run:" + run.id) ||
+        chat.store.get("task-closed:" + originId) ||
+        chat.store.get<string>(composerKey) !== receipt || continuationGate(chat.store, originId))
+      throw new Error("The original chat instruction changed or is held.");
+  };
+  return { session, binding, target, text, main, message, assertCurrent };
+}
+
+export async function resolveResetAuthority(...args: Parameters<typeof verifiedProjectBotInput>) {
+  const verified = await verifiedProjectBotInput(...args);
+  const scope = verified && projectResetIntent(verified.text);
+  if (!verified || !scope) throw new Error("Specify whether to remove all Git worktrees or delete all local branches except main.");
+  const [, , projection, run] = args;
+  if (hasPendingProjectDecision(projection, run.id, projectBotOriginRun(projection, run.id)?.id) ||
+      hasPendingProjectDecision(verified.main, verified.message.runId)) throw new Error("Resolve the open project decision first.");
+  verified.assertCurrent();
+  const key = createHash("sha256").update(JSON.stringify([verified.session.id, verified.binding.environmentId,
+    verified.message.id, scope])).digest("hex");
+  return { scope, key, assertCurrent: verified.assertCurrent };
+}
+
+const composerNote = /\n\n<tot-act-as>([^\n]{1,16000})<\/tot-act-as>\s*$/;
+
+function userRequestText(
+  message: ChatMessage,
+  session: NonNullable<ReturnType<T3ChatCoordinator["session"]>>,
+  persona: ActingFor,
+  composerReceipt: string | null,
+) {
+  if (
+    message.threadId !== session.threadId || message.role !== "user" ||
+    message.createdBy !== "user" || typeof message.text !== "string" || message.senderThreadId
+  ) return null;
+  const note = composerNote.exec(message.text);
+  const text = note ? message.text.slice(0, note.index) : message.text;
+  if (message.creationSource === "web" || message.creationSource === "mobile") {
+    const selectedProject = selectedChatProject(message.text);
+    return !selectedProject || selectedProject === persona.projectId ? text : null;
+  }
+  if (message.creationSource !== "server" || !note || !composerReceipt) return null;
+  const recorded: unknown = JSON.parse(composerReceipt);
+  const recipient: unknown = JSON.parse(note[1]!);
+  if (!Array.isArray(recorded) || !isRecord(recipient)) return null;
+  const [sessionId, epoch, environmentId, , personaId, submittedText] = recorded;
+  // The authenticated project composer records the original recipient and text before the
+  // signed user fact is delivered. Other server-authored user-shaped messages are not input.
+  return sessionId === session.id && epoch === session.epoch &&
+    environmentId === session.environmentId && typeof personaId === "string" && personaId &&
+    recipient.invoke === personaId && persona.dispatch === "act-as-pending:" + personaId &&
+    submittedText === text ? text : null;
+}
+
+export function hasPendingProjectDecision(
+  projection: ChatProjection,
+  ...runIds: (string | null | undefined)[]
+) {
+  if (!Array.isArray(projection.runtimeRequests)) return true;
+  const scope = new Set(runIds.filter((id): id is string => typeof id === "string" && !!id));
+  return projection.runtimeRequests.some((request) => {
+    if (request.status !== "pending") return false;
+    // Native requests are keyed by an execution node, not a run. Old completed
+    // executions can retain pending entries even when they don't own this release.
+    const node = projection.nodes?.find((item) => item.id === request.nodeId);
+    const legacyRun = Reflect.get(request, "runId");
+    const turn = request.providerTurnId &&
+      projection.providerTurns?.find((item) => item.id === request.providerTurnId);
+    const attempt = turn && projection.attempts?.find((item) => item.id === turn.runAttemptId);
+    const owner = node?.runId ?? projection.runs?.find((run) =>
+      run.rootNodeId === (node?.rootNodeId ?? request.nodeId))?.id ??
+      (attempt ? attempt.runId : null) ??
+      (typeof legacyRun === "string" && legacyRun ? legacyRun : null);
+    // An unidentified request still fails closed. Only proven unrelated runs are ignored.
+    return !owner || scope.has(owner);
+  });
+}

@@ -1,17 +1,7 @@
 import { checkoutDevCommand } from "./project-files-tool.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
-import { projectPreviewTool, projectReviewTool } from "./shared-project-work.ts";
-import { projectReview } from "../../foundry/project-review.ts";
-import { recordFoundryAuditPage } from "./foundry-audit-progress.ts";
-import { resolveResetAuthority, hasPendingPublicationReview, resolveProjectBotDiscardAuthority, resolveProjectBotPublicationAuthority } from "./foundry-publication-authority.ts";
-import { managedWorkspaceRoot } from "../../backend/packages/shared/src/totManagedWorkspace.ts";
-import { previewCommandAction, previewCommands } from "../../foundry/commands.ts";
-import { previewServices } from "../../foundry/processes.ts";
-import { preferredPreviewBoard, previewBoards, previewStatus } from "../../foundry/preview.ts";
-import { canContinueReview, isManagedTeamRoot } from "../../foundry/workspace.ts";
-import { checkpointLocalWork } from "../../foundry/local-checkpoints.ts";
-import { localWorkerKey, type LocalWorker } from "./local-worker-checkpoints.ts";
-import { projectTeams, projectTeamTitle, teamSummary, workspaceDiscussion } from "./shared-project-work.ts";
+import { projectDevServerTool } from "./project-dev-server-tool.ts";
+import { resolveResetAuthority, hasPendingProjectDecision } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { ownerRequestId } from "../request-owner.ts";
@@ -137,7 +127,6 @@ export class NativeMcp {
   catalogs = new CatalogMemory();
   /** Requests whose first browser call already waited for a late device link. */
   private linkWaits = new Set<string>();
-  private managedProjectStarts = new Map<string, Promise<McpResult>>();
   private childStates = new Map<
     string,
     { sessionId: string; status: string; taskId: string; runId: string | null }
@@ -230,8 +219,7 @@ export class NativeMcp {
       return catalog;
     return [
       projectWorkersTool,
-      projectPreviewTool,
-      projectReviewTool,
+      projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
       ...catalog
@@ -240,10 +228,7 @@ export class NativeMcp {
           if (tool.name === "delegate_task")
             return {
               ...tool,
-              description: "Start a native worker in the project's shared local folder with inherited access. Give teammates distinct file responsibilities. A worker handles its own dependency setup and tests. Send related follow-ups to the same worker. Use managed only for an existing private Foundry board or an explicit isolated snapshot request; a committed Git predecessor uses a worktree.",
-              inputSchema: { ...tool.inputSchema, properties: { ...(isRecord(tool.inputSchema?.properties) ? tool.inputSchema.properties : {}),
-                parallel: { type: "boolean", description: "Start an independent assignment alongside active workers. With explicit managed isolation, use a stable clientRequestId for its separate board." },
-              } },
+              description: "Start a native worker in the project's shared local folder with inherited access. Give teammates distinct file responsibilities. A worker handles its own dependency setup and tests. Send related follow-ups to the same worker. Use worktree isolation for independent writers; a committed Git predecessor uses a worktree.",
             };
           if (tool.name !== "t3_thread_send") return tool;
           const send = withoutDeliveryMode(tool);
@@ -254,9 +239,9 @@ export class NativeMcp {
             ...send,
             ...(schema ? { inputSchema: { ...schema, properties: {
               ...properties,
-              afterCurrent: { type: "boolean", description: "Queue additional work on this request's existing Foundry owner. Omit for an immediate correction." },
+              afterCurrent: { type: "boolean", description: "Queue additional work on this request's existing worker. Omit for an immediate correction." },
             } } } : {}),
-            description: "Send only the changed instruction to the exact existing worker. By default steer or start immediately. Set afterCurrent for additional steps that should run after the current turn in the same Foundry workspace. Never resume a stopped worker.",
+            description: "Send only the changed instruction to the exact existing worker. By default steer or start immediately. Set afterCurrent for additional steps that should run after the current turn. Never resume a stopped worker.",
           };
         }),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
@@ -719,12 +704,11 @@ export class NativeMcp {
       claims.threadId.startsWith("tot-project-bot:");
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
-    const previewCommand = projectBot && name === projectPreviewTool.name;
+    const previewCommand = projectBot && name === projectDevServerTool.name;
     const reset = projectBot && name === projectResetTool.name;
-    const foundryReview = reset || (projectBot && name === projectReviewTool.name);
     const workers = projectBot && name === projectWorkersTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand && !foundryReview)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !workers && !workerControl && !previewCommand && !reset)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -758,8 +742,7 @@ export class NativeMcp {
       throw new Error(
         "The worker's result wakes this thread automatically. Use the dispatch roster for status, or refresh it with tot_project_workers when needed.",
       );
-    if (foundryReview && activeRun) {
-      const runtime = this.chat.rpc.runtime();
+    if (reset && activeRun) {
       const env = this.chat.requireSession().environmentId;
       const threadId = projection.thread.id;
       const request = projectBotBinding(this.chat.store, env, projection, activeRun.id);
@@ -774,137 +757,47 @@ export class NativeMcp {
             this.chat.store.get(`stop:${live.originId}`) ||
             continuationGate(this.chat.store, live.originId) ||
             this.chat.store.get(`report-only:${live.originId}`) ||
-            (!["list", "audit"].includes(String(args.action)) && projection.thread.interactionMode === "plan") ||
+            projection.thread.interactionMode === "plan" ||
             (originId && (this.chat.store.get(`stop:${originId}`) ||
               continuationGate(this.chat.store, originId))))
-          throw new Error("This project review is unavailable, stopped or held.");
+          throw new Error("This project cleanup is unavailable, stopped or held.");
       };
       guardReview();
-      if (reset) {
-        if (Object.keys(args).length) throw new Error("Reset uses the scope in the original message.");
-        const authority = await resolveResetAuthority(this.chat, request, await this.childScope(claims, true), activeRun);
-        const current = () => {
-          guardReview();
-          authority.assertCurrent();
-          const ceilings = [this.chat.requireSession().selection.runtimeMode, this.chat.store.get("chat-access-ceiling")];
-          if (projection.thread.runtimeMode !== "full-access" || ceilings.some((mode) => mode != null && mode !== "full-access"))
-            throw new Error("Project reset requires full access.");
-        };
-        const refresh = async () => {
-          const live = await this.childScope(claims, true);
-          const binding = projectBotBinding(this.chat.store, env, live, activeRun.id);
-          if (live.thread.runtimeMode !== "full-access" || live.thread.interactionMode === "plan" ||
-              binding?.originId !== request?.originId || binding?.dispatch !== request?.dispatch ||
-              !live.runs.some((r) => r.id === activeRun.id && r.providerThreadId === activeRun.providerThreadId &&
-                ["preparing", "starting", "running", "waiting"].includes(r.status)) ||
-              (await resolveResetAuthority(this.chat, binding, live, activeRun)).key !== authority.key)
-            throw new Error("The project cleanup instruction changed.");
-          current();
-        };
-        const value = await runProjectReset(this.chat, { environmentId: env, projectId: project!.id,
-          root: project!.workspaceRoot, managedRoot: managedWorkspaceRoot(runtime.secretFile, project!.id), threadId }, authority, current, refresh);
-        return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
-      }
-      const discardedPauses = new Map<string, { threadId: string; runId: string; receipt: string }[]>();
-      const value = await projectReview(this.chat.store, {
-        environmentId: env, projectId: project!.id, root: project!.workspaceRoot,
-        threadId, runId: activeRun.id, botThreads: this.chat.actAs!.threadIdsOf(bot!.id),
-        managedRoot: managedWorkspaceRoot(runtime.secretFile, project!.id),
-      }, args, guardReview, async () => {
-        const current = await this.childScope(claims, true);
-        const run = current.runs.find((run) => run.id === activeRun.id);
-        const live = projectBotBinding(this.chat.store, env, current, activeRun.id);
-        if (!run || run.providerThreadId !== activeRun.providerThreadId ||
-            !["preparing", "starting", "running", "waiting"].includes(run.status) ||
-            current.thread.interactionMode === "plan" || !live || live.stopped ||
-            live.originId !== request?.originId || live.dispatch !== request?.dispatch)
-          throw new Error("The project review request changed.");
-      }, async () => resolveProjectBotPublicationAuthority(
-        this.chat, request, await this.childScope(claims, true), activeRun,
-      ), async (selectedOwner, paused) => {
-        const shell = await this.chat.rpc.shellSnapshot();
+      if (Object.keys(args).length) throw new Error("Reset uses the scope in the original message.");
+      const authority = await resolveResetAuthority(this.chat, request, await this.childScope(claims, true), activeRun);
+      const current = () => {
         guardReview();
-        return (board) => {
-          let pausedOwner = false;
-          const pauses = [];
-          for (const worker of shell.threads) {
-            if (worker.id !== board.owner && worker.worktreePath !== board.checkout) continue;
-            const stop = worker.latestRunId && this.chat.store.get(`stopped-run:${worker.latestRunId}`);
-            const disposable = args.action === "discard" && pausedForDiscard(stop,
-              { ...worker, status: worker.activityRunStatus ?? worker.status }, request?.originId, paused ? worker.id : selectedOwner);
-            if (disposable && worker.latestRunId) {
-              if (worker.id === board.owner) pausedOwner = true;
-              pauses.push({ threadId: worker.id, runId: worker.latestRunId, receipt: JSON.stringify(stop) });
-            }
-            if (stop && !disposable)
-              return "A worker was explicitly paused or stopped in this workspace.";
-            if (worker.activeRunId || worker.pendingRuntimeRequest ||
-                ["preparing", "starting", "running", "waiting", "queued"].includes(worker.activityRunStatus ?? worker.status))
-              return "A worker still has active or queued work in this workspace.";
-          }
-          discardedPauses.set(board.checkout, pauses);
-          return paused === "only" && !pausedOwner ? "This workspace has no paused owner." : null;
-        };
-      }, async (projectWide) => resolveProjectBotDiscardAuthority(
-        this.chat, request, await this.childScope(claims, true), activeRun, projectWide,
-      ), async () => {
-        const roster = await controlProjectWorker(this.chat, { action: "list", projectId: project!.id },
-          guardReview, threadId);
-        if (!("workers" in roster) || !Array.isArray(roster.workers))
-          throw new Error("The current worker roster is unavailable.");
-        return discardWorkerCandidates(roster.workers, projection, request!.messageId!);
-      }, board => {
-        for (const pause of discardedPauses.get(board.checkout) ?? []) {
-          const key = `stopped-run:${pause.runId}` as const;
-          const stop = this.chat.store.get(key);
-          if (!stop || typeof stop !== "object" || JSON.stringify(stop) !== pause.receipt) continue;
-          this.chat.store.set(key, { ...stop, stopMode: "stop" });
-          const history = this.chat.store.get("paused-agents", []);
-          this.chat.store.set("paused-agents", history.filter(agent => agent.threadId !== pause.threadId ||
-            agent.runId !== pause.runId || agent.environmentId !== env));
-        }
-      });
-      if (request?.originId && args.action === "audit" && !args.snapshot && !args.snapshots &&
-          !args.owner && !args.path && "nextAudit" in value && value.nextAudit !== undefined)
-        recordFoundryAuditPage(this.chat.store, this.chat.requireSession(), threadId,
-          request.originId, value.nextAudit);
-      if ("pullRequest" in value && value.pullRequest) {
-        const url = value.pullRequest.url;
-        try {
-          const link = await this.client(claims).rpc("tools/call", {
-            name: "link_pull_request", arguments: { url },
-          });
-          if (isRecord(link) && link.isError) throw new Error("Link refused");
-        } catch {
-          const result = { ...value, linkPending: true };
-          return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
-        }
-      }
+        authority.assertCurrent();
+        const ceilings = [this.chat.requireSession().selection.runtimeMode, this.chat.store.get("chat-access-ceiling")];
+        if (projection.thread.runtimeMode !== "full-access" || ceilings.some((mode) => mode != null && mode !== "full-access"))
+          throw new Error("Project reset requires full access.");
+      };
+      const refresh = async () => {
+        const live = await this.childScope(claims, true);
+        const binding = projectBotBinding(this.chat.store, env, live, activeRun.id);
+        if (live.thread.runtimeMode !== "full-access" || live.thread.interactionMode === "plan" ||
+            binding?.originId !== request?.originId || binding?.dispatch !== request?.dispatch ||
+            !live.runs.some((r) => r.id === activeRun.id && r.providerThreadId === activeRun.providerThreadId &&
+              ["preparing", "starting", "running", "waiting"].includes(r.status)) ||
+            (await resolveResetAuthority(this.chat, binding, live, activeRun)).key !== authority.key)
+          throw new Error("The project cleanup instruction changed.");
+        current();
+      };
+      const value = await runProjectReset(this.chat, { environmentId: env, projectId: project!.id,
+        root: project!.workspaceRoot, threadId }, authority, current, refresh);
       return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
     }
     if (previewCommand) {
       const project = (await this.chat.rpc.projectSnapshot()).find(
         (p) => p.id === projection.thread.projectId,
       );
-      const env = this.chat.rpc.runtime().environmentId;
-      if (!project || !env) throw new Error("Project unavailable.");
-      const bot = this.chat.actAs?.threadOwner(projection.thread.id);
-      const owners = bot ? this.chat.actAs!.threadIdsOf(bot.id) : [projection.thread.id];
-      const boards = previewBoards(this.chat.store, env, project.id, owners);
+      if (!project) throw new Error("Project unavailable.");
       if (args.action === "open") {
         const url = typeof args.url === "string" ? URL.parse(args.url) : null;
         if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
           throw new Error("Choose a verified project dev URL.");
         const pages = await this.chat.terminals.pages(undefined, new Set(), undefined, project.id);
-        const urls = pages.map((page) => page.url);
-        for (const board of boards) {
-          const preview = previewStatus(this.chat.store, board);
-          if (!preview?.current) continue;
-          for (const service of previewServices(preview.path)) {
-            if (service.state === "running" && service.url) urls.push(service.url);
-          }
-        }
-        if (!urls.some((address) => URL.parse(address)?.origin === url.origin))
+        if (!pages.some((page) => URL.parse(page.url)?.origin === url.origin))
           throw new Error("That server is not a running preview of this project. Check its terminal output and available pages.");
         if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
           const clientId = this.browserClient(this.childBrowserRoute(projection, claims));
@@ -915,45 +808,15 @@ export class NativeMcp {
         name = "tot_browser_open";
         args = { url: url.href, open: true };
       } else {
-        const scripts = await this.chat.rpc.previewScripts(project);
-        const preferred = preferredPreviewBoard(this.chat.store, boards);
-        const selected =
-          typeof args.owner === "string"
-            ? boards.find((b) => b.owner === args.owner)
-            : preferred;
+        if (args.action !== "commands") throw new Error("Use commands or open.");
         assertCurrent();
-        if (args.owner !== undefined && (typeof args.owner !== "string" || !selected))
-          throw new Error("Unknown workspace owner.");
-        if (args.action !== "commands" && !selected)
-          throw new Error(
-            "Choose the Foundry preview owner from commands. Use tot_terminal when the requested server belongs to an ordinary project checkout.",
-          );
-        const defaultOwner = preferred?.owner ?? null;
-        const listAll = args.action === "commands" && args.owner === undefined && boards.length !== 1;
-        const value = selected && !listAll
-          ? {
-              defaultOwner,
-              owner: selected.owner,
-              ...await previewCommandAction(this.chat.store, selected, project.workspaceRoot, scripts, args),
-            }
-          : {
-              defaultOwner,
-              workspaces: boards.map((b) => ({
-                owner: b.owner,
-                title: projectTeamTitle(b),
-                services: previewServices(previewStatus(this.chat.store, b)?.path ?? ""),
-                commands: previewCommands(this.chat.store, b, scripts),
-              })),
-            };
-        const result = args.action === "commands"
-          ? { ...value, checkout: { root: project.workspaceRoot, terminal: "tot_terminal", ...await checkoutDevCommand(this.chat.store, project.id).catch(() => null), guidance: "For a checkout dev server, inspect the manifest and lockfile with tot_project_files. Use vp run dev for Vite+ and the declared manager for dependencies. Start the requested command with tot_terminal from this project. No workspace owner is needed." } }
-          : value;
+        const result = { checkout: { root: project.workspaceRoot, terminal: "tot_terminal", ...await checkoutDevCommand(this.chat.store, project.id).catch(() => null), guidance: "Inspect the manifest and lockfile with tot_project_files. Use vp run dev for Vite+ and the declared manager for dependencies. Start the requested command with tot_terminal from this project." } };
         return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
     }
     if (workers) {
       if ((args.view !== undefined && (args.view !== "activity" || Object.keys(args).length !== 1)) ||
-          Object.keys(args).some((key) => !["owner", "before", "view"].includes(key)))
+          Object.keys(args).some((key) => key !== "view"))
         throw new Error("The worker list uses this project's identity.");
       if (!activeRun) throw new Error("The project bot run is no longer active.");
       const environment = this.chat.requireSession().environmentId;
@@ -1078,9 +941,6 @@ export class NativeMcp {
           current.thread.lineage.parentThreadId !== projection.thread.id
         )
           throw new Error("The live thread is outside this project assignment.");
-        const team = teamSummary(this.chat.store, this.chat.requireSession().environmentId, current.thread.worktreePath);
-        if (team?.owner === threadId && !team.completed)
-          throw new Error("Keep the integration owner open until its shared checkout has a completed local review.");
         const state = nativeSettlementState(current);
         if (state === "deferred")
           throw new Error("Keep this worker open while it has work, a pending decision, or a keep-active setting.");
@@ -1182,7 +1042,7 @@ export class NativeMcp {
           throw new Error("The worker is paused. Use tot_worker_control to resume it when the user asks.");
         if (stop || this.chat.store.get(`closed-worker:${this.chat.requireSession().environmentId}:${thread.id}`))
           throw new Error("This worker is stopped or unavailable.");
-        if (hasPendingPublicationReview(worker, latest?.id))
+        if (hasPendingProjectDecision(worker, latest?.id))
           throw new Error("The worker has a pending decision.");
         const queued = runs.filter((run) => run.status === "queued");
         if (queued.some((run) => run.queueHeld) || (queued.length && (!latest || terminalRunStatuses.has(latest.status))))
@@ -1192,16 +1052,10 @@ export class NativeMcp {
           const env = this.chat.requireSession().environmentId;
           const binding = actingFor(store, { environmentId: env, threadId: thread.id });
           const request = bot?.sourceWorkId;
-          const board = teamSummary(store, env, thread.worktreePath);
-          const local = store.get<LocalWorker>(localWorkerKey(env, thread.id));
-          const sameLocalWorker = local?.parent === projection.thread.id && local.projectId === thread.projectId;
           if (!request || !thread.projectId || !binding || binding.stopped ||
               binding.projectId !== thread.projectId ||
               continuationGate(store, binding.originId) ||
-              ownerRequestId(store, request) !== ownerRequestId(store, binding.originId) ||
-              (!sameLocalWorker && (typeof thread.worktreePath !== "string" ||
-              !isManagedTeamRoot(managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, thread.projectId), thread.worktreePath))) ||
-              (board?.completed && !canContinueReview(store, board)))
+              ownerRequestId(store, request) !== ownerRequestId(store, binding.originId))
             throw new Error("This worker cannot queue work for the current request. Check the deliverable in the project roster. For a new assignment, use delegate_task with the requested model and effort. Only steer this worker immediately if the user is correcting its own unfinished task.");
         }
       }
@@ -1220,73 +1074,12 @@ export class NativeMcp {
         workspace = resolve(projection.thread.worktreePath ?? projectRoot);
         isolation ??= project.id.startsWith("tot-group:") ? "worktree" : "shared";
       }
-      const localWorker = writing && isolation === "shared" && workspace && projectRoot &&
-        workspace === resolve(projectRoot) && projection.thread.runtimeMode === "full-access" &&
-        (args.runtimeMode === undefined || args.runtimeMode === "inherit" || args.runtimeMode === "full-access") &&
-        (args.interactionMode ?? projection.thread.interactionMode) !== "plan" &&
-        bot?.sourceWorkId && projection.thread.projectId && activeRun
-        ? { environmentId: this.chat.requireSession().environmentId, projectId: projection.thread.projectId,
-            root: projectRoot, threadId: projection.thread.id, runId: activeRun.id }
-        : null;
-      let managedKey: string | undefined;
-      if (writing && isolation === "managed" && bot?.sourceWorkId &&
-          projection.thread.projectId && args.predecessorTaskId === undefined) {
-        const { store } = this.chat;
-        const env = this.chat.requireSession().environmentId;
-        const request = ownerRequestId(store, bot.sourceWorkId);
-        const projectId = projection.thread.projectId;
-        const parallel = args.parallel === true;
-        if (parallel && (typeof args.clientRequestId !== "string" || !args.clientRequestId.trim()))
-          throw new Error("Provide a stable clientRequestId for the independent assignment.");
-        const scope = [env, projectId, projection.thread.id, request];
-        if (parallel) scope.push(String(args.clientRequestId));
-        managedKey = "foundry-owner-start:" + createHash("sha256")
-          .update(JSON.stringify(scope)).digest("hex");
-        const teams = projectTeams(store, env, projectId, projection.thread.id)
-          .filter((team) => team.initialSnapshot && ownerRequestId(store, team.originId) === request)
-          .filter((team) => {
-            const lane = store.get<string>(`foundry-parallel-owner:${env}:${team.owner}`);
-            return parallel ? lane === managedKey : !lane;
-          });
-        const available = (team: typeof teams[number]) =>
-          !store.get(`stop:${team.originId}`) && !continuationGate(store, team.originId);
-        const open = teams.filter((team) => !team.completed && available(team));
-        const existing = open.length ? open : teams.filter((team) => available(team) && canContinueReview(store, team));
-        if (existing.length > 1)
-          throw new Error("This request already has multiple workspaces. Continue its existing owner instead of creating another workspace.");
-        const team = existing[0];
-        const task = team && projection.subagents.find((task) =>
-          task.childThreadId === team.owner && task.origin === "app_owned" &&
-          ["pending", "running", "waiting", "completed"].includes(task.status));
-        const saved = store.get<{ taskId: string; childThreadId: string }>(managedKey);
-        const candidate = team
-          ? { taskId: task?.id, childThreadId: team.owner }
-          : saved && !teams.some((board) => board.owner === saved.childThreadId && board.completed)
-            ? saved : null;
-        if (candidate) {
-          const current = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: candidate.childThreadId });
-          const thread = current.thread;
-          const run = current.runs.findLast((run) => run.status !== "queued");
-          const root = managedWorkspaceRoot(this.chat.rpc.runtime().secretFile, projectId);
-          assertCurrent();
-          if (thread.id === candidate.childThreadId && thread.projectId === projectId &&
-              thread.lineage.parentThreadId === projection.thread.id &&
-              thread.lineage.relationshipToParent === "subagent" &&
-              typeof thread.worktreePath === "string" && isManagedTeamRoot(root, thread.worktreePath) &&
-              (!team || thread.worktreePath === team.checkout) &&
-              !thread.archivedAt && !thread.deletedAt && !thread.settledAt &&
-              thread.settledOverride !== "settled" && !(run && store.get(`stopped-run:${run.id}`)) &&
-              !store.get(`closed-worker:${env}:${thread.id}`))
-            return this.existingManagedOwner(candidate, team && projectTeamTitle(team), !!team?.completed);
-          throw new Error("The existing workspace owner is unavailable. Recover that work before starting another workspace for this request.");
-        }
-      }
       assertCurrent();
       workerReport?.assertCurrent();
       const workflow = (delegate || followup) && bot?.sourceWorkId
         ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
         : null;
-      const { timeoutMs: _wait, afterCurrent: _afterCurrent, parallel: _parallel, ...asyncArgs } = args;
+      const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
       const memory = delegate && typeof args.task === "string"
         ? workerMemoryBrief(this.chat.store, projection.thread.projectId, args.task) : "";
       const savedModel = delegate && args.target === undefined && args.predecessorTaskId === undefined
@@ -1299,7 +1092,7 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\n${isolation === "managed" ? "Use tot_shared_work in this one Tot-managed workspace. Open it once. For a focused change, reserve the paths with assign and self:true, then write, hand off and integrate without a child worker. Delegate exact paths only for independent work that can proceed in parallel. Open the local project by default. Use source remote-default only for an explicitly requested remote base, sourceCommit for a requested Git revision, paths to narrow the import, or fork a sibling snapshot. Assign contributors and use discuss for peer questions. Contributors edit proposals. Review before integration, materialize the combined snapshot for checks and report its ID. Git export is a separate decision." : "Work directly in the assigned local project folder with your inherited tools. Install dependencies yourself using the project’s package manager, read its instructions and assets, edit files, run the app and test the result. Coordinate overlapping edits with peers. Use tot_foundry_checkpoint to save local progress. Commit or publish only when requested."} ${projection.thread.projectId?.startsWith("tot-group:") ? "Each member is a separate repository under your assigned folder. Check its instructions, changes, branch and commit individually. " : ""}If the checkout or source differs from the brief, tell the project bot before writing. ${isolation === "managed" ? "For host dependency setup, use the stable folder from update-preview. Send its exact folder, snapshot and command with tot_shared_work action message-project. Queued means the project bot will return its result asynchronously." : `Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}.`} Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\nWork directly in the assigned local project folder with your inherited tools. Read the repository instructions and perform the assigned work within its scope. Coordinate overlapping edits with peers. Follow the repository and user’s instructions for local commits and remote delivery. ${projection.thread.projectId?.startsWith("tot-group:") ? "Each member is a separate repository under your assigned folder. Check its instructions, changes, branch and commit individually. " : ""}If the checkout or source differs from the brief, tell the project bot before writing. Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
@@ -1323,79 +1116,47 @@ export class NativeMcp {
           nativeTimeout(forwarded, operation),
         );
       const launch = async () => {
-        if (localWorker) {
-          await checkpointLocalWork(this.chat.store, localWorker, "start");
-          assertCurrent();
-        } else if (writing && isolation === "shared" && workspace && projectRoot && workspace !== resolve(projectRoot)) {
+        if (writing && isolation === "shared" && workspace && projectRoot && workspace !== resolve(projectRoot)) {
           return this.startSharedProjectWorker(projection, workspace, projectRoot, assertCurrent, start);
         }
         return start();
       };
-      const previous = managedKey && this.managedProjectStarts.get(managedKey);
-      if (previous) {
-        const result = await previous;
-        const receipt = this.managedOwnerReceipt(result);
-        assertCurrent();
-        if (receipt) return this.existingManagedOwner(receipt);
-        throw new Error("The existing workspace launch is unconfirmed. Retry that launch before starting another.");
+      const result = await launch();
+      let receipt = result.structuredContent;
+      if (followup && !result.isError && receipt === undefined) {
+        const text = result.content?.find((item) => item.type === "text")?.text;
+        if (text) {
+          try { receipt = JSON.parse(text); } catch {}
+        }
       }
-      if (managedKey) this.managedProjectStarts.set(managedKey, launch());
-      try {
-        const result = await (managedKey ? this.managedProjectStarts.get(managedKey)! : launch());
-        const managedReceipt = managedKey && this.managedOwnerReceipt(result);
-        if (managedKey && managedReceipt) {
-          const key = managedKey;
-          const env = this.chat.requireSession().environmentId;
-          this.chat.store.transaction(() => {
-            this.chat.store.set(key, managedReceipt);
-            if (args.parallel === true)
-              this.chat.store.set(`foundry-parallel-owner:${env}:${managedReceipt.childThreadId}`, key);
+      if (followup && !result.isError &&
+          (!isRecord(receipt) || receipt.threadId !== args.threadId ||
+            typeof receipt.runId !== "string" || !receipt.runId ||
+            typeof receipt.messageId !== "string" || !receipt.messageId ||
+            typeof receipt.status !== "string" || !receipt.status ||
+            !["started", "steered", "queued", "restarted"].some((delivery) => receipt.delivery === delivery)))
+        throw new Error("Native worker send acceptance is unconfirmed. Read the exact worker before retrying.");
+      if (bot && !result.isError && isRecord(receipt)) {
+        const value = receipt;
+        const threadId = delegate ? value.childThreadId : args.threadId;
+        const environmentId = this.chat.requireSession().environmentId;
+        if (
+          bot.sourceWorkId &&
+          typeof threadId === "string" &&
+          (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
+        )
+          bindActingFor(this.chat.store, {
+            originId: bot.sourceWorkId,
+            route: "child",
+            environmentId,
+            threadId,
+            ...(followup ? { runId: String(value.runId) } : {}),
+            ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
+            projectId: projection.thread.projectId,
+            dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
           });
-        }
-        let receipt = result.structuredContent;
-        if (followup && !result.isError && receipt === undefined) {
-          const text = result.content?.find((item) => item.type === "text")?.text;
-          if (text) {
-            try { receipt = JSON.parse(text); } catch {}
-          }
-        }
-        if (followup && !result.isError &&
-            (!isRecord(receipt) || receipt.threadId !== args.threadId ||
-              typeof receipt.runId !== "string" || !receipt.runId ||
-              typeof receipt.messageId !== "string" || !receipt.messageId ||
-              typeof receipt.status !== "string" || !receipt.status ||
-              !["started", "steered", "queued", "restarted"].some((delivery) => receipt.delivery === delivery)))
-          throw new Error("Native worker send acceptance is unconfirmed. Read the exact worker before retrying.");
-        if (localWorker && !result.isError && isRecord(receipt) &&
-            typeof receipt.childThreadId === "string" && typeof receipt.taskId === "string") {
-          this.chat.store.set(localWorkerKey(localWorker.environmentId, receipt.childThreadId), {
-            projectId: localWorker.projectId, root: localWorker.root, parent: projection.thread.id, taskId: receipt.taskId,
-          });
-        }
-        if (bot && !result.isError && isRecord(receipt)) {
-          const value = receipt;
-          const threadId = delegate ? value.childThreadId : args.threadId;
-          const environmentId = this.chat.requireSession().environmentId;
-          if (
-            bot.sourceWorkId &&
-            typeof threadId === "string" &&
-            (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
-          )
-            bindActingFor(this.chat.store, {
-              originId: bot.sourceWorkId,
-              route: "child",
-              environmentId,
-              threadId,
-              ...(followup ? { runId: String(value.runId) } : {}),
-              ...(typeof value.taskId === "string" ? { taskId: value.taskId } : {}),
-              projectId: projection.thread.projectId,
-              dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
-            });
-        }
-        return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
-      } finally {
-        if (managedKey) this.managedProjectStarts.delete(managedKey);
       }
+      return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
     const retained =
       typeof args.tabId === "string"
@@ -1438,22 +1199,6 @@ export class NativeMcp {
     );
   }
 
-  private managedOwnerReceipt(result: McpResult) {
-    const value = result.structuredContent;
-    return !result.isError && isRecord(value) &&
-      typeof value.childThreadId === "string" && typeof value.taskId === "string"
-      ? { taskId: value.taskId, childThreadId: value.childThreadId } : null;
-  }
-
-  private existingManagedOwner(owner: { taskId?: string; childThreadId: string }, title?: string, reviewed = false) {
-    const value = {
-      ...owner, status: "existing-workspace", started: false, ...(title ? { title } : {}),
-      next: "Send the additional work to this owner with t3_thread_send (afterCurrent:true if it should wait for this turn). No new worker or workspace was started." +
-        (reviewed ? " The owner can continue its unpublished review with tot_shared_work action continue, using its exact revision and snapshot." : ""),
-    };
-    return { structuredContent: value, content: [{ type: "text" as const, text: JSON.stringify(value) }] };
-  }
-
   private sharedProjectStarts = new Set<string>();
   private async startSharedProjectWorker<T>(
     projection: ChatProjection,
@@ -1467,8 +1212,6 @@ export class NativeMcp {
         "This checkout already has active work. Follow up with its existing worker, sequence the edits, or use an explicitly verified committed base in a separate worktree.",
       );
     const checkout = await realpath(workspace).catch(() => workspace);
-    const team = teamSummary(this.chat.store, this.chat.requireSession().environmentId, checkout);
-    if (team && !team.completed) throw new Error(`The shared checkout belongs to integration owner ${team.owner}.`);
     if (this.sharedProjectStarts.has(checkout)) throw busy();
     this.sharedProjectStarts.add(checkout);
     try {
@@ -1503,15 +1246,7 @@ export class NativeMcp {
     const activity = projectActivity(this.chat.store, actAs, environment, projection.thread, threads);
     if (args.view === "activity")
       return { structuredContent: activity, content: [{ type: "text", text: JSON.stringify(activity) }] };
-
-    const teams = projectTeams(this.chat.store, environment, projection.thread.projectId, projection.thread.id);
-    if (args.owner !== undefined || args.before !== undefined) {
-      const team = teams.find(team => team.owner === args.owner);
-      if (!team) throw new Error("Choose a workspace owner from this project's team list.");
-      const value = workspaceDiscussion(this.chat.store, environment, team.checkout, args.before);
-      return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
-    }
-    const value = { workers: projectWorkerAssignments(projection, threads), teams, activity };
+    const value = { workers: projectWorkerAssignments(projection, threads), activity };
     return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
   }
 

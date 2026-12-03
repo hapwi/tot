@@ -472,16 +472,6 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
       "This device has not been approved for this action.",
     );
     assert.notEqual(previews.status, 401);
-    const foundry = (record: PairedClient) =>
-      call(record === deviceA ? a : b, "/api/project-work/preview", {
-        record,
-        method: "POST",
-        body: { projectId: "missing", action: "list" },
-      });
-    const ownerFoundry = await foundry(deviceA);
-    assert.equal(ownerFoundry.status, 400);
-    assert.equal((await ownerFoundry.json()).error, "Choose a registered project.");
-    assert.equal((await foundry(deviceB)).status, 403);
     // A machine paired with full control can clear finished tasks; it only hides history.
     assert.equal(
       (await call(a, "/api/tasks/history", { record: deviceA, method: "POST", body: {} })).status,

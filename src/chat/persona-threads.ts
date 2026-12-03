@@ -1,5 +1,3 @@
-import { checkpointWorkerResults } from "./local-worker-checkpoints.ts";
-import type { projectTeamActivity } from "./shared-project-work.ts";
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
 import { bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
@@ -13,7 +11,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceRuns, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
+import { projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 
@@ -394,27 +392,6 @@ export class PersonaThreads {
     };
   }
 
-  projectTeamActivity(id: string, teams: ReturnType<typeof projectTeamActivity>) {
-    const environment = this.main.store.get("chat-t3-runtime")?.environmentId;
-    const workers = this.workspaceWorkers;
-    const bot = this.actAs.projectBots().find(candidate => candidate.id === id);
-    if (!workers || !environment || this.live?.environmentId !== environment || !bot?.projectId)
-      return teams;
-    const projectId = bot.projectId;
-    const roots = new Set(registeredProjectBotThreads(this.main.store, this.actAs, id, projectId));
-    return teams.map(team => {
-      const runs = workspaceRuns(workers, projectId, roots, team.owner);
-      const ownerParent = workers.get(team.owner)?.parent;
-      return { ...team, ownerRun: runs.ownerRun,
-        title: runs.ownerRun && ownerParent ? this.workerTitle(team.owner, team.title, ownerParent) : team.title,
-        assignments: team.assignments.map(task => {
-          const run = runs.contributor(task.threadId);
-          const title = run && task.threadId ? this.workerTitle(task.threadId, task.title, team.owner) : task.title;
-          return { ...task, title, run };
-        }) };
-    });
-  }
-
   /** Remove a user-deleted worker immediately from cached project team views. */
   removeDismissedWorker(threadId: string) {
     const removedWorkspace = this.workspaceWorkers?.delete(threadId) ?? false;
@@ -782,7 +759,7 @@ export class PersonaThreads {
           const activity = projectActivity(
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
-          workerContext = `Project activity at dispatch. For workspace status questions, refresh with tot_project_workers view "activity". recordedStatus describes the assignment or review. ownerRun and run describe native worker state. A null run means this snapshot could not verify that thread.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
+          workerContext = `Project activity at dispatch. For worker status questions, refresh with tot_project_workers view "activity". run describes native worker state.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
         }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({
@@ -1289,8 +1266,6 @@ export class PersonaThreads {
           continue;
         if (bot.projectBot) {
           this.deferredProjectResults.delete(threadId);
-          await checkpointWorkerResults(this.main, projection).catch(error =>
-            console.warn("Could not checkpoint finished local project work:", error instanceof Error ? error.message : "unknown error"));
           await this.relayCompletedWorkerResults(bot, projection);
         }
         for (const message of projection.messages) {

@@ -934,12 +934,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
       }
     }
-    if (this.synchronized) {
-      if (session.activeInputId) this.personaTot.recoverActive(session);
-      // A verified read in an existing project thread does not consume the lead's
-      // model turn or wait for an unrelated question or approval in main chat.
-      this.personaTot.deliverAuditNext();
-    }
+    if (this.synchronized && session.activeInputId) this.personaTot.recoverActive(session);
     if (
       session.nativeChildGate ||
       automationPaused(this.store, session) ||
@@ -4150,7 +4145,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const args = body.params?.arguments;
         const tool = body.params?.name;
         const resultRead = tool === "task_status" && isRecord(args);
-        const workerRead = (tool==="tot_project_preview" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
+        const workerRead = (tool==="tot_project_dev_server" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
         if (tool === projectFilesTool.name && args?.action === "write") {

@@ -924,15 +924,9 @@ fn project_view<S: 'static>(
         (ProjectSubView::Brief, "subtab-brief"),
         (ProjectSubView::Files, "subtab-files"),
         (ProjectSubView::Changes, "subtab-changes"),
-        (ProjectSubView::Workspace, "subtab-workspace"),
         (ProjectSubView::Changelog, "subtab-changelog"),
         (ProjectSubView::PullRequests, "subtab-pull-requests"),
     ] {
-        if view == ProjectSubView::Workspace && p.view != view
-            && !wa.workspace_preview_projects.contains(&p.project_id)
-        {
-            continue;
-        }
         sub_tabs = sub_tabs.child(chip_button(key, view.label(), p.view == view, c,
             move |s: &mut S| get_mut(s).set_project_view(tab_id, view)));
     }
@@ -943,7 +937,6 @@ fn project_view<S: 'static>(
         ProjectSubView::Brief => project_tools::brief_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::Files => files_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::Changes => changes_view(tab_id, p, c, narrow, get_mut),
-        ProjectSubView::Workspace => project_tools::workspace::workspace_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::Changelog => changelog_view(tab_id, p, c, narrow, get_mut),
         ProjectSubView::PullRequests => project_tools::pull_requests_view(
             tab_id, p, wa.capabilities.as_ref().is_none_or(|caps| caps.pull_requests), c, narrow, get_mut,

@@ -1,4 +1,3 @@
-import { projectToolchain } from "../../foundry/commands.ts";
 import { isRecord } from "../shared/json.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { Store } from "../store.ts";
@@ -10,7 +9,7 @@ import { authorizedProject, relativePath, projectFile, projectFiles, projectRevi
 
 export const projectFilesTool: McpTool = {
   name: "tot_project_files",
-  description: "Answer questions about your project's registered checkout directly. List a directory (omit path for the root) or read a text file by relative path. For shipped behavior pass revision with the release tag or full commit SHA. Use nextOffset to continue long files. Default new edits to Foundry. When the user explicitly requests a direct checkout edit, write text or copy the exact generatedImage path from this provider session. Use an existing parent directory. Delete a requested regular file by its relative path using delete.",
+  description: "Answer questions about your project's registered checkout directly. List a directory (omit path for the root) or read a text file by relative path. For shipped behavior pass revision with the release tag or full commit SHA. Use nextOffset to continue long files. To edit, write text or copy the exact generatedImage path from this provider session. Use an existing parent directory. Delete a requested regular file by its relative path using delete.",
   inputSchema: {
     type: "object",
     properties: {
@@ -48,7 +47,29 @@ export async function inspectProjectFiles(store: Store, projectId: string, args:
   return { path: file.path, ...("commit" in file && { commit: file.commit }), text, nextOffset: end < file.text.length ? end : null, truncated: file.truncated };
 }
 
-/** Report the host checkout separately from any unpublished Foundry preview. */
+type PackageManifest = { dependencies?: unknown; devDependencies?: unknown; packageManager?: unknown; devEngines?: unknown };
+
+/** The declared or lockfile package manager, and the script runner (Vite+ can differ from it). */
+function projectToolchain(pkg: PackageManifest, files: Set<string>) {
+  const engines = isRecord(pkg.devEngines) ? pkg.devEngines.packageManager : undefined;
+  const engine = Array.isArray(engines) ? engines[0] : engines;
+  const declared = typeof pkg.packageManager === "string"
+    ? /^([a-zA-Z0-9][a-zA-Z0-9._-]*)/.exec(pkg.packageManager.trim())?.[1]
+    : isRecord(engine) && typeof engine.name === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(engine.name.trim())
+      ? engine.name.trim() : undefined;
+  const locks = [
+    ["bun", ["bun.lock", "bun.lockb"]],
+    ["pnpm", ["pnpm-lock.yaml"]],
+    ["yarn", ["yarn.lock"]],
+    ["npm", ["package-lock.json", "npm-shrinkwrap.json"]],
+  ] as const;
+  const matches = locks.filter(([, names]) => names.some((name) => files.has(name)));
+  const manager = declared ?? (matches.length === 1 ? matches[0]![0] : null);
+  const vitePlus = [pkg.dependencies, pkg.devDependencies].some((deps) => isRecord(deps) && deps["vite-plus"]);
+  return { manager, runner: vitePlus ? "vp" : manager };
+}
+
+/** Report the registered checkout's package manager and dev command. */
 export async function checkoutDevCommand(store: Store, projectId: string) {
   const listing = await projectFiles(store, projectId, "");
   const names = new Set(listing.entries.map((entry) => entry.name));

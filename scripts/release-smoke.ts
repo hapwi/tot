@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
@@ -56,23 +56,6 @@ try {
     ),
   );
   const node = join(host, "bin/node");
-  if (target === "linux-x64") {
-    const cwd = join(temporary, "foundry-project");
-    await mkdir(cwd);
-    await writeFile(
-      join(cwd, "package.json"),
-      JSON.stringify({
-        scripts: { presmoke: "echo foundry-pre", smoke: "echo foundry-ready" },
-      }),
-    );
-    const { stdout } = await exec(
-      node,
-      [join(host, "lib/node_modules/npm/bin/npm-cli.js"), "--offline", "run", "smoke"],
-      { cwd, env: { HOME: temporary, PATH: join(host, "bin") + ":/usr/bin:/bin" } },
-    );
-    if (!/^foundry-pre$/m.test(stdout) || !/^foundry-ready$/m.test(stdout))
-      throw new Error("Packaged npm did not run the project's declared scripts.");
-  }
   const backend = spawn(
     node,
     [

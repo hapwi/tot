@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { recordFoundryAuditPage } from "../src/chat/foundry-audit-progress.ts";
 import {
   looksUnfinished,
   personaTotReplyTarget,
@@ -192,91 +191,6 @@ test("follow-through checks fire for unfinished replies, at most twice per user 
     event.text,
     /If a decision is required, surface it once; if everything is complete, stay quiet/,
   );
-});
-
-const auditRequest = {
-  personaId: "nfl-odds", personaName: "Calendar", threadId: "tot-project-bot:calendar",
-  runId: "run-foundry", reply: "Audited the workspace history.", userRequest: true, sourceWorkId: "audit-1",
-};
-const auditPage = { action: "audit", cursor: "a".repeat(64), summary: true };
-
-test("Foundry follows verified pages in the existing bot thread without a lead model turn", async (t) => {
-  const f = fixture(t);
-  const response = auditRequest;
-  assert.equal(f.messages.followThrough(response), false);
-  recordFoundryAuditPage(f.store, session, response.threadId, response.sourceWorkId, auditPage);
-  assert.equal(f.messages.followThrough({ ...response, sourceWorkId: "unrelated" }), false);
-  assert.equal(f.messages.followThrough(response), true);
-  assert.equal(f.messages.followThrough({ ...response, runId: "other-run" }), false);
-  assert.equal(f.messages.deliverNext(), false, "the lead's ordinary model queue is not used");
-  const restarted = new PersonaTotMessages(f.chat as never);
-  t.after(() => restarted.close());
-  assert.equal(restarted.deliverAuditNext(), true);
-  assert.equal(restarted.deliverAuditNext(), false, "no duplicate in-flight continuation");
-  const [persona, prompt, source, owner, attachments, options] = f.continuations[0]!;
-  assert.equal(persona, response.personaId);
-  assert.match(String(prompt), /"summary":true/);
-  assert.match(String(source), /^foundry-audit-continuation:/);
-  assert.equal(owner, response.sourceWorkId);
-  assert.deepEqual(attachments, []);
-  assert.deepEqual(options, { threadId: response.threadId, continuation: true });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(restarted.deliverAuditNext(), false);
-  assert.equal(f.dispatched.length, 0);
-});
-
-test("Foundry accepts real audit progress beyond two pages but never reruns a cursor", async (t) => {
-  const f = fixture(t);
-  for (const [index, digit] of ["a", "b", "c", "d"].entries()) {
-    recordFoundryAuditPage(f.store, session, auditRequest.threadId, auditRequest.sourceWorkId,
-      { ...auditPage, cursor: digit.repeat(64) });
-    const response = { ...auditRequest, runId: `page-${index}`, userRequest: !index };
-    assert.equal(f.messages.followThrough(response), true);
-    assert.equal(f.messages.deliverAuditNext(), true);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(f.messages.followThrough({ ...response, runId: `duplicate-${index}` }), false);
-  }
-  assert.equal(f.continuations.length, 4);
-  assert.equal(new Set(f.continuations.map((row) => row[2])).size, 4);
-});
-
-test("a lost audit dispatch acknowledgement recovers the same continuation after restart", async (t) => {
-  const f = fixture(t);
-  const send = t.mock.method(f.chat.actAs.delivery, "send", async (...args: unknown[]) => {
-    f.continuations.push(args);
-    if (f.continuations.length === 1) throw new Error("Connection lost after enqueue");
-  });
-  recordFoundryAuditPage(f.store, session, auditRequest.threadId, auditRequest.sourceWorkId, auditPage);
-  assert.equal(f.messages.followThrough(auditRequest), true);
-  assert.equal(f.messages.deliverAuditNext(), true);
-  await new Promise((resolve) => setImmediate(resolve));
-  f.messages.close();
-  const row = f.store.statement("SELECT key, value FROM settings WHERE key GLOB 'persona-tot-message:*'").get()!;
-  const delivery = JSON.parse(String(row.value));
-  assert.equal(delivery.phase, "dispatching");
-  assert.equal(delivery.attempts, 1);
-  f.store.set(String(row.key), { ...delivery, nextAttemptAt: 0 });
-  const restarted = new PersonaTotMessages(f.chat as never);
-  t.after(() => restarted.close());
-  assert.equal(restarted.deliverAuditNext(), true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(send.mock.callCount(), 2);
-  assert.deepEqual(f.continuations[0], f.continuations[1], "same native deduplication key and exact owner");
-  assert.equal(restarted.deliverAuditNext(), false);
-});
-
-test("an answered or stopped Foundry audit does not wake the bot again", (t) => {
-  const f = fixture(t);
-  for (const state of ["completed", "stopped"]) {
-    const response = { ...auditRequest, runId: state, sourceWorkId: `audit-${state}` };
-    recordFoundryAuditPage(f.store, session, response.threadId, response.sourceWorkId, auditPage);
-    assert.equal(f.messages.followThrough(response), true);
-    if (state === "completed")
-      recordFoundryAuditPage(f.store, session, response.threadId, response.sourceWorkId, null);
-    else f.store.set(`stopped-run:${response.runId}`, true);
-    assert.equal(f.messages.deliverAuditNext(), false);
-  }
-  assert.equal(f.continuations.length, 0);
 });
 
 test("explicit unfinished work prompts one exact-thread continuation without new authority", async (t) => {

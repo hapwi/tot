@@ -156,7 +156,6 @@ pub struct ProjectExtra {
     pub pulls: PullRequestListState,
     pub pull: Option<PullRequestState>,
     pub(super) avatars: PullAvatars,
-    pub workspace: super::view::workspace::WorkspaceState,
     pub document: super::document::ProjectDocument,
     jobs: DetailJobs,
 }
@@ -192,7 +191,6 @@ impl ProjectExtra {
         self.jobs.artifact.set_waker(wake.clone());
         self.avatars.set_waker(wake);
         self.document.set_waker(wake);
-        self.workspace.set_waker(wake);
         self.jobs.pulls.set_waker(wake.clone());
         self.jobs.pulls_search.set_waker(wake.clone());
         self.jobs.pull.set_waker(wake.clone());

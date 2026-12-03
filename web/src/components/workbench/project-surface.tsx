@@ -1,6 +1,4 @@
 import { ProjectDevLinks } from "./project-dev-links";
-import { WorkspacePreview } from "./workspace-preview";
-import { usePersonas } from "@/lib/act-as";
 import { RefreshCwIcon } from "@/components/icons";
 
 import type { Project } from "@/lib/api";
@@ -21,7 +19,6 @@ const views: { id: ProjectView; label: string }[] = [
   { id: "brief", label: "Brief" },
   { id: "files", label: "Files" },
   { id: "changes", label: "Changes" },
-  { id: "preview", label: "Workspace" },
   { id: "changelog", label: "Changelog" },
   { id: "pull-requests", label: "Pull requests" },
 ];
@@ -71,7 +68,6 @@ export function ProjectSurfaceView({
   onReference: (text: string) => void;
   onOpenFile: (path: string, target: ChangeTarget) => void;
 }) {
-  const hasPreview=usePersonas().some(p=>p.projectId===project?.id && p.hasWorkspacePreview);
   if (!project)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">
@@ -80,7 +76,7 @@ export function ProjectSurfaceView({
     );
 
   const body =
-    surface.view==="preview" ? <WorkspacePreview key={project.id} projectId={project.id}/> : capabilities.status !== "ready" ? (
+    capabilities.status !== "ready" ? (
       <Unavailable capabilities={capabilities} onRetry={onRetryCapabilities} />
     ) : surface.view === "brief" ? (
       <ProjectBriefView key={project.id} projectId={project.id} onAsk={onReference} />
@@ -133,7 +129,7 @@ export function ProjectSurfaceView({
             aria-label={`${project.title} views`}
             className="h-8 shrink-0 gap-3 p-0"
           >
-            {views.filter(v=>v.id!=="preview" || hasPreview || surface.view==="preview").map((view) => (
+            {views.map((view) => (
               <TabsTrigger
                 key={view.id}
                 value={view.id}
@@ -144,7 +140,7 @@ export function ProjectSurfaceView({
             ))}
           </TabsList>
           <ProjectDevLinks projectId={project.id} />
-          {surface.view !== "preview" && surface.view !== "pull-requests" && surface.view !== "brief" && <div className="ml-auto flex max-w-full min-w-0 justify-end">
+          {surface.view !== "pull-requests" && surface.view !== "brief" && <div className="ml-auto flex max-w-full min-w-0 justify-end">
             <WorkspacePicker
               projectId={project.id}
               target={surface.target}

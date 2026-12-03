@@ -22,7 +22,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -42,18 +41,13 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
-  clearAntigravityFoundryTokens,
   isAntigravitySignInRequiredError,
-  prepareAntigravityFoundryProfile,
   prepareAntigravityProfile,
-  probeAntigravityProtectedSharedWorkExecutable,
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
 import {
   antigravitySessionMode,
-  assertAntigravityProtectedSharedWorkInitialize,
-  assertAntigravityProtectedSharedWorkMcpServers,
   makeAntigravityAcpRuntime,
   type AntigravityAcpRuntimeInput,
 } from "../acp/AntigravityAcpSupport.ts";
@@ -159,10 +153,7 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
       const profileDirectory = directories.profile;
-      const foundryProfileDirectory = directories.foundryProfile;
       const acpDirectory = path.join(profileDirectory, "antigravity-acp");
-      const foundryProfileGate = yield* Semaphore.make(1);
-      let verifiedProtectedBinaryKey: string | undefined;
       // The health check does not run a PATH agy, so start from the version and commands last saved.
       const cachedStatus = yield* resolveProviderStatusCachePath({
         cacheDir: host.paths.providerStatusCacheDir,
@@ -226,46 +217,10 @@ export const AntigravityDriver: ProviderDriver<
           return yield* keyringChecker(platform);
         });
 
-      const verifyProtectedSharedWorkBinary = Effect.fn(
-        "AntigravityDriver.verifyProtectedSharedWorkBinary",
-      )(function* (executable: AntigravityInstallation.AntigravityExecutable) {
-        const stat = yield* fileSystem.stat(executable.executablePath).pipe(Effect.option);
-        const cacheKey =
-          executable.harnessPath === null && Option.isSome(stat)
-            ? [
-                executable.executablePath,
-                executable.version ?? "",
-                String(stat.value.size),
-                Option.isSome(stat.value.mtime) ? String(stat.value.mtime.value.getTime()) : "",
-              ].join("\0")
-            : undefined;
-        if (cacheKey !== undefined && verifiedProtectedBinaryKey === cacheKey) {
-          return;
-        }
-        yield* probeAntigravityProtectedSharedWorkExecutable({
-          installation: executable,
-          baseEnv: processEnvironment,
-        }).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.mapError(
-            (cause) =>
-              new ProviderSetupError({
-                instanceId,
-                operation: "configure",
-                detail: ("detail" in cause ? cause.detail : undefined) ?? cause.message,
-                cause,
-              }),
-          ),
-        );
-        if (cacheKey !== undefined) {
-          verifiedProtectedBinaryKey = cacheKey;
-        }
-      });
-
       const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
         cwd: string,
         baseEnv: NodeJS.ProcessEnv,
-        options?: { readonly isolateKeyring?: boolean; readonly protectedSharedWork?: boolean },
+        options?: { readonly isolateKeyring?: boolean },
       ): Effect.fn.Return<
         {
           readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -294,10 +249,6 @@ export const AntigravityDriver: ProviderDriver<
                 }),
             ),
           );
-        const protectedSharedWork = options?.protectedSharedWork === true;
-        if (protectedSharedWork) {
-          yield* verifyProtectedSharedWorkBinary(executable);
-        }
         const mapProfileError = (cause: AcpError) =>
           isNodeRuntimeUnavailableError(cause.cause)
             ? new ProviderSetupError({
@@ -307,38 +258,18 @@ export const AntigravityDriver: ProviderDriver<
                 cause,
               })
             : cause;
-        const preparedFoundry = protectedSharedWork
-          ? yield* foundryProfileGate.withPermit(
-              prepareAntigravityFoundryProfile({
-                foundryProfileDirectory,
-                sourceProfileDirectory: profileDirectory,
-                cwd,
-                baseEnv: processEnvironment,
-                auth,
-                tempDirectory: directories.runtimeTemp,
-              }).pipe(
-                Effect.provideService(Crypto.Crypto, crypto),
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.provideService(Path.Path, path),
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                Effect.mapError(mapProfileError),
-              ),
-            )
-          : undefined;
-        const profile =
-          preparedFoundry?.profile ??
-          (yield* prepareAntigravityProfile({
-            profileDirectory,
-            baseEnv: processEnvironment,
-            auth,
-            userHome,
-            tempDirectory: directories.runtimeTemp,
-          }).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, path),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.mapError(mapProfileError),
-          ));
+        const profile = yield* prepareAntigravityProfile({
+          profileDirectory,
+          baseEnv: processEnvironment,
+          auth,
+          userHome,
+          tempDirectory: directories.runtimeTemp,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.mapError(mapProfileError),
+        );
         // Only legacy PyInstaller runtimes unpack into a per-process temp directory.
         const runtimeTempDirectory =
           executable.harnessPath === null
@@ -379,9 +310,6 @@ export const AntigravityDriver: ProviderDriver<
             auth,
             ...(runtimeTempDirectory === undefined ? {} : { runtimeTempDirectory }),
             ...(isolateKeyring === undefined ? {} : { isolateKeyring }),
-            ...(preparedFoundry === undefined
-              ? {}
-              : { protectedAgentName: preparedFoundry.agentName }),
           }),
         };
       });
@@ -393,22 +321,12 @@ export const AntigravityDriver: ProviderDriver<
         AcpError | ProviderSetupError,
         Scope.Scope
       > {
-        const protectedSharedWork = input.protectedSharedWork === true;
-        if (protectedSharedWork) {
-          yield* assertAntigravityProtectedSharedWorkMcpServers(input.mcpServers);
-        }
         const { executable, spawn } = yield* prepareSpawn(
           input.cwd,
-          protectedSharedWork
-            ? processEnvironment
-            : withAgentDeviceEnvironment(processEnvironment, input),
-          protectedSharedWork ? { protectedSharedWork: true } : undefined,
+          withAgentDeviceEnvironment(processEnvironment, input),
         );
         const runtime = yield* makeAntigravityAcpRuntime({
           ...input,
-          ...(protectedSharedWork
-            ? { protectedSharedWork: true, clientFileSystem: false, additionalDirectories: [] }
-            : {}),
           authMethod: auth.authMethod,
           childProcessSpawner: spawner,
           spawn,
@@ -426,13 +344,7 @@ export const AntigravityDriver: ProviderDriver<
               }
             : {}),
           start: () =>
-            Effect.gen(function* () {
-              if (protectedSharedWork) {
-                const initialized = yield* runtime.initialize();
-                yield* assertAntigravityProtectedSharedWorkInitialize(initialized);
-              }
-              return yield* runtime.start();
-            }).pipe(
+            runtime.start().pipe(
               Effect.tapError((cause): Effect.Effect<void> =>
                 input.onAuthorizationUrl === undefined && isAntigravitySignInRequiredError(cause)
                   ? provider.onAuthRequired
@@ -593,11 +505,13 @@ export const AntigravityDriver: ProviderDriver<
         instanceId,
         makeRuntime: makeDisposableRuntime,
         onAuthenticated: publishCatalog,
-        onSignedOut: clearAntigravityFoundryTokens(foundryProfileDirectory).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-          Effect.andThen(Effect.suspend(() => provider.onSignedOut)),
-        ),
+        // Older installations copied the instance tokens to a separate profile.
+        onSignedOut: Effect.forEach(
+          ["antigravity-oauth-token", "acp_token.json"],
+          (name) => fileSystem.remove(path.join(directories.retiredProfile, "antigravity-acp", name),
+            { force: true }).pipe(Effect.ignore),
+          { discard: true },
+        ).pipe(Effect.andThen(Effect.suspend(() => provider.onSignedOut))),
         usesBrowser: antigravityAuthUsesBrowser(auth.authMethod),
         codeLogin,
       });

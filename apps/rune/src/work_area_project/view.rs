@@ -10,7 +10,6 @@ use super::models::{
 };
 use super::state::{PullRequestState, PullRequestTab};
 
-pub mod workspace;
 use crate::{
     appearance::ThemeColors,
     work_area::{ProjectTab, WorkAreaState},

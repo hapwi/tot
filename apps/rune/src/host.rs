@@ -38,8 +38,6 @@ pub struct Channel {
     pub thread_id: Option<String>,
     pub project_id: Option<String>,
     #[serde(default)]
-    pub has_workspace_preview: bool,
-    #[serde(default)]
     pub last_activity_at_ms: u64,
     #[serde(default)]
     pub pinned: bool,

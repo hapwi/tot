@@ -100,19 +100,7 @@ import { PreviewRequests } from "./preview-requests.ts";
 import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
-import {
-  advancePreview,
-  approvePreview,
-  previewBoards,
-  previewCatalog,
-  projectPreviewActivity,
-  updatePreview,
-} from "../foundry/preview.ts";
-import { previewCommands, previewCommandAction } from "../foundry/commands.ts";
-import { configurePreviewNetwork, previewServerStatus, previewServices, previewTerminals, stopPreviewTerminal, watchPreviewTerminals } from "../foundry/processes.ts";
-import { projectTeamActivity, storedBoard } from "../foundry/workspace.ts";
 import { pinnedProjects, rememberProjectActivity, savedProjectActivity, setProjectPinned, sortProjectChannels } from "./project-recency.ts";
-import { registeredProjectBotThreads } from "./chat/project-bots.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
@@ -192,9 +180,6 @@ const allowedOrigins = new Set([
 ]);
 const allowedHosts = new Set([...allowedOrigins].map((value) => new URL(value).host));
 const privateNetwork = new PrivateNetwork(origin);
-configurePreviewNetwork(() => privateNetwork.previewListener(
-  Boolean(store.get("private-network")?.enabled || remotePairingRequired(publicOrigin)),
-));
 let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
@@ -1338,50 +1323,11 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
-      if (url.pathname === "/api/project-work/preview") {
-        if (!deviceControls)
-          return json(res, 403, { error: "Preview changes require full control of this Tot host." });
-        const bot = actAs.projectBots().find((b) => b.projectId === input.projectId);
-        if (!bot?.projectId) throw new Error("Choose a registered project.");
-        const environment = store.get("chat-t3-runtime")?.environmentId;
-        const project = (await chatProvider.rpc.projectSnapshot()).find((p) => p.id === bot.projectId);
-        if (!environment || !project) throw new Error("The project is unavailable.");
-        const scripts = await chatProvider.rpc.previewScripts(project);
-        const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId);
-        const boards = previewBoards(store, environment, bot.projectId, threads);
-        const board = boards.find((b) => b.owner === input.owner);
-        if (input.action !== "list") {
-          if (!board) throw new Error("Choose a managed workspace.");
-          if (input.action === "approve-preview")
-            approvePreview(store, board, input.previewVersion, input.snapshot);
-          else if (input.action === "update-preview" || input.action === "recover-preview")
-            updatePreview(store, board, project.workspaceRoot, input, "user");
-          else if (input.action === "retry-handoffs")
-            advancePreview(
-              store,
-              () => storedBoard(store, environment, board.checkout),
-              project.workspaceRoot,
-            );
-          else if (input.action === "run-command" || input.action === "stop-command")
-            await previewCommandAction(store, board, project.workspaceRoot, scripts, input);
-          else throw new Error("Choose an available preview action.");
-        }
-        return json(res, 200, {
-          workspaces: previewCatalog(store, boards).map((b, i) => ({
-            ...b,
-            commands: previewCommands(store, boards[i]!, scripts),
-            services: b.preview ? previewServices(b.preview.path) : [],
-            server: b.preview ? previewServerStatus(b.preview.path) : null,
-          })),
-        });
-      }
       if (url.pathname === "/api/prompt-stash/file")
         return json(res, 200, await stashFile(chatProvider, store, promptStash, input));
       if (url.pathname === "/api/terminals/stop") {
         if (!deviceControls)
           return json(res, 403, { error: "Stopping a terminal requires full control access." });
-        if (typeof input.terminalId === "string" && input.terminalId.startsWith("foundry:"))
-          return json(res, 200, stopPreviewTerminal(input.threadId, input.terminalId));
         return json(res, 200, await chatProvider.terminals.stop(input.threadId, input.terminalId));
       }
       if (url.pathname === "/api/usage/refresh" || url.pathname === "/api/usage/redeem") {
@@ -2767,9 +2713,9 @@ const server = createServer(async (req, res) => {
       );
     if (url.pathname === "/api/terminals" && req.method === "GET") {
       if (url.searchParams.get("count") === "1")
-        return json(res, 200, { runningCount: (await chatProvider.terminals.runningCount()) + previewTerminals().length });
+        return json(res, 200, { runningCount: await chatProvider.terminals.runningCount() });
       return json(res, 200, {
-        terminals: [...await chatProvider.terminals.list(), ...previewTerminals()],
+        terminals: await chatProvider.terminals.list(),
         canStop: deviceControls,
       });
     }
@@ -3135,18 +3081,12 @@ const server = createServer(async (req, res) => {
       return json(res, 200, {
         serverTimeMs: Date.now(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
-          const threads = registeredProjectBotThreads(store, actAs, bot.id, bot.projectId!);
           return {
             ...bot,
             pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId: actAs.threadOf(bot.id),
             ...personaThreads.activity(bot.id),
-            ...projectPreviewActivity(store, environment, bot.projectId!, threads),
-            teams: personaThreads.projectTeamActivity(
-              bot.id,
-              projectTeamActivity(store, bot.projectId!, threads),
-            ),
           };
         }),
         personas: actAs.list().map((persona) => ({
@@ -3547,14 +3487,13 @@ function projectError(error: unknown) {
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const agentTerminalsFrame = (canStop: boolean) =>
-  `event: agent-terminals\ndata: ${JSON.stringify({ terminals: [...chatProvider.terminals.current(), ...previewTerminals()], canStop })}\n\n`;
+  `event: agent-terminals\ndata: ${JSON.stringify({ terminals: chatProvider.terminals.current(), canStop })}\n\n`;
 const publishTerminals = () => {
   for (const [response, canStop] of terminalClients)
     if (response.writableLength > 1_000_000) response.end();
     else writeEvent(response, agentTerminalsFrame(canStop));
 };
 const stopTerminals = chatProvider.terminals.watch(publishTerminals);
-const stopFoundryTerminals = watchPreviewTerminals(publishTerminals);
 const stopUserMessages = streamUserMessages(projector, userMessageClients);
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
@@ -3686,7 +3625,6 @@ function close() {
   stopThread();
   stopUserMessages();
   stopTerminals();
-  stopFoundryTerminals();
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();
