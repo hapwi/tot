@@ -1058,18 +1058,48 @@ impl LeadModelSnapshot {
                 }
             });
 
-        let active_work = value
-            .get("work")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items.iter().any(|w| {
-                    let status = w.get("status").and_then(Value::as_str).unwrap_or("");
-                    !matches!(
-                        status,
-                        "done" | "shipped" | "failed" | "cancelled" | "canceled" | "completed" | "interrupted" | "rolled_back" | "blocked" | "stopped"
-                    )
+        let active_work = if coordinator_backend.as_deref() == Some("tot-t3")
+            && let Some(session) = value.pointer("/coordinator/session")
+        {
+            // Match `src/chat/coordinator.ts` `select()`: only an unsettled coordinator session
+            // or a live pending decision locks model/settings selection, never historical `work` rows.
+            let state = session.get("state").and_then(Value::as_str).unwrap_or("");
+            let session_blocks = !state.is_empty() && !matches!(state, "idle" | "running" | "waiting");
+            let pending_blocks = value
+                .pointer("/coordinator/pending")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|p| {
+                        let live = p.get("live").and_then(Value::as_bool).unwrap_or(true);
+                        let status = p.get("status").and_then(Value::as_str).unwrap_or("pending");
+                        live && matches!(status, "pending" | "waiting" | "")
+                    })
+                });
+            session_blocks || pending_blocks
+        } else {
+            value
+                .get("work")
+                .and_then(Value::as_array)
+                .is_some_and(|items| {
+                    items.iter().any(|w| {
+                        let status = w.get("status").and_then(Value::as_str).unwrap_or("");
+                        !matches!(
+                            status,
+                            "done"
+                                | "shipped"
+                                | "failed"
+                                | "cancelled"
+                                | "canceled"
+                                | "completed"
+                                | "interrupted"
+                                | "rolled_back"
+                                | "blocked"
+                                | "stopped"
+                                | "awaiting_request_review"
+                        )
+                    })
                 })
-            });
+        };
 
         let selection = value
             .get("selection")
@@ -1613,4 +1643,48 @@ pub struct UpdatesSnapshot {
     pub host_update: Option<HostUpdateView>,
     pub release_check: Option<DesktopReleaseCheck>,
     pub policy: Option<HostUpdatePolicy>,
+}
+
+#[cfg(test)]
+mod lead_model_lock_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tot_t3_idle_session_is_unlocked_despite_stale_work_rows() {
+        let idle = json!({
+            "coordinator": {
+                "backend": "tot-t3",
+                "session": { "state": "idle", "activeWorkId": null, "activeRunId": null },
+                "pending": []
+            },
+            "work": [
+                { "status": "recovering" },
+                { "status": "queued" },
+                { "status": "waiting" },
+                { "status": "awaiting_request_review" }
+            ]
+        });
+        assert!(!LeadModelSnapshot::from_state_json(&idle).active_work);
+
+        let unverified = json!({
+            "coordinator": {
+                "backend": "tot-t3",
+                "session": { "state": "unverified" },
+                "pending": []
+            },
+            "work": []
+        });
+        assert!(LeadModelSnapshot::from_state_json(&unverified).active_work);
+
+        let pending_decision = json!({
+            "coordinator": {
+                "backend": "tot-t3",
+                "session": { "state": "idle" },
+                "pending": [{ "key": "req-1", "status": "pending", "live": true }]
+            },
+            "work": []
+        });
+        assert!(LeadModelSnapshot::from_state_json(&pending_decision).active_work);
+    }
 }

@@ -965,6 +965,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         {
           turnItemTypes: ["user_message", "error"],
           messageRoles: ["user"],
+          contextTransferStatuses: ["pending"],
           omitSettledLeafNodes: true,
           ...(recent === undefined ? {} : { sinceLastCompaction: recent }),
         },

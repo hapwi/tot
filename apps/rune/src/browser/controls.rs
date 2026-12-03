@@ -138,15 +138,16 @@ impl Browser {
     }
     fn attach_annotation(&mut self) {
         if self.annotation_pending.is_some() { return; }
-        let (Some(target), Some(tab), Some(address)) = (self.annotation_target.clone(), self.tab(), self.annotation_address()) else { return; };
+        let (Some(target), Some(tab)) = (self.annotation_target.clone(), self.tab()) else { return; };
         let (id, url) = (tab.id, tab.url.clone());
         let request = next_tab_id();
-        let mut context = if self.panel == Some(Panel::Annotate) { format!("Browser annotation from {address}") } else { format!("Screenshot from {address}") };
-        let comment: String = self.annotation_comment.text.trim().chars().take(2000).collect();
-        if self.panel == Some(Panel::Annotate) && !comment.is_empty() {
-            context.push(char::from(10));
-            context.push_str(&comment);
-        }
+        // Keep the composer draft clean like T3 Code: only carry an explicit annotation comment,
+        // never prepend boilerplate "Browser annotation from <url>" text into the user's message.
+        let context: String = if self.panel == Some(Panel::Annotate) {
+            self.annotation_comment.text.trim().chars().take(2000).collect()
+        } else {
+            String::new()
+        };
         self.annotation_pending = Some(PendingAnnotation { request, tab: id, target, context });
         self.send(Cmd::AttachAnnotation { id, url, request });
     }

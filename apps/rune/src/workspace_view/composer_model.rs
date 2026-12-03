@@ -82,19 +82,22 @@ pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
 fn close_popovers(s: &mut State) {
     s.stash.open = false;
     s.surfaces.close_composer_model_picker();
+    s.browser.popover(None);
 }
 
 /// A floating card above the composer: it rises a few points as it fades in, and settles
-/// back down as it fades out.
+/// back down as it fades out. Reports its layout rect to the embedded browser so native web
+/// views cut a rounded hole for the popover when opened from Mini Chat.
 pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
-    node.fill(c.panel)
+    node.fill(if c.dark { c.card } else { c.panel })
         .radius(radius)
         .continuous_corners()
         .clip_rounded(radius)
         .border_gradient(1., c.edge_top, c.edge)
-        .box_shadow(Shadow { x: 0., y: 10., blur: 28., spread: 0., color: c.shadow.alpha(if c.dark { 0.5 } else { 0.14 }), inset: false })
+        .box_shadow(Shadow { x: 0., y: 12., blur: 32., spread: 0., color: c.shadow.alpha(if c.dark { 0.62 } else { 0.16 }), inset: false })
         .role("dialog")
         .anchored_fit("composer", Side::Top, Align::Start, 8.)
+        .on_layout(|s: &mut State, rect| s.browser.popover(Some(rect)))
         .transition(Transition::offset(0., 10.).combined(Transition::opacity()))
         .transition_motion(Curve::tween(0.2, Easing::EASE_OUT), Curve::tween(0.15, Easing::EASE_IN))
         .enter_in_instant()

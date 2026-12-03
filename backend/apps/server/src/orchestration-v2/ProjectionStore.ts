@@ -307,11 +307,12 @@ export interface ProjectionRecordFilter {
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
   readonly turnItemStatuses?: ReadonlyArray<OrchestrationV2TurnItem["status"]>;
+  readonly contextTransferStatuses?: ReadonlyArray<OrchestrationV2ContextTransfer["status"]>;
   readonly omitSettledLeafNodes?: boolean;
   /**
-   * For a compacted thread: reads attempts, nodes, messages and provider turns only for runs from
-   * the latest completed compaction's run on, runs that had not ended when that run was
-   * requested, and the runs named here. Runs and turn items are not narrowed.
+   * Adapted from T3 Code (MIT): narrows attempts, nodes, messages, provider turns, and
+   * user_message turn items to live, queued, latest, latest-executed, named, and keepMessageId
+   * runs so long threads do not decode thousands of historical items on every send.
    */
   readonly sinceLastCompaction?: {
     readonly keepRunIds: ReadonlyArray<RunId>;
@@ -2763,47 +2764,49 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         ),
       );
 
-    /** The runs whose records a new message reads. Null when nothing was compacted. */
+    /**
+     * Adapted from T3 Code (MIT): the runs whose records a command dispatch reads. Uses existing
+     * indexed lookups so long threads stay bounded whether or not they were recently compacted.
+     */
     const runIdsSinceLastCompaction = (
       threadId: ThreadId,
       keep: NonNullable<ProjectionRecordFilter["sinceLastCompaction"]>,
     ) =>
       Effect.gen(function* () {
-        // A held queue can run out of ordinal order, so a run that ended after the compaction's
-        // run was requested is recent too. The ordinal index finds the newest compaction
-        // without reading the thread's older items.
         const recent = yield* sql<{ readonly run_id: RunId }>`
-          WITH compaction AS (
-            SELECT run.ordinal, run.requested_at
-            FROM orchestration_v2_projection_turn_items AS item
-              INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-            INNER JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
-            WHERE item.thread_id = ${threadId}
-              AND item.type = 'compaction' AND item.status = 'completed'
-              AND run.status <> 'rolled_back'
-            ORDER BY item.ordinal DESC
+          SELECT run_id
+          FROM orchestration_v2_projection_runs
+            INDEXED BY orchestration_v2_projection_runs_recovery_idx
+          WHERE thread_id = ${threadId}
+            AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          UNION
+          SELECT run_id FROM (
+            SELECT run_id
+            FROM orchestration_v2_projection_runs
+              INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
+            WHERE thread_id = ${threadId}
+            ORDER BY ordinal DESC
+            LIMIT 2
+          )
+          UNION
+          SELECT run_id FROM (
+            SELECT run_id
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${threadId}
+              AND status <> 'queued'
+              AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+            ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC, run_id DESC
             LIMIT 1
           )
-          SELECT run.run_id
-          FROM compaction
-          INNER JOIN orchestration_v2_projection_runs AS run
-            INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
-            ON run.thread_id = ${threadId}
-          WHERE run.ordinal >= compaction.ordinal
-            OR run.completed_at IS NULL
-            OR run.completed_at >= compaction.requested_at
-            OR run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
           UNION
           SELECT message.run_id
-          FROM compaction
-          INNER JOIN orchestration_v2_projection_messages AS message
-            ON message.message_id = ${keep.keepMessageId}
-          WHERE message.thread_id = ${threadId} AND message.run_id IS NOT NULL
+          FROM orchestration_v2_projection_messages AS message
+          WHERE message.message_id = ${keep.keepMessageId}
+            AND message.thread_id = ${threadId} AND message.run_id IS NOT NULL
         `;
-        // The compaction's own run is always recent, so no rows means no compaction.
-        return recent.length === 0
+        return recent.length === 0 && keep.keepRunIds.length === 0
           ? null
-          : encodeIdList([...recent.map((row) => row.run_id), ...keep.keepRunIds]);
+          : encodeIdList([...new Set([...recent.map((row) => row.run_id), ...keep.keepRunIds])]);
       });
 
     // Adapted from T3 Code (MIT), aee6cf558d. Find the requested rows before
@@ -2879,9 +2882,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? [filter.turnItemRunId]
               : [];
 
+        const narrowCommandTurnItems =
+          window === undefined &&
+          recentRunIds !== null &&
+          turnItemRunIds === undefined &&
+          filter?.turnItemStatuses === undefined &&
+          filter?.turnItemTypes !== undefined &&
+          filter.turnItemTypes.length === 2 &&
+          filter.turnItemTypes.includes("user_message") &&
+          filter.turnItemTypes.includes("error");
+
         const boundedTurnItemRows =
           fields !== undefined && !fields.includes("turnItems")
             ? []
+            : narrowCommandTurnItems
+              ? yield* sql<PayloadRow>`
+                SELECT payload_json FROM (
+                  SELECT payload_json, ordinal, turn_item_id
+                  FROM orchestration_v2_projection_turn_items
+                    INDEXED BY orchestration_v2_projection_turn_items_failed_error_idx
+                  WHERE thread_id = ${threadId} AND type = 'error' AND status = 'failed'
+                  UNION ALL
+                  SELECT payload_json, ordinal, turn_item_id
+                  FROM orchestration_v2_projection_turn_items
+                    INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+                  WHERE thread_id = ${threadId} AND type = 'user_message'
+                    AND run_id IN (SELECT value FROM json_each(${recentRunIds}))
+                )
+                ORDER BY ordinal ASC, turn_item_id ASC
+              `
             : window === undefined
               ? yield* sql<PayloadRow>`
                 SELECT payload_json
@@ -3477,6 +3506,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             SELECT payload_json
             FROM orchestration_v2_projection_context_transfers
             WHERE (source_thread_id = ${threadId} OR target_thread_id = ${threadId})
+            ${filter?.contextTransferStatuses === undefined ? sql`` : sql`
+              AND status IN (SELECT value FROM json_each(${encodeIdList(filter.contextTransferStatuses)}))
+            `}
             ${filter?.subagentResultTargetRunIds === undefined ? sql`` : sql`
               AND type = 'subagent_result' AND target_thread_id = ${threadId}
               AND target_run_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentResultTargetRunIds)}))

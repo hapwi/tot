@@ -29,7 +29,7 @@ const WORKING_TEXT: TextStyle = TextStyle::new(13., 500.).lh(18.);
 /// After the host accepts a message, how long its page's run state is read quickly, and how
 /// often. Enough for a run to start; then the ordinary read cadence takes over.
 const STARTUP_WATCH_SECS: f64 = 12.0;
-const STARTUP_READ_SECS: f64 = 1.0;
+const STARTUP_READ_SECS: f64 = 0.45;
 
 /// Returns `true` only when a worker run is actively executing (never for pending, queued,
 /// starting, waiting, paused, finished, failed, or stopped runs, nor when awaiting attention).
@@ -751,16 +751,16 @@ mod tests {
         assert!(activity.startup_read_due(0., false).is_none());
         assert!(activity.startup_wake(0.).is_none());
 
-        // A host receipt reads the page at once, then about once a second.
+        // A host receipt reads the page at once, then briskly until the run starts.
         activity.watch_startup(Page::Main, 10.);
         assert_eq!(activity.startup_read_due(10., false), Some(Page::Main));
-        assert_eq!(activity.startup_read_due(10.4, false), None);
-        assert!(activity.startup_wake(10.4).unwrap() <= Duration::from_millis(650));
-        assert_eq!(activity.startup_read_due(11., false), Some(Page::Main));
+        assert_eq!(activity.startup_read_due(10.2, false), None);
+        assert!(activity.startup_wake(10.2).unwrap() <= Duration::from_millis(300));
+        assert_eq!(activity.startup_read_due(10.5, false), Some(Page::Main));
 
         // Once that page's run is confirmed working, quick reads stop.
-        assert_eq!(activity.startup_read_due(11.5, true), None);
-        assert!(activity.startup_page().is_none() && activity.startup_wake(11.5).is_none());
+        assert_eq!(activity.startup_read_due(10.8, true), None);
+        assert!(activity.startup_page().is_none() && activity.startup_wake(10.8).is_none());
 
         // A run that never starts ends the watch after its window: no permanent fast reads.
         let worker = Page::Worker { project: "p".into(), thread: "t".into() };
@@ -774,7 +774,7 @@ mod tests {
             }
             now += 0.25;
         }
-        assert!((10..=13).contains(&reads), "reads={reads}");
+        assert!((20..=30).contains(&reads), "reads={reads}");
         assert!(activity.startup_page().is_none() && activity.startup_wake(now).is_none());
     }
 

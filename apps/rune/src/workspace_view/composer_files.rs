@@ -232,8 +232,8 @@ fn small_button(key: String, name: String, c: &Colors) -> El {
         .focusable(true)
 }
 
-/// One draft file: a preview button (thumbnail, name, upload state), Retry after a failed
-/// upload, and a separate Remove.
+/// One draft file: images render as compact rounded thumbnail tiles with a corner remove button
+/// (matching T3 Code); other files and failed uploads keep a readable horizontal chip with Retry.
 fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
     let (detail, color) = match &item.status {
         DraftStatus::Uploading => match size_label(item.size) {
@@ -243,13 +243,84 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, max_w: f32) -> El {
         DraftStatus::Ready(a) => (size_label(a.size_bytes), c.muted),
         DraftStatus::Failed(error) => (error.clone(), c.waiting),
     };
+    let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
+    if item.is_image() && item.error().is_none() {
+        let preview = match &item.status {
+            DraftStatus::Ready(a) => s.media.previews.get(&a.id).and_then(Option::as_ref)
+                .map(|im| el().size(60., 60.).radius(10.).clip_rounded(10.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
+            _ => None,
+        }
+        .unwrap_or_else(|| el().size(60., 60.).radius(10.).continuous_corners().fill(c.pill).center().child(kind_icon(true, c)));
+        let open_id = item.id.clone();
+        let remove_id = item.id.clone();
+        let help = if detail.is_empty() {
+            format!("Preview {}", item.name)
+        } else {
+            format!("Preview {} ({detail})", item.name)
+        };
+        let mut open = el()
+            .key(format!("draft-open/{}", item.id))
+            .size(60., 60.)
+            .radius(10.)
+            .continuous_corners()
+            .clip_rounded(10.)
+            .border_gradient(1., c.well_top, c.well_rim)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .focusable(true)
+            .label(format!("Preview {}, {state}", item.name))
+            .help(help)
+            .child(preview)
+            .on_press(move |s: &mut State| super::chat_media::open_draft(s, &open_id));
+        if item.is_uploading() {
+            open = open.child(
+                row()
+                    .absolute(6., 38.)
+                    .h(16.)
+                    .px(5.)
+                    .items_center()
+                    .radius(5.)
+                    .fill(c.chrome.alpha(0.84))
+                    .child(text("…").font(META).color(c.text)),
+            );
+        }
+        let remove = el()
+            .key(format!("remove-attachment/{}", item.id))
+            .absolute(40., 3.)
+            .size(17., 17.)
+            .center()
+            .radius(9.)
+            .fill(c.chrome.alpha(0.86))
+            .hover_fill(c.raised)
+            .focus_fill(c.raised)
+            .border(1., c.edge)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label(format!("Remove {}", item.name))
+            .help(format!("Remove {}", item.name))
+            .focusable(true)
+            .child(icon(&REMOVE, 10.).color(c.text))
+            .on_press(move |s: &mut State| {
+                let page = s.page.clone();
+                s.attachments.remove(&page, &remove_id, &s.host);
+                if s.attachments.entries(&page).is_empty() {
+                    s.attachment_note = None;
+                }
+            });
+        return el()
+            .key(format!("draft-attachment/{}", item.id))
+            .size(60., 60.)
+            .role("listitem")
+            .label(format!("{}, {state}", item.name))
+            .child(open)
+            .child(remove);
+    }
     let thumb = match &item.status {
         DraftStatus::Ready(a) => s.media.previews.get(&a.id).and_then(Option::as_ref)
             .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
         _ => None,
     }
     .unwrap_or_else(|| el().size(32., 32.).radius(7.).continuous_corners().fill(c.pill).center().child(kind_icon(item.is_image(), c)));
-    let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
     let open_id = item.id.clone();
     let open = row()
         .key(format!("draft-open/{}", item.id))

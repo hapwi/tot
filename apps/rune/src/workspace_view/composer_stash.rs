@@ -154,37 +154,104 @@ pub(super) fn chip(s: &State, c: &Colors) -> El {
 /// Saved prompts float above the composer, as the model picker does.
 pub(super) fn panel(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let busy = s.stash.write.is_pending();
-    let mut list = col().w_full().gap(1.).padding(6.);
+    let mut list = col().w_full().gap(2.).padding(5.);
     for entry in &s.stash.entries {
         let id = entry.id.clone();
         let prompt = Arc::clone(entry);
         let count = entry.file_count();
         let name = if entry.prompt.trim().is_empty() { format!("{count} attachments") }
             else { entry.prompt.split_whitespace().collect::<Vec<_>>().join(" ") };
-        let mut item = button(&format!("stash-restore/{id}"), &name, c).grow(1.).shrink().min_w(0.).min_h(30.).disabled(busy)
+        let mut item = row()
+            .key(format!("stash-restore/{id}"))
+            .label(&name)
+            .help(&name)
+            .role("button")
+            .focusable(true)
+            .disabled(busy)
+            .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .min_h(34.)
+            .px(10.)
+            .gap(8.)
+            .items_center()
+            .radius(7.)
+            .continuous_corners()
+            .hover_fill(c.well_hover)
+            .focus_fill(c.well_hover)
             .child(label(&name, NAV_ITEM, c.text).shrink().grow(1.).min_w(0.).max_lines(1));
         if count > 0 && !entry.prompt.trim().is_empty() {
-            item = item.child(label(&format!("{count} file{}", if count == 1 { "" } else { "s" }), META, c.muted));
+            item = item.child(
+                row().h(18.).px(6.).items_center().radius(5.).continuous_corners().fill(c.pill)
+                    .child(label(&format!("{count} file{}", if count == 1 { "" } else { "s" }), META, c.secondary)),
+            );
         }
-        list = list.child(row().w_full().gap(2.).items_center()
-            .child(item.on_press(move |s| restore(s, Arc::clone(&prompt))))
-            .child(button(&format!("stash-remove/{id}"), "Delete saved prompt", c).disabled(busy).w(28.).justify_center().px(0.)
-                .child(rune::icon(&crate::icons::CLEAR, 11.).color(c.muted))
-                .on_press(move |s| remove(s, id.clone()))));
+        let remove_btn = row()
+            .key(format!("stash-remove/{id}"))
+            .label("Delete saved prompt")
+            .help("Delete saved prompt")
+            .role("button")
+            .focusable(true)
+            .disabled(busy)
+            .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+            .size(28., 28.)
+            .justify_center()
+            .items_center()
+            .radius(7.)
+            .continuous_corners()
+            .hover_fill(c.well_hover)
+            .focus_fill(c.well_hover)
+            .child(rune::icon(&crate::icons::CLEAR, 11.).color(c.muted))
+            .on_press(move |s| remove(s, id.clone()));
+        list = list.child(
+            row().w_full().gap(2.).items_center()
+                .child(item.on_press(move |s| restore(s, Arc::clone(&prompt))))
+                .child(remove_btn),
+        );
     }
     if s.stash.entries.is_empty() && s.stash.note.is_none() {
         list = list.child(label(if s.stash.read.is_pending() { "Loading saved prompts…" }
-            else { "No saved prompts yet. Save a draft to keep it here." }, META, c.secondary).wrap().padding(8.));
+            else { "No saved prompts yet. Save a draft to keep it here." }, META, c.secondary).wrap().padding(10.));
     }
     let empty_draft = s.editor.text.trim().is_empty() && s.attachments.entries(&s.page).is_empty();
-    let header = row().w_full().h(40.).pl(14.).pr(6.).items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(label("Saved prompts", NAV_ITEM, c.text).grow(1.))
-        .child(button("stash-save", "Save draft", c).disabled(busy || empty_draft)
-            .child(label("Save draft", META, if busy || empty_draft { c.muted } else { c.text })).on_press(save));
-    let mut panel = col().key("saved-prompts").label("Saved prompts").w(420f32.min(window.0 - 16.).max(1.)).max_h(300.)
+    let save_disabled = busy || empty_draft;
+    let mut save_btn = row()
+        .key("stash-save")
+        .label("Save draft")
+        .help("Save draft")
+        .role("button")
+        .focusable(true)
+        .disabled(save_disabled)
+        .cursor(if save_disabled { Cursor::Default } else { Cursor::Pointer })
+        .h(26.)
+        .px(10.)
+        .items_center()
+        .radius(7.)
+        .continuous_corners()
+        .child(label("Save draft", META, if save_disabled { c.muted } else { c.text }))
+        .on_press(save);
+    if !save_disabled {
+        save_btn = save_btn
+            .fill(c.raised)
+            .border_gradient(1., c.edge_top, c.edge)
+            .hover_fill(c.hover)
+            .focus_fill(c.hover);
+    }
+    let header = row().w_full().h(40.).pl(14.).pr(8.).items_center()
+        .child(label("Saved prompts", super::LABEL, c.text).grow(1.))
+        .child(save_btn);
+    let inset_entries = super::well(
+        col().w_full().shrink().min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list),
+        c,
+        10.,
+    )
+    .w_full()
+    .shrink()
+    .min_h(0.);
+    let mut panel = col().key("saved-prompts").label("Saved prompts").w(420f32.min(window.0 - 16.).max(1.)).max_h(320.)
         .child(header)
-        .child(col().w_full().shrink().min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(list));
+        .child(col().w_full().shrink().min_h(0.).px(8.).pb(8.).child(inset_entries));
     if let Some(note) = &s.stash.note {
         panel = panel.child(label(note, META, c.secondary).wrap().px(14.).py(8.).border_sides([1., 0., 0., 0.], c.edge_soft));
     }

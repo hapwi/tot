@@ -1068,12 +1068,24 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= work_window::poll(s, now, tx);
-    let browser_visible = s.window_actions.visible && !s.changes_menu.open && !s.terminals_menu.open && (s.work_area || s.work_area_state.reveal.lingering()) && s.work_area_state.is_browser_visible();
+    if !s.stash.open && !s.surfaces.composer_model_open {
+        s.browser.popover(None);
+    }
+    let browser_visible = s.window_actions.visible
+        && !s.changes_menu.open
+        && !s.terminals_menu.open
+        && !s.add_project.open
+        && !s.surfaces.is_open()
+        && !s.surfaces.sidebar_update_open()
+        && s.media.viewer.is_none()
+        && s.pins.menu.is_none()
+        && (s.work_area || s.work_area_state.reveal.lingering())
+        && s.work_area_state.is_browser_visible();
     s.browser.set_annotation_target(s.accepts_attachments().then(|| s.page.clone()));
     changed |= s.browser.pump(browser_visible, s.wake.as_ref());
     if let Some((page, bytes, context)) = s.browser.take_annotation_image() {
-        let note = s.attachments.add_png(page.clone(), "Browser annotation.png", bytes, &s.host, s.wake.as_ref());
-        if note.is_none() {
+        let note = s.attachments.add_png(page.clone(), "Annotation.png", bytes, &s.host, s.wake.as_ref());
+        if note.is_none() && !context.trim().is_empty() {
             if s.page == page {
                 let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
                 s.editor.set_caret(s.editor.text.len());

@@ -95,6 +95,8 @@ pub struct DesktopSurfacesState {
     appearance_toast_until: Option<f64>,
     usage_selector_open: bool,
     usage_hidden: std::collections::BTreeSet<String>,
+    usage_order: Vec<String>,
+    usage_drag: Option<usage::UsageProviderDrag>,
     pub(crate) usage: Option<UsageLimitsSnapshot>,
     pub(crate) pending_credit_redeem: Option<PendingCreditRedeem>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -308,6 +310,8 @@ impl DesktopSurfacesState {
             appearance_toast_until: None,
             usage_selector_open: false,
             usage_hidden: usage::load_hidden(),
+            usage_order: usage::load_order(),
+            usage_drag: None,
             usage: None,
             pending_credit_redeem: None,
             last_opened_url: None,

@@ -858,18 +858,24 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         if selected && !matches!(s.page, Page::Project(_)) {
             item = rail_selected(item, c);
         }
-        if p.pinned {
-            item = item.child(
-                el().key(format!("sidebar-pin/{}", p.id))
-                    .size(14., 16.)
-                    .center()
-                    .help("Pinned")
-                    .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75))),
-            );
-        }
         let slot_key = format!("sidebar-status/{}", p.id);
         if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
+            // Active status (working spinner, attention, paused, etc.) takes over the rightmost slot.
             item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
+        } else if p.pinned {
+            // Quiet pin sits in the rightmost trailing slot when idle.
+            item = item.child(
+                el().key(slot_key)
+                    .size(16., 16.)
+                    .center()
+                    .child(
+                        el().key(format!("sidebar-pin/{}", p.id))
+                            .size(16., 16.)
+                            .center()
+                            .help("Pinned")
+                            .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75))),
+                    ),
+            );
         } else {
             item = item.child(el().key(slot_key).size(16., 16.));
         }
