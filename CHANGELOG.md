@@ -5,6 +5,7 @@
 Candidate: 1.3.2
 
 - Removed the extra Channels button in narrow desktop windows. Use the sidebar toggle to open your channels.
+- Team and other chat controls keep their desktop size in narrow windows. The Team panel has an inset Close button that opens without a blue focus ring.
 
 ## 1.3.1 - 2026-12-03
 
