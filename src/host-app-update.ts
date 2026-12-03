@@ -1,5 +1,6 @@
 import { changedUpdateOffer } from "../desktop/update-offer.ts";
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import type { Store } from "./store.ts";
 import { newerVersion } from "./desktop-releases.ts";
 import { releaseVersion } from "../desktop/release-version.ts";
@@ -68,6 +69,7 @@ export class HostAppUpdates {
       this.completionReady();
     return {
       instanceId: this.store.get("pairing:instanceId") ?? "",
+      hostName: hostname(),
       backendVersion: this.version,
       appVersion: state.controller?.version ?? null,
       available: Boolean(state.controller && this.now() - state.controller.seenAt < 45000),

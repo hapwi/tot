@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
 import { actingFor, bindActingFor } from "../acting-for.ts";
 import { mergeRetained } from "../accepted-runs.ts";
 import { normalizeModelSelection } from "../model-options.ts";
@@ -675,4 +677,177 @@ export async function controlProjectWorker(
   });
   chat.notify(["agents", "work"]);
   return accepted;
+}
+
+export type DismissWorkerResult = {
+  ok: true;
+  threadId: string;
+  projectId: string | null;
+  title: string;
+  worktreeCleaned: boolean;
+};
+
+/**
+ * Stop, delete, and clean up a worker thread that the user no longer needs.
+ * Records a durable dismissal fact so the project bot and coordinator forget it
+ * and stop following up without triggering an unrequested chat turn.
+ */
+export async function dismissProjectWorker(
+  chat: T3ChatCoordinator,
+  input: unknown,
+): Promise<DismissWorkerResult> {
+  if (!isRecord(input) || typeof input.threadId !== "string" || !input.threadId.trim())
+    throw new Error("Choose a worker thread to delete.");
+  const threadId = input.threadId.trim();
+  const { store, rpc } = chat;
+  const session = chat.requireSession();
+  const { environmentId } = session;
+  if (input.environmentId != null && input.environmentId !== environmentId)
+    throw new Error("Choose a worker on the current Tot host.");
+  if (
+    threadId === session.threadId ||
+    threadId.startsWith("tot-project-bot:") ||
+    threadId.startsWith("tot-persona:")
+  )
+    throw new Error("Only project worker threads can be deleted here.");
+
+  let projection = await rpc.request("orchestration.getThreadProjection", { threadId });
+  const { thread } = projection;
+  if (!thread.lineage.parentThreadId)
+    throw new Error("Only project worker threads can be deleted here.");
+
+  const title = thread.title || "Project work";
+  const projectId = thread.projectId ?? null;
+  const parentThreadId = thread.lineage.parentThreadId;
+  const worktreePath = thread.worktreePath ?? null;
+
+  // 1. Interrupt any still-active runs so the thread can be cleanly deleted.
+  const activeRuns = projection.runs.filter((run) => !terminalRunStatuses.has(run.status));
+  for (const run of activeRuns) {
+    store.set(`stopped-run:${run.id}`, {
+      threadId,
+      stopMode: "stop",
+      retiredEnvironmentId: environmentId,
+      requestedAt: new Date().toISOString(),
+    });
+    await chat
+      .command({
+        type: "run.interrupt",
+        commandId: `tot-worker-dismiss-stop:${threadId}:${run.id}`,
+        threadId,
+        runId: run.id,
+        holdQueue: true,
+        reason: "User deleted this worker thread because it is no longer needed.",
+      })
+      .catch(() => {});
+  }
+  if (activeRuns.length > 0) {
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      projection = await rpc.request("orchestration.getThreadProjection", { threadId });
+      if (projection.runs.every((run) => terminalRunStatuses.has(run.status))) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+
+  // 2. Delete the native worker thread in Orchestrator V2 if not already deleted.
+  if (!projection.thread.deletedAt) {
+    await rpc.request(
+      "orchestration.dispatchCommand",
+      {
+        type: "thread.delete",
+        commandId: `tot-worker-dismiss-delete:${threadId}`,
+        threadId,
+        expectedIdleRunIds: projection.runs.map((run) => run.id),
+      },
+      { mutation: true },
+    );
+  }
+
+  // 3. Clean up leftovers in Tot's store and record a durable dismissal notice for the agent.
+  const dismissedAt = new Date().toISOString();
+  store.transaction(() => {
+    store.set(`closed-worker:${environmentId}:${threadId}`, {
+      dismissedByUser: true,
+      dismissedAt,
+    });
+    store.set(`dismissed-worker:${environmentId}:${threadId}`, {
+      threadId,
+      projectId,
+      parentThreadId,
+      title,
+      dismissedAt,
+      note: "User deleted this worker thread because it is no longer needed. Forget it, do not resume it, and do not follow up on it.",
+    });
+
+    // Dismiss any pending/prepared worker reports and remove their wakes.
+    const reports = store.db
+      .prepare(
+        "SELECT key, value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value, '$.event.threadId') = ?",
+      )
+      .all(threadId) as { key: string; value: string }[];
+    for (const row of reports) {
+      try {
+        const parsed = JSON.parse(row.value);
+        if (parsed && parsed.phase !== "dismissed" && parsed.phase !== "delivered") {
+          store.set(row.key as `worker-report:${string}`, { ...parsed, phase: "dismissed" });
+        }
+        const wakeKey = `worker-wake:report-${row.key.slice("worker-report:".length)}`;
+        store.db.prepare("DELETE FROM worker_wakes WHERE key = ?").run(wakeKey);
+      } catch {}
+    }
+
+    // Remove from paused-agents roster.
+    const paused = store.get("paused-agents", []);
+    const remainingPaused = paused.filter(
+      (item) => item.threadId !== threadId || item.environmentId !== environmentId,
+    );
+    if (remainingPaused.length !== paused.length) store.set("paused-agents", remainingPaused);
+
+    // Clear any pending input records targeting this deleted worker.
+    const pendingInputs = store.get("pending-input-records", []);
+    let inputsChanged = false;
+    const updatedInputs = pendingInputs.map((record) => {
+      if (
+        record.threadId === threadId &&
+        record.environmentId === environmentId &&
+        ["pending", "unverified"].includes(record.status)
+      ) {
+        inputsChanged = true;
+        return { ...record, status: "dismissed" as const };
+      }
+      return record;
+    });
+    if (inputsChanged) store.set("pending-input-records", updatedInputs);
+  });
+
+  // 4. Safely clean up an unused dedicated git worktree if it is separate from the main checkout.
+  let worktreeCleaned = false;
+  if (worktreePath && projectId) {
+    try {
+      const shell = await rpc.shellSnapshot({ projectId, leadThreadId: session.threadId });
+      const project = shell.projects.find((item) => item.id === projectId);
+      const root = project?.workspaceRoot ? resolve(project.workspaceRoot) : null;
+      const targetPath = resolve(worktreePath);
+      const otherUsers = shell.threads.some(
+        (candidate) =>
+          candidate.id !== threadId &&
+          !candidate.deletedAt &&
+          candidate.worktreePath &&
+          resolve(candidate.worktreePath) === targetPath,
+      );
+      if (root && targetPath !== root && !otherUsers) {
+        execFileSync("git", ["-C", root, "worktree", "remove", "--force", targetPath], {
+          stdio: "ignore",
+          timeout: 8000,
+        });
+        worktreeCleaned = true;
+      }
+    } catch {
+      // Non-fatal: thread is already deleted even if the worktree was already gone or busy.
+    }
+  }
+
+  chat.notify(["agents", "work"]);
+  return { ok: true, threadId, projectId, title, worktreeCleaned };
 }

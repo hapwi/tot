@@ -21,7 +21,8 @@ pub fn settings_host_devices_body<S: 'static>(
     mut body: El,
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
-    let busy = s.host_devices_load.is_pending() || s.mutation.is_pending();
+    let loading = s.host_devices_load.is_pending();
+    let busy = s.mutation.is_pending();
 
     if !can_manage {
         body = body.child(banner(
@@ -39,12 +40,12 @@ pub fn settings_host_devices_body<S: 'static>(
             .child(el().grow(1.))
             .child(secondary_button(
                 "host-devices-refresh".into(),
-                if busy { "Loading…" } else { "Refresh" },
+                if loading { "Loading…" } else { "Refresh" },
                 false,
-                busy,
+                loading || busy,
                 c,
                 move |root: &mut S| write(root).request_host_devices_load(),
-            )),
+            ).min_w(78.)),
     );
 
     if let Some(data) = &s.host_devices_data {
@@ -534,7 +535,7 @@ pub fn settings_host_devices_body<S: 'static>(
                     .child(card_box(links_card, c, 10.)),
             );
         }
-    } else if busy {
+    } else if loading || busy {
         body = body.child(txt("Loading host and device status…", BODY, c.secondary));
     }
 
@@ -1125,7 +1126,11 @@ fn client_self_update_section<S: 'static>(
     // Cached results stay visible during a re-check, but nothing acts on them until it lands.
     let checking = s.update_check_pending();
     let mut section = col().w_full().gap(8.);
-    let heading = format!("This desktop · v{}", env.app_version);
+    let heading = if s.coordinates_local_host() {
+        format!("{} · v{}", s.host_display_name(), env.app_version)
+    } else {
+        format!("This desktop · v{}", env.app_version)
+    };
     let (status_line, is_error) = match phase {
         ClientUpdatePhase::Idle => {
             if let Some(notice) = &s.client_update_last_notice {
@@ -1361,7 +1366,8 @@ pub fn settings_updates_body<S: 'static>(
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
     let checking = s.update_check_pending();
-    let busy = checking || s.mutation.is_pending();
+    let mutating = s.mutation.is_pending();
+    let busy = checking || mutating;
 
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
@@ -1483,12 +1489,20 @@ pub fn settings_updates_body<S: 'static>(
         }
         body = body.child(card_box(run_box, c, 10.));
     }
+    let delegated_local = s.delegated_to_local_host();
+    let local_hosted = s.coordinates_local_host();
+    let host_name = s.host_display_name();
     if let Some(msg) = &s.fleet.feedback { body = body.child(banner(msg, true, c)); }
-    body = body.child(client_self_update_section(s, write, c));
+    // When a background hosting desktop on this exact computer owns the updater, do not show
+    // a duplicate "This desktop" card that would race it; show one unified card for this computer.
+    if !delegated_local {
+        body = body.child(client_self_update_section(s, write, c));
+    }
     let local = s.updates_data.as_ref().and_then(|d| d.host_update.as_ref());
     let next = s.updates_data.as_ref().and_then(|d| d.release_check.as_ref()).filter(|r| r.available).and_then(|r| r.version.as_deref());
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
         let heading = status.map_or_else(|| name.to_owned(), |v| format!("{name} · v{}", v.backend_version));
+        let app_ver = s.client_update_env.app_version.as_str();
         let message = if let Some(err) = error {
             if super::fleet::disconnected(err) && key == "updates-start-host" { s.reconnect_message().to_owned() }
             else { err.to_owned() }
@@ -1498,6 +1512,8 @@ pub fn settings_updates_body<S: 'static>(
                     r.progress.map(|p| format!(" · {p:.0}%")).unwrap_or_default())
             } else if let Some(r) = view.request.as_ref().filter(|r| r.phase == "error") {
                 r.error.clone().unwrap_or_else(|| "Update failed. Try again.".into())
+            } else if key == "updates-start-host" && local_hosted && target.is_none() && next.is_some_and(|v| v != view.backend_version) {
+                format!("Updates together with this desktop app to v{}.", next.unwrap_or_default())
             } else if let Some(v) = next.filter(|v| *v != view.backend_version) {
                 if read_only { format!("Version {v} available · Read-only access") }
                 else if !view.available {
@@ -1507,21 +1523,48 @@ pub fn settings_updates_body<S: 'static>(
                         format!("No remote update controller running. Open Tot on {name} to install version {v}.")
                     }
                 }
+                else if key == "updates-start-host" && delegated_local {
+                    format!("Version {v} is available. Updates both this computer’s host and desktop app.")
+                }
                 else { format!("Version {v} is available.") }
+            } else if key == "updates-start-host" && delegated_local && !view.backend_version.is_empty() && view.backend_version != app_ver {
+                format!("Host updated to v{}. Reopen Tot to switch this window from v{app_ver}.", view.backend_version)
             } else if key == "updates-start-host" && s.updates_data.as_ref().is_none_or(|d| d.release_check.is_none()) {
                 "Couldn’t check for a newer version.".into()
             } else { "Up to date".into() }
         } else { "Checking…".into() };
-        let mut card = row().w_full().padding(12.).gap(10.).items_center()
+        let mut top = row().w_full().gap(10.).items_center()
             .child(col().grow(1.).min_w(0.).gap(3.).child(txt(&heading, LABEL, c.text)).child(txt(&message, META, c.secondary).w_full().wrap()));
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
-            card = card.child(primary_button(key, "Update", working || checking, c,
+            top = top.child(primary_button(key, "Update", working || checking, c,
                 move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(one.clone()); } }));
+        }
+        let mut card = col().w_full().padding(12.).gap(10.).child(top);
+        if key == "updates-start-host" && delegated_local {
+            let offer_for_notes = match &s.client_update_phase {
+                super::self_update::ClientUpdatePhase::Available { offer, .. }
+                | super::self_update::ClientUpdatePhase::Downloading { offer, .. }
+                | super::self_update::ClientUpdatePhase::Ready { offer, .. } => Some(offer),
+                super::self_update::ClientUpdatePhase::Error { retained_offer: Some(offer), .. } => Some(offer),
+                _ => None,
+            };
+            if let Some(offer) = offer_for_notes && let Some(notes) = &offer.notes {
+                card = card.child(secondary_button("client-updates-notes".into(),
+                    &format!("What’s new in {}", offer.version), s.fleet.notes_open, false, c,
+                    move |root: &mut S| { let state = write(root); state.fleet.notes_open = !state.fleet.notes_open; }));
+                if s.fleet.notes_open {
+                    let mut items = col().w_full().gap(5.).padding(10.);
+                    for item in &notes.items {
+                        items = items.child(txt(item, META, c.secondary).w_full().wrap());
+                    }
+                    card = card.child(well_box(items, c, 8.));
+                }
+            }
         }
         card_box(card, c, 10.)
     };
-    body = body.child(render_host("Hosting computer", "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), plan.hosts.iter().find(|t| t.peer.is_none()), !can_manage).key("updates-host-card"));
+    body = body.child(render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), plan.hosts.iter().find(|t| t.peer.is_none()), !can_manage).key("updates-host-card"));
     if let Some(err) = &s.fleet.peers_error { body = body.child(txt(err, META, c.secondary)); }
     for peer in &s.fleet.peers {
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
@@ -1558,7 +1601,7 @@ pub fn settings_updates_body<S: 'static>(
                                 "updates-recovery-toggle",
                                 "Continue threads after host update",
                                 enabled,
-                                !can_manage || busy || !policy.available,
+                                !can_manage || mutating || !policy.available,
                                 c,
                                 move |root: &mut S| {
                                     write(root).toggle_host_update_policy(inst_id.clone(), !enabled);

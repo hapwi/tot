@@ -407,10 +407,17 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32)) -> Option<El> {
     let body = match (&v.picture, &v.error) {
         (Some(image), _) => {
             let [w, h] = image.size().unwrap_or([1, 1]);
-            let scale = (max_w / w.max(1) as f32).min(max_h / h.max(1) as f32).min(1.);
+            // Gently upscale small images (like icons) up to 2x while staying inside the viewport.
+            let scale = (max_w / w.max(1) as f32).min(max_h / h.max(1) as f32).min(2.0);
+            let shown_w = (w as f32 * scale).clamp(1., max_w);
+            let shown_h = (h as f32 * scale).clamp(1., max_h);
             el().key("draft-preview-image")
-                .size((w as f32 * scale).max(1.), (h as f32 * scale).max(1.))
-                .radius(8.).clip_rounded(8.)
+                .size(shown_w, shown_h)
+                .radius(10.)
+                .continuous_corners()
+                .clip_rounded(10.)
+                .fill(c.well)
+                .border(1., c.edge_soft)
                 .label(format!("{} preview", v.name)).role("img")
                 .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
         }
@@ -422,18 +429,19 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32)) -> Option<El> {
             .child(text("It will be sent as an attachment.").font(META).color(c.muted)),
     };
     let card = col().key("draft-preview").role("dialog").label(format!("Preview {}", v.name))
-        .max_w(max_w + 16.).min_w(280f32.min(max_w)).items_center()
+        .max_w(max_w + 24.).min_w(280f32.min(max_w)).items_center()
         .fill(c.panel).radius(14.).continuous_corners().clip_rounded(14.)
         .border_gradient(1., c.edge_top, c.edge)
+        .shadow(8., 28., c.shadow.alpha(if c.dark { 0.65 } else { 0.25 }))
         .child(header.border_sides([0., 0., 1., 0.], c.edge_soft))
-        .child(el().padding(8.).child(body))
+        .child(el().padding(12.).child(body))
         .modal_tx(true, |s: &mut State, tx| {
             super::chat_media::close_viewer(s);
             tx.focus_when_shown("message", false);
         })
         .transition(rune::Transition::scale(0.97).combined(rune::Transition::opacity()));
     Some(el().key("draft-preview-scrim").pin(Some(0.), Some(0.), Some(0.), Some(0.)).center()
-        .fill(rune::Color { r: 0., g: 0., b: 0., a: if c.dark { 0.55 } else { 0.32 } })
+        .fill(rune::Color { r: 0., g: 0., b: 0., a: if c.dark { 0.68 } else { 0.38 } })
         .child(card))
 }
 
@@ -463,9 +471,26 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
                 .child(names(name,file.size_label(),c.muted,c))
         };
         let file = file.clone();
-        tile = tile.key(format!("{key}/file/{index}")).role("button").focusable(true)
-            .cursor(Cursor::Pointer).label(format!("Save {name}")).help(format!("Save {name}"))
-            .on_press_tx(move |s: &mut State, tx| super::chat_media::save(s,&file,tx));
+        if file.is_image() {
+            tile = tile
+                .key(format!("{key}/file/{index}"))
+                .role("button")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .label(format!("Preview {name}"))
+                .help(format!("Preview {name}"))
+                .border(1., c.edge_soft)
+                .on_press(move |s: &mut State| super::chat_media::open_sent(s, &file));
+        } else {
+            tile = tile
+                .key(format!("{key}/file/{index}"))
+                .role("button")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .label(format!("Save {name}"))
+                .help(format!("Save {name}"))
+                .on_press_tx(move |s: &mut State, tx| super::chat_media::save(s, &file, tx));
+        }
         chips = chips.child(tile);
     }
     chips

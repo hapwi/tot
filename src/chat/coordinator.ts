@@ -2957,9 +2957,66 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.queueRejectedNotifications();
     this.recoverEmptyNotification(projection);
     await this.recoverRejectedNotification(projection);
+    this.retireOrphanedUncertainInputs(projection);
     this.settleProjection(projection);
     this.recover();
     this.notify();
+  }
+  /**
+   * During full reconciliation (`orchestration.getThreadProjection`), if the session has already
+   * completed later runs and returned to idle, retire any older orphaned `tool-result` input whose
+   * command never produced a message or run in the authoritative projection so stale timeouts do
+   * not accumulate or block future host updates.
+   */
+  retireOrphanedUncertainInputs(projection: ChatProjection) {
+    const session = this.requireSession();
+    if (
+      session.activeRunId ||
+      session.nativeChildGate ||
+      projection.runs.some((run) => !terminalRunStatuses.has(run.status)) ||
+      this.blockingPending().length
+    )
+      return;
+    const messageIds = new Set(projection.messages.map((m) => m.id));
+    const latestCompletedAt = projection.runs.reduce((max, run) => {
+      const ts = Date.parse(run.completedAt ?? "");
+      return Number.isFinite(ts) && ts > max ? ts : max;
+    }, 0);
+    if (!latestCompletedAt) return;
+    const rows = this.store.db
+      .prepare("SELECT key, value FROM settings WHERE key LIKE 'provider-input:%'")
+      .all() as { key: string; value: string }[];
+    for (const row of rows) {
+      const input = JSON.parse(String(row.value)) as InputReceipt;
+      if (
+        input?.sessionId !== session.id ||
+        input.kind !== "tool-result" ||
+        input.phase !== "uncertain" ||
+        input.runId ||
+        input.id === session.activeInputId ||
+        !input.messageId ||
+        messageIds.has(input.messageId)
+      )
+        continue;
+      const createdAt = Date.parse(input.createdAt ?? "");
+      if (!Number.isFinite(createdAt) || createdAt >= latestCompletedAt) continue;
+      this.store.transaction(() => {
+        this.store.set(row.key as `provider-input:${string}`, {
+          ...input,
+          phase: "rejected",
+          rejection: "Orphaned uncertain background input never reached the thread projection.",
+        });
+        if (input.workId) {
+          const work = this.work(input.workId);
+          if (work && work.status === "recovering" && !work.run_id) {
+            this.update(input.workId, {
+              status: "failed",
+              error: "Timed out before delivery and retired during reconciliation.",
+            });
+          }
+        }
+      });
+    }
   }
   queueRejectedNotifications() {
     const rows = this.store.db

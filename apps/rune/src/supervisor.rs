@@ -67,9 +67,13 @@ pub fn request(directory: &Path, action: &str, unit: &str) -> Result<(), Request
         .write_all(format!("{}\n", json!({ "action": action, "unit": unit })).as_bytes())
         .map_err(|_| RequestError::NotRunning)?;
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(|_| {
+    let bytes = BufReader::new(stream).read_line(&mut line).map_err(|_| {
         RequestError::Refused("The Tot app did not answer its service request.".into())
     })?;
+    if bytes == 0 {
+        // The peer supervisor closed the socket before replying (e.g. during an update restart).
+        return Err(RequestError::NotRunning);
+    }
     let reply: Value = serde_json::from_str(&line).map_err(|_| {
         RequestError::Refused("The Tot app did not answer its service request.".into())
     })?;

@@ -130,6 +130,9 @@ struct State {
     terminals_menu: workspace_view::terminals_menu::TerminalsMenu,
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
+    worker_action: Latest<Result<Option<Page>, String>>,
+    confirm_delete_worker: Option<String>,
+    worker_action_error: Option<String>,
     media: workspace_view::chat_media::Media,
     reply_drafts: HashMap<Page, workspace_view::message_actions::Reply>,
     message_actions: Option<(Page,String)>,
@@ -408,6 +411,40 @@ impl State {
             &self.visits,
             self.wake.as_ref(),
         )
+    }
+    pub(crate) fn stop_worker_thread(&mut self, thread_id: String, run_id: String) {
+        if self.worker_action.is_pending() || !self.can_operate {
+            return;
+        }
+        self.worker_action_error = None;
+        self.confirm_delete_worker = None;
+        if let Some(wake) = &self.wake {
+            self.worker_action.set_waker(wake.clone());
+        }
+        let host = self.host.clone();
+        self.worker_action.request((), move |_| {
+            host.stop_worker(&thread_id, &run_id)?;
+            Ok(None)
+        });
+    }
+    pub(crate) fn dismiss_worker_thread(&mut self, project_id: String, thread_id: String) {
+        if self.worker_action.is_pending() || !self.can_operate {
+            return;
+        }
+        self.worker_action_error = None;
+        self.confirm_delete_worker = None;
+        let navigate_to = match &self.page {
+            Page::Worker { thread, .. } if thread == &thread_id => Some(Page::Project(project_id)),
+            _ => None,
+        };
+        if let Some(wake) = &self.wake {
+            self.worker_action.set_waker(wake.clone());
+        }
+        let host = self.host.clone();
+        self.worker_action.request((), move |_| {
+            host.dismiss_worker(&thread_id)?;
+            Ok(navigate_to)
+        });
     }
     fn open(&mut self, page: Page) {
         if let Page::Project(id) | Page::Worker { project: id, .. } = &page {
@@ -708,11 +745,12 @@ impl State {
             !self.rail_hidden
         };
         if rail_visible
-            && self
-                .catalog
-                .project_bots
-                .iter()
-                .any(|c| activity::channel_sidebar_status(c, &self.decisions) == Some("Working"))
+            && (self.surfaces.sidebar_update_animating()
+                || self
+                    .catalog
+                    .project_bots
+                    .iter()
+                    .any(|c| activity::channel_sidebar_status(c, &self.decisions) == Some("Working")))
         {
             return true;
         }
@@ -994,6 +1032,23 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= workspace_view::composer_stash::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
+    if let Some(result) = s.worker_action.take() {
+        match result {
+            Ok(Some(page)) => {
+                s.worker_action_error = None;
+                s.open(page);
+                s.refresh_catalog();
+            }
+            Ok(None) => {
+                s.worker_action_error = None;
+                s.refresh_catalog();
+            }
+            Err(err) => {
+                s.worker_action_error = Some(err);
+            }
+        }
+        changed = true;
+    }
     changed |= s.changes_menu.poll();
     changed |= s.add_project.poll();
     changed |= s.terminals_menu.poll(s.work_area_state.client(), s.wake.as_ref(), !s.embedded);
@@ -1367,6 +1422,9 @@ impl State {
             terminals_menu: Default::default(),
             stash: Default::default(),
             turn_control: Default::default(),
+            worker_action: Latest::default(),
+            confirm_delete_worker: None,
+            worker_action_error: None,
             media: Default::default(),
             reply_drafts: HashMap::new(),
             message_actions: None,

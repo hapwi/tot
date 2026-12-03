@@ -175,4 +175,14 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   assert.equal(scheduledReceipt?.phase, "paused");
   assert.equal(stops, 3);
   assert.deepEqual(store.get("provider-input:routine"), routine);
+
+  // Even after a later user turn completes and returns the session to idle with activeInputId=null,
+  // an orphaned uncertain background receipt with no run must not block future host updates.
+  store.set("chat-update-pause", null);
+  store.set("chat-session:main", { ...session, state: "idle", activeRunId: null, activeInputId: null } as never);
+  nativeState = "active";
+  const idleOrphanReceipt = await runtime.updateBoundary(saved, { pauseActive: true });
+  assert.equal(idleOrphanReceipt?.phase, "paused");
+  assert.equal(stops, 4);
+  assert.deepEqual(store.get("provider-input:routine"), routine);
 });

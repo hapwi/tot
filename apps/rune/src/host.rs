@@ -829,6 +829,28 @@ impl Host {
             _ => Err("The host did not acknowledge the request.".into()),
         }
     }
+    pub(crate) fn stop_worker(&self, thread_id: &str, run_id: &str) -> Result<(), String> {
+        let _: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/agent/stop").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({
+                    "threadId": thread_id,
+                    "runId": run_id,
+                    "stopMode": "stop",
+                })),
+        )?;
+        Ok(())
+    }
+    pub(crate) fn dismiss_worker(&self, thread_id: &str) -> Result<(), String> {
+        let _: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/agent/dismiss").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({ "threadId": thread_id })),
+        )?;
+        Ok(())
+    }
     pub fn pending_inputs(&self) -> Result<Vec<PendingInputRequest>, String> {
         self.execute::<PendingInputsEnvelope>(
             self.client

@@ -232,6 +232,16 @@ pub(crate) enum SidebarUpdateTone {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarUpdateVisual {
+    Available,
+    Progress(u8),
+    Working,
+    Warning,
+    Error,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarCapsuleAction {
     Retry,
     Dismiss,
@@ -280,6 +290,8 @@ pub(super) struct Fleet {
     pub disconnected_since: Option<f64>,
     #[cfg(test)]
     pub(super) coordinates_local_host_override: Option<bool>,
+    #[cfg(test)]
+    pub(super) delegated_to_local_host_override: Option<bool>,
     #[cfg(test)]
     pub(super) local_install_override:
         Option<std::sync::Arc<dyn Fn(&self_update::StagedUpdate) -> Result<(), String> + Send + Sync>>,
@@ -595,6 +607,50 @@ impl DesktopSurfacesState {
         hosting::coordinates_local_host()
     }
 
+    pub(super) fn delegated_to_local_host(&self) -> bool {
+        #[cfg(test)]
+        if let Some(val) = self.fleet.delegated_to_local_host_override {
+            return val;
+        }
+        #[cfg(test)]
+        if self.fleet.coordinates_local_host_override.is_some() {
+            return false;
+        }
+        hosting::delegated_to_local_host_controller()
+    }
+
+    pub(super) fn shares_local_host(&self) -> bool {
+        #[cfg(test)]
+        if let Some(val) = self.fleet.coordinates_local_host_override {
+            return val || self.fleet.delegated_to_local_host_override.unwrap_or(false);
+        }
+        self.coordinates_local_host() || self.delegated_to_local_host() || hosting::shares_local_host()
+    }
+
+    /// Real name of the connected hosting computer when available, falling back to a clear label.
+    pub(super) fn host_display_name(&self) -> String {
+        let raw = self
+            .updates_data
+            .as_ref()
+            .and_then(|d| d.host_update.as_ref())
+            .and_then(|v| v.host_name.as_deref())
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| {
+                self.host_devices_data
+                    .as_ref()
+                    .and_then(|d| d.machines.as_ref())
+                    .and_then(|m| m.host.as_ref())
+                    .map(|h| h.name.as_str())
+                    .filter(|n| !n.trim().is_empty())
+            });
+        match raw {
+            Some(name) if self.shares_local_host() => format!("{name} (this computer)"),
+            Some(name) => format!("{name} (host)"),
+            None if self.delegated_to_local_host() => "This computer (host & desktop)".into(),
+            None => "Hosting computer".into(),
+        }
+    }
+
     fn recovery_timeout_ms(&self) -> u64 {
         #[cfg(test)]
         if let Some(ms) = self.fleet.recovery_timeout_ms_override {
@@ -670,6 +726,111 @@ impl DesktopSurfacesState {
         } else {
             "Updates available".into()
         }
+    }
+
+    /// Compact visual indicator state for the sidebar update button beside Settings.
+    pub(crate) fn sidebar_update_visual(&self) -> SidebarUpdateVisual {
+        if let Some(run) = &self.fleet.run {
+            if run.all_done() {
+                return SidebarUpdateVisual::Complete;
+            }
+            if let Some(desktop) = &run.desktop
+                && desktop.install_dispatched
+                && desktop.status.is_in_flight()
+            {
+                return SidebarUpdateVisual::Working;
+            }
+            if let Some(host) = &run.connected_host
+                && host.status.is_in_flight()
+            {
+                let reconnecting = host.disconnected_since_ms.is_some()
+                    || self.fleet.host_read_error.as_deref().is_some_and(disconnected);
+                let offline_long = self.fleet.offline_long
+                    || host
+                        .disconnected_since_ms
+                        .is_some_and(|t| self_update::now_ms().saturating_sub(t) >= 90_000);
+                if offline_long {
+                    return SidebarUpdateVisual::Warning;
+                }
+                if reconnecting {
+                    return SidebarUpdateVisual::Working;
+                }
+                if let StepStatus::Running {
+                    progress: Some(pct),
+                    ..
+                } = &host.status
+                {
+                    return SidebarUpdateVisual::Progress(*pct);
+                }
+                return SidebarUpdateVisual::Working;
+            }
+            if let Some(peer) = run.peers.iter().find(|p| p.status.is_in_flight()) {
+                if let StepStatus::Running {
+                    progress: Some(pct),
+                    ..
+                } = &peer.status
+                {
+                    return SidebarUpdateVisual::Progress(*pct);
+                }
+                return SidebarUpdateVisual::Working;
+            }
+            if let Some(desktop) = &run.desktop
+                && desktop.status.is_in_flight()
+            {
+                if let StepStatus::Running {
+                    progress: Some(pct),
+                    ..
+                } = &desktop.status
+                {
+                    return SidebarUpdateVisual::Progress(*pct);
+                }
+                return SidebarUpdateVisual::Working;
+            }
+            if run.has_failures() {
+                return SidebarUpdateVisual::Error;
+            }
+            return SidebarUpdateVisual::Working;
+        }
+
+        match &self.client_update_phase {
+            ClientUpdatePhase::Downloading { progress, .. } => {
+                return SidebarUpdateVisual::Progress(*progress);
+            }
+            ClientUpdatePhase::Installing { .. } => {
+                return SidebarUpdateVisual::Working;
+            }
+            ClientUpdatePhase::Error {
+                context: ErrorContext::Download | ErrorContext::Install,
+                ..
+            } => {
+                return SidebarUpdateVisual::Error;
+            }
+            _ => {}
+        }
+
+        if self.host_reconnecting() {
+            return if self.fleet.offline_long {
+                SidebarUpdateVisual::Warning
+            } else {
+                SidebarUpdateVisual::Working
+            };
+        }
+
+        if self
+            .fleet
+            .peers
+            .iter()
+            .any(|p| p.status.as_ref().is_some_and(HostUpdateView::updating))
+        {
+            return SidebarUpdateVisual::Working;
+        }
+
+        SidebarUpdateVisual::Available
+    }
+
+    pub(crate) fn sidebar_update_animating(&self) -> bool {
+        self.sidebar_update_visible()
+            && matches!(self.sidebar_update_visual(), SidebarUpdateVisual::Working)
     }
 
     pub(crate) fn sidebar_update_capsule(&self) -> Option<SidebarUpdateCapsule> {
@@ -1004,23 +1165,35 @@ impl DesktopSurfacesState {
     pub(super) fn update_plan(&self) -> Plan {
         use ClientUpdatePhase::*;
         let mut skipped = Vec::new();
-        let desktop = match &self.client_update_phase {
-            Available { offer, .. } | Ready { offer, .. } if self.scopes().can_read => {
-                if let Some(reason) = &self.client_update_env.manual_reason {
-                    skipped.push(SkippedTarget {
-                        name: "This desktop".into(),
-                        version: Some(offer.version.clone()),
-                        reason: reason.clone(),
-                    });
-                    None
-                } else {
-                    Some(offer.version.clone())
+        let delegated_local = self.delegated_to_local_host()
+            && self
+                .updates_data
+                .as_ref()
+                .and_then(|d| d.host_update.as_ref())
+                .is_some_and(|v| v.available);
+        let desktop = if delegated_local {
+            // A background hosting desktop on this exact computer owns updating both host & app.
+            None
+        } else {
+            match &self.client_update_phase {
+                Available { offer, .. } | Ready { offer, .. } if self.scopes().can_read => {
+                    if let Some(reason) = &self.client_update_env.manual_reason {
+                        skipped.push(SkippedTarget {
+                            name: "This desktop".into(),
+                            version: Some(offer.version.clone()),
+                            reason: reason.clone(),
+                        });
+                        None
+                    } else {
+                        Some(offer.version.clone())
+                    }
                 }
+                _ => None,
             }
-            _ => None,
         };
 
         let local_hosted = self.coordinates_local_host();
+        let host_name = self.host_display_name();
         let mut hosts = Vec::new();
         let mut in_progress_host = None;
         let mut local_host_target = None;
@@ -1046,7 +1219,7 @@ impl DesktopSurfacesState {
                 local_host_target = Some(Target {
                     peer: None,
                     instance: inst,
-                    name: "Hosting computer".into(),
+                    name: host_name.clone(),
                     version: dver.clone(),
                     from_version: (!view.backend_version.is_empty())
                         .then(|| view.backend_version.clone()),
@@ -1057,7 +1230,7 @@ impl DesktopSurfacesState {
                         Target {
                             peer: None,
                             instance: view.instance_id.clone(),
-                            name: "Hosting computer".into(),
+                            name: host_name.clone(),
                             version: req.version.clone(),
                             from_version: (!view.backend_version.is_empty())
                                 .then(|| view.backend_version.clone()),
@@ -1070,19 +1243,19 @@ impl DesktopSurfacesState {
             {
                 if !self.scopes().can_manage_limits {
                     skipped.push(SkippedTarget {
-                        name: "Hosting computer".into(),
+                        name: host_name.clone(),
                         version: Some(version.clone()),
                         reason: "Read-only access. Update from a full-control device or on the hosting computer.".into(),
                     });
                 } else if self.fleet.host_read_error.is_some() {
                     skipped.push(SkippedTarget {
-                        name: "Hosting computer".into(),
+                        name: host_name.clone(),
                         version: Some(version.clone()),
                         reason: "Connection interrupted. Wait for it to reconnect.".into(),
                     });
                 } else if !view.available {
                     skipped.push(SkippedTarget {
-                        name: "Hosting computer".into(),
+                        name: host_name.clone(),
                         version: Some(version.clone()),
                         reason: "No remote update controller running. Open Tot on the hosting computer to update it.".into(),
                     });
@@ -1090,7 +1263,7 @@ impl DesktopSurfacesState {
                     hosts.push(Target {
                         peer: None,
                         instance: view.instance_id.clone(),
-                        name: "Hosting computer".into(),
+                        name: host_name.clone(),
                         version: version.clone(),
                         from_version: (!view.backend_version.is_empty())
                             .then(|| view.backend_version.clone()),
@@ -1103,7 +1276,7 @@ impl DesktopSurfacesState {
                 local_host_target = Some(Target {
                     peer: None,
                     instance: inst,
-                    name: "Hosting computer".into(),
+                    name: host_name.clone(),
                     version: dver.clone(),
                     from_version: None,
                 });

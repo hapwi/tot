@@ -195,14 +195,29 @@ fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &C
 
 pub(crate) fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Option<&'static rune::Icon>, size: f32, colors: &Colors) -> El {
     let radius = (size * 0.27).clamp(4.5, 8.5);
+    let shadow_alpha = if colors.dark { 0.52 } else { 0.16 };
+    let top_rim = if colors.dark {
+        colors.edge_top.mix(rune::Color { r: 1., g: 1., b: 1., a: 1. }, 0.14)
+    } else {
+        rune::Color { r: 1., g: 1., b: 1., a: 0.72 }
+    };
+    let bottom_rim = colors.mark_edge;
     if let Some(image) = image {
+        let inner = el()
+            .w_full()
+            .h_full()
+            .radius((radius - 1.).max(2.))
+            .continuous_corners()
+            .clip_rounded((radius - 1.).max(2.))
+            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);
         return el()
             .size(size, size)
             .radius(radius)
             .continuous_corners()
-            .clip_rounded(radius)
-            .border(1., colors.mark_edge)
-            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit);
+            .fill(if colors.dark { colors.pill } else { colors.card })
+            .border_gradient(1., top_rim, bottom_rim)
+            .shadow(1.5, 4., colors.shadow.alpha(shadow_alpha))
+            .child(inner);
     }
     let initials: String = name
         .split(|ch: char| !ch.is_alphanumeric())
@@ -231,13 +246,27 @@ pub(crate) fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Optio
         .fold(0usize, |n, b| n.wrapping_mul(31).wrapping_add(b as usize));
     let (base, ink) = palettes[index % palettes.len()];
     let font = TextStyle::new((size * 0.42).clamp(8.5, 13.), 600.).lh(size);
+    let base_color = rune::color::hex(base).unwrap_or(colors.pill);
     let ink = rune::color::hex(ink).unwrap_or(colors.text);
+    let highlight = if colors.dark {
+        base_color.mix(rune::Color { r: 1., g: 1., b: 1., a: 1. }, 0.14)
+    } else {
+        base_color.mix(rune::Color { r: 1., g: 1., b: 1., a: 1. }, 0.35)
+    };
+    let shade = if colors.dark {
+        base_color.mix(rune::Color { r: 0., g: 0., b: 0., a: 1. }, 0.18)
+    } else {
+        base_color.mix(rune::Color { r: 0., g: 0., b: 0., a: 1. }, 0.08)
+    };
+    let rim_top = base_color.mix(rune::Color { r: 1., g: 1., b: 1., a: 1. }, if colors.dark { 0.28 } else { 0.55 });
+    let rim_bottom = base_color.mix(rune::Color { r: 0., g: 0., b: 0., a: 1. }, if colors.dark { 0.35 } else { 0.16 });
     el().size(size, size)
         .center()
         .radius(radius)
         .continuous_corners()
-        .fill(rune::color::hex(base).unwrap())
-        .border(1., colors.mark_edge)
+        .gradient(highlight, shade)
+        .border_gradient(1., rim_top, rim_bottom)
+        .shadow(1.5, 4., colors.shadow.alpha(shadow_alpha))
         .child(if let Some(icon) = icon { glyph(icon, size * 0.68, ink) } else { label(&initials, font, ink) })
 }
 
@@ -375,7 +404,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
     if selected {
         rail_selected(button, c)
     } else {
-        button
+        button.border(1., rune::Color { r: 0., g: 0., b: 0., a: 0. })
     }
 }
 
@@ -915,7 +944,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
 }
 
 fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
-    use crate::desktop_surfaces::fleet::SidebarUpdateTone;
+    use crate::desktop_surfaces::fleet::SidebarUpdateVisual;
 
     let hit = if narrow { 44. } else { 32. };
     let active = s.surfaces.active();
@@ -930,16 +959,23 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
     if usage {
         usage_row = rail_selected(usage_row, c);
     }
-    let capsule = s.surfaces.sidebar_update_capsule();
     let popover_open = s.surfaces.sidebar_update_open();
-    let update_color = match capsule.as_ref().map(|cap| cap.tone) {
-        Some(SidebarUpdateTone::Error) => c.error,
-        Some(SidebarUpdateTone::Warning) => c.waiting,
-        _ => c.action,
-    };
+    let visual = s.surfaces.sidebar_update_visual();
     let update = s.surfaces.sidebar_update_visible().then(|| {
         let tooltip = s.surfaces.sidebar_update_tooltip();
-        let mut btn = utility("sidebar-update", &tooltip, c)
+        let glyph_node = match visual {
+            SidebarUpdateVisual::Progress(pct) => {
+                crate::activity::update_ring_glyph(&s.activity, c, Some(pct), 18.)
+            }
+            SidebarUpdateVisual::Working => {
+                crate::activity::update_ring_glyph(&s.activity, c, None, 18.)
+            }
+            SidebarUpdateVisual::Warning => glyph(&icons::UPDATE, 16., c.waiting),
+            SidebarUpdateVisual::Error => glyph(&icons::UPDATE, 16., c.error),
+            SidebarUpdateVisual::Complete => glyph(&icons::STATUS_DONE, 16., c.working),
+            SidebarUpdateVisual::Available => glyph(&icons::UPDATE, 16., c.action),
+        };
+        let btn = utility("sidebar-update", &tooltip, c)
             .help(tooltip)
             .size(hit, hit)
             .px(0.)
@@ -949,76 +985,34 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
             .on_press(|s: &mut State| {
                 s.surfaces.toggle_sidebar_update_popover();
             })
-            .child(glyph(&icons::UPDATE, 16., update_color));
+            .child(glyph_node);
         if popover_open {
-            btn = rail_selected(btn.radius(9.), c);
-        }
-        btn
-    });
-    let status_capsule = capsule.map(|cap| {
-        let (fg, border_color, bg) = match cap.tone {
-            SidebarUpdateTone::Error => (c.error, c.error.alpha(0.45), c.waiting_bg),
-            SidebarUpdateTone::Warning => (c.waiting, c.waiting.alpha(0.45), c.waiting_bg),
-            SidebarUpdateTone::Default => (c.text, c.edge, c.card),
-        };
-        let mut pill = row()
-            .key("sidebar-update-status")
-            .w_full()
-            .min_h(30.)
-            .px(4.)
-            .py(3.)
-            .gap(4.)
-            .items_center()
-            .radius(8.)
-            .continuous_corners()
-            .fill(bg)
-            .border(1., border_color)
-            .child(
-                row()
-                    .key("sidebar-update-status-open")
-                    .grow(1.)
-                    .min_w(0.)
-                    .min_h(24.)
-                    .px(4.)
-                    .gap(6.)
-                    .items_center()
-                    .radius(6.)
+            rail_selected(btn.radius(9.), c)
+        } else {
+            match visual {
+                SidebarUpdateVisual::Error => btn
+                    .radius(9.)
                     .continuous_corners()
-                    .hover_fill(c.hover)
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label(&cap.label)
-                    .focusable(true)
-                    .on_press(|s: &mut State| {
-                        s.surfaces.toggle_sidebar_update_popover();
-                    })
-                    .child(glyph(&icons::UPDATE, 13., update_color))
-                    .child(label(&cap.label, META, fg).grow(1.).min_w(0.).max_lines(1)),
-            );
-        if let Some(action) = cap.action {
-            let act_label = action.label();
-            pill = pill.child(
-                row()
-                    .key("sidebar-update-capsule-action")
-                    .h(22.)
-                    .px(7.)
-                    .items_center()
-                    .justify_center()
-                    .radius(6.)
+                    .fill(c.waiting_bg)
+                    .border(1., c.error.alpha(0.45))
+                    .hover_fill(c.waiting_bg.mix(c.hover, 0.35)),
+                SidebarUpdateVisual::Warning => btn
+                    .radius(9.)
                     .continuous_corners()
-                    .fill(c.pill)
-                    .hover_fill(c.active)
-                    .cursor(Cursor::Pointer)
-                    .role("button")
-                    .label(act_label)
-                    .focusable(true)
-                    .on_press(|s: &mut State| {
-                        s.surfaces.run_sidebar_capsule_action();
-                    })
-                    .child(label(act_label, META, c.text)),
-            );
+                    .fill(c.waiting_bg)
+                    .border(1., c.waiting.alpha(0.45))
+                    .hover_fill(c.waiting_bg.mix(c.hover, 0.35)),
+                SidebarUpdateVisual::Complete => btn
+                    .radius(9.)
+                    .continuous_corners()
+                    .fill(c.working_bg)
+                    .border(1., c.working.alpha(0.4))
+                    .hover_fill(c.working_bg.mix(c.hover, 0.35)),
+                SidebarUpdateVisual::Available
+                | SidebarUpdateVisual::Progress(_)
+                | SidebarUpdateVisual::Working => well(btn, c, 9.).hover_fill(c.well_hover),
+            }
         }
-        pill
     });
     let gear = utility("settings", "Settings", c)
         .on_press(|s: &mut State| s.open_surface(DesktopSurface::Settings));
@@ -1036,16 +1030,13 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
                 .help(if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" })
                 .child(glyph(&icons::SETTINGS, 16., if settings { c.text } else { c.secondary })),
         );
-    let mut footer = col()
+    col()
         .key("sidebar-footer")
         .w_full()
         .gap(6.)
         .mt(8.)
-        .mb(4.);
-    if let Some(pill) = status_capsule {
-        footer = footer.child(pill);
-    }
-    footer.child(footer_bar)
+        .mb(4.)
+        .child(footer_bar)
 }
 
 fn sidebar_update_overlay(s: &State, c: &Colors, narrow: bool) -> El {
@@ -1516,6 +1507,20 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             .child(label(name, SECTION, c.muted))
             .child(label(&count.to_string(), META, c.muted.alpha(0.7)))
     };
+    if let Some(err) = &s.worker_action_error {
+        list = list.child(
+            row()
+                .w_full()
+                .px(10.)
+                .py(7.)
+                .radius(8.)
+                .continuous_corners()
+                .fill(c.waiting_bg)
+                .border(1., c.error.alpha(0.35))
+                .child(label(err, META, c.error).w_full().wrap()),
+        );
+    }
+    let worker_busy = s.worker_action.is_pending();
     for active in [true, false] {
         let workers: Vec<_> = p
             .workers
@@ -1544,20 +1549,22 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             let mut detail = row().w_full().gap(6.).items_center();
             detail = detail.child(agent_line(s, worker, c));
             let selected = s.page == page;
-            let mut item = row()
+            let confirming_delete = s.confirm_delete_worker.as_deref() == Some(worker.thread_id.as_str());
+            let open_row = row()
                 .key(format!("team/{}", worker.thread_id))
-                .w_full()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
                 .min_h(row_h)
-                .px(8.)
+                .pl(8.)
+                .pr(4.)
                 .py(6.)
-                .gap(10.)
+                .gap(8.)
                 .items_center()
-                .radius(8.)
-                .continuous_corners()
-                .hover_fill(if selected { c.active } else { c.well_hover })
                 .role("button")
                 .label(format!("{title} · {state} · {provider} · {model}{time}"))
                 .focusable(true)
+                .cursor(Cursor::Pointer)
                 .child(
                     col()
                         .grow(1.)
@@ -1572,9 +1579,112 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
                         .child(detail),
                 )
                 .child(trailing(s, worker, state, c))
-                .on_press(move |s: &mut State| s.open(page.clone()));
+                .on_press(move |s: &mut State| {
+                    s.confirm_delete_worker = None;
+                    s.open(page.clone());
+                });
+            let mut item = row()
+                .w_full()
+                .pr(if s.can_operate { 6. } else { 4. })
+                .gap(4.)
+                .items_center()
+                .radius(8.)
+                .continuous_corners()
+                .hover_fill(if selected { c.active } else { c.well_hover })
+                .child(open_row);
+            if s.can_operate {
+                if confirming_delete {
+                    let project_id = p.id.clone();
+                    let tid = worker.thread_id.clone();
+                    item = item
+                        .child(
+                            row()
+                                .key(format!("team-delete-confirm/{}", worker.thread_id))
+                                .h(24.)
+                                .px(8.)
+                                .items_center()
+                                .justify_center()
+                                .radius(6.)
+                                .continuous_corners()
+                                .fill(c.error)
+                                .cursor(if worker_busy { Cursor::Default } else { Cursor::Pointer })
+                                .role("button")
+                                .label(format!("Confirm delete {title}"))
+                                .focusable(true)
+                                .disabled(worker_busy)
+                                .on_press(move |s: &mut State| {
+                                    s.dismiss_worker_thread(project_id.clone(), tid.clone());
+                                })
+                                .child(label("Delete", BADGE, c.on_action)),
+                        )
+                        .child(
+                            el().key(format!("team-delete-cancel/{}", worker.thread_id))
+                                .size(24., 24.)
+                                .center()
+                                .radius(6.)
+                                .continuous_corners()
+                                .hover_fill(c.hover)
+                                .cursor(Cursor::Pointer)
+                                .role("button")
+                                .label("Cancel delete")
+                                .help("Cancel")
+                                .focusable(true)
+                                .on_press(|s: &mut State| s.confirm_delete_worker = None)
+                                .child(glyph(&icons::CLEAR, 11., c.secondary)),
+                        );
+                } else {
+                    if active
+                        && let Some(run_id) = worker
+                            .run
+                            .active_run_id
+                            .clone()
+                            .or_else(|| worker.run.run_id.clone())
+                    {
+                        let tid = worker.thread_id.clone();
+                        item = item.child(
+                            el().key(format!("team-stop/{}", worker.thread_id))
+                                .size(24., 24.)
+                                .center()
+                                .radius(6.)
+                                .continuous_corners()
+                                .hover_fill(c.waiting_bg)
+                                .cursor(if worker_busy { Cursor::Default } else { Cursor::Pointer })
+                                .role("button")
+                                .label(format!("Stop {title}"))
+                                .help("Stop worker")
+                                .focusable(true)
+                                .disabled(worker_busy)
+                                .on_press(move |s: &mut State| {
+                                    s.stop_worker_thread(tid.clone(), run_id.clone());
+                                })
+                                .child(glyph(&icons::STATUS_STOPPED, 11., c.waiting)),
+                        );
+                    }
+                    let tid_del = worker.thread_id.clone();
+                    item = item.child(
+                        el().key(format!("team-delete/{}", worker.thread_id))
+                            .size(24., 24.)
+                            .center()
+                            .radius(6.)
+                            .continuous_corners()
+                            .hover_fill(c.hover)
+                            .cursor(if worker_busy { Cursor::Default } else { Cursor::Pointer })
+                            .role("button")
+                            .label(format!("Delete {title}"))
+                            .help("Delete worker & clean up")
+                            .focusable(true)
+                            .disabled(worker_busy)
+                            .on_press(move |s: &mut State| {
+                                s.confirm_delete_worker = Some(tid_del.clone());
+                            })
+                            .child(glyph(&icons::CLEAR, 11., c.muted)),
+                    );
+                }
+            }
             if selected {
                 item = selected_fill(item, c);
+            } else {
+                item = item.border(1., rune::Color { r: 0., g: 0., b: 0., a: 0. });
             }
             group = group.child(item);
         }
@@ -2028,6 +2138,65 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if in_worker && s.steer_target().is_none() {
         heading = heading.children(turn_control::button(s, &c));
+    }
+    if in_worker
+        && s.can_operate
+        && let (Some(proj), Some(w)) = (project, worker)
+    {
+        let confirming = s.confirm_delete_worker.as_deref() == Some(w.thread_id.as_str());
+        let busy = s.worker_action.is_pending();
+        if confirming {
+            let pid = proj.id.clone();
+            let tid = w.thread_id.clone();
+            heading = heading
+                .child(
+                    row()
+                        .key("worker-header-delete-confirm")
+                        .h(28.)
+                        .px(10.)
+                        .items_center()
+                        .justify_center()
+                        .radius(7.)
+                        .continuous_corners()
+                        .fill(c.error)
+                        .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+                        .role("button")
+                        .label("Confirm delete worker")
+                        .focusable(true)
+                        .disabled(busy)
+                        .on_press(move |s: &mut State| {
+                            s.dismiss_worker_thread(pid.clone(), tid.clone());
+                        })
+                        .child(label("Delete worker", META, c.on_action)),
+                )
+                .child(capsule(
+                    row()
+                        .key("worker-header-delete-cancel")
+                        .h(28.)
+                        .role("button")
+                        .label("Cancel")
+                        .focusable(true)
+                        .on_press(|s: &mut State| s.confirm_delete_worker = None)
+                        .child(label("Cancel", META, c.secondary)),
+                    &c,
+                ));
+        } else {
+            let tid = w.thread_id.clone();
+            heading = heading.child(capsule(
+                row()
+                    .key("worker-header-delete")
+                    .h(28.)
+                    .role("button")
+                    .label("Delete worker")
+                    .help("Delete this worker, clean up leftovers, and tell the project bot to forget it")
+                    .focusable(true)
+                    .disabled(busy)
+                    .on_press(move |s: &mut State| s.confirm_delete_worker = Some(tid.clone()))
+                    .child(glyph(&icons::CLEAR, 12., c.secondary))
+                    .child(label("Delete", META, c.secondary)),
+                &c,
+            ));
+        }
     }
     if !split && project.is_some() {
         heading = heading.child(capsule(

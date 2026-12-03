@@ -13,12 +13,20 @@ pub(crate) struct Media {
     download: Latest<(Page, Result<(), String>)>,
 }
 
-/// A draft attachment shown larger before it is sent. Its draft stays as it is.
+/// Whether the lightbox viewer is showing an unsent draft or a photo from the conversation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ViewerSource {
+    Draft,
+    Sent { page: Page },
+}
+
+/// An attachment shown larger in the lightbox preview.
 pub(crate) struct Viewer {
     pub id: String,
     pub name: String,
     pub size: u64,
     pub image: bool,
+    pub source: ViewerSource,
     pub picture: Option<Image>,
     pub error: Option<String>,
 }
@@ -29,7 +37,15 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
     let Some(item) = s.attachments.entries(&s.page).iter().find(|i| i.id == id) else { return };
     let size = match &item.status { DraftStatus::Ready(a) => a.size_bytes, _ => item.size };
     let image = item.is_image();
-    s.media.viewer = Some(Viewer { id: item.id.clone(), name: item.name.clone(), size, image, picture: None, error: None });
+    s.media.viewer = Some(Viewer {
+        id: item.id.clone(),
+        name: item.name.clone(),
+        size,
+        image,
+        source: ViewerSource::Draft,
+        picture: None,
+        error: None,
+    });
     if !image { return; }
     let mime = match &item.status {
         DraftStatus::Ready(a) => a.mime_type.clone(),
@@ -52,6 +68,49 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
     });
 }
 
+/// Open a sent conversation attachment in the lightbox preview, showing any cached thumbnail
+/// immediately while decoding the full-resolution image in the background.
+pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
+    let name = if file.name.is_empty() {
+        "Photo".to_owned()
+    } else {
+        file.name.clone()
+    };
+    let image = file.is_image();
+    let cached = s.media.previews.get(&file.id).and_then(Option::as_ref).cloned();
+    s.media.viewer = Some(Viewer {
+        id: file.id.clone(),
+        name,
+        size: file.size_bytes,
+        image,
+        source: ViewerSource::Sent { page: s.page.clone() },
+        picture: cached,
+        error: None,
+    });
+    if !image {
+        return;
+    }
+    let host = s.host.clone();
+    let file = file.clone();
+    let mime = if file.mime_type.is_empty() {
+        crate::host::attachment_mime(&file.name).to_owned()
+    } else {
+        file.mime_type.clone()
+    };
+    if let Some(wake) = &s.wake {
+        s.media.full.set_waker(wake.clone());
+    }
+    let id = file.id.clone();
+    s.media.full.request((), move |_| {
+        let picture = host.attachment_bytes(&file).and_then(|bytes| {
+            let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, &mime, 1600., 2.);
+            image.wait().map_err(|_| "Couldn’t show this image.".to_owned())?;
+            Ok(image)
+        });
+        (id, picture)
+    });
+}
+
 pub(crate) fn close_viewer(s: &mut State) {
     s.media.viewer = None;
 }
@@ -61,12 +120,22 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if let Some((id, picture)) = s.media.full.take()
         && let Some(viewer) = s.media.viewer.as_mut().filter(|v| v.id == id) {
         match picture {
-            Ok(image) => viewer.picture = Some(image),
-            Err(error) => viewer.error = Some(error),
+            Ok(image) => {
+                viewer.picture = Some(image);
+                viewer.error = None;
+            }
+            Err(error) => {
+                if viewer.picture.is_none() {
+                    viewer.error = Some(error);
+                }
+            }
         }
         changed = true;
     }
-    if s.media.viewer.as_ref().is_some_and(|v| !s.attachments.entries(&s.page).iter().any(|i| i.id == v.id)) {
+    if s.media.viewer.as_ref().is_some_and(|v| match &v.source {
+        ViewerSource::Draft => !s.attachments.entries(&s.page).iter().any(|i| i.id == v.id),
+        ViewerSource::Sent { page } => *page != s.page,
+    }) {
         s.media.viewer = None;
         changed = true;
     }

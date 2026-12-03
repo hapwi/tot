@@ -415,6 +415,13 @@ export class PersonaThreads {
     });
   }
 
+  /** Remove a user-deleted worker immediately from cached project team views. */
+  removeDismissedWorker(threadId: string) {
+    const removedWorkspace = this.workspaceWorkers?.delete(threadId) ?? false;
+    const removedLive = this.liveProjectWorkers?.delete(threadId) ?? false;
+    if (removedWorkspace || removedLive) this.actAs.changed();
+  }
+
   /** A paused run's retirement changes Tot state without a native runner event. */
   refreshWorkerDisposition(threadId: string, runId: string) {
     const worker = this.workspaceWorkers?.get(threadId);
@@ -775,7 +782,7 @@ export class PersonaThreads {
           const activity = projectActivity(
             this.main.store, this.actAs, session.environmentId, thread, shell.threads,
           );
-          workerContext = `Project activity at dispatch. For workspace status questions, refresh with tot_project_workers view "activity". recordedStatus describes the assignment or review. ownerRun and run describe native worker state. A null run means this snapshot could not verify that thread.\n${JSON.stringify(activity)}`;
+          workerContext = `Project activity at dispatch. For workspace status questions, refresh with tot_project_workers view "activity". recordedStatus describes the assignment or review. ownerRun and run describe native worker state. A null run means this snapshot could not verify that thread.${activity.dismissedByUser?.length ? " Workers listed in dismissedByUser were deleted by the user as no longer needed (with leftovers cleaned up); forget them and do not resume, track, or follow up on them." : ""}\n${JSON.stringify(activity)}`;
         }
         if (thread.runtimeMode !== lead.runtimeMode)
           await this.main.command({

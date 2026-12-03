@@ -14,7 +14,7 @@ use crate::{
 };
 use rune::{Color, El, Gradient, Latest, Pixels, SurfaceFit, TextStyle, Tx, Waker, el, icon, row, text};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     f32::consts::{PI, TAU},
     time::Duration,
 };
@@ -151,12 +151,23 @@ impl PaintKey {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UpdateRingKey {
+    dark: bool,
+    color: [u8; 4],
+    /// `Some(0..=100)` for a determinate progress ring; `None` for the indeterminate spinner.
+    progress: Option<u8>,
+    phase_quant: u16,
+    moving: bool,
+}
+
 /// Owns animation phase, reduced-motion / hidden-window gating, coordinator running state,
 /// and the rasterized tapered-sweep glyph buffer.
 pub struct ActivityState {
     pixels: Pixels,
     scratch: Vec<u8>,
     last_paint: Option<PaintKey>,
+    update_ring: RefCell<Option<(UpdateRingKey, Pixels)>>,
     spinner_phase: f32,
     shimmer_phase: f32,
     last_tick: Option<f64>,
@@ -193,6 +204,7 @@ impl ActivityState {
             pixels,
             scratch: Vec::new(),
             last_paint: Some(PaintKey::new(&defaults, STATIC_PHASE, false)),
+            update_ring: RefCell::new(None),
             spinner_phase: STATIC_PHASE,
             shimmer_phase: 0.0,
             last_tick: None,
@@ -553,6 +565,185 @@ pub fn shimmer_gradient(c: &ThemeColors, phase: f32) -> Gradient {
             (1.0, base),
         ],
     )
+}
+
+/// Renders an anti-aliased determinate progress ring (`Some(0..=100)`) or an animated
+/// action-colored loading spinner (`None`) inside a fixed square slot for the compact sidebar
+/// update button.
+pub fn update_ring_glyph(
+    activity: &ActivityState,
+    c: &ThemeColors,
+    progress: Option<u8>,
+    size: f32,
+) -> El {
+    let q = |color: Color| {
+        [
+            (color.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]
+    };
+    let phase = if progress.is_some() {
+        0.0
+    } else if activity.animating {
+        activity.spinner_phase
+    } else {
+        STATIC_PHASE
+    };
+    let key = UpdateRingKey {
+        dark: c.dark,
+        color: q(c.action),
+        progress: progress.map(|p| p.min(100)),
+        phase_quant: ((phase.rem_euclid(1.0) * 360.0).round() as u16) % 360,
+        moving: progress.is_none() && activity.animating,
+    };
+    let pixels = {
+        let mut cache = activity.update_ring.borrow_mut();
+        let reuse = cache.as_ref().is_some_and(|(k, _)| *k == key);
+        if !reuse {
+            let mut buf = vec![0u8; (GLYPH_PX * GLYPH_PX * 4) as usize];
+            paint_update_ring(c, progress, phase, key.moving, &mut buf);
+            *cache = Some((key, Pixels::from_rgba(GLYPH_PX, GLYPH_PX, buf)));
+        }
+        cache.as_ref().unwrap().1.clone()
+    };
+    el().size(size, size).pixels_fit(&pixels, SurfaceFit::Fit)
+}
+
+fn paint_update_ring(c: &ThemeColors, progress: Option<u8>, phase: f32, moving: bool, out: &mut [u8]) {
+    let n = GLYPH_PX as usize;
+    let center = (GLYPH_PX as f32 - 1.0) * 0.5;
+    let radius = GLYPH_PX as f32 * 0.36;
+    let track_hw = GLYPH_PX as f32 * 0.068;
+    let aa = 1.15;
+
+    let accent = c.action;
+    let tip_color = if c.dark {
+        accent.mix(Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, 0.32)
+    } else {
+        accent.mix(c.action_top, 0.35)
+    };
+    let track_alpha = if c.dark { 0.24 } else { 0.20 };
+
+    // Determinate: arc from 12 o'clock (-PI/2) clockwise by frac * TAU.
+    // Indeterminate: smooth tapered sweep like the working spinner, in action blue.
+    let start_angle = -PI * 0.5;
+    let sweep_arc = match progress {
+        Some(pct) => (pct.clamp(0, 100) as f32 / 100.0) * TAU,
+        None => (if moving { 235.0_f32 } else { 200.0_f32 }).to_radians(),
+    };
+    let head = match progress {
+        Some(_) => start_angle + sweep_arc,
+        None => phase.rem_euclid(1.0) * TAU - PI * 0.5,
+    };
+
+    for y in 0..n {
+        let dy = y as f32 - center;
+        for x in 0..n {
+            let dx = x as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let ring_err = (dist - radius).abs();
+
+            let mut pr = 0.0_f32;
+            let mut pg = 0.0_f32;
+            let mut pb = 0.0_f32;
+            let mut pa = 0.0_f32;
+
+            // Subtle circular track.
+            let track_cov = smoothstep(track_hw + aa, track_hw - aa, ring_err);
+            if track_cov > 0.0 {
+                blend_over(
+                    &mut pr,
+                    &mut pg,
+                    &mut pb,
+                    &mut pa,
+                    accent.r,
+                    accent.g,
+                    accent.b,
+                    track_cov * track_alpha,
+                );
+            }
+
+            // Active progress arc or tapered spinner sweep.
+            let mut arc_cov = 0.0_f32;
+            let mut arc_t = 1.0_f32;
+            if sweep_arc > 0.01 {
+                let angle = dy.atan2(dx);
+                match progress {
+                    Some(pct) => {
+                        let cw = (angle - start_angle).rem_euclid(TAU);
+                        let hw = track_hw * 1.12;
+                        if pct >= 100 || cw <= sweep_arc {
+                            arc_cov = smoothstep(hw + aa, hw - aa, ring_err);
+                            arc_t = (cw / sweep_arc.max(0.01)).clamp(0.0, 1.0);
+                        }
+                        if pct < 100 {
+                            // Rounded start & end caps for crisp progress ring geometry.
+                            for cap_angle in [start_angle, head] {
+                                let cx = center + radius * cap_angle.cos();
+                                let cy = center + radius * cap_angle.sin();
+                                let cdist = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                                let cap_cov = smoothstep(hw + aa, hw - aa, cdist);
+                                if cap_cov > arc_cov {
+                                    arc_cov = cap_cov;
+                                    arc_t = if cap_angle == head { 1.0 } else { 0.0 };
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        let behind = (head - angle).rem_euclid(TAU);
+                        if behind <= sweep_arc {
+                            let t = 1.0 - behind / sweep_arc;
+                            let hw = track_hw * (0.48 + 0.72 * t);
+                            let cov = smoothstep(hw + aa, hw - aa, ring_err);
+                            let fade = smoothstep(0.0, 0.25, t) * (0.18 + 0.82 * t.powf(1.2));
+                            arc_cov = cov * fade;
+                            arc_t = t;
+                        }
+                        let tip_x = center + radius * head.cos();
+                        let tip_y = center + radius * head.sin();
+                        let tip_dist = ((x as f32 - tip_x).powi(2) + (y as f32 - tip_y).powi(2)).sqrt();
+                        let tip_hw = track_hw * 1.18;
+                        let tip_cov = smoothstep(tip_hw + aa, tip_hw - aa, tip_dist);
+                        if tip_cov > arc_cov {
+                            arc_cov = tip_cov;
+                            arc_t = 1.0;
+                        }
+                    }
+                }
+            }
+
+            if arc_cov > 0.0 {
+                let highlight = smoothstep(0.7, 1.0, arc_t);
+                let col = accent.mix(tip_color, highlight);
+                blend_over(
+                    &mut pr,
+                    &mut pg,
+                    &mut pb,
+                    &mut pa,
+                    col.r,
+                    col.g,
+                    col.b,
+                    arc_cov * 0.96,
+                );
+            }
+
+            let idx = (y * n + x) * 4;
+            if pa > 1e-5 {
+                out[idx] = ((pr / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 1] = ((pg / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 2] = ((pb / pa).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[idx + 3] = (pa.clamp(0.0, 1.0) * 255.0).round() as u8;
+            } else {
+                out[idx] = 0;
+                out[idx + 1] = 0;
+                out[idx + 2] = 0;
+                out[idx + 3] = 0;
+            }
+        }
+    }
 }
 
 /// Renders the bespoke tapered-sweep working glyph inside a fixed square slot.

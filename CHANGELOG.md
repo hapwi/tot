@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Unblock host updates when an idle session has an orphaned unconfirmed routine notification receipt, and retire stale orphaned uncertain tool-result receipts on reconcile.
+- Detect when a Linux desktop window shares the local host with a background hosting updater session so Settings › Updates shows one unified computer card with real hostnames across the fleet instead of conflicting "This desktop" and "Hosting computer" cards, and recover cleanly if the local supervisor restarts mid-handshake.
+- Replace the large sidebar update status pill above Usage with a compact progress ring, loading spinner, and status indicator on the update icon beside Settings.
+- Add Stop and Delete controls (with inline confirmation, leftover report/wake/worktree cleanup, and project-bot memory notification) for worker threads in Project team and the worker header.
+- Open sent thread photos in the full lightbox preview modal when clicked, polish project icons with subtle lifted 3D squircle depth, fix layout overlaps and gray-out-on-refresh toggles in Settings (Providers, Host & devices, Updates, Apps), and stabilize row borders and refresh button widths to eliminate subtle UI shifting.
+- Skip settled subagents and replace full-table `provider_threads` scans with indexed `UNION` seeks in Orchestrator V2 command projections (adapted from T3 Code).
+
 ## 0.84.2 - 2026-12-03
 
 GitHub published release `467367292` as Latest stable from `002f1208e19abed0827a2efabd4fdd06ef5413b9` with twelve verified assets. [Tot 0.84.2](https://github.com/hapwi/tot/releases/tag/v0.84.2)
