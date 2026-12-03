@@ -55,7 +55,7 @@ type NativeMethods = ChatMethods & {
   "server.runStorageCleanup": {
     // `projectId` needs the totProjectStorageCleanup capability. Older servers ignore it and
     // sweep every project, so callers must check the descriptor first.
-    input: { worktree: ManagedWorktreeCleanup } | { projectId: string };
+    input: { worktree: ManagedWorktreeCleanup } | { projectId: string; review?: { preview: boolean; paths: string[] } };
     output: ManagedWorktreeCleanupReport;
     event: never;
   };

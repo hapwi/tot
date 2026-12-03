@@ -257,6 +257,28 @@ export class TotHostLinks {
       this.connecting = false;
     }
   }
+  /** Read or update only the selected peer's own hosting app, never its linked hosts. */
+  async hostUpdate(id: string, install?: { instanceId: string; version: string }) {
+    const record = this.require(id);
+    if (install && (!control(record) || install.instanceId !== record.instanceId))
+      throw new Error("Recheck this computer and its update permissions.");
+    const response = await this.fetch(`${record.endpoint}/api/host-app-update`, {
+      method: install ? "POST" : "GET",
+      headers: this.headers(record),
+      redirect: "error",
+      signal: AbortSignal.timeout(7000),
+      ...(install && { body: JSON.stringify(install) }),
+    });
+    if (response.headers.get("x-tot-instance") !== record.instanceId) {
+      await response.body?.cancel();
+      throw new Error("Could not verify the linked computer.");
+    }
+    const result = await responseJson(response);
+    this.assertCurrent(record);
+    if (result.instanceId !== record.instanceId || typeof result.backendVersion !== "string")
+      throw new Error("Recheck the linked computer’s identity.");
+    return { ...result, backendVersion: result.backendVersion };
+  }
   async call(id: string, request: FleetRequest, assertCurrent = () => {}) {
     const record = this.require(id);
     if (fleetChangesState(request.operation) && !control(record))

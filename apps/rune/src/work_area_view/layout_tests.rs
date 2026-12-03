@@ -1,0 +1,146 @@
+//! Slim-pane geometry for project Changes and the tab strip: long paths truncate beside their
+//! line counts, the diff path never runs under its actions, and many tabs share the strip.
+
+use crate::{
+    appearance::ThemeColors,
+    browser::Browser,
+    host::{Connection, Host},
+    work_area::{ProjectSubView, WorkAreaState, WorkTabKind},
+    work_area_client::{ChangeFile, WorkAreaClient},
+};
+use rune::{Cx, El, Env, Runtime, col, runtime::ElementInfo};
+
+struct Fixture {
+    wa: WorkAreaState,
+    browser: Browser,
+    narrow: bool,
+}
+
+const LONG: &str = "apps/rune/src/work_area_project/view/an_exceptionally_long_component_file_name_for_layout.rs";
+
+fn state(tabs: usize) -> WorkAreaState {
+    let host = Host::new(
+        Connection { endpoint: "http://127.0.0.1:1".into(), instance_id: String::new(), access_token: String::new() },
+        None,
+    )
+    .unwrap();
+    let mut wa = WorkAreaState::new(WorkAreaClient::unconfigured(), host);
+    for i in 0..tabs {
+        wa.open_project(&format!("p{i}"), &format!("A rather long project title number {i}"));
+    }
+    wa
+}
+
+fn with_changes(mut wa: WorkAreaState) -> WorkAreaState {
+    let Some(WorkTabKind::Project(p)) = wa.tabs.last_mut().map(|t| &mut t.kind) else { panic!("project tab") };
+    p.view = ProjectSubView::Changes;
+    p.changes_loading = false;
+    p.changes_files = vec![ChangeFile {
+        path: LONG.into(),
+        status: "modified".into(),
+        previous_path: None,
+        additions: Some(1234),
+        deletions: Some(567),
+    }];
+    p.selected_change = Some(LONG.into());
+    p.diff_loading = false;
+    p.change_diff = Some("@@ -1 +1 @@\n-old\n+new\n".into());
+    wa
+}
+
+fn view(s: &Fixture, _: &mut Cx<Fixture>) -> El {
+    let c = ThemeColors::new(true);
+    col().w_full().h_full().fill(c.panel).child(crate::work_area_view::view(
+        s, &c, s.narrow, false, |s| &s.wa, |s| &mut s.wa, |s| &s.browser, |s| &mut s.browser,
+    ))
+}
+
+fn runtime(wa: WorkAreaState, narrow: bool, size: (f32, f32)) -> Runtime<Fixture> {
+    let mut rt = Runtime::new(Fixture { wa, browser: Browser::new(), narrow }, view, size, Env::new(true, 1.));
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    rt
+}
+
+fn rect(els: &[ElementInfo], key: &str) -> [f32; 4] {
+    els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} missing")).target
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] - 0.5 && b[0] < a[0] + a[2] - 0.5 && a[1] < b[1] + b[3] - 0.5 && b[1] < a[1] + a[3] - 0.5
+}
+
+#[test]
+fn diff_path_and_actions_never_overlap_in_slim_panes() {
+    for (narrow, width) in [(true, 340.), (true, 420.), (false, 760.), (false, 1100.)] {
+        let rt = runtime(with_changes(state(1)), narrow, (width, 720.));
+        let els = rt.elements();
+        let path = rect(&els, "diff-viewer-path");
+        let pane = rect(&els, "diff-viewer-header");
+        assert!(path[0] + path[2] <= pane[0] + pane[2] + 0.5, "path inside the header at {width}");
+        for key in ["diff-open-file", "diff-reference", "diff-toggle-wrap", "diff-copy"] {
+            let action = rect(&els, key);
+            assert!(!overlaps(path, action), "{key} clear of the path at {width}: {path:?} {action:?}");
+            assert!(action[0] + action[2] <= pane[0] + pane[2] + 0.5, "{key} reachable at {width}");
+        }
+    }
+}
+
+#[test]
+fn change_rows_keep_counts_clear_of_long_paths() {
+    for (narrow, width) in [(true, 340.), (false, 1100.)] {
+        let mut wa = with_changes(state(1));
+        if let Some(WorkTabKind::Project(p)) = wa.tabs.last_mut().map(|t| &mut t.kind) {
+            p.selected_change = None;
+        }
+        let rt = runtime(wa, narrow, (width, 720.));
+        let els = rt.elements();
+        let row = rect(&els, &format!("change-entry-{LONG}"));
+        let path = rect(&els, &format!("change-path-{LONG}"));
+        let counts: Vec<_> = els
+            .iter()
+            .filter(|e| e.text.as_deref().is_some_and(|t| t == "+1234" || t == "−567"))
+            .map(|e| e.target)
+            .collect();
+        assert_eq!(counts.len(), 2, "both counts shown at {width}");
+        assert!(path[0] + path[2] <= row[0] + row[2], "path inside the row at {width}");
+        for count in counts {
+            assert!(!overlaps(path, count), "path clear of counts at {width}: {path:?} {count:?}");
+            assert!(count[0] + count[2] <= row[0] + row[2] + 0.5, "count inside the row at {width}");
+        }
+    }
+}
+
+#[test]
+fn many_tabs_share_the_strip_instead_of_running_off_it() {
+    let rt = runtime(state(6), false, (900., 600.));
+    let els = rt.elements();
+    let strip = rect(&els, "work-area-strip");
+    let tabs: Vec<_> = els
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("work-area-tab-") && !k.ends_with("-close")))
+        .map(|e| e.target)
+        .collect();
+    assert_eq!(tabs.len(), 6);
+    for tab in &tabs {
+        assert!(tab[2] >= 84., "each tab keeps room for its title: {tab:?}");
+        assert!(tab[0] >= strip[0] - 0.5 && tab[0] + tab[2] <= strip[0] + strip[2] + 0.5, "{tab:?} inside {strip:?}");
+    }
+}
+
+#[test]
+fn add_button_is_one_square_frame_without_tabs_and_evenly_inset_beside_them() {
+    let rt = runtime(state(0), false, (900., 600.));
+    let els = rt.elements();
+    let add = rect(&els, "work-area-add");
+    assert!((add[2] - add[3]).abs() < 0.5, "square: {add:?}");
+    assert!(els.iter().all(|e| e.key.as_deref() != Some("work-area-strip")), "no empty well around the button");
+
+    let rt = runtime(state(2), false, (900., 600.));
+    let els = rt.elements();
+    let add = rect(&els, "work-area-add");
+    let strip = rect(&els, "work-area-strip");
+    assert!((add[2] - add[3]).abs() < 0.5, "square: {add:?}");
+    assert!((add[1] - strip[1]).abs() < 0.5 && (add[3] - strip[3]).abs() < 0.5, "same inset as the tabs");
+}

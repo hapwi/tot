@@ -342,6 +342,8 @@ pub struct WorkAreaState {
     pub workspace_preview_projects: std::collections::HashSet<String>,
     pub project_jobs: ProjectJobs,
     pub catalog_agents: Vec<AgentCandidate>,
+    hidden_agents: std::collections::HashMap<String, u64>,
+    hidden_agent_storage: Option<crate::project_visits::ProjectVisits>,
     pub context_project_id: Option<String>,
     pending_open_page: Option<OpenChatTarget>,
     pending_open_url: Option<String>,
@@ -619,7 +621,11 @@ pub fn close_browser(wa: &mut WorkAreaState, browser: &mut crate::browser::Brows
 
 impl WorkAreaState {
     pub fn new(client: WorkAreaClient, host: Host) -> Self {
+        let hidden_agent_storage = crate::project_visits::ProjectVisits::for_host(&format!("hidden-agent-tabs:{}", host.project_visit_identity()));
+        let hidden_agents = hidden_agent_storage.as_ref().map(|store| store.read()).unwrap_or_default();
         Self {
+            hidden_agents,
+            hidden_agent_storage,
             client,
             host,
             wake: None,
@@ -751,13 +757,13 @@ impl WorkAreaState {
         self.catalog_projects = projects;
         self.workspace_preview_projects = catalog.project_bots.iter().filter(|bot| bot.has_workspace_preview)
             .filter_map(|bot| bot.project_id.clone()).collect();
-        self.catalog_agents = agents;
+        let mut seen = std::collections::HashSet::new();
+        agents.retain(|agent| seen.insert(agent.thread_id.clone()));
 
         // Update live status/attention on any open Agent tabs.
         for tab in &mut self.tabs {
             if let WorkTabKind::Agent(agent) = &mut tab.kind
-                && let Some(live) = self
-                    .catalog_agents
+                && let Some(live) = agents
                     .iter()
                     .find(|a| a.thread_id == agent.thread_id)
             {
@@ -767,6 +773,18 @@ impl WorkAreaState {
                 agent.role = live.role.clone();
             }
         }
+        agents.retain(|agent| !self.hidden_agents.contains_key(&agent.thread_id));
+        self.catalog_agents = agents;
+    }
+
+    pub fn hide_agent_from_picker(&mut self, thread_id: &str) {
+        self.hidden_agents.insert(thread_id.to_owned(), crate::work_area_project::models::now_secs() as u64);
+        if let Some(store) = &self.hidden_agent_storage {
+            if let Err(err) = store.save(&self.hidden_agents) {
+                self.projects_error = Some(format!("Could not save the hidden worker. {err}"));
+            }
+        }
+        self.catalog_agents.retain(|agent| agent.thread_id != thread_id);
     }
 
     /// Available projects combining `/api/projects` and `Catalog.project_bots`, preferring
@@ -778,20 +796,10 @@ impl WorkAreaState {
                 result.push(p.clone());
             }
         }
-        if let Some(caps) = &self.capabilities
-            && !caps.authorized_project_ids.is_empty()
-        {
-            result.sort_by_key(|p| {
-                let auth = caps.authorized_project_ids.contains(&p.id);
-                let current = self.context_project_id.as_deref() == Some(p.id.as_str());
-                (!current, !auth, p.title.to_lowercase())
-            });
-        } else {
-            result.sort_by_key(|p| {
-                let current = self.context_project_id.as_deref() == Some(p.id.as_str());
-                (!current, p.title.to_lowercase())
-            });
-        }
+        // The shared catalog already reflects the user's pinned and recently visited projects.
+        let ranks: std::collections::HashMap<_, _> = self.catalog_projects.iter().enumerate()
+            .map(|(index, p)| (p.id.as_str(), index)).collect();
+        result.sort_by_key(|p| (ranks.get(p.id.as_str()).copied().unwrap_or(usize::MAX), p.title.to_lowercase()));
         result
     }
 

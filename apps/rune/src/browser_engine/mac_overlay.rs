@@ -56,12 +56,16 @@ impl Overlay {
         }
         let Some(owner) = (unsafe { web.superview() }) else { return };
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let frame = web.frame();
+        let frame = web.bounds();
         let sx = frame.size.width / f64::from(pixels[2]);
         let sy = frame.size.height / f64::from(pixels[3]);
-        let scaled = |[x, y, w, h]: [i32; 4], flipped: bool| {
+        // WK mask content follows the view’s local orientation. The backing layer’s
+        // geometryFlipped describes its orientation relative to its parent and changes
+        // when a flipped Rune view hosts WKWebView.
+        let flipped = web.isFlipped();
+        let scaled = |[x, y, w, h]: [i32; 4]| {
             let y = if flipped { y } else { pixels[3] - y - h };
-            NSRect::new(NSPoint::new(f64::from(x) * sx, f64::from(y) * sy), NSSize::new(f64::from(w) * sx, f64::from(h) * sy))
+            NSRect::new(NSPoint::new(frame.origin.x + f64::from(x) * sx, frame.origin.y + f64::from(y) * sy), NSSize::new(f64::from(w) * sx, f64::from(h) * sy))
         };
         let path = CGMutablePath::new();
         // Keep the WK layer's ordinary continuous rounding. Subtract the union of the Rune
@@ -69,7 +73,7 @@ impl Overlay {
         unsafe { CGMutablePath::add_rect(Some(&path), ptr::null(), layer.bounds()); }
         let radii = [16, 11].map(|r| (f64::from(r) / sx).round() as i32);
         for band in union_bands(pixels[3], cuts, radii) {
-            let rect = scaled(band, layer.isGeometryFlipped());
+            let rect = scaled(band);
             unsafe { CGMutablePath::add_rect(Some(&path), ptr::null(), rect); }
         }
         let shape = CAShapeLayer::new();
@@ -82,9 +86,7 @@ impl Overlay {
         CATransaction::commit();
         for (cut, radius) in cuts.into_iter().zip([16., 11.]) {
             let Some(cut) = cut else { continue };
-            let mut rect = scaled(cut, owner.isFlipped());
-            rect.origin.x += frame.origin.x;
-            rect.origin.y += frame.origin.y;
+            let rect = owner.convertRect_fromView(scaled(cut), Some(&web));
             let allocated = RuneBrowserCut::alloc(mtm).set_ivars(Cut { owner: Weak::from_retained(&owner), radius });
             // Construct a transparent sibling; only the hit-test override prevents WK content
             // from taking Rune's mouse/scroll input in the part that's not visible.

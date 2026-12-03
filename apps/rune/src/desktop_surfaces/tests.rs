@@ -159,7 +159,7 @@ fn desktop_client_reads_and_writes_settings_and_usage_endpoints() {
         for (method, path, expected_field, reply) in [
             (
                 "GET",
-                "/api/state?messages=0",
+                "/api/state?messages=1",
                 None::<(&str, &str)>,
                 r#"{"preferences":{"theme":"dark","lightPalette":"grove","darkPalette":"ocean","nickname":"Totty","motion":false,"detailedReplies":true,"progressUpdates":true,"promptSuggestions":false,"customInstructions":"Be concise.","hapstack":true},"service":{"version":"0.4.2"},"hapstack":{"version":"1.2.0","source":"bundled"}}"#,
             ),
@@ -420,10 +420,12 @@ fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_c
         notices: vec![],
         links: vec![
             ExternalUsageLink {
+                driver: None,
                 label: "Claude Usage Portal".into(),
                 url: "https://claude.ai/settings/usage".into(),
             },
             ExternalUsageLink {
+                driver: None,
                 label: "Bad Link".into(),
                 url: "javascript:alert(1)".into(),
             },
@@ -434,7 +436,7 @@ fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_c
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (900., 900.),
         Env::new(false, 1.),
@@ -599,7 +601,7 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -638,7 +640,7 @@ fn headless_settings_navigates_all_12_pages_and_respects_device_override() {
         ("settings-tab-apps", "apps-subtab-direct"),
         ("settings-tab-browser", "settings-surface"),
         ("settings-tab-host-devices", "host-devices-refresh"),
-        ("settings-tab-updates", "updates-start-host"),
+        ("settings-tab-updates", "updates-host-card"),
     ] {
         click_key(&mut rt, tab_key);
         assert!(
@@ -685,7 +687,7 @@ fn destructive_settings_actions_require_confirmation_before_mutating() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (1100., 900.),
         Env::new(false, 1.),
@@ -881,7 +883,7 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (1100., 1200.),
         Env::new(false, 1.),
@@ -1078,7 +1080,7 @@ fn own_device_pairing_qr_expiry_redaction_and_tailscale_network_mode() {
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false)
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
         },
         (1100., 1200.),
         Env::new(false, 1.),

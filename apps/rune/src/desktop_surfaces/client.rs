@@ -215,7 +215,7 @@ impl DesktopClient {
         let state: StateEnvelope = self.execute(
             self.client
                 .get(self.origin.join("/api/state").unwrap())
-                .query(&[("messages", "0")]),
+                .query(&[("messages", "1")]),
         )?;
         let owner_name = self
             .get_json::<ProfileNameEnvelope>("/api/profile/name")
@@ -361,6 +361,16 @@ impl DesktopClient {
         self.get_json("/api/projects")
     }
 
+    pub fn browse_project_folder(&self, path: &str) -> Result<ProjectFolders, String> {
+        if !self.scopes.can_manage_limits { return Err("Browsing host folders requires full control.".into()); }
+        self.post_json("/api/projects/browse", &json!({ "path": path }))
+    }
+
+    pub fn review_project_storage(&self, project_id: &str, preview: bool, paths: &[String]) -> Result<ProjectStorageCleanupResult, String> {
+        if !self.scopes.can_manage_limits { return Err("Reviewing storage requires full control.".into()); }
+        self.post_json("/api/projects/storage-review", &json!({ "projectId": project_id, "preview": preview, "paths": paths }))
+    }
+
     pub fn add_project(&self, workspace_root: &str, title: Option<&str>) -> Result<(), String> {
         if !self.scopes.can_manage_limits {
             return Err("Adding a project requires full control access.".into());
@@ -375,6 +385,13 @@ impl DesktopClient {
         }
         let _: Value = self.post_json("/api/projects/add", &payload)?;
         Ok(())
+    }
+
+    pub fn project_profile(&self, id: &str, change: Option<Value>) -> Result<ProjectProfile, String> {
+        if !self.scopes.can_manage_limits { return Err("Project settings require full control.".into()); }
+        let mut data = json!({"projectId": id});
+        if let Some(change) = change { data["change"] = change; }
+        self.post_json("/api/projects/preferences", &data)
     }
 
     pub fn inspect_project(&self, project_id: &str) -> Result<ProjectInspection, String> {
@@ -973,7 +990,7 @@ impl DesktopClient {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        let host_update = self.get_json::<HostUpdateView>("/api/host-app-update").ok();
+        let host_update = Some(self.update_status()?);
         let release_check = host_update
             .as_ref()
             .filter(|v| !v.backend_version.is_empty())
@@ -1010,7 +1027,7 @@ impl DesktopClient {
             "/api/host-app-update",
             &json!({
                 "version": version,
-                "latest": true,
+                "latest": false,
                 "instanceId": instance_id,
             }),
         )

@@ -292,7 +292,7 @@ pub(crate) fn resolve(input: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    format!("https://duckduckgo.com/?q={q}")
+    format!("https://www.google.com/search?q={q}")
 }
 
 impl Browser {
@@ -983,7 +983,6 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         .py(6.)
         .gap(4.)
         .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(history)
         .child(tool(
             "browser-reload",
@@ -1087,10 +1086,10 @@ mod tests {
         assert_eq!(resolve("example.com"), "https://example.com");
         assert_eq!(resolve("localhost:8765/x"), "http://localhost:8765/x");
         assert_eq!(resolve("127.0.0.1:8765/second.html"), "http://127.0.0.1:8765/second.html");
-        assert_eq!(resolve("rust borrow checker"), "https://duckduckgo.com/?q=rust+borrow+checker");
+        assert_eq!(resolve("rust borrow checker"), "https://www.google.com/search?q=rust+borrow+checker");
         assert_eq!(resolve(""), "about:blank");
         assert_eq!(resolve("ABOUT:BLANK"), "about:blank");
-        assert!(resolve("javascript:alert(1)").starts_with("https://duckduckgo.com/?q="));
+        assert!(resolve("javascript:alert(1)").starts_with("https://www.google.com/search?q="));
     }
 
     #[test]

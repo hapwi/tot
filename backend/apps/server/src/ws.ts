@@ -1,4 +1,4 @@
-import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
+import { OrchestrationDispatchCommandError, ServerSettingsError } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
@@ -2364,10 +2364,12 @@ const layerWsRpc = (
             const keybindingsConfig = yield* keybindings.removeKeybindingRule(rule);
             return { keybindings: keybindingsConfig, issues: [] };
           }),
-        [WS_METHODS.serverRunStorageCleanup]: (input) => input.worktree
+        [WS_METHODS.serverRunStorageCleanup]: (input) => input.review && (input.worktree || !input.projectId)
+          ? Effect.fail(new ServerSettingsError({ operation: "normalize", settingsPath: "project storage" }))
+          : input.worktree
           ? storageCleanup.runWorktree(input.worktree)
           : input.projectId !== undefined
-            ? storageCleanup.runProject(input.projectId)
+            ? storageCleanup.runProject(input.projectId, input.review)
             : storageCleanup.runNow,
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,

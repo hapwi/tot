@@ -27,6 +27,8 @@ export const isNativeRequest = (path: string) =>
     "/api/projects/import",
     "/api/projects/import/connect",
     "/api/projects/import/disconnect",
+    "/api/projects/preferences",
+    "/api/projects/storage-review",
     "/api/projects/inspect",
     "/api/projects/delete",
     "/api/projects/clean-storage",

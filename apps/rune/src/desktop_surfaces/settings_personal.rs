@@ -81,22 +81,9 @@ pub fn settings_appearance_body<S: 'static>(
     for mode in AppearanceMode::ALL {
         let selected = effective.mode == mode;
         modes = modes.child(
-            row()
-                .key(format!("appearance-mode-{}", mode.as_wire()))
-                .grow(1.)
-                .h(36.)
-                .px(12.)
-                .items_center()
-                .justify_center()
-                .radius(9.)
-                .continuous_corners()
-                .fill(if selected { c.active } else { c.card })
-                .hover_fill(if selected { c.active } else { c.hover })
-                .border_gradient(
-                    1.,
-                    if selected { c.edge_top } else { c.edge_soft },
-                    if selected { c.accent } else { c.edge },
-                )
+            super::ui::inset_control(row().key(format!("appearance-mode-{}", mode.as_wire()))
+                .grow(1.).h(36.).px(12.).items_center().justify_center()
+                .radius(9.).continuous_corners(), selected, false, c)
                 .role("button")
                 .label(format!("{} mode", mode.label()))
                 .focusable(true)

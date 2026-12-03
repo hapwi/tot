@@ -432,9 +432,9 @@ pub struct UsageWindow {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageNotice {
-    #[serde(default)]
+    #[serde(default, alias = "driver")]
     pub provider: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "subject")]
     pub label: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
@@ -457,6 +457,8 @@ impl UsageNotice {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalUsageLink {
+    #[serde(default)]
+    pub driver: Option<String>,
     pub label: String,
     pub url: String,
 }
@@ -597,6 +599,27 @@ pub struct ProjectEntry {
     pub workspace_root: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectProfile {
+    pub project_id: String, pub title: String, pub icon: String, pub checkout: String,
+    pub pull: Option<bool>, pub actions: Vec<ProjectAction>, pub revision: String,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProjectAction { pub id: String, pub name: String, pub command: String }
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFolders {
+    pub path: String,
+    pub parent: Option<String>,
+    pub machine: String,
+    pub folders: Vec<ProjectFolder>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProjectFolder { pub name: String, pub path: String, pub repository: bool }
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectImportSource {
@@ -636,6 +659,15 @@ pub struct ProjectStorageCleanupResult {
     pub failed: usize,
     #[serde(default)]
     pub bytes_freed: u64,
+    #[serde(default)]
+    pub entries: Vec<StorageItem>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageItem {
+    pub thread_title: Option<String>, pub path: Option<String>, pub reason: String,
+    #[serde(default)] pub eligible: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -916,6 +948,8 @@ impl LeadModelOption {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeadModelProvider {
+    #[serde(default)]
+    pub runtime_modes: Vec<String>,
     pub provider_instance_id: String,
     #[serde(default)]
     pub driver_kind: String,
@@ -958,6 +992,8 @@ pub struct LeadModelSelection {
 
 #[derive(Clone, Debug, Default)]
 pub struct LeadModelSnapshot {
+    pub favorite_models: Vec<FavoriteModel>,
+    pub access_ceiling: Option<String>,
     pub coordinator_backend: Option<String>,
     pub coordinator_selection_label: Option<String>,
     pub active_work: bool,
@@ -965,7 +1001,27 @@ pub struct LeadModelSnapshot {
     pub providers: Vec<LeadModelProvider>,
 }
 
+#[derive(Clone, PartialEq, Deserialize, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteModel {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
 impl LeadModelSnapshot {
+    pub fn favorite(&self, provider: &str, model: &str) -> bool {
+        self.favorite_models.iter().any(|m| m.provider_id == provider && m.model_id == model)
+    }
+
+    pub fn access_modes(&self) -> Vec<(&'static str, &'static str)> {
+        const MODES: [(&str, &str); 4] = [("approval-required","Supervised"),
+            ("auto-accept-edits","Auto-accept edits"), ("auto","Auto"), ("full-access","Full access")];
+        let Some(sel) = &self.selection else { return vec![] };
+        let Some(provider) = self.providers.iter().find(|p| p.provider_instance_id == sel.provider_id) else { return vec![] };
+        let ceiling = if self.is_tot_t3() { MODES.len() } else { MODES.iter().position(|(id,_)| Some(*id) == self.access_ceiling.as_deref()).unwrap_or(0) + 1 };
+        MODES.into_iter().take(ceiling).filter(|(id,_)| provider.runtime_modes.is_empty() || provider.runtime_modes.iter().any(|m| m == id)).collect()
+    }
+
     pub fn current_model(&self) -> Option<(&LeadModelSelection, &LeadModelOption)> {
         let selection = self.selection.as_ref()?;
         let provider = self.providers.iter()
@@ -1017,7 +1073,7 @@ impl LeadModelSnapshot {
                     let status = w.get("status").and_then(Value::as_str).unwrap_or("");
                     !matches!(
                         status,
-                        "done" | "shipped" | "failed" | "cancelled" | "canceled" | "completed"
+                        "done" | "shipped" | "failed" | "cancelled" | "canceled" | "completed" | "interrupted" | "rolled_back" | "blocked" | "stopped"
                     )
                 })
             });
@@ -1036,6 +1092,8 @@ impl LeadModelSnapshot {
         Self {
             coordinator_backend,
             coordinator_selection_label,
+            favorite_models: value.pointer("/preferences/favoriteModels").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+            access_ceiling: value.pointer("/discovery/runtimeMode").and_then(Value::as_str).map(str::to_owned),
             active_work,
             selection,
             providers,

@@ -5,6 +5,7 @@ import type { DesktopBridge } from "./workbench-bridge";
 
 export type WorkAreaTarget =
   | { kind: "conversation" }
+  | { kind: "removeProject"; projectId: string }
   | { kind: "worker"; threadId: string; agent: Agent; environmentId?: string }
   | { kind: "assignment" | "coordinator"; workId: string }
   | {

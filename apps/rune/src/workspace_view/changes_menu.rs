@@ -96,7 +96,8 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
             list = list.child(control(&title, c)
                 .key(format!("changed-project/{id}")).w_full()
                 .child(label(&title, NAV_ITEM, c.text).min_w(0.).shrink().grow(1.).max_lines(1))
-                .child(label(&format!("+{}{}  −{}{}", item.additions, suffix, item.deletions, suffix), META, c.secondary))
+                .child(label(&format!("+{}{}", item.additions, suffix), META, if item.additions > 0 { c.working } else { c.muted }))
+                .child(label(&format!("−{}{}", item.deletions, suffix), META, if item.deletions > 0 { c.error } else { c.muted }))
                 .on_press(move |s: &mut State| {
                     s.changes_menu.open = false;
                     s.open_work_area();
@@ -108,7 +109,7 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
                 }));
         }
         if data.items.is_empty() {
-            list = list.child(label("No working-tree changes found.", META, c.secondary).padding(8.));
+            list = list.child(empty_state(c, &ICON_CHANGES, "No local changes", "Edits in your project folders will appear here."));
         }
         let skipped = data.unavailable.len() + data.non_git.len();
         if skipped > 0 {

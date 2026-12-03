@@ -205,7 +205,7 @@ export class StorageCleanup extends Context.Service<
     readonly runNow: Effect.Effect<StorageCleanupReport, ServerSettingsError>;
     readonly runWorktree: (target: ManagedWorktreeCleanup) => Effect.Effect<StorageCleanupReport, ServerSettingsError>;
     /** The regular retention rules, applied only to one project's managed worktrees. */
-    readonly runProject: (projectId: ProjectId) => Effect.Effect<StorageCleanupReport, ServerSettingsError>;
+    readonly runProject: (projectId: ProjectId, review?: { preview: boolean; paths: readonly string[] }) => Effect.Effect<StorageCleanupReport, ServerSettingsError>;
     readonly latestReport: Effect.Effect<StorageCleanupReport | null>;
     readonly reports: Stream.Stream<StorageCleanupReport | null>;
     readonly drain: Effect.Effect<void>;
@@ -589,8 +589,9 @@ const make = Effect.gen(function* () {
     entries: StorageCleanupReportEntry[],
     target?: ManagedWorktreeCleanup,
     scopeProjectId?: ProjectId,
+    review?: { preview: boolean; paths: readonly string[] },
   ) {
-    if (!target && !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled)) return;
+    if (!target && !review && !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled)) return;
     const projectBotCleanup = target?.projectBotCleanup;
     const journalPath =
       target && !projectBotCleanup &&
@@ -773,6 +774,7 @@ const make = Effect.gen(function* () {
       if (scopeProjectId !== undefined && thread.projectId !== scopeProjectId) continue;
       const originalSettings = resolveWorktreeCleanup(serverSettings, thread.projectId);
       const worktreePath = path.resolve(thread.worktreePath!);
+      if (review && !review.preview && !review.paths.includes(worktreePath)) continue;
       const group = groups.get(worktreePath) ?? [];
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
@@ -781,7 +783,7 @@ const make = Effect.gen(function* () {
       const settings = target || botWorktree
         ? managedWorktreeRules(originalSettings)
         : originalSettings;
-      if (!target && !worktreeCleanupEnabled(originalSettings)) continue;
+      if (!target && !review && !worktreeCleanupEnabled(originalSettings)) continue;
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : projectsById.get(thread.projectId);
@@ -799,6 +801,8 @@ const make = Effect.gen(function* () {
       yield* Effect.gen(function* () {
         const targetThreadIds = target && new Set(target.threadIds);
         if (!(yield* fs.exists(worktreePath))) return;
+        if (review && !worktreeCleanupEnabled(originalSettings)) return keep("cleanup is disabled for this project");
+        if (scopeProjectId && group.some(owner => owner.projectId !== scopeProjectId)) return keep("shared with another project");
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         if (target && (deleted || thread.branch !== target.branch ||
             group.length !== targetThreadIds!.size ||
@@ -1157,6 +1161,10 @@ const make = Effect.gen(function* () {
           )
         )
           return keep("settings changed since check");
+        if (review?.preview) {
+          entries.push({ ...entry, eligible: true, bytes, reason: "Eligible for cleanup." });
+          return;
+        }
         if (settings.worktreeKeepWhen === "tracked-changes")
           yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
         if (projectBotCleanup) removalReason = "integrated project bot worktree removed";
@@ -1253,12 +1261,13 @@ const make = Effect.gen(function* () {
     trigger: StorageCleanupReport["trigger"],
     target?: ManagedWorktreeCleanup,
     scopeProjectId?: ProjectId,
+    review?: { preview: boolean; paths: readonly string[] },
   ) {
     const now = yield* Clock.currentTimeMillis;
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
-    yield* cleanWorktrees(serverSettings, now, entries, target, scopeProjectId).pipe(
+    yield* cleanWorktrees(serverSettings, now, entries, target, scopeProjectId, review).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           entries.push({
@@ -1344,7 +1353,7 @@ const make = Effect.gen(function* () {
       bytesFreed,
       omittedCount: Math.max(0, entries.length - REPORT_ENTRY_LIMIT),
     };
-    yield* SubscriptionRef.set(reportRef, latestReport);
+    if (!review?.preview) yield* SubscriptionRef.set(reportRef, latestReport);
     return latestReport;
   });
   const automaticSweepQueued = yield* Ref.make(false);
@@ -1431,7 +1440,7 @@ const make = Effect.gen(function* () {
   return StorageCleanup.of({
     runNow,
     runWorktree: target => sweep("manual", target),
-    runProject: projectId => sweep("manual", undefined, projectId),
+    runProject: (projectId, review) => sweep("manual", undefined, projectId, review),
     latestReport: SubscriptionRef.get(reportRef),
     reports: SubscriptionRef.changes(reportRef),
     drain: worker.drain,

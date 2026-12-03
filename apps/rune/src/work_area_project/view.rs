@@ -300,8 +300,10 @@ fn branch_chip(name: &str, c: &ThemeColors) -> El {
         .py(1.)
         .radius(5.)
         .fill(c.pill)
+        .min_w(0.)
+        .shrink()
         .help(name.to_owned())
-        .child(txt(models::middle_truncate(name, 36), MONO, c.secondary).single_line())
+        .child(txt(models::middle_truncate(name, 36), MONO, c.secondary).truncate_middle())
 }
 
 fn markdown(body: &str, c: &ThemeColors) -> El {
@@ -888,8 +890,8 @@ fn pull_request_row<S: 'static>(
     let author = pr.author.as_ref().map(|a| a.login.as_str());
     let mut title_line = row().w_full().gap(6.).items_center().child(
         txt(&pr.title, LABEL, c.text)
-            .single_line()
-            .shrink()
+            .truncate()
+            .help(pr.title.clone())
             .min_w(0.),
     );
     if !narrow {
@@ -913,8 +915,7 @@ fn pull_request_row<S: 'static>(
                 META,
                 c.muted,
             )
-            .single_line()
-            .shrink()
+            .truncate()
             .min_w(0.),
         );
     let mut side = row().gap(6.).items_center();
@@ -1704,8 +1705,8 @@ fn file_path(path: &str, c: &ThemeColors) -> El {
         .grow(1.)
         .min_w(0.)
         .help(path.to_owned())
-        .child(txt(folder, MONO, c.muted).single_line().shrink().min_w(0.))
-        .child(txt(name, MONO, c.text).single_line())
+        .child(txt(folder, MONO, c.muted).truncate_head().min_w(0.))
+        .child(txt(name, MONO, c.text).truncate_middle().min_w(0.))
 }
 
 fn files<S: 'static>(
@@ -1786,14 +1787,10 @@ fn pull_request_file<S: 'static>(
     let next = index
         .and_then(|i| pr.files.get(i + 1))
         .map(|f| f.path.clone());
-    let mut bar = row()
-        .key("pull-file-bar")
+    let mut nav = row()
         .w_full()
-        .px(10.)
-        .py(6.)
         .gap(8.)
         .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(chip(
             "pull-file-back",
             "← Files",
@@ -1801,11 +1798,8 @@ fn pull_request_file<S: 'static>(
             c,
             move |s: &mut S| get_mut(s).open_pull_request_file(tab_id, None),
         ))
-        .child(file_path(path, c));
-    if let Some(file) = index.and_then(|i| pr.files.get(i)) {
-        bar = bar.child(diff_stat(file.additions, file.deletions, c));
-    }
-    bar = bar
+        .child(el().grow(1.));
+    nav = nav
         .child(txt(
             format!("{}/{}", index.map_or(0, |i| i + 1), pr.files.len()),
             META,
@@ -1833,6 +1827,20 @@ fn pull_request_file<S: 'static>(
             )
             .label("Next file"),
         );
+    // The path gets its own line so the navigation never squeezes it in a slim pane.
+    let mut title = row().key("pull-file-title").w_full().gap(10.).items_center().child(file_path(path, c));
+    if let Some(file) = index.and_then(|i| pr.files.get(i)) {
+        title = title.child(diff_stat(file.additions, file.deletions, c));
+    }
+    let bar = col()
+        .key("pull-file-bar")
+        .w_full()
+        .px(10.)
+        .py(6.)
+        .gap(6.)
+        .border_sides([0., 0., 1., 0.], c.edge_soft)
+        .child(nav)
+        .child(title);
     let body: El = if let Some(error) = &pull.patch_error {
         error_state("pull-file-error", error, c, move |s: &mut S| {
             let state = get_mut(s);
@@ -1843,7 +1851,7 @@ fn pull_request_file<S: 'static>(
         let view = col().w_full().grow(1.).min_h(0.).min_w(0.);
         let view = if pull.wrap_diff { view.scroll(ScrollSpec::default()) } else { view.scroll_xy() };
         col().w_full().grow(1.).min_h(0.).min_w(0.)
-            .child(row().w_full().px(10.).py(4.).gap(6.)
+            .child(row().w_full().flex_wrap().px(10.).py(4.).gap(6.)
                 .child(chip("pull-file-wrap", if pull.wrap_diff { "Wrap: On" } else { "Wrap: Off" },
                     pull.wrap_diff, c, move |s: &mut S| get_mut(s).toggle_pull_diff_wrap(tab_id)))
                 .child(copy_button::<S>("pull-file-copy", "Copy diff", patch.to_owned(), c)))

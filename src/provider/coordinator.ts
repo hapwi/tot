@@ -421,7 +421,7 @@ const tools = [
   {
     name: "tot_open",
     description:
-      "Open the associated Tot work area through an acknowledged UI action. Does not launch work.",
+      "Open a destination in the requesting Tot window. To request project removal, use target {kind: 'removeProject', projectId} to show its confirmation dialog. The user decides there.",
     inputSchema: schema({ requestId: string, target: { type: "object" } }, ["requestId", "target"]),
   },
   {

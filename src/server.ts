@@ -1150,6 +1150,20 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 400, { error: "Unknown desktop browser action." });
     }
+    if (req.method === "GET" && url.pathname === "/api/linked-host-updates") {
+      if (!deviceControls) return json(res, 403, { error: "Full control is required." });
+      return json(res, 200, await Promise.all(hostLinks.view().hosts.map(async host => {
+        const row = { id: host.id, label: host.label, control: host.control };
+        if (!host.available) return { ...row, error: "Pair this computer again to check for updates." };
+        try {
+          const status = await hostLinks.hostUpdate(host.id);
+          const release = await desktopReleases.view(status.backendVersion);
+          return { ...row, status, version: release.available ? release.version : null };
+        } catch {
+          return { ...row, error: "Couldn’t check this computer. Check its connection and try again." };
+        }
+      })));
+    }
     if (req.method === "GET" && url.pathname === "/api/host-app-update")
       return json(res, 200, hostAppUpdates.view());
     if (req.method === "GET" && url.pathname === "/api/host-app-update-policy")
@@ -1630,6 +1644,14 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { error: "Choose a webhook routine with full control access." });
         return json(res, 200, rotateRoutineWebhook(store, input.id));
       }
+      if (url.pathname === "/api/linked-host-updates") {
+        if (!deviceControls) return json(res, 403, { error: "Full control is required." });
+        if (typeof input.id !== "string" || typeof input.instanceId !== "string" || typeof input.version !== "string")
+          return json(res, 400, { error: "Choose a linked computer and an exact version." });
+        return json(res, 200, await hostLinks.hostUpdate(input.id, {
+          instanceId: input.instanceId, version: input.version,
+        }));
+      }
       if (url.pathname === "/api/host-app-update") {
         if (input.action === "controller") {
           if (!hostControls)
@@ -1955,6 +1977,14 @@ const server = createServer(async (req, res) => {
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
+      if (url.pathname === "/api/projects/preferences") {
+        if (!deviceControls) return json(res, 403, { error: "Project settings require full control." });
+        const { projectId } = strings(input, ["projectId"]);
+        if (input.change !== undefined && !isRecord(input.change)) return json(res, 400, {error: "Invalid project change."});
+        const profile = await projects.preferences(projectId, input.change);
+        if (input.change) notify(["discovery", "agents"]);
+        return json(res, 200, profile);
+      }
       if (url.pathname === "/api/projects/inspect") {
         if (!deviceControls)
           return json(res, 403, { error: "Managing projects requires control access." });
@@ -1966,6 +1996,17 @@ const server = createServer(async (req, res) => {
         const result = await projects.delete(strings(input, ["projectId", "confirmTitle"]));
         notify(["discovery", "agents"]);
         return json(res, 200, result);
+      }
+      if (url.pathname === "/api/projects/storage-review") {
+        if (!deviceControls) return json(res, 403, { error: "Reviewing storage requires full control." });
+        const { projectId } = strings(input, ["projectId"]);
+        const paths = input.paths;
+        if (input.preview !== true && (input.preview !== false || !Array.isArray(paths) ||
+          !paths.length || paths.length > 1000 || !paths.every(p => typeof p === "string" && p.length <= 4096)))
+          return json(res, 400, { error: "Select the worktrees to remove." });
+        return json(res, 200, await projects.cleanStorage(projectId, {
+          preview: input.preview === true, paths: input.preview === true ? [] : paths as string[],
+        }));
       }
       if (url.pathname === "/api/projects/clean-storage") {
         if (!deviceControls)
@@ -2756,17 +2797,21 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
-    if (url.pathname === "/api/projects")
+    if (url.pathname === "/api/projects") {
+      const environment = t3.connection()?.environmentId;
+      const recent = environment ? savedProjectActivity(store, environment) : {};
       return json(res, 200, {
         ready: t3.connection()?.owner === "tot",
         error: store.get("tot-project-error"),
         projects:
           t3.connection()?.owner === "tot"
-            ? settingsProjects(t3.catalog()?.projects ?? [], store.get("chat-t3-runtime"))
+            ? settingsProjects(t3.catalog()?.projects ?? [], store.get("chat-t3-runtime")).slice().sort((a,b) =>
+              (Date.parse(recent[b.id] ?? "") || 0) - (Date.parse(recent[a.id] ?? "") || 0) || a.title.localeCompare(b.title))
             : [],
         importResult: store.get("tot-project-import-completed"),
         importSource: projects.importSource(),
       });
+    }
     if (url.pathname === "/api/runtime/workers") {
       const catalog = await t3.discover();
       return json(res, 200, { role: "worker", ...catalog });

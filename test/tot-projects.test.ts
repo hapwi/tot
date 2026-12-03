@@ -20,7 +20,7 @@ test("Tot project-list and registration routes reach its own authenticated handl
     "/api/projects/import",
     "/api/projects/import/connect",
     "/api/projects/import/disconnect",
-    "/api/projects/inspect",
+    "/api/projects/inspect", "/api/projects/preferences", "/api/projects/storage-review",
     "/api/projects/delete",
     "/api/projects/clean-storage",
   ])

@@ -58,7 +58,12 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
 
 fn model_strip(s: &State, c: &Colors) -> El {
     let surfaces = &s.surfaces;
-    let label = surfaces.lead_model_label().unwrap_or_default();
+    let full_label = surfaces.lead_model_label().unwrap_or_default();
+    let label = super::short_model_label(&full_label);
+    let driver = surfaces.lead_model_data.as_ref().and_then(|lm| {
+        let selection = lm.selection.as_ref()?;
+        lm.providers.iter().find(|p| p.provider_instance_id == selection.provider_id).map(|p| p.driver_kind.as_str()).or(Some(selection.provider_id.as_str()))
+    });
     let managed = surfaces
         .lead_model_data
         .as_ref()
@@ -86,9 +91,9 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .px(8.)
             .gap(6.)
             .items_center()
-            .label(format!("Model: {label}. Managed by the Tot coordinator in Host & devices."))
+            .label(format!("Model: {full_label}. Managed by the Tot coordinator in Host & devices."))
             .help("Managed by the Tot coordinator in Host & devices.")
-            .child(icon(&icons::SPARK, 12.).color(c.muted))
+            .child(super::provider_mark(s, driver, 15., c))
             .child(text(label).font(CHIP).color(c.secondary).max_lines(1).shrink().min_w(0.))
     } else {
         let static_lock = if no_write {
@@ -112,25 +117,19 @@ fn model_strip(s: &State, c: &Colors) -> El {
             .fill(if open { c.active } else { c.card })
             .border_gradient(1., c.edge_top, c.edge)
             .role("button")
-            .label(format!("Model: {label}"))
+            .label(format!("Model: {full_label}"))
             .help(help)
             .focusable(true)
             .disabled(disabled)
             .cursor(if disabled { Cursor::Default } else { Cursor::Pointer })
             .on_press_tx(|s: &mut State, tx| {
-                if !s.surfaces.composer_model_open
-                    && let Some(reason) = turn_lock(s)
-                {
-                    s.surfaces.composer_model_error = Some(reason.to_owned());
-                    return;
-                }
                 s.stash.open = false;
                 s.surfaces.toggle_composer_model_picker();
                 if s.surfaces.composer_model_open {
                     tx.focus_when_shown("composer-model-search", true);
                 }
             })
-            .child(icon(&icons::SPARK, 12.).color(c.muted))
+            .child(super::provider_mark(s, driver, 15., c))
             .child(
                 text(label)
                     .font(CHIP)
@@ -154,10 +153,6 @@ fn model_strip(s: &State, c: &Colors) -> El {
         Some(("Switching model…".to_owned(), c.muted))
     } else if let Some(err) = &surfaces.composer_model_error {
         Some((err.clone(), c.waiting))
-    } else if !managed && !no_write {
-        surfaces
-            .lead_model_lock()
-            .map(|reason| (reason.to_owned(), c.muted))
     } else {
         None
     };
@@ -184,6 +179,21 @@ fn model_list(s: &State, c: &Colors) -> El {
     let query = surfaces.composer_model_search.text.trim().to_lowercase();
     let mut list = col().w_full().gap(2.);
     if query.is_empty() && let Some((selection, model)) = lm.current_model() {
+        let mut access = row().w_full().flex_wrap().items_center().gap(4.).child(text("Access").font(GROUP).color(c.muted));
+        for (id, name) in lm.access_modes() {
+            access = access.child(crate::desktop_surfaces::ui::secondary_button(
+                format!("composer-access-{id}"), name, selection.runtime_mode.as_deref() == Some(id),
+                surfaces.lead_model_lock().is_some() || turn_lock(s).is_some() || surfaces.composer_model_switching,
+                c, move |s: &mut State| s.surfaces.set_composer_access(id)));
+        }
+        list = list.child(access);
+        list = list.child(row().w_full().items_center().gap(8.).child(text("Hapstack workflow").font(META).color(c.secondary)).child(crate::desktop_surfaces::ui::toggle_pill("composer-hapstack", "Hapstack workflow",
+            surfaces.host_prefs.hapstack, !surfaces.scopes().can_write_settings, c,
+            |s: &mut State| s.surfaces.toggle_hapstack()).label("Hapstack workflow")));
+        if lm.active_work && surfaces.scopes().can_operate {
+            list = list.child(crate::desktop_surfaces::ui::secondary_button("composer-reconcile".into(),
+                "Reconcile activity", false, surfaces.composer_model_switching, c, |s: &mut State| s.surfaces.reconcile_model_activity()));
+        }
         for option in &model.options {
             let choices: Vec<_> = match option.kind.as_str() {
                 "boolean" => vec![(serde_json::Value::Bool(false), "Off"), (serde_json::Value::Bool(true), "On")],
@@ -191,13 +201,13 @@ fn model_list(s: &State, c: &Colors) -> El {
                 _ => continue,
             };
             if choices.is_empty() { continue; }
-            list = list.child(text(option.label.clone()).font(GROUP).color(c.muted).px(10.).pt(6.));
+            let mut group = row().w_full().flex_wrap().items_center().gap(4.).child(text(option.label.clone()).font(GROUP).color(c.muted));
             let current = option.value(&selection.options);
             for (value, name) in choices {
                 let selected = current.as_ref() == Some(&value);
                 let id = option.id.clone();
                 let mut choice = row().key(format!("composer-option/{id}/{value}"))
-                    .w_full().min_h(30.).px(10.).items_center().radius(7.)
+                    .min_h(26.).px(8.).items_center().radius(6.)
                     .role("button").label(format!("{}, {name}", option.label))
                     .focusable(true).cursor(Cursor::Pointer).disabled(surfaces.composer_model_switching || surfaces.lead_model_lock().is_some())
                     .hover_fill(c.well_hover)
@@ -212,9 +222,18 @@ fn model_list(s: &State, c: &Colors) -> El {
                 if selected {
                     choice = selected_fill(choice, c).child(text("Current").font(META).color(c.muted));
                 }
-                list = list.child(choice);
+                group = group.child(choice);
             }
+            list = list.child(group);
         }
+    }
+    let mut filters = row().w_full().flex_wrap().gap(4.);
+    let mut sections = vec![(None, "All"), (Some(String::new()), "Favorites")];
+    sections.extend(lm.ready_providers().into_iter().map(|p| (Some(p.provider_instance_id.clone()), p.title())));
+    for (id, name) in sections {
+        let selected = surfaces.composer_provider_filter == id;
+        filters = filters.child(crate::desktop_surfaces::ui::secondary_button(format!("models-section/{name}"),
+            name, selected, false, c, move |s: &mut State| s.surfaces.composer_provider_filter = id.clone()));
     }
     let mut any = false;
     for provider in lm.ready_providers() {
@@ -222,11 +241,16 @@ fn model_list(s: &State, c: &Colors) -> El {
             .models
             .iter()
             .filter(|m| {
-                query.is_empty()
+                let visible = match surfaces.composer_provider_filter.as_deref() {
+                    None => true,
+                    Some("") => lm.favorite(&provider.provider_instance_id, &m.id),
+                    Some(id) => id == provider.provider_instance_id,
+                };
+                visible && (query.is_empty()
                     || m.id.to_lowercase().contains(&query)
                     || m.display_label().to_lowercase().contains(&query)
                     || provider.title().to_lowercase().contains(&query)
-                    || provider.driver_kind.to_lowercase().contains(&query)
+                    || provider.driver_kind.to_lowercase().contains(&query))
             })
             .collect();
         if models.is_empty() {
@@ -250,6 +274,13 @@ fn model_list(s: &State, c: &Colors) -> El {
                 model.id.clone(),
                 model.display_label().to_owned(),
             );
+            let favorite = lm.favorite(&pid, &mid);
+            let fav_id = pid.clone();
+            let fav_model = mid.clone();
+            let star = crate::desktop_surfaces::ui::secondary_button(format!("model-star/{pid}/{mid}"),
+                if favorite { "★" } else { "☆" }, favorite, surfaces.composer_model_switching || !surfaces.scopes().can_write_settings, c,
+                move |s: &mut State| s.surfaces.favorite_model(fav_id.clone(), fav_model.clone()))
+                .label(format!("{} {name}", if favorite { "Unfavorite" } else { "Favorite" }));
             let mut option = row()
                 .key(format!("composer-model-opt/{pid}/{mid}"))
                 .w_full()
@@ -264,8 +295,9 @@ fn model_list(s: &State, c: &Colors) -> El {
                 .focusable(true)
                 .hover_fill(if current { c.active } else { c.well_hover })
                 .cursor(Cursor::Pointer)
+                .child(super::provider_mark(s, Some(&provider.driver_kind), 15., c))
                 .child(
-                    text(name.clone())
+                    text(super::short_model_label(&name))
                         .font(ROW)
                         .color(if current { c.text } else { c.secondary })
                         .max_lines(1)
@@ -283,7 +315,7 @@ fn model_list(s: &State, c: &Colors) -> El {
             if current {
                 option = selected_fill(option, c).child(text("Current").font(META).color(c.muted));
             }
-            list = list.child(option);
+            list = list.child(row().w_full().gap(4.).items_center().child(option.grow(1.).min_w(0.)).child(star));
         }
     }
     if !any {
@@ -316,6 +348,7 @@ fn model_list(s: &State, c: &Colors) -> El {
             .padding(4.)
             .gap(4.)
             .clip_rounded(12.)
+            .child(filters)
             .child(search.border_sides([0., 0., 1., 0.], c.edge_soft))
             .child(col().w_full().shrink().min_h(0.).scroll(rune::ScrollSpec { stick_bottom: false }).child(list)),
         c,
@@ -515,15 +548,14 @@ mod tests {
         let posts = Arc::new(Mutex::new(Vec::new()));
         let origin = fixture(state.clone(), posts.clone());
         let mut rt = runtime(&origin, Page::Main, false);
-        let status = element(&rt, "composer-model-status").expect("the lock is stated beside the model");
-        assert!(status.text.unwrap_or_default().contains("work is running"));
+        assert!(element(&rt, "composer-model-status").is_none());
         press(&mut rt, "composer-model");
-        pump(&mut rt, |s| s.surfaces.composer_model_error.is_some());
-        assert!(!rt.state.surfaces.composer_model_open, "running work keeps the list closed");
-        assert!(element(&rt, "composer-model-list").is_none());
+        assert!(rt.state.surfaces.composer_model_open);
+        assert!(element(&rt, "composer-model-list").is_some());
+        rt.state.surfaces.close_composer_model_picker();
 
         // Work finishes: the next press opens on fresh state.
-        *state.lock().unwrap() = host_state("tot-t3", "gpt-5", r#"[{"status":"done"}]"#);
+        *state.lock().unwrap() = host_state("tot-t3", "gpt-5", r#"[{"status":"interrupted"}]"#);
         press(&mut rt, "composer-model");
         pump(&mut rt, |s| s.surfaces.composer_model_open);
 

@@ -340,7 +340,7 @@ pub fn context_menu_overlay<S: 'static>(
     on_close: impl Fn(&mut S) + Clone + 'static,
     on_toggle: impl Fn(&mut S, String, bool) + 'static,
 ) -> El {
-    let menu_w = if narrow { 220. } else { 188. };
+    let menu_w = if narrow { 190. } else { 154. };
     let item_h = if narrow { 44. } else { 30. };
     let menu_h = item_h + 10. + if can_chat { 0. } else { 22. };
     let x = menu
@@ -368,7 +368,7 @@ pub fn context_menu_overlay<S: 'static>(
         .px(10.)
         .gap(8.)
         .items_center()
-        .radius(7.)
+        .radius(4.)
         .continuous_corners()
         .role("menuitem")
         .focus_ring(0., 0., c.hover)
@@ -405,11 +405,11 @@ pub fn context_menu_overlay<S: 'static>(
         .w(menu_w)
         .padding(4.)
         .gap(2.)
-        .radius(10.)
+        .radius(6.)
         .continuous_corners()
-        .fill(c.panel)
+        .fill(c.well)
         .border_gradient(1., c.edge_top, c.edge)
-        .shadow(4., 16., c.shadow)
+        .shadow(2., 6., c.shadow)
         .role("menu")
         .label(format!("{} actions", project.name))
         .child(action);

@@ -15,5 +15,5 @@ export interface ProjectStorageCleanupResult {
   kept: number;
   failed: number;
   bytesFreed: number;
-  entries: { path: string | null; outcome: "removed" | "kept" | "failed"; reason: string }[];
+  entries: { eligible?: boolean; threadTitle?: string | null; bytes?: number | null; path: string | null; outcome: "removed" | "kept" | "failed"; reason: string }[];
 }

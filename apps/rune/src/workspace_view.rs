@@ -21,7 +21,6 @@ pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
 pub(crate) mod turn_control;
 
-const PAGE_TITLE: TextStyle = TextStyle::new(15., 600.).lh(20.);
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(22.5);
 const BUBBLE_BODY: TextStyle = TextStyle::new(14., 400.).lh(21.);
@@ -158,6 +157,28 @@ fn mark(s: &State, c: Option<&Channel>, size: f32, colors: &Colors) -> El {
     identity_mark(&channel.name, image, None, size, colors)
 }
 
+#[cfg(target_os = "macos")]
+fn automatic_period(s: &mut State, ev: &rune::KeyEvent) -> bool {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    let previous = s.previous_space.take();
+    if !matches!(&ev.key, rune::Key::Text(t) if t == " ") || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt
+        || s.editor.anchor != s.editor.focus { return false; }
+    let caret = s.editor.focus;
+    let Some(before) = s.editor.text.get(..caret) else { return false };
+    if previous.is_some_and(|(at, pos)| pos == caret && at.elapsed().as_millis() <= 650)
+        && before.strip_suffix(' ').and_then(|s| s.chars().last()).is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | ']' | '”' | '’' | '"')) {
+        let prefs = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str("NSAutomaticPeriodSubstitutionEnabled");
+        if prefs.objectForKey(&key).is_none() || prefs.boolForKey(&key) {
+            s.editor.anchor = caret - 1;
+            s.editor.insert(". ");
+            return true;
+        }
+    }
+    s.previous_space = Some((std::time::Instant::now(), caret + 1));
+    false
+}
+
 fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &Colors) -> El {
     if to.project && let Some(project) = s.catalog.project_bots.iter().find(|p| p.id == to.id) {
         return mark(s, Some(project), size, c);
@@ -171,7 +192,7 @@ fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &C
     identity_mark(&to.name, image, icon, size, c)
 }
 
-fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Option<&'static rune::Icon>, size: f32, colors: &Colors) -> El {
+pub(crate) fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Option<&'static rune::Icon>, size: f32, colors: &Colors) -> El {
     let radius = (size * 0.27).clamp(4.5, 8.5);
     if let Some(image) = image {
         return el()
@@ -418,6 +439,11 @@ fn agent_line(s: &State, worker: &Worker, c: &Colors) -> El {
 
 /// How long the worker has run (frozen once it stopped), by the host's clock.
 fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
+    match worker.run.status.as_str() {
+        "stopped" | "cancelled" | "canceled" | "interrupted" => return Some("Stopped".into()),
+        "completed" | "finished" | "done" => return Some("Finished".into()),
+        _ => {}
+    }
     let timing = worker.run.timing.as_ref()?;
     let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
     Some(timing.elapsed(now))
@@ -437,6 +463,26 @@ fn worker_model_label(worker: &Worker) -> String {
     let Some(model) = worker.run.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) else {
         return String::new();
     };
+    short_model_label(model)
+}
+
+fn short_model_label(model: &str) -> String {
+    if let Some(name) = model.strip_prefix("GPT-") {
+        return name.to_owned();
+    }
+    if let Some(name) = model.strip_prefix("gpt-") {
+        let mut parts = name.split('-');
+        let mut title = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let mut letters = part.chars();
+            if let Some(first) = letters.next() {
+                title.push(' ');
+                title.extend(first.to_uppercase());
+                title.push_str(letters.as_str());
+            }
+        }
+        return title;
+    }
     if let Some(name) = model.strip_prefix("Claude ") {
         return name.to_owned();
     }
@@ -536,7 +582,7 @@ fn rail_mark(icon: El) -> El {
 /// its row may read as selected. In flight, the Work area and Settings or Usage each take the
 /// pane, and only their own row is lit then.
 pub(crate) fn conversation_shown(s: &State) -> bool {
-    !s.in_flight && !s.work_area && !s.surfaces.is_open()
+    !s.in_flight && (!s.work_area || s.work_area_state.bench.split()) && !s.surfaces.is_open()
 }
 
 /// The native desktop sidebar ends in Usage and Settings wherever the app owns its window: a
@@ -625,8 +671,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .focusable(true)
         .on_press(|s: &mut State| {
             s.surfaces.close();
-            s.usage_overlay = false;
-            s.close_work_area();
+            s.show_companion_pane();
             s.in_flight = true;
             s.show_team = false;
             s.sidebar = false;
@@ -645,7 +690,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     if task_count > 0 {
         flight = flight.child(count_badge(task_count, any_attention, c));
     }
-    if s.in_flight && !s.work_area && !s.surfaces.is_open() {
+    if s.in_flight && !s.surfaces.is_open() {
         flight = rail_selected(flight, c);
     }
     primary = primary.child(flight);
@@ -722,7 +767,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                 .color(c.text)
                 .label("Find a project")
                 .placeholder(
-                    if cfg!(target_os = "macos") && !narrow { "Find a project…  ⌘K" } else { "Find a project…" },
+                    "Find a project…",
                     c.muted,
                 )
                 .on_edit(|s: &mut State| &mut s.project_filter),
@@ -741,6 +786,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
                     s.project_filter = rune::TextEdit::new("");
                 }),
         );
+    }
+    if !narrow && s.project_filter.text.is_empty() {
+        search_bar = search_bar.child(el().px(5.).py(1.).radius(4.).fill(c.well)
+            .border_gradient(1., c.edge, c.edge_soft)
+            .child(label(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }, META, c.muted)));
     }
     nav = nav.child(search_bar);
 
@@ -805,12 +855,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             );
         }
         let slot_key = format!("sidebar-status/{}", p.id);
-        let trailing_slot = if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
-            activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key)
-        } else {
-            activity::empty_status_slot(16.).key(slot_key)
-        };
-        item = item.child(trailing_slot);
+        if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
+            item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key));
+        }
         projects = projects.child(item);
         visible += 1;
     }
@@ -953,7 +1000,7 @@ fn chrome_band(s: &State, c: &Colors, toggle_x: f32, top: f32) -> [El; 2] {
 }
 
 const CHROME_ACTION_GAP: f32 = 2.;
-const CHROME_ACTION_W: f32 = 3. * CHROME_BUTTON_W + 2. * CHROME_ACTION_GAP;
+const CHROME_ACTION_W: f32 = 2. * CHROME_BUTTON_W + CHROME_ACTION_GAP;
 
 fn chrome_actions(s: &State, c: &Colors) -> El {
     let running = s.terminals_menu.count();
@@ -985,27 +1032,7 @@ fn chrome_actions(s: &State, c: &Colors) -> El {
             active: s.changes_menu.open,
             menu: true,
         }, c, State::open_project_changes))
-        .child(chrome_button(ChromeButton {
-            key: "chrome-usage",
-            label: "Usage and provider limits",
-            help: "Usage and provider limits".into(),
-            glyph: &icons::USAGE,
-            active: s.surfaces.active() == Some(DesktopSurface::Usage),
-            menu: true,
-        }, c, State::toggle_usage_overlay))
-}
 
-fn usage_overlay(s: &State, c: &Colors, size: (f32, f32), top: f32) -> El {
-    let w = (size.0 - 2. * INSET).clamp(1., 720.);
-    let h = (size.1 - top - INSET).clamp(1., 640.);
-    let card = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, c, w < 640.)
-        .key("usage-overlay-panel")
-        .w(w).h(h).role("dialog").label("Usage and provider limits");
-    el().key("usage-overlay").pin(Some(0.), Some(top), Some(0.), Some(0.))
-        .fill(c.shadow.alpha(0.48))
-        .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
-            .on_background_press(|s: &mut State| { s.close_usage_overlay(); }))
-        .child(panel_frame(card.absolute((size.0 - w) / 2., (size.1 - top - h) / 2.), c))
 }
 
 fn panel_frame(panel: El, c: &Colors) -> El {
@@ -1021,6 +1048,13 @@ fn panel_header(c: &Colors) -> El {
         .gap(8.)
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
+}
+
+fn empty_state(c: &Colors, icon: &'static rune::Icon, title: &str, detail: &str) -> El {
+    col().w_full().items_center().justify_center().px(14.).py(16.).gap(6.)
+        .child(well(el().size(32., 32.).center().child(glyph(icon, 16., c.secondary)), c, 10.))
+        .child(label(title, LABEL, c.text))
+        .child(label(detail, META, c.secondary).max_w(320.).wrap())
 }
 
 fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
@@ -1073,7 +1107,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
     // Header text lines up with the project rows: the list's side padding, the group's
     // 4pt inset and the rows' 8pt padding, inside the same 720pt column.
     let side = if narrow { 6. } else { 24. };
-    let mut heading = row()
+    let heading = row()
         .key("flight-heading")
         .w_full()
         .max_w(720.)
@@ -1081,11 +1115,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         .px(12.)
         .gap(8.)
         .items_center()
-        .child(label("In flight", PAGE_TITLE, c.text));
-    if total > 0 {
-        heading = heading.child(label(&total.to_string(), META, c.muted));
-    }
-    heading = heading.child(el().grow(1.)).child(summary);
+        .child(summary);
 
     let mut top = col()
         .w_full()
@@ -1095,7 +1125,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
     if narrow {
         top = top.child(row().w_full().max_w(720.).pt(4.).child(open_channels(c)));
     }
-    let header = top.child(heading);
+    let header = if total > 0 { top.child(heading) } else { top };
 
     let mut list = col()
         .grow(1.)
@@ -1112,14 +1142,16 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             stick_bottom: false,
         });
 
-    if let Some(section) = decisions::decision_section_themed(
+    let decisions = decisions::decision_section_themed(
         &s.decisions,
         &s.catalog,
         c,
         narrow,
         |s: &mut State| &mut s.decisions,
         Some(|s: &mut State, target: &DecisionTarget| s.open_decision(target)),
-    ) {
+    );
+    let has_decisions = decisions.is_some();
+    if let Some(section) = decisions {
         list = list.child(section);
     }
     let mut groups = 0;
@@ -1198,35 +1230,10 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
                 .border(1., c.waiting.alpha(0.3))
                 .child(label(err, META, c.waiting).w_full().wrap()),
         );
-    } else if groups == 0 {
-        let title_msg = if s.refresh.is_pending() {
-            "Checking activity…"
-        } else {
-            "No work in flight"
-        };
-        let empty = col()
-            .w_full()
-            .max_w(720.)
-            .px(24.)
-            .pt(72.)
-            .gap(8.)
-            .items_center()
-            .child(
-                el().size(36., 36.)
-                    .radius(10.)
-                    .continuous_corners()
-                    .fill(c.card)
-                    .border_gradient(1., c.edge_top, c.edge)
-                    .center()
-                    .child(glyph(&icons::IN_FLIGHT, 17., c.muted)),
-            )
-            .child(label(title_msg, TITLE, c.text))
-            .child(label(
-                "Active, waiting, and paused project workers appear here.",
-                META,
-                c.muted,
-            ));
-        list = list.child(empty);
+    } else if groups == 0 && !has_decisions {
+        let title = if !s.catalog_loaded && s.refresh.is_pending() { "Checking activity…" } else { "No work in flight" };
+        list = col().grow(1.).w_full().center().child(empty_state(c, &icons::IN_FLIGHT, title,
+            "Project workers appear here while they’re active or waiting for you."));
     }
 
     let page = col()
@@ -1464,11 +1471,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(el().key("sync-work-area-chat").size(0., 0.).absolute(0., 0.)
                 .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
         }
-        if s.usage_overlay_open() {
-            window = window.child(usage_overlay(s, &c, window_size, content_y));
-        }
         if s.changes_menu.open {
-            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, chrome_right + inset + CHROME_BUTTON_W + CHROME_ACTION_GAP));
+            window = window.child(changes_menu::overlay(s, &c, window_size.0, window_size.1, content_y, chrome_right + inset));
         }
         if s.terminals_menu.open {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, chrome_right + inset));
@@ -1564,13 +1568,37 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         work_pane = Some(page);
     }
-    if work_pane.is_none() && s.surfaces.is_open() && !s.usage_overlay_open() {
-        let compact = narrow || (s.surfaces.active() == Some(DesktopSurface::Settings) && content_width < 680.);
-        let pane = desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact);
-        return frame(root.child(slot(panel_frame(pane.key("desktop-surface"), &c))));
-    }
-    if work_pane.is_none() && s.in_flight {
-        return frame(root.child(slot(flight_view(s, &c, narrow))));
+    let split_handle = || el().key("work-area-resize")
+            .pin(None, Some((cx.window_size().1 - 36.) / 2.), Some(right + inset + bench_width), None)
+            .radius(4.).h(36.).w(inset).center().frame_motion(RAIL_MOTION)
+            .role("separator").label("Resize work area")
+            .help("Drag to resize · Double-click to center")
+            .on_double_press(move |s: &mut State| s.work_area_state.bench.width = (bench_row / 2.).round())
+            .cursor(Cursor::ResizeColumn).focusable(true)
+            .focus_fill(c.hover).hover_fill(c.hover)
+            .on_drag(move |s: &mut State, d, _| s.work_area_state.bench.resize(bench_row, d.phase, d.dx, d.cancelled()))
+            .on_key(move |s: &mut State, ev, _| {
+                let by = if ev.mods.shift { 64. } else { 16. };
+                match ev.key {
+                    Key::Left => s.work_area_state.bench.nudge_width(bench_row, by),
+                    Key::Right => s.work_area_state.bench.nudge_width(bench_row, -by),
+                    _ => return false,
+                }
+                true
+            })
+            .child(el().size(2., 28.).radius(1.).fill(c.edge));
+    if s.surfaces.is_open() || s.in_flight {
+        let left_width = if bench_split { bench_row - bench_width } else { content_width };
+        let left_pane = if s.surfaces.is_open() {
+            let compact = narrow || left_width < 680.;
+            panel_frame(desktop_surfaces::view(s, |s| &s.surfaces, |s| &mut s.surfaces, &c, compact, &s.marks)
+                .key("desktop-surface"), &c)
+        } else { flight_view(s, &c, narrow) };
+        let mut panels = root.child(slot(left_pane));
+        if let Some(page) = work_pane {
+            panels = panels.child(slot(panel_frame(page, &c))).child(split_handle());
+        }
+        return frame(panels);
     }
 
     let project = match &s.page {
@@ -2074,14 +2102,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("conversation-pane")
         .shrink()
         .min_w(0.)
-        .items_center()
-        .child(if mini { mini_chat_header(s, project, &c, work_area_size) } else { header });
+        .items_center();
+    if mini {
+        body = body.child(mini_chat_header(s, project, &c, work_area_size));
+    } else if s.page != Page::Main {
+        body = body.child(header);
+    } else if narrow {
+        body = body.child(open_channels(&c));
+    }
     // Compact keeps only the draft and its controls.
     if !compact {
         body = body.grow(1.).h_full().child(stage);
     }
 
     if !compact && let Some(error) = &s.history_error {
+        if crate::desktop_surfaces::fleet::disconnected(error) {
+            body = body.child(label(s.surfaces.reconnect_message(), META, c.secondary).w(column).py(6.));
+        } else {
         body = body.child(
             row()
                 .w(column)
@@ -2092,6 +2129,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .border(1., c.waiting.alpha(0.3))
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()),
         );
+        }
     }
 
     if !compact {
@@ -2181,6 +2219,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .on_edit(|s: &mut State| &mut s.editor)
                         .on_input_paste(composer_files::paste_image)
                         .on_input_key(|s: &mut State, ev, tx| {
+                            #[cfg(target_os = "macos")]
+                            if automatic_period(s, ev) { return true; }
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {
                                 composer_stash::save(s);
@@ -2274,26 +2314,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return frame(root.child(slot(panel_frame(page.child(float), &c))));
     }
     if bench_split && let Some(page) = work_pane {
-        // The handle lives in the gutter, clear of the native browser child view.
-        let handle = el().key("work-area-resize")
-            .pin(None, Some(0.), Some(right + inset + bench_width), Some(0.))
-            .w(inset).center().frame_motion(RAIL_MOTION)
-            .role("separator").label("Resize work area")
-            .help("Drag to resize, or use the arrow keys")
-            .cursor(Cursor::ResizeColumn).focusable(true)
-            .focus_fill(c.hover).hover_fill(c.hover)
-            .on_drag(move |s: &mut State, d, _| s.work_area_state.bench.resize(bench_row, d.phase, d.dx, d.cancelled()))
-            .on_key(move |s: &mut State, ev, _| {
-                let by = if ev.mods.shift { 64. } else { 16. };
-                match ev.key {
-                    Key::Left => s.work_area_state.bench.nudge_width(bench_row, by),
-                    Key::Right => s.work_area_state.bench.nudge_width(bench_row, -by),
-                    _ => return false,
-                }
-                true
-            })
-            .child(el().size(2., 28.).radius(1.).fill(c.edge));
-        return frame(root.child(slot(panel_frame(body, &c))).child(slot(panel_frame(page, &c))).child(handle));
+        return frame(root.child(slot(panel_frame(body, &c))).child(slot(panel_frame(page, &c))).child(split_handle()));
     }
 
     frame(root.child(slot(panel_frame(body, &c))))
@@ -2473,13 +2494,8 @@ fn outgoing_bubble(
                     s.discard_failed_entry(Some(&edit_id));
                 })),
         );
-    } else if entry.is_sending() {
-        item = item.child(label("Sending…", META, c.muted));
     } else if entry.is_queued() {
         item = item.child(label("Queued…", META, c.muted));
-    } else if entry.is_confirmed() {
-        // Delivery is all this says; Working follows only once the run is confirmed.
-        item = item.child(label("Sent", META, c.muted));
     }
     item
 }

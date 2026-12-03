@@ -10,7 +10,36 @@ use super::ui::{
     external_url_button, secondary_button, txt, well_box,
 };
 use crate::appearance::ThemeColors;
-use rune::{Color, El, ScrollSpec, col, el, row};
+use rune::{ El, ScrollSpec, col, el, row};
+
+use std::collections::{BTreeMap, BTreeSet};
+
+fn hidden_file() -> Result<std::path::PathBuf, String> {
+    crate::appearance::default_device_storage_path().map(|p| p.with_file_name("usage-hidden-providers.json")).ok_or_else(|| "Device settings folder unavailable.".to_owned())
+}
+
+pub(super) fn load_hidden() -> BTreeSet<String> {
+    hidden_file().ok().and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+impl DesktopSurfacesState {
+    fn toggle_usage_provider(&mut self, driver: &str) {
+        let mut hidden = self.usage_hidden.clone();
+        if !hidden.remove(driver) { hidden.insert(driver.to_owned()); }
+        let save = || -> Result<(), String> {
+            let path = hidden_file()?;
+            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+            let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            std::fs::write(&tmp, serde_json::to_vec(&hidden).unwrap()).map_err(|e| e.to_string())?;
+            std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        };
+        match save() {
+            Ok(()) => { self.usage_hidden = hidden; self.usage_error = None; }
+            Err(e) => self.usage_error = Some(format!("Couldn’t save the provider filter. {e}")),
+        }
+    }
+}
 
 pub fn usage_view<S: 'static>(
     s: &DesktopSurfacesState,
@@ -32,6 +61,11 @@ pub fn usage_view<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft)
         .child(txt("Usage", PAGE_TITLE, c.text))
         .child(el().grow(1.))
+        .child(secondary_button("usage-providers".into(), "Providers", s.usage_selector_open,
+            !can_manage || s.usage.is_none(), c, move |root: &mut S| {
+                let state = write(root);
+                state.usage_selector_open = !state.usage_selector_open;
+            }))
         .child(secondary_button(
             "usage-refresh".into(),
             if refreshing { "Refreshing…" } else { "Refresh" },
@@ -79,6 +113,28 @@ pub fn usage_view<S: 'static>(
                 content = content.child(txt("No usage data loaded yet.", BODY, c.secondary));
             }
             Some(snapshot) => {
+                if s.usage_selector_open {
+                    let mut providers = BTreeMap::new();
+                    for driver in snapshot.accounts.iter().map(|a| &a.provider)
+                        .chain(snapshot.notices.iter().filter_map(|n| n.provider.as_ref()))
+                        .chain(snapshot.links.iter().filter_map(|l| l.driver.as_ref())) {
+                        providers.insert(driver.clone(), super::models::provider_driver_label(driver));
+                    }
+                    let mut picker = col().w_full().padding(12.).gap(6.);
+                    for (driver, name) in providers {
+                        let visible = !s.usage_hidden.contains(&driver);
+                        picker = picker.child(row().w_full().items_center()
+                            .child(txt(&name, LABEL, c.text).grow(1.))
+                            .child(super::ui::toggle_pill(format!("usage-provider-{driver}"),
+                                &format!("Show {name}"), visible, false, c, move |root: &mut S| {
+                                    write(root).toggle_usage_provider(&driver);
+                                })));
+                    }
+                    content = content.child(well_box(picker, c, 10.));
+                }
+                if !snapshot.accounts.is_empty() && snapshot.accounts.iter().all(|a| s.usage_hidden.contains(&a.provider)) {
+                    content = content.child(txt("Choose a provider to see its usage.", BODY, c.secondary));
+                }
                 if snapshot.accounts.is_empty() {
                     content = content.child(card_box(
                         col()
@@ -95,7 +151,7 @@ pub fn usage_view<S: 'static>(
                         10.,
                     ));
                 } else {
-                    for account in &snapshot.accounts {
+                    for account in snapshot.accounts.iter().filter(|a| !s.usage_hidden.contains(&a.provider)) {
                         content = content.child(usage_account_card(
                             s,
                             account,
@@ -109,6 +165,7 @@ pub fn usage_view<S: 'static>(
                 let notices: Vec<String> = snapshot
                     .notices
                     .iter()
+                    .filter(|n| n.provider.as_ref().is_none_or(|d| !s.usage_hidden.contains(d)))
                     .filter_map(UsageNotice::display_text)
                     .collect();
                 if !notices.is_empty() {
@@ -125,9 +182,10 @@ pub fn usage_view<S: 'static>(
                     );
                 }
 
-                if !snapshot.links.is_empty() {
+                let visible_links: Vec<_> = snapshot.links.iter().enumerate().filter(|(_, l)| l.driver.as_ref().is_none_or(|d| !s.usage_hidden.contains(d))).collect();
+                if !visible_links.is_empty() {
                     let mut links_col = col().w_full().padding(12.).gap(8.);
-                    for (idx, link) in snapshot.links.iter().enumerate() {
+                    for (idx, link) in visible_links {
                         links_col = links_col.child(
                             row()
                                 .key(format!("usage-portal-row-{idx}"))
@@ -193,22 +251,17 @@ fn usage_account_card<S: 'static>(
     c: &ThemeColors,
     busy: bool,
 ) -> El {
-    let mut header = row()
-        .w_full()
-        .gap(8.)
-        .items_center()
-        .child(
-            txt(&account.label, LABEL, c.text)
-                .grow(1.)
-                .shrink()
-                .min_w(0.),
-        )
-        .child(badge_pill(&account.provider, c.pill, c.secondary));
-    if let Some(plan) = &account.plan
-        && !plan.trim().is_empty()
-    {
-        header = header.child(badge_pill(plan, c.pill, c.secondary));
+    let mut header = row().w_full().gap(9.).items_center();
+    if let Some((mark, tinted)) = crate::provider_icons::mark(&account.provider) {
+        let mark = rune::icon(mark, 18.);
+        header = header.child(if tinted { mark.color(c.text) } else { mark });
     }
+    let mut identity = col().min_w(0.).grow(1.).gap(2.)
+        .child(txt(&account.label, PAGE_TITLE, c.text).w_full().wrap());
+    if let Some(plan) = account.plan.as_deref().filter(|p| !p.trim().is_empty()) {
+        identity = identity.child(txt(plan, META, c.secondary).w_full().wrap());
+    }
+    header = header.child(identity);
     if account.stale {
         header = header.child(badge_pill("Stale", c.paused_bg, c.paused));
     }
@@ -232,37 +285,33 @@ fn usage_account_card<S: 'static>(
             } else {
                 c.working
             };
-            let fill_ratio = (pct as f32 / 100.0).clamp(0.0, 1.0);
-            let mut label_row = row()
-                .w_full()
-                .gap(8.)
-                .items_center()
-                .child(txt(&window.label, META, c.text).grow(1.).shrink().min_w(0.))
-                .child(txt(&format!("{:.0}% used", pct), META, bar_color));
-            if let Some(resets) = &window.resets_at
-                && !resets.trim().is_empty()
-            {
-                label_row = label_row.child(txt(&format!("Resets {resets}"), BADGE, c.muted));
+            let remaining = 100. - pct;
+            let label_row = row().w_full().gap(8.).items_center()
+                .child(txt(&window.label, LABEL, c.text).grow(1.).min_w(0.).wrap())
+                .child(txt(&format!("{remaining:.0}% left"), LABEL, bar_color));
+            let mut track = row().w_full().h(10.).padding(2.).clip_rounded(5.);
+            if remaining > 0. {
+                track = track.child(el().h_full().radius(3.).fill(bar_color).grow(remaining as f32));
             }
-            let bar = well_box(
-                row()
-                    .w_full()
-                    .h(8.)
-                    .clip_rounded(4.)
-                    .child(
-                        el().h_full()
-                            .grow(fill_ratio.max(0.001))
-                            .fill(if fill_ratio > 0.0 {
-                                bar_color
-                            } else {
-                                Color::TRANSPARENT
-                            }),
-                    )
-                    .child(el().h_full().grow((1.0 - fill_ratio).max(0.001))),
-                c,
-                4.,
-            );
-            card = card.child(col().w_full().gap(4.).child(label_row).child(bar));
+            if pct > 0. {
+                track = track.child(el().h_full().grow(pct as f32));
+            }
+            let mut meter = col().w_full().gap(5.).child(label_row).child(well_box(track, c, 5.));
+            if let Some(at) = window.resets_at.as_deref()
+                && at.is_ascii()
+                && let Some(epoch) = crate::work_area_project::models::parse_timestamp(at)
+            {
+                let left = epoch - crate::work_area_project::models::now_secs();
+                let reset = match left {
+                    ..=0 => "Reset due".to_owned(),
+                    1..60 => "Resets in under a minute".into(),
+                    60..3600 => format!("Resets in {}m", left / 60),
+                    3600..86400 => format!("Resets in {}h {}m", left / 3600, left % 3600 / 60),
+                    _ => format!("Resets in {}d {}h", left / 86400, left % 86400 / 3600),
+                };
+                meter = meter.child(txt(&reset, BADGE, c.secondary).help(at));
+            }
+            card = card.child(meter);
         }
     }
 
@@ -326,5 +375,5 @@ fn usage_account_card<S: 'static>(
         }
     }
 
-    card_box(card, c, 10.)
+    well_box(card, c, 12.)
 }

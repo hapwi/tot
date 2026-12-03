@@ -1340,7 +1340,13 @@ describe("storage cleanup reports and local file policies", () => {
         const other = yield* service.runProject(ProjectId.make("project-2"));
         expect(other.entries).toEqual([]);
         expect(yield* fs.exists(worktree)).toBe(true);
-        const report = yield* service.runProject(ProjectId.make("project-1"));
+        const project = ProjectId.make("project-1");
+        const preview = yield* service.runProject(project, {preview: true, paths: []});
+        expect(preview.entries[0]).toMatchObject({path: worktree, eligible: true});
+        expect(yield* fs.exists(worktree)).toBe(true);
+        yield* service.runProject(project, {preview: false, paths: ["/another/project"]});
+        expect(yield* fs.exists(worktree)).toBe(true);
+        const report = yield* service.runProject(project, {preview: false, paths: [worktree]});
         expect(report.entries.map((entry) => [entry.kind, entry.outcome])).toEqual([
           ["worktree", "removed"],
         ]);

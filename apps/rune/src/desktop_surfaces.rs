@@ -5,6 +5,7 @@
 //! Appearance overrides.
 
 mod client;
+pub(crate) mod fleet;
 pub(crate) mod hosting;
 mod models;
 mod qr;
@@ -18,7 +19,7 @@ mod settings_system;
 mod settings_workspace;
 #[cfg(test)]
 mod tests;
-mod ui;
+pub(crate) mod ui;
 mod usage;
 
 pub use client::{AccessScopes, DesktopClient};
@@ -35,6 +36,9 @@ pub(crate) enum MutationOutcome {
         reload: ReloadTarget,
     },
     ProjectInspection(ProjectInspection),
+    ProjectFolders(ProjectFolders),
+    ProjectProfile(ProjectProfile, bool),
+    ProjectStorage(ProjectStorageCleanupResult, bool),
     ProjectImportAuth(Option<String>),
     AppConnectionAuth {
         id: String,
@@ -42,6 +46,7 @@ pub(crate) enum MutationOutcome {
     },
     Providers(ProvidersSnapshot, String),
     LeadModelSelected(String),
+    ModelPreferencesUpdated,
     PairingCreated(ActivePairingCode),
     PairingCancelled,
     NetworkConfigured(String),
@@ -86,6 +91,9 @@ pub struct DesktopSurfacesState {
     pub(crate) instructions_edit: TextEdit,
 
     // Usage
+    appearance_toast_until: Option<f64>,
+    usage_selector_open: bool,
+    usage_hidden: std::collections::BTreeSet<String>,
     pub(crate) usage: Option<UsageLimitsSnapshot>,
     pub(crate) pending_credit_redeem: Option<PendingCreditRedeem>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -110,7 +118,14 @@ pub struct DesktopSurfacesState {
     pub(crate) project_import_auth_url: Option<String>,
     pub(crate) project_inspection: Option<ProjectInspection>,
     pub(crate) project_delete_confirm: TextEdit,
-    pub(crate) project_confirm_clean_id: Option<String>,
+    pub(crate) project_detail: Option<String>,
+    project_profile: Option<ProjectProfile>,
+    profile_title: TextEdit, profile_icon: TextEdit,
+    action_name: TextEdit, action_command: TextEdit,
+    pub(crate) project_folders: Option<ProjectFolders>,
+    pub(crate) project_folder_filter: TextEdit,
+    pub(crate) storage_report: Option<ProjectStorageCleanupResult>,
+    pub(crate) storage_selection: std::collections::BTreeSet<String>,
 
     // Personas
     pub(crate) personas_data: Option<PersonasSnapshot>,
@@ -138,8 +153,7 @@ pub struct DesktopSurfacesState {
     pub(crate) composer_model_search: TextEdit,
     pub(crate) composer_model_error: Option<String>,
     pub(crate) composer_model_switching: bool,
-    /// Opened while the cached state said locked: open once the fresh read says it isn't.
-    composer_model_wanted: bool,
+    pub(crate) composer_provider_filter: Option<String>,
     pub(crate) provider_editing_id: Option<String>,
     pub(crate) provider_edit_name: TextEdit,
     pub(crate) provider_edit_binary: TextEdit,
@@ -185,6 +199,7 @@ pub struct DesktopSurfacesState {
     pub(crate) network_port_dirty: bool,
 
     // Updates (host + local desktop client self-updater)
+    fleet: fleet::Fleet,
     pub(crate) updates_data: Option<UpdatesSnapshot>,
     pub(crate) updates_confirm_install: bool,
     pub(crate) client_update_env: self_update::ClientUpdateEnvironment,
@@ -203,7 +218,7 @@ pub struct DesktopSurfacesState {
 
     // Async slots
     pub(crate) settings_load: Latest<Result<HostSettingsSnapshot, String>>,
-    pub(crate) prefs_save: Latest<Result<HostPreferences, String>>,
+    pub(crate) prefs_save: Latest<Result<(HostPreferences, bool), String>>,
     pub(crate) owner_save: Latest<Result<Option<String>, String>>,
     pub(crate) usage_load: Latest<Result<UsageLimitsSnapshot, String>>,
     pub(crate) usage_action: Latest<Result<String, String>>,
@@ -279,6 +294,9 @@ impl DesktopSurfacesState {
             owner_name_edit: TextEdit::new(""),
             nickname_edit: TextEdit::new("Tot"),
             instructions_edit: TextEdit::new(""),
+            appearance_toast_until: None,
+            usage_selector_open: false,
+            usage_hidden: usage::load_hidden(),
             usage: None,
             pending_credit_redeem: None,
             last_opened_url: None,
@@ -298,7 +316,13 @@ impl DesktopSurfacesState {
             project_import_auth_url: None,
             project_inspection: None,
             project_delete_confirm: TextEdit::new(""),
-            project_confirm_clean_id: None,
+            project_detail: None, project_profile: None,
+            profile_title: TextEdit::new(""), profile_icon: TextEdit::new(""),
+            action_name: TextEdit::new(""), action_command: TextEdit::new(""),
+            project_folders: None,
+            project_folder_filter: TextEdit::new(""),
+            storage_report: None,
+            storage_selection: Default::default(),
             personas_data: None,
             persona_edit_previous_id: None,
             persona_name: TextEdit::new(""),
@@ -319,7 +343,7 @@ impl DesktopSurfacesState {
             composer_model_search: TextEdit::new(""),
             composer_model_error: None,
             composer_model_switching: false,
-            composer_model_wanted: false,
+            composer_provider_filter: None,
             provider_editing_id: None,
             provider_edit_name: TextEdit::new(""),
             provider_edit_binary: TextEdit::new(""),
@@ -358,6 +382,7 @@ impl DesktopSurfacesState {
             network_hostname_dirty: false,
             network_port_edit: TextEdit::new("8443"),
             network_port_dirty: false,
+            fleet: Default::default(),
             updates_data: None,
             updates_confirm_install: false,
             client_update_env,
@@ -394,6 +419,7 @@ impl DesktopSurfacesState {
     }
 
     pub fn set_waker(&mut self, waker: rune::Waker) {
+        self.set_fleet_waker(waker.clone());
         self.settings_load.set_waker(waker.clone());
         self.prefs_save.set_waker(waker.clone());
         self.owner_save.set_waker(waker.clone());
@@ -485,7 +511,6 @@ impl DesktopSurfacesState {
     pub(crate) fn open_desktop_updates(&mut self) {
         self.settings_tab = SettingsTab::Updates;
         self.open(DesktopSurface::Settings);
-        self.request_client_update_check();
     }
 
     pub(crate) fn open_persona_creator(&mut self) {
@@ -504,10 +529,14 @@ impl DesktopSurfacesState {
         self.active_pairing = None;
         self.pairing_panel_open = false;
         self.pairing_copied = false;
+        self.fleet.confirm = None;
+        self.client_update_confirm_install = false;
         self.active.take().is_some()
     }
 
     pub(crate) fn select_settings_tab(&mut self, tab: SettingsTab) {
+        self.fleet.confirm = None;
+        self.client_update_confirm_install = false;
         self.settings_tab = tab;
         self.settings_search = TextEdit::new("");
         self.settings_directory_open = false;
@@ -532,13 +561,17 @@ impl DesktopSurfacesState {
             SettingsTab::Apps => self.request_apps_load(),
             SettingsTab::Browser => {}
             SettingsTab::HostDevices => self.request_host_devices_load(),
-            SettingsTab::Updates => self.request_updates_load(),
+            SettingsTab::Updates => self.refresh_update_page(),
         }
     }
 
     pub fn poll(&mut self, now: f64) -> bool {
         let mut changed = false;
 
+        if self.appearance_toast_until.is_some_and(|deadline| now >= deadline) {
+            self.appearance_toast_until = None;
+            changed = true;
+        }
         if let Some(result) = self.settings_load.take() {
             match result {
                 Ok(snapshot) => {
@@ -556,11 +589,14 @@ impl DesktopSurfacesState {
 
         if let Some(result) = self.prefs_save.take() {
             match result {
-                Ok(saved) => {
+                Ok((saved, synced_appearance)) => {
                     self.host_prefs = saved.clone();
                     self.appearance.sync_host(saved.appearance);
                     self.settings_error = None;
-                    self.settings_notice = Some("Saved to host.".into());
+                    if synced_appearance {
+                        self.appearance_toast_until = Some(now + 3.5);
+                        self.settings_notice = None;
+                    } else { self.settings_notice = Some("Saved to host.".into()); }
                 }
                 Err(error) => {
                     self.settings_error = Some(error);
@@ -702,14 +738,7 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.lead_model_data = Some(data);
-                    if std::mem::take(&mut self.composer_model_wanted) {
-                        if let Some(reason) = self.lead_model_lock() {
-                            self.composer_model_error = Some(reason.to_owned());
-                        } else {
-                            self.composer_model_open = true;
-                            self.composer_model_search = TextEdit::new("");
-                        }
-                    }
+
                 }
                 Err(error) => {
                     if self.settings_tab == SettingsTab::Providers && self.providers_data.is_some() {
@@ -758,9 +787,13 @@ impl DesktopSurfacesState {
             match result {
                 Ok(data) => {
                     self.updates_data = Some(data);
-                    self.settings_error = None;
+                    self.fleet.disconnected_since = None;
+                    self.fleet.host_read_error = None;
                 }
-                Err(error) => self.settings_error = Some(error),
+                Err(error) => {
+                    if fleet::disconnected(&error) { self.fleet.disconnected_since.get_or_insert(now); }
+                    self.fleet.host_read_error = Some(error);
+                }
             }
             changed = true;
         }
@@ -864,6 +897,30 @@ impl DesktopSurfacesState {
                         ReloadTarget::HostDevices => self.request_host_devices_load(),
                     }
                 }
+                Ok(MutationOutcome::ProjectFolders(folders)) => {
+                    self.project_folder_filter = TextEdit::new("");
+                    self.project_add_root = TextEdit::new(&folders.path);
+                    self.project_folders = Some(folders);
+                    self.settings_notice = None;
+                    self.settings_error = None;
+                }
+                Ok(MutationOutcome::ProjectStorage(report, preview)) => {
+                    self.storage_selection.clear();
+                    self.settings_notice = (!preview).then(|| format!("Removed {} worktrees. {} kept, {} failed.", report.removed, report.kept, report.failed));
+                    self.settings_error = None;
+                    self.storage_report = Some(report);
+                }
+                Ok(MutationOutcome::ProjectProfile(profile, saved)) => {
+                    if self.project_detail.as_ref() == Some(&profile.project_id) {
+                        self.profile_title = TextEdit::new(&profile.title);
+                        self.profile_icon = TextEdit::new(&profile.icon);
+                        self.action_name = TextEdit::new("");
+                        self.action_command = TextEdit::new("");
+                        self.project_profile = Some(profile);
+                        self.settings_error = None;
+                        if saved { self.request_projects_load(); }
+                    }
+                }
                 Ok(MutationOutcome::ProjectInspection(insp)) => {
                     self.project_inspection = Some(insp);
                     self.project_delete_confirm = TextEdit::new("");
@@ -893,6 +950,11 @@ impl DesktopSurfacesState {
                     self.provider_editing_id = None;
                     self.settings_notice = Some(msg);
                     self.settings_error = None;
+                    self.request_lead_model_load();
+                }
+                Ok(MutationOutcome::ModelPreferencesUpdated) => {
+                    self.composer_model_switching = false;
+                    self.composer_model_error = None;
                     self.request_lead_model_load();
                 }
                 Ok(MutationOutcome::LeadModelSelected(msg)) => {
@@ -976,7 +1038,7 @@ impl DesktopSurfacesState {
             self.next_sync = now + 20.0;
         }
 
-        changed
+        changed | self.poll_fleet(now)
     }
 
     fn apply_host_snapshot(&mut self, snapshot: HostSettingsSnapshot) {
@@ -1339,11 +1401,13 @@ impl DesktopSurfacesState {
 
     fn dispatch_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
         self.settings_error = None;
-        self.settings_notice = Some("Saving…".into());
+        let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
+        self.appearance_toast_until = None;
+        self.settings_notice = (!synced_appearance).then(|| "Saving…".into());
         let client = self.client.clone();
         self.prefs_save.request((), move |_| {
             client.save_preferences(&patch)?;
-            Ok(expected)
+            Ok((expected, synced_appearance))
         });
     }
 
@@ -1524,6 +1588,7 @@ impl DesktopSurfacesState {
         }
         self.project_add_root = TextEdit::new("");
         self.project_add_title = TextEdit::new("");
+        self.project_folders = None;
         self.settings_error = None;
         self.settings_notice = Some("Adding project…".into());
         let client = self.client.clone();
@@ -1534,6 +1599,35 @@ impl DesktopSurfacesState {
                 reload: ReloadTarget::Projects,
             })
         });
+    }
+
+    fn project_preferences(&mut self, id: String, mut change: Option<serde_json::Value>) {
+        if let Some(value) = change.as_mut() {
+            let Some(profile) = &self.project_profile else { return };
+            if profile.project_id != id { return; }
+            value["revision"] = profile.revision.clone().into();
+        }
+        let client = self.client.clone();
+        let saved = change.is_some();
+        self.mutation.request((), move |_| client.project_profile(&id, change.clone()).map(|p| MutationOutcome::ProjectProfile(p, saved)));
+    }
+
+    pub(crate) fn request_project_removal(&mut self, id: String) {
+        self.select_settings_tab(SettingsTab::Projects);
+        self.project_detail = Some(id.clone());
+        self.cancel_project_delete();
+        self.inspect_project_for_delete(id);
+    }
+
+    pub(crate) fn observe_project_removal(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
+        if self.active() != Some(DesktopSurface::Settings) || self.settings_tab != SettingsTab::Projects {
+            return Err("The user left Projects before the dialog opened.".into());
+        }
+        if self.project_inspection.as_ref().is_some_and(|p| p.project_id == id) {
+            return Ok(Some(serde_json::json!({"status":"accepted","surfaceId":"project-removal-confirmation"})));
+        }
+        if self.mutation.is_pending() { return Ok(None); }
+        Err(self.settings_error.clone().unwrap_or_else(|| "The confirmation was dismissed.".into()))
     }
 
     pub(crate) fn inspect_project_for_delete(&mut self, project_id: String) {
@@ -1567,21 +1661,17 @@ impl DesktopSurfacesState {
         });
     }
 
-    pub(crate) fn run_clean_project_storage(&mut self, project_id: String) {
-        self.project_confirm_clean_id = None;
-        self.settings_error = None;
-        self.settings_notice = Some("Cleaning project storage…".into());
+    pub(crate) fn browse_project_folder(&mut self, path: String) {
         let client = self.client.clone();
-        self.mutation.request((), move |_| {
-            let res = client.clean_project_storage(&project_id)?;
-            Ok(MutationOutcome::Notice {
-                message: format!(
-                    "Cleaned {} item(s) ({} kept, {} failed).",
-                    res.removed, res.kept, res.failed
-                ),
-                reload: ReloadTarget::Projects,
-            })
-        });
+        self.mutation.request((), move |_| client.browse_project_folder(&path).map(MutationOutcome::ProjectFolders));
+    }
+
+    pub(crate) fn review_project_storage(&mut self, project: String, preview: bool) {
+        let paths = self.storage_selection.iter().cloned().collect::<Vec<_>>();
+        if !preview && paths.is_empty() { return; }
+        let client = self.client.clone();
+        self.mutation.request((), move |_| client.review_project_storage(&project, preview, &paths)
+            .map(|report| MutationOutcome::ProjectStorage(report, preview)));
     }
 
     pub(crate) fn connect_project_import(&mut self) {
@@ -1948,13 +2038,8 @@ impl DesktopSurfacesState {
             return;
         }
         self.composer_model_error = None;
-        let locked = self.lead_model_data.is_none() || self.lead_model_lock().is_some();
-        if locked {
-            self.composer_model_wanted = true;
-        } else {
-            self.composer_model_open = true;
-            self.composer_model_search = TextEdit::new("");
-        }
+        self.composer_model_open = true;
+        self.composer_model_search = TextEdit::new("");
         if self.lead_model_load.is_pending() {
             return;
         }
@@ -2008,6 +2093,47 @@ impl DesktopSurfacesState {
             client.write_lead_selection(&selection.provider_id, &selection.model_id, use_tot_t3,
                 Some(options), selection.runtime_mode.as_deref())?;
             Ok(MutationOutcome::LeadModelSelected(format!("{label} updated.")))
+        });
+    }
+
+    pub(crate) fn set_composer_access(&mut self, mode: &str) {
+        if self.mutation.is_pending() || self.lead_model_lock().is_some() { return; }
+        let Some(lm) = &self.lead_model_data else { return };
+        let Some((sel, _)) = lm.current_model() else { return };
+        if !lm.access_modes().iter().any(|(id, _)| *id == mode) { return; }
+        let sel = sel.clone();
+        let mode = mode.to_owned();
+        let native = lm.is_tot_t3();
+        self.composer_model_switching = true;
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.write_lead_selection(&sel.provider_id, &sel.model_id, native, Some(sel.options), Some(&mode))?;
+            Ok(MutationOutcome::ModelPreferencesUpdated)
+        });
+    }
+
+    pub(crate) fn favorite_model(&mut self, provider_id: String, model_id: String) {
+        if self.mutation.is_pending() || !self.scopes().can_write_settings { return; }
+        let Some(lm) = &self.lead_model_data else { return };
+        let mut favorites = lm.favorite_models.clone();
+        let selected = FavoriteModel { provider_id, model_id };
+        if favorites.contains(&selected) { favorites.retain(|m| *m != selected); }
+        else { favorites.push(selected); }
+        let client = self.client.clone();
+        self.composer_model_switching = true;
+        self.mutation.request((), move |_| {
+            let _: serde_json::Value = client.post_json("/api/preferences", &serde_json::json!({"favoriteModels": favorites}))?;
+            Ok(MutationOutcome::ModelPreferencesUpdated)
+        });
+    }
+
+    pub(crate) fn reconcile_model_activity(&mut self) {
+        if !self.scopes().can_operate || self.mutation.is_pending() { return; }
+        let client = self.client.clone();
+        self.composer_model_switching = true;
+        self.mutation.request((), move |_| {
+            let _: serde_json::Value = client.post_json("/api/reconcile", &serde_json::json!({}))?;
+            Ok(MutationOutcome::ModelPreferencesUpdated)
         });
     }
 
@@ -2646,10 +2772,11 @@ pub fn view<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     narrow: bool,
+    marks: &std::collections::HashMap<String, Option<rune::Image>>,
 ) -> El {
     let s = read(state);
     match s.active {
-        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow),
+        Some(DesktopSurface::Settings) => settings_nav::settings_view(s, write, c, narrow, marks),
         Some(DesktopSurface::Usage) => usage::usage_view(s, write, c, narrow),
         None => el().w_full().grow(1.),
     }

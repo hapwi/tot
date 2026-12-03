@@ -143,7 +143,9 @@ fn button(key: &str, name: &str, c: &Colors) -> El {
 }
 
 pub(super) fn chip(c: &Colors) -> El {
-    button("composer-stash", "Saved prompts", c).child(label("Saved prompts", META, c.secondary)).on_press(toggle)
+    button("composer-stash", "Saved prompts", c)
+        .help(if cfg!(target_os = "macos") { "Saved prompts · ⌘S to save draft" } else { "Saved prompts · Ctrl+S to save draft" })
+        .child(rune::icon(&crate::icons::ARCHIVE, 15.).color(c.secondary)).on_press(toggle)
 }
 
 pub(super) fn panel(s: &State, c: &Colors) -> El {
