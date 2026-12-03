@@ -192,12 +192,12 @@ impl DesktopClient {
         path: &str,
         body: &impl serde::Serialize,
     ) -> Result<T, String> {
-        self.execute(
-            self.client
-                .post(self.origin.join(path).unwrap())
-                .header("x-tot-request", "1")
-                .json(body),
-        )
+        let request = self.client.post(self.origin.join(path).unwrap())
+            .header("x-tot-request", "1")
+            .json(body);
+        self.execute(if path == "/api/linked-host-updates" {
+            request.timeout(Duration::from_secs(60))
+        } else { request })
     }
 
     pub(super) fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
@@ -369,6 +369,12 @@ impl DesktopClient {
     pub fn review_project_storage(&self, project_id: &str, preview: bool, paths: &[String]) -> Result<ProjectStorageCleanupResult, String> {
         if !self.scopes.can_manage_limits { return Err("Reviewing storage requires full control.".into()); }
         self.post_json("/api/projects/storage-review", &json!({ "projectId": project_id, "preview": preview, "paths": paths }))
+    }
+
+    pub fn group_projects(&self, title: &str, ids: &[String]) -> Result<(), String> {
+        if !self.scopes.can_manage_limits { return Err("Grouping repositories requires full control.".into()); }
+        let _: Value = self.post_json("/api/projects/group", &json!({"title": title, "projectIds": ids}))?;
+        Ok(())
     }
 
     pub fn add_project(&self, workspace_root: &str, title: Option<&str>) -> Result<(), String> {

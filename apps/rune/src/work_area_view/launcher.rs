@@ -1,21 +1,21 @@
-//! The Work area launcher: tool actions and quick projects in recessed wells, centred in the
+//! The Work area launcher: tool actions and every project in recessed wells, centred in the
 //! pane below the tab strip and scrolling from the top once the pane is too short or narrow.
+//! The project list is searchable in place, most recent first.
 
-use super::{BADGE, ICON_FOLDER, ICON_PHONE, LABEL, META, SECTION, txt};
+use super::{BADGE, BODY, ICON_FOLDER, ICON_PHONE, LABEL, META, SECTION, txt};
 use crate::{
     appearance::ThemeColors,
     browser, icons,
-    work_area::{PickerKind, WorkAreaState},
+    work_area::{LAUNCHER_SEARCH_KEY as SEARCH_KEY, PickerKind, WorkAreaState},
+    workspace_view::identity_mark,
 };
-use rune::{Cursor, El, Icon, ScrollSpec, Shadow, col, el, icon, row};
+use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, Tx, col, el, icon, row, text_input};
 
 /// Widest the launcher column grows; wider panes centre it with equal side gutters.
 pub(super) const COLUMN_W: f32 = 520.;
 /// Breathing room around the column, also the least gap kept to the pane edges.
 pub(super) const GUTTER: f32 = 24.;
 pub(super) const NARROW_GUTTER: f32 = 12.;
-/// Quick projects shown before the list hands off to the full project picker.
-pub(super) const QUICK_PROJECTS: usize = 6;
 
 const WELL_RADIUS: f32 = 12.;
 const WELL_PAD: f32 = 4.;
@@ -70,7 +70,7 @@ fn trailing(child: El) -> El {
     el().w(TRAIL_W).center().child(child)
 }
 
-fn row_base<S: 'static>(key: &str, label: &str, on_press: impl Fn(&mut S) + 'static, c: &ThemeColors) -> El {
+fn row_base<S: 'static>(key: &str, label: &str, on_press: impl Fn(&mut S, &mut Tx) + 'static, c: &ThemeColors) -> El {
     row()
         .key(key)
         .w_full()
@@ -84,7 +84,7 @@ fn row_base<S: 'static>(key: &str, label: &str, on_press: impl Fn(&mut S) + 'sta
         .cursor(Cursor::Pointer)
         .focusable(true)
         .hover_fill(c.well_hover)
-        .on_press(on_press)
+        .on_press_tx(on_press)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -96,7 +96,7 @@ fn action_row<S: 'static>(
     glyph: &'static Icon,
     narrow: bool,
     c: &ThemeColors,
-    on_press: impl Fn(&mut S) + 'static,
+    on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let mut r = row_base(key, title, on_press, c)
         .min_h(52.)
@@ -141,7 +141,7 @@ pub(super) fn launcher_view<S: 'static>(
     let project_detail = match projects.len() {
         0 => wa.projects_error.clone().unwrap_or_else(|| "No projects yet".into()),
         1 => format!("Files, changes and changelog for {}", projects[0].title),
-        n => format!("Choose from {n} projects"),
+        n => format!("Search {n} projects"),
     };
     let agent_detail = match agent_count {
         0 => "No project workers running".to_string(),
@@ -162,12 +162,12 @@ pub(super) fn launcher_view<S: 'static>(
             &ICON_FOLDER,
             narrow,
             c,
-            move |s: &mut S| {
+            move |s: &mut S, tx: &mut Tx| {
                 let wa = get_mut(s);
                 if let Some((id, title)) = &single_project {
                     wa.open_project(id, title);
                 } else {
-                    wa.open_picker(PickerKind::Project);
+                    tx.focus(SEARCH_KEY, true);
                 }
             },
         ))
@@ -179,7 +179,7 @@ pub(super) fn launcher_view<S: 'static>(
             &browser::GLOBE,
             narrow,
             c,
-            move |s: &mut S| get_mut(s).open_browser(),
+            move |s: &mut S, _: &mut Tx| get_mut(s).open_browser(),
         ))
         .child(action_row(
             "launcher-agent",
@@ -189,7 +189,7 @@ pub(super) fn launcher_view<S: 'static>(
             &icons::IN_FLIGHT,
             narrow,
             c,
-            move |s: &mut S| get_mut(s).open_picker(PickerKind::Agent),
+            move |s: &mut S, _: &mut Tx| get_mut(s).open_picker(PickerKind::Agent),
         ))
         .child(action_row(
             "launcher-simulator",
@@ -199,7 +199,7 @@ pub(super) fn launcher_view<S: 'static>(
             &ICON_PHONE,
             narrow,
             c,
-            move |s: &mut S| get_mut(s).open_simulator(),
+            move |s: &mut S, _: &mut Tx| get_mut(s).open_simulator(),
         ));
 
     let mut content = col()
@@ -212,54 +212,10 @@ pub(super) fn launcher_view<S: 'static>(
         .child(actions);
 
     if !projects.is_empty() {
-        let total = projects.len();
-        let mut list = well(col().key("work-area-launcher-projects"), c)
-            .w_full()
-            .gap(2.)
-            .padding(WELL_PAD);
-        for p in projects.into_iter().take(QUICK_PROJECTS) {
-            let current = wa.context_project_id.as_deref() == Some(p.id.as_str());
-            let (pid, title) = (p.id.clone(), p.title.clone());
-            let mut item = row_base(
-                &format!("launcher-quick-project-{}", p.id),
-                &p.title,
-                move |s: &mut S| get_mut(s).open_project(&pid, &title),
-                c,
-            )
-            .min_h(36.)
-            .py(4.)
-            .child(el().w(GLYPH_W).center().child(icon(&ICON_FOLDER, 14.).color(if current { c.text } else { c.secondary })))
-            .child(
-                txt(&p.title, LABEL, if current { c.text } else { c.secondary })
-                    .truncate()
-                    .grow(1.)
-                    .min_w(0.),
-            )
-            .child(trailing(icon(&icons::CHEVRON_RIGHT, 12.).color(c.muted)));
-            if current {
-                item = lifted(item.hover_fill(c.active), c);
-            }
-            list = list.child(item);
-        }
-        if total > QUICK_PROJECTS {
-            list = list.child(
-                row_base(
-                    "launcher-all-projects",
-                    "All projects",
-                    move |s: &mut S| get_mut(s).open_picker(PickerKind::Project),
-                    c,
-                )
-                .min_h(36.)
-                .py(4.)
-                .child(el().w(GLYPH_W))
-                .child(txt("All projects", LABEL, c.muted).truncate().grow(1.).min_w(0.))
-                .child(trailing(icon(&icons::CHEVRON_RIGHT, 12.).color(c.muted))),
-            );
-        }
         content = content
             .child(el().h(8.))
-            .child(section("Projects", Some(total), c))
-            .child(list);
+            .child(section("Projects", Some(projects.len()), c))
+            .child(project_list(wa, projects, c, narrow, get_mut));
     }
 
     // Equal spacers centre the column while the pane has room; once the column is taller than
@@ -274,6 +230,131 @@ pub(super) fn launcher_view<S: 'static>(
         .child(el().key("work-area-launcher-top").grow(1.))
         .child(content)
         .child(el().key("work-area-launcher-bottom").grow(1.))
+}
+
+/// Every project in recency order behind one search field, filtered in place. Return opens
+/// the first match, Down moves into the list, and Escape clears the search before it leaves.
+fn project_list<S: 'static>(
+    wa: &WorkAreaState,
+    projects: Vec<crate::work_area_client::HostProject>,
+    c: &ThemeColors,
+    narrow: bool,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let query = wa.launcher_filter.text.trim().to_lowercase();
+    let matches: Vec<_> = projects
+        .into_iter()
+        .filter(|p| query.is_empty() || p.title.to_lowercase().contains(&query))
+        .collect();
+    let row_key = |id: &str| format!("launcher-project-{id}");
+    let first = matches.first().map(|p| (p.id.clone(), p.title.clone(), row_key(&p.id)));
+
+    let submit = first.clone();
+    let down = first.as_ref().map(|(_, _, key)| key.clone());
+    let search = el().key("launcher-project-search-field").w_full().child(
+        row()
+            .w_full()
+            .h(if narrow { 40. } else { 32. })
+            .px(10.)
+            .gap(8.)
+            .items_center()
+            .radius(8.)
+            .continuous_corners()
+            .fill(c.search)
+            .border(1., c.edge_soft)
+            .child(el().w(GLYPH_W - 10.).center().child(icon(&icons::SEARCH, 13.).color(c.muted)))
+            .child(
+                text_input(&wa.launcher_filter, BODY)
+                    .single_line()
+                    .key(SEARCH_KEY)
+                    .grow(1.)
+                    .min_w(0.)
+                    .color(c.text)
+                    .label("Search projects")
+                    .placeholder("Search projects", c.muted)
+                    .on_edit(move |s: &mut S| &mut get_mut(s).launcher_filter)
+                    .on_submit(move |s: &mut S, _: &mut Tx| {
+                        if let Some((id, title, _)) = &submit {
+                            open_from_launcher(get_mut(s), id, title);
+                        }
+                    }),
+            ),
+    )
+    .on_key_preview(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+        if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift {
+            return false;
+        }
+        match ev.key {
+            Key::Down => match &down {
+                Some(key) => {
+                    tx.focus(key.clone(), true);
+                    true
+                }
+                None => false,
+            },
+            Key::Escape => {
+                let wa = get_mut(s);
+                if wa.launcher_filter.text.is_empty() {
+                    return false;
+                }
+                wa.launcher_filter = TextEdit::new("");
+                true
+            }
+            _ => false,
+        }
+    });
+
+    let mut list = well(col().key("work-area-launcher-projects"), c)
+        .w_full()
+        .gap(2.)
+        .padding(WELL_PAD)
+        .role("list")
+        .label("Projects")
+        .focus_group();
+    if matches.is_empty() {
+        let query = wa.launcher_filter.text.trim();
+        list = list.child(
+            row()
+                .key("launcher-projects-empty")
+                .w_full()
+                .min_h(44.)
+                .px(ROW_PAD_X)
+                .gap(12.)
+                .items_center()
+                .child(el().w(GLYPH_W))
+                .child(txt(format!("No projects match “{query}”"), LABEL, c.muted).wrap().grow(1.).min_w(0.)),
+        );
+    }
+    for p in matches {
+        let current = wa.context_project_id.as_deref() == Some(p.id.as_str());
+        let (pid, title) = (p.id.clone(), p.title.clone());
+        let mut item = row_base(
+            &row_key(&p.id),
+            &p.title,
+            move |s: &mut S, _: &mut Tx| open_from_launcher(get_mut(s), &pid, &title),
+            c,
+        )
+        .min_h(36.)
+        .py(4.)
+        .child(el().w(GLYPH_W).center().child(identity_mark(&p.title, None, None, 20., c)))
+        .child(
+            txt(&p.title, LABEL, if current { c.text } else { c.secondary })
+                .truncate()
+                .grow(1.)
+                .min_w(0.),
+        )
+        .child(trailing(icon(&icons::CHEVRON_RIGHT, 12.).color(c.muted)));
+        if current {
+            item = lifted(item.hover_fill(c.active), c);
+        }
+        list = list.child(item);
+    }
+    col().key("work-area-launcher-project-list").w_full().gap(6.).child(search).child(list)
+}
+
+fn open_from_launcher(wa: &mut WorkAreaState, id: &str, title: &str) {
+    wa.launcher_filter = TextEdit::new("");
+    wa.open_project(id, title);
 }
 
 #[cfg(test)]

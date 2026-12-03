@@ -31,6 +31,7 @@ use rune::{El, Latest, TextEdit, el};
 
 /// Outcome of a generic settings mutation so `poll()` can refresh the right tab cleanly.
 pub(crate) enum MutationOutcome {
+    ProjectGroupCreated,
     Notice {
         message: String,
         reload: ReloadTarget,
@@ -112,6 +113,8 @@ pub struct DesktopSurfacesState {
 
     // Projects
     pub(crate) projects_data: Option<ProjectsSnapshot>,
+    pub(crate) group_members: Option<std::collections::BTreeSet<String>>,
+    pub(crate) group_name: TextEdit,
     pub(crate) project_add_root: TextEdit,
     pub(crate) project_add_title: TextEdit,
     pub(crate) project_import_endpoint: TextEdit,
@@ -130,6 +133,7 @@ pub struct DesktopSurfacesState {
     // Personas
     pub(crate) personas_data: Option<PersonasSnapshot>,
     pub(crate) persona_edit_previous_id: Option<String>,
+    pub(crate) persona_form_open: bool,
     pub(crate) persona_name: TextEdit,
     pub(crate) persona_id: TextEdit,
     pub(crate) persona_description: TextEdit,
@@ -310,6 +314,8 @@ impl DesktopSurfacesState {
             memory_edit_draft: TextEdit::new(""),
             memory_confirm_forget_id: None,
             projects_data: None,
+            group_members: None,
+            group_name: TextEdit::new(""),
             project_add_root: TextEdit::new(""),
             project_add_title: TextEdit::new(""),
             project_import_endpoint: TextEdit::new("http://127.0.0.1:3773/mcp"),
@@ -325,6 +331,7 @@ impl DesktopSurfacesState {
             storage_selection: Default::default(),
             personas_data: None,
             persona_edit_previous_id: None,
+            persona_form_open: false,
             persona_name: TextEdit::new(""),
             persona_id: TextEdit::new(""),
             persona_description: TextEdit::new(""),
@@ -516,6 +523,7 @@ impl DesktopSurfacesState {
     pub(crate) fn open_persona_creator(&mut self) {
         self.settings_tab = SettingsTab::Personas;
         self.reset_persona_form();
+        self.persona_form_open = true;
         self.open(DesktopSurface::Settings);
     }
 
@@ -591,7 +599,7 @@ impl DesktopSurfacesState {
             match result {
                 Ok((saved, synced_appearance)) => {
                     self.host_prefs = saved.clone();
-                    self.appearance.sync_host(saved.appearance);
+                    self.appearance.remember_host(saved.appearance);
                     self.settings_error = None;
                     if synced_appearance {
                         self.appearance_toast_until = Some(now + 3.5);
@@ -784,6 +792,7 @@ impl DesktopSurfacesState {
         }
 
         if let Some(result) = self.updates_load.take() {
+            self.fleet.checking_host = false;
             match result {
                 Ok(data) => {
                     self.updates_data = Some(data);
@@ -811,6 +820,10 @@ impl DesktopSurfacesState {
         }
 
         if let Some(result) = self.client_update_check.take() {
+            self.fleet.checking_desktop = false;
+            if result.is_ok() {
+                self.clear_check_feedback();
+            }
             match result {
                 Ok(Some(offer)) => {
                     let already_ready = match &self.client_update_phase {
@@ -834,6 +847,12 @@ impl DesktopSurfacesState {
                     self.client_update_phase = self_update::ClientUpdatePhase::Current {
                         checked_at_ms: self_update::now_ms(),
                     };
+                }
+                Err(message) if self.client_update_has_result() => {
+                    // Keep the last confirmed answer rather than dropping its offer and notes.
+                    if !fleet::disconnected(&message) {
+                        self.fleet.feedback = Some(fleet::CHECK_FAILED.into());
+                    }
                 }
                 Err(message) => {
                     self.client_update_phase = self_update::ClientUpdatePhase::Error {
@@ -896,6 +915,13 @@ impl DesktopSurfacesState {
                         ReloadTarget::Apps => self.request_apps_load(),
                         ReloadTarget::HostDevices => self.request_host_devices_load(),
                     }
+                }
+                Ok(MutationOutcome::ProjectGroupCreated) => {
+                    self.group_members = None;
+                    self.group_name = TextEdit::new("");
+                    self.settings_error = None;
+                    self.settings_notice = Some("Repository group created.".into());
+                    self.request_projects_load();
                 }
                 Ok(MutationOutcome::ProjectFolders(folders)) => {
                     self.project_folder_filter = TextEdit::new("");
@@ -1049,7 +1075,7 @@ impl DesktopSurfacesState {
             self.instructions_edit.text != self.host_prefs.custom_instructions;
 
         self.appearance
-            .sync_host(snapshot.preferences.appearance.clone());
+            .remember_host(snapshot.preferences.appearance.clone());
         self.host_prefs = snapshot.preferences;
         self.owner_name_saved = snapshot.owner_name;
         self.host_version = snapshot.host_version;
@@ -1157,6 +1183,7 @@ impl DesktopSurfacesState {
 
     pub(crate) fn request_updates_load(&mut self) {
         let client = self.client.clone();
+        self.fleet.checking_host = true;
         self.updates_load
             .request((), move |_| client.fetch_updates());
     }
@@ -1565,6 +1592,17 @@ impl DesktopSurfacesState {
     // Projects actions
     // -----------------------------------------------------------------------
 
+    fn submit_group(&mut self) {
+        let Some(selected) = &self.group_members else { return };
+        let ids: Vec<_> = selected.iter().cloned().collect();
+        let name = self.group_name.text.trim().to_owned();
+        let client = self.client.clone();
+        self.mutation.request((), move |_| {
+            client.group_projects(&name, &ids)?;
+            Ok(MutationOutcome::ProjectGroupCreated)
+        });
+    }
+
     pub(crate) fn submit_add_project(&mut self) {
         let root = self.project_add_root.text.trim().to_owned();
         let title = self.project_add_title.text.trim().to_owned();
@@ -1704,6 +1742,7 @@ impl DesktopSurfacesState {
 
     pub(crate) fn reset_persona_form(&mut self) {
         self.persona_edit_previous_id = None;
+        self.persona_form_open = false;
         self.persona_name = TextEdit::new("");
         self.persona_id = TextEdit::new("");
         self.persona_description = TextEdit::new("");
@@ -1712,6 +1751,7 @@ impl DesktopSurfacesState {
 
     pub(crate) fn load_persona_for_edit(&mut self, persona: PersonaEntry) {
         self.persona_edit_previous_id = Some(persona.id.clone());
+        self.persona_form_open = true;
         self.persona_name = TextEdit::new(&persona.name);
         self.persona_id = TextEdit::new(&persona.id);
         self.persona_description = TextEdit::new(&persona.description);
@@ -2658,18 +2698,30 @@ impl DesktopSurfacesState {
         ) {
             return;
         }
+        if self.fleet.checking_desktop {
+            return;
+        }
         self.client_update_confirm_install = false;
-        self.client_update_last_notice = None;
-        self.client_update_phase = self_update::ClientUpdatePhase::Checking;
+        // A confirmed result stays on screen, and in the sidebar, until the new answer lands.
+        if matches!(
+            self.client_update_phase,
+            self_update::ClientUpdatePhase::Idle
+                | self_update::ClientUpdatePhase::Error { context: self_update::ErrorContext::Check, .. }
+        ) {
+            self.client_update_last_notice = None;
+            self.client_update_phase = self_update::ClientUpdatePhase::Checking;
+        }
         let client = self.client.clone();
         let current_version = self.client_update_env.app_version.clone();
+        self.fleet.checking_desktop = true;
         self.client_update_check.request((), move |_| {
             self_update::check_client_update(&client, &current_version, true)
         });
     }
 
     pub(crate) fn request_client_update_download(&mut self) {
-        if self.client_update_env.manual_reason.is_some() {
+        // A cached offer stays visible during a re-check, but nothing acts on it until it lands.
+        if self.client_update_env.manual_reason.is_some() || self.update_check_pending() {
             return;
         }
         let offer = match &self.client_update_phase {
@@ -2700,6 +2752,9 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn confirm_client_update_install(&mut self) {
+        if self.update_check_pending() {
+            return;
+        }
         let (offer, staged) = match &self.client_update_phase {
             self_update::ClientUpdatePhase::Ready { offer, staged } => {
                 (offer.clone(), staged.clone())

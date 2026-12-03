@@ -58,6 +58,14 @@ impl AnnotationMode {
     }
 }
 
+/// An annotation capture must come from the site the user marked. macOS reports no load event
+/// for in-page (history API) routing, so the tab address can lag; compare origins, not URLs.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+pub(crate) fn same_capture_origin(current: &str, expected: &str) -> bool {
+    current == expected || matches!((reqwest::Url::parse(current), reqwest::Url::parse(expected)),
+        (Ok(a), Ok(b)) if a.origin().is_tuple() && a.origin() == b.origin())
+}
+
 /// WebKit reports website data grouped by its public-suffix-list site name. Only use that
 /// site's record (or an exact hostname record), never a textual suffix without a dot boundary.
 fn site_matches(host: &str, record: &str) -> bool {

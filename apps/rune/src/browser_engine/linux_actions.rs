@@ -76,7 +76,7 @@ pub(super) fn screenshot(view: WebView, out: &Outbox, annotation: Option<(u64, S
     let parent = window(&view);
     let out = out.clone();
     if let Some((request, url)) = &annotation {
-        if view.uri().as_deref() != Some(url) {
+        if !view.uri().is_some_and(|current| super::same_capture_origin(&current, url)) {
             return out.post(Event::AnnotationImage { request: *request, bytes: Err("The page changed before capture.".into()) });
         }
     }
@@ -88,7 +88,7 @@ pub(super) fn screenshot(view: WebView, out: &Outbox, annotation: Option<(u64, S
                 image.ok_or_else(|| "No visible content to capture.".to_owned())
             });
             if let Some((request, url)) = annotation {
-                if source.upgrade().and_then(|view| view.uri()).as_deref() != Some(&url) {
+                if !source.upgrade().and_then(|view| view.uri()).is_some_and(|current| super::same_capture_origin(&current, &url)) {
                     return out.post(Event::AnnotationImage { request, bytes: Err("The page changed during capture.".into()) });
                 }
                 let bytes = result.and_then(|image| image.save_to_bufferv("png", &[]).map_err(|error| error.to_string()));

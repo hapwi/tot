@@ -714,6 +714,10 @@ pub struct RoutineEntry {
     #[serde(default)]
     pub last_run_status: Option<String>,
     #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
     pub next_run_at: Option<String>,
     #[serde(default)]
     pub time_zone: Option<String>,

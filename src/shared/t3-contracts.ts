@@ -645,6 +645,8 @@ export interface T3Tools {
   };
   t3_thread_read: {
     input: {
+      recent?: boolean | null;
+      beforePosition?: number | null;
       afterPosition?: number | null;
       itemId?: string | null;
       limit?: number | null;

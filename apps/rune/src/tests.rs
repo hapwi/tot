@@ -116,11 +116,11 @@ fn failed_catalog_still_reads_main_and_the_cached_project() {
             }
             let (status, body) = match first.split_whitespace().nth(1).unwrap() {
                 "/api/act-as" => ("503 Unavailable", "{}"),
-                "/api/messages?limit=50" => (
+                "/api/messages?limit=50&view=native" => (
                     "200 OK",
                     r#"{"messages":[{"role":"assistant","text":"Main"}]}"#,
                 ),
-                "/api/agent?threadId=bot-thread&window=recent" => (
+                "/api/agent?threadId=bot-thread&view=messages&window=recent" => (
                     "200 OK",
                     r#"{"items":[{"type":"assistant_message","text":"Project"}]}"#,
                 ),
@@ -1014,8 +1014,19 @@ fn opening_a_conversation_does_not_queue_behind_sidebar_icons() {
     s.messages = vec![reply("cached-main")];
     s.open(Page::Project("bot-11".into()));
     assert_eq!(requested.recv_timeout(Duration::from_secs(3)).unwrap(), 1);
+    s.away_from_latest = true;
+    s.scroll_y.set(214.);
     s.open(Page::Main);
     assert_eq!(s.messages[0].id.as_deref(), Some("cached-main"));
+    // Finishing a read offscreen retains its result, including an empty thread.
+    let start = Instant::now();
+    while s.recent.iter().any(|slot| slot.job.is_pending()) {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        thread::sleep(Duration::from_millis(2));
+    }
+    s.open(Page::Project("bot-11".into()));
+    assert!(s.history_loaded);
+    assert_eq!(s.restore_scroll, Some(Some(214.)));
     server.join().unwrap();
 }
 
@@ -1370,6 +1381,7 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     assert_eq!(rt.state.outbox.entries(&Page::Main).len(), 1);
     let id1 = rt.state.outbox.entries(&Page::Main)[0].id.clone();
     assert!(find(&rt, &format!("outgoing/{id1}")).is_some());
+    assert!(find(&rt, "starting-indicator").is_some(), "activity starts before the host replies");
     let (got_id1, got_text1) = seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!((got_id1, got_text1), (id1.clone(), "First via Enter".to_owned()));
 
@@ -1536,7 +1548,7 @@ fn embedded_iphone_opens_tot_chat_with_history_send_safe_areas_and_theme() {
             }
             let path = first.split_whitespace().nth(1).unwrap_or("");
             let body = match path {
-                "/api/messages?limit=50" => json!({
+                "/api/messages?limit=50&view=native" => json!({
                     "messages": [{"id":"m1","role":"assistant","text":"Hello from Tot"}],
                     "hasMore": false
                 })
@@ -1793,6 +1805,7 @@ fn accepted_message_has_no_delivery_caption_or_premature_work_indicator() {
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sent")));
     assert!(find(&rt, "working-indicator").is_none());
+    assert!(find(&rt, "starting-indicator").is_some());
     // Working shows only once the coordinator's run is confirmed.
     rt.state.activity.set_coordinator_session_for_test(Some(host::CoordinatorSession {
         state: "running".into(),

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Store } from "./store.ts";
 import { PAIRING_SCOPES } from "./pairing.ts";
 import { isRecord } from "./shared/json.ts";
@@ -258,17 +259,44 @@ export class TotHostLinks {
     }
   }
   /** Read or update only the selected peer's own hosting app, never its linked hosts. */
-  async hostUpdate(id: string, install?: { instanceId: string; version: string }) {
+  async hostUpdate(id: string, install?: { instanceId: string; version: string }): Promise<Record<string, unknown> & { backendVersion: string }> {
     const record = this.require(id);
     if (install && (!control(record) || install.instanceId !== record.instanceId))
       throw new Error("Recheck this computer and its update permissions.");
-    const response = await this.fetch(`${record.endpoint}/api/host-app-update`, {
-      method: install ? "POST" : "GET",
-      headers: this.headers(record),
-      redirect: "error",
-      signal: AbortSignal.timeout(7000),
-      ...(install && { body: JSON.stringify(install) }),
-    });
+    let response: Response;
+    try {
+      response = await this.fetch(`${record.endpoint}/api/host-app-update`, {
+        method: install ? "POST" : "GET",
+        headers: this.headers(record),
+        redirect: "error",
+        signal: AbortSignal.timeout(install ? 20000 : 7000),
+        ...(install && { body: JSON.stringify(install) }),
+      });
+      if ([502, 503, 504].includes(response.status)) {
+        await response.body?.cancel();
+        throw new TypeError("The linked computer is reconnecting.");
+      }
+    } catch (error) {
+      if (!install) throw error;
+      // The peer can restart before its response reaches us. Read its persisted
+      // request from the same grant before reporting an ambiguous failure.
+      for (const wait of [0, 500, 1500, 3000]) {
+        if (wait) await delay(wait);
+        this.assertCurrent(record);
+        let state;
+        try {
+          state = await this.hostUpdate(id);
+        } catch (readError) {
+          if (readError instanceof TypeError || (readError instanceof Error && readError.name === "TimeoutError")) continue;
+          throw readError;
+        }
+        this.assertCurrent(record);
+        const request = state.request;
+        if (isRecord(request) && request.version === install.version) return state;
+        break;
+      }
+      throw error;
+    }
     if (response.headers.get("x-tot-instance") !== record.instanceId) {
       await response.body?.cancel();
       throw new Error("Could not verify the linked computer.");

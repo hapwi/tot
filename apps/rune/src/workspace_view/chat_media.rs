@@ -6,12 +6,70 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Default)]
 pub(crate) struct Media {
     pub previews: HashMap<String, Option<Image>>,
+    /// The draft attachment open in the larger preview, if any.
+    pub viewer: Option<Viewer>,
+    full: Latest<(String, Result<Image, String>)>,
     thumbnail: Latest<(String, Option<Image>)>,
     download: Latest<(Page, Result<(), String>)>,
 }
 
+/// A draft attachment shown larger before it is sent. Its draft stays as it is.
+pub(crate) struct Viewer {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub image: bool,
+    pub picture: Option<Image>,
+    pub error: Option<String>,
+}
+
+/// Open the draft `id` on the current page in the preview, reading the uploaded copy or, while
+/// it uploads, the local bytes. Files that aren't images open as an honest summary.
+pub(crate) fn open_draft(s: &mut State, id: &str) {
+    let Some(item) = s.attachments.entries(&s.page).iter().find(|i| i.id == id) else { return };
+    let size = match &item.status { DraftStatus::Ready(a) => a.size_bytes, _ => item.size };
+    let image = item.is_image();
+    s.media.viewer = Some(Viewer { id: item.id.clone(), name: item.name.clone(), size, image, picture: None, error: None });
+    if !image { return; }
+    let mime = match &item.status {
+        DraftStatus::Ready(a) => a.mime_type.clone(),
+        _ => crate::host::attachment_mime(&item.name).to_owned(),
+    };
+    let read: Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send> = match (&item.status, item.local_bytes()) {
+        (DraftStatus::Ready(a), _) => { let host = s.host.clone(); let a = a.clone(); Box::new(move || host.attachment_bytes(&a)) }
+        (_, Some(local)) => Box::new(move || local),
+        _ => { s.media.viewer.as_mut().unwrap().error = Some("This image isn’t available yet.".into()); return; }
+    };
+    if let Some(wake) = &s.wake { s.media.full.set_waker(wake.clone()); }
+    let id = item.id.clone();
+    s.media.full.request((), move |_| {
+        let picture = read().and_then(|bytes| {
+            let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, &mime, 1600., 2.);
+            image.wait().map_err(|_| "Couldn’t show this image.".to_owned())?;
+            Ok(image)
+        });
+        (id, picture)
+    });
+}
+
+pub(crate) fn close_viewer(s: &mut State) {
+    s.media.viewer = None;
+}
+
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    if let Some((id, picture)) = s.media.full.take()
+        && let Some(viewer) = s.media.viewer.as_mut().filter(|v| v.id == id) {
+        match picture {
+            Ok(image) => viewer.picture = Some(image),
+            Err(error) => viewer.error = Some(error),
+        }
+        changed = true;
+    }
+    if s.media.viewer.as_ref().is_some_and(|v| !s.attachments.entries(&s.page).iter().any(|i| i.id == v.id)) {
+        s.media.viewer = None;
+        changed = true;
+    }
     if let Some((page,result)) = s.media.download.take() {
         s.attachment_note = result.err().map(|error| (page,error));
         changed = true;

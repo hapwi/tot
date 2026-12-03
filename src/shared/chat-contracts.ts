@@ -6193,6 +6193,7 @@ export type ChatInput8 = { [key: string]: unknown; threadId: string };
 export type ChatEvent8 = { [key: string]: unknown; runId: string; text: string } | null;
 export type ChatInput9 = {
   [key: string]: unknown;
+  projectSnapshot?: { [key: string]: unknown; projectId: string; leadThreadId: string };
   afterSequence?: number;
   requestCompletionMarker?: boolean;
 };

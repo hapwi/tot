@@ -58,6 +58,8 @@ test("remote update persists through backend restart and completes only for the 
     "completed",
   );
   assert.equal(restarted.view().instanceId, "same-host");
+  assert.equal((await restarted.request(target)).request?.id, id);
+  assert.equal(restarted.view().request?.phase, "completed");
 });
 test("updates reject unavailable owners, stale targets and competing desktop owners", async (t) => {
   const f = await fixture(t);

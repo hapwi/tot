@@ -1,3 +1,5 @@
+import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
+import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -196,6 +198,7 @@ function failureDetail(error: unknown): string {
 
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const prepareRepositoryGroup = yield* repositoryGroupPreparer;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const terminals = yield* TerminalManager.TerminalManager;
@@ -878,8 +881,14 @@ const make = Effect.gen(function* () {
           yield* validateReusableThread(input, candidateThreadId);
         }
 
-        const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
-          input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
+        const grouped = isGroupProjectPath(project.workspaceRoot) &&
+          input.workspaceStrategy.type !== "existing_worktree"
+          ? yield* prepareRepositoryGroup(project.workspaceRoot, candidateThreadId, input.workspaceStrategy)
+              .pipe(Effect.mapError(mapError(input, "provision-worktree", candidateThreadId)))
+          : null;
+        const workspaceStrategy: ThreadLaunchWorkspaceStrategy = grouped
+          ? { type: "existing_worktree", worktreePath: grouped, branch: input.workspaceStrategy.branch }
+          : input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
             ? Option.match(
                 yield* managedFolders
                   .folderForThread({

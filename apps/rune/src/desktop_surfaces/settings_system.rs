@@ -1122,6 +1122,8 @@ fn client_self_update_section<S: 'static>(
     let env = &s.client_update_env;
     let phase = &s.client_update_phase;
     let can_read = s.client.scopes().can_read;
+    // Cached results stay visible during a re-check, but nothing acts on them until it lands.
+    let checking = s.update_check_pending();
     let mut section = col().w_full().gap(8.);
     let heading = format!("This desktop · v{}", env.app_version);
     let (status_line, is_error) = match phase {
@@ -1224,15 +1226,15 @@ fn client_self_update_section<S: 'static>(
                 header_row = header_row.child(primary_button(
                     "client-updates-download",
                     "Download update",
-                    !can_read,
+                    !can_read || checking,
                     c,
                     move |root: &mut S| write(root).request_client_update_download(),
                 ));
             }
         }
         ClientUpdatePhase::Ready { .. } if !s.client_update_confirm_install && s.fleet.confirm.is_none() && !s.fleet_busy() => {
-            header_row = header_row.child(primary_button("client-updates-install", "Install & relaunch", false, c,
-                move |root: &mut S| write(root).client_update_confirm_install = true));
+            header_row = header_row.child(primary_button("client-updates-install", "Install & relaunch", checking, c,
+                move |root: &mut S| { let s = write(root); s.client_update_confirm_install = !s.update_check_pending(); }));
         }
         ClientUpdatePhase::Error {
             context: ErrorContext::Download,
@@ -1242,7 +1244,7 @@ fn client_self_update_section<S: 'static>(
             header_row = header_row.child(primary_button(
                 "client-updates-retry-download",
                 "Retry download",
-                !can_read,
+                !can_read || checking,
                 c,
                 move |root: &mut S| write(root).request_client_update_download(),
             ));
@@ -1253,10 +1255,11 @@ fn client_self_update_section<S: 'static>(
             ..
         } if !s.client_update_confirm_install => {
             header_row = header_row.child(primary_button(
-                "client-updates-retry-install", "Retry install", false,
+                "client-updates-retry-install", "Retry install", checking,
                 c,
                 move |root: &mut S| {
-                    write(root).client_update_confirm_install = true;
+                    let s = write(root);
+                    s.client_update_confirm_install = !s.update_check_pending();
                 },
             ));
         }
@@ -1357,18 +1360,20 @@ pub fn settings_updates_body<S: 'static>(
     mut body: El,
 ) -> El {
     let can_manage = s.client.scopes().can_manage_limits;
-    let busy = s.updates_load.is_pending() || s.mutation.is_pending();
+    let checking = s.update_check_pending();
+    let busy = checking || s.mutation.is_pending();
 
     let plan = s.update_plan();
     let confirming = s.fleet.confirm.is_some() || s.client_update_confirm_install;
     let working = s.fleet_busy();
     let mut actions = row().w_full().gap(8.).items_center().child(el().grow(1.))
         .child(secondary_button("client-updates-check".into(), if busy { "Checking…" } else { "Check for updates" },
-            false, busy || working || confirming || !s.scopes().can_read, c, move |root: &mut S| write(root).refresh_update_page()));
+            false, busy || working || confirming || !s.scopes().can_read, c, move |root: &mut S| write(root).refresh_update_page())
+            .min_w(128.));
     if plan.count() > 1 && !confirming {
         let all = plan.clone();
-        actions = actions.child(primary_button("updates-all", "Update all", working, c,
-            move |root: &mut S| write(root).fleet.confirm = Some(all.clone())));
+        actions = actions.child(primary_button("updates-all", "Update all", working || checking, c,
+            move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(all.clone()); } }));
     }
     body = body.child(actions);
     if let Some(pending) = &s.fleet.confirm {
@@ -1406,8 +1411,8 @@ pub fn settings_updates_body<S: 'static>(
             .child(col().grow(1.).min_w(0.).gap(3.).child(txt(&heading, LABEL, c.text)).child(txt(&message, META, c.secondary).w_full().wrap()));
         if let Some(t) = target && !confirming {
             let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()] };
-            card = card.child(primary_button(key, "Update", working, c,
-                move |root: &mut S| write(root).fleet.confirm = Some(one.clone())));
+            card = card.child(primary_button(key, "Update", working || checking, c,
+                move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(one.clone()); } }));
         }
         card_box(card, c, 10.)
     };

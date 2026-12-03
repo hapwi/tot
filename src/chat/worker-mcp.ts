@@ -1264,7 +1264,7 @@ export class WorkerMcp {
         // Local source absent from HEAD must stay in the project folder: an automatic
         // worktree would silently omit uncommitted/untracked files or an empty initial tree.
         const localRootRequired =
-          !existing && localRoot && !(await canIsolateProject(localRoot, args.workspaceStrategy));
+          !existing && localRoot && !projectId?.startsWith("tot-group:") && !(await canIsolateProject(localRoot, args.workspaceStrategy));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
         const requested: WorkspaceBinding =

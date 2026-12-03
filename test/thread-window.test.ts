@@ -53,6 +53,12 @@ test("supported recent window is bounded; explicit older pages include position 
   assert.equal("afterPosition" in calls.at(-1)!, false);
   await readThreadWindow(t3, "owner", { afterPosition: 1810 });
   assert.equal(calls.at(-1)!.afterPosition, 1810);
+  t.mock.method(t3, "connection", () => ({ owner: "tot" }));
+  const count = calls.length;
+  await readThreadWindow(t3, "owner", { recent: true, messagesOnly: true });
+  assert.equal(calls.length, count + 1);
+  assert.equal(calls.at(-1)?.recent, true);
+  assert.equal(calls.at(-1)?.view, "messages");
   await assert.rejects(
     readThreadWindow(t3, "owner", { beforePosition: -1 }),
     /Invalid thread position/,

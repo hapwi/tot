@@ -309,6 +309,12 @@ fn provider_row<S: 'static>(
                         .gap(10.)
                         .items_center()
                         .child(el().size(8., 8.).radius(4.).fill(dot))
+                        .child(el().size(28., 28.).radius(8.).continuous_corners().fill(c.pill).center()
+                            .child(super::ui::provider_brand_mark(&provider.driver, 16., c).unwrap_or_else(|| {
+                                let initial = display_name.chars().find(|ch| ch.is_alphanumeric())
+                                    .map_or("?".to_owned(), |ch| ch.to_uppercase().collect());
+                                txt(&initial, LABEL, c.secondary)
+                            })))
                         .child(info),
                 )
                 .child(controls),

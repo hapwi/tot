@@ -605,8 +605,10 @@ pub fn thread_working_row(
     c: &ThemeColors,
     column: f32,
     elapsed: Option<&str>,
+    working: bool,
 ) -> El {
     let copy = match elapsed {
+        _ if !working => "Starting…".to_owned(),
         Some(time) => format!("Working · {time}"),
         None => "Working".to_owned(),
     };
@@ -615,14 +617,14 @@ pub fn thread_working_row(
         word = word.text_gradient(shimmer_gradient(c, activity.shimmer_phase()));
     }
     row()
-        .key("working-indicator")
+        .key(if working { "working-indicator" } else { "starting-indicator" })
         .w(column)
         .h(24.)
         .gap(8.)
         .items_center()
         .role("status")
         .label(copy)
-        .child(working_glyph(activity, 14., 16., "Working"))
+        .child(working_glyph(activity, 14., 16., if working { "Working" } else { "Starting" }))
         .child(word)
 }
 

@@ -16,7 +16,7 @@ use super::settings_workspace::{
 };
 use super::ui::{BODY, LABEL, META, badge_pill, banner, txt};
 use crate::{appearance::ThemeColors, browser, icons};
-use rune::{Cursor, El, Icon, ScrollSpec, TextEdit, TextStyle, col, el, icon, row, text_input};
+use rune::{Curve, Cursor, Easing, El, Icon, ScrollSpec, Shadow, TextEdit, TextStyle, Transition, col, el, icon, row, text_input};
 
 struct SettingsGroup {
     label: &'static str,
@@ -192,6 +192,54 @@ fn directory<S: 'static>(
         .scroll(ScrollSpec { stick_bottom: false }).child(list)
 }
 
+impl DesktopSurfacesState {
+    /// The Appearance sync confirmation as a window overlay: centered on the whole window
+    /// (whatever the sidebar, split or narrow layout) just below the chrome band at `top`.
+    /// It drops in and lifts out; with reduced motion it only fades. Its lifetime stays the
+    /// poll deadline in `appearance_toast_until`.
+    pub(crate) fn appearance_toast(&self, c: &ThemeColors, top: f32, reduced_motion: bool) -> Option<El> {
+        if self.settings_tab != SettingsTab::Appearance || self.appearance_toast_until.is_none() {
+            return None;
+        }
+        let motion = if reduced_motion {
+            Transition::opacity()
+        } else {
+            Transition::offset(0., -12.).combined(Transition::opacity())
+        };
+        let toast = row()
+            .key("appearance-sync-toast")
+            .role("status")
+            .label("Appearance saved and synced across devices")
+            .max_w(420.)
+            .shrink()
+            .min_w(0.)
+            .h(34.)
+            .px(14.)
+            .gap(7.)
+            .items_center()
+            .radius(17.)
+            .continuous_corners()
+            .fill(c.raised)
+            .border_gradient(1., c.shine, c.edge)
+            .box_shadow(Shadow { x: 0., y: 6., blur: 18., spread: 0., color: c.shadow, inset: false })
+            .transition(motion)
+            .transition_motion(
+                Curve::tween(0.22, Easing::EASE_OUT),
+                Curve::tween(0.16, Easing::EASE_IN),
+            )
+            .child(icon(&icons::STATUS_DONE, 14.).color(c.working))
+            .child(txt("Appearance saved and synced across devices", META, c.text).shrink().min_w(0.).max_lines(1));
+        Some(
+            row()
+                .key("appearance-sync-toast-layer")
+                .pin(Some(0.), Some(top), Some(0.), None)
+                .px(16.)
+                .justify_center()
+                .child(toast),
+        )
+    }
+}
+
 pub fn settings_view<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -238,14 +286,6 @@ pub fn settings_view<S: 'static>(
     let page = col().key("settings-scroll").w_full().grow(1.).min_h(0.)
         .scroll(ScrollSpec { stick_bottom: false }).child(content);
 
-    let page = if s.settings_tab == SettingsTab::Appearance && s.appearance_toast_until.is_some() {
-        col().w_full().grow(1.).min_h(0.).child(page).child(
-            row().pin(Some(0.), None, Some(0.), Some(14.)).justify_center()
-                .child(super::ui::card_box(row().px(14.).py(8.).gap(7.).items_center(), c, 12.)
-                    .key("appearance-sync-toast").role("status")
-                    .child(icon(&icons::STATUS_DONE, 14.).color(c.working))
-                    .child(txt("Appearance saved and synced across devices", META, c.text))))
-    } else { page };
     if narrow {
         let show_directory = s.settings_directory_open || !s.settings_search.text.trim().is_empty();
         let label = if show_directory { "Show current page" } else { "All settings" };
@@ -317,6 +357,39 @@ mod tests {
                     "{content} rect {rect:?} outside width {width}");
             }
             assert!(find(&rt, "persona-form-save").is_some());
+        }
+    }
+
+    #[test]
+    fn appearance_toast_drops_in_centered_on_the_window_below_the_chrome() {
+        use super::super::{DesktopSurface, models::SettingsTab};
+        for (width, rail_hidden, work_area) in [(1360., false, false), (1360., true, false), (1360., false, true), (640., false, false)] {
+            let mut state = state("http://127.0.0.1:1", false);
+            state.rail_hidden = rail_hidden;
+            state.work_area = work_area;
+            let mut rt: Runtime<State> = Runtime::new(state, workspace_view::view, (width, 780.), Env::new(true, 1.));
+            rt.on_key = Some(on_key);
+            settle(&mut rt);
+            rt.key(KeyEvent { key: Key::Command(','), mods: Mods { cmd: true, ..Mods::default() } });
+            settle(&mut rt);
+            rt.update(|s, _| {
+                s.surfaces.settings_tab = SettingsTab::Appearance;
+                s.surfaces.appearance_toast_until = Some(f64::MAX);
+            });
+            settle(&mut rt);
+            for _ in 0..30 { rt.frame(1. / 60.); }
+            let toast = find(&rt, "appearance-sync-toast").unwrap_or_else(|| panic!("toast at {width}"));
+            let center = toast[0] + toast[2] / 2.;
+            assert!((center - width / 2.).abs() < 1., "centered on the window at {width}/{rail_hidden}/{work_area}: {toast:?}");
+            assert!(toast[1] > 20. && toast[1] < 90., "just below the chrome at {width}: {toast:?}");
+            assert!(toast[0] >= 16. && toast[0] + toast[2] <= width - 16., "fits at {width}: {toast:?}");
+
+            // The layer around it does not take presses meant for what lies beneath.
+            press(&mut rt, "settings-close");
+            settle(&mut rt);
+            assert_ne!(rt.state.surfaces.active(), Some(DesktopSurface::Settings), "settings-close passes through at {width}");
+            for _ in 0..30 { rt.frame(1. / 60.); }
+            assert!(find(&rt, "appearance-sync-toast").is_none());
         }
     }
 }

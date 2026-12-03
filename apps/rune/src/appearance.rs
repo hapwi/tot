@@ -224,7 +224,7 @@ impl AppearanceStore {
             .as_deref()
             .and_then(load_device_override);
         Self {
-            host: AppearancePreference::default(),
+            host: storage_path.as_ref().and_then(|p| load_device_override(&p.with_extension("host.json"))).unwrap_or_default(),
             device_override,
             storage_path,
         }
@@ -261,6 +261,17 @@ impl AppearanceStore {
                 Some(&pref.palettes.dark),
             ),
         };
+    }
+
+    pub fn remember_host(&mut self, pref: AppearancePreference) {
+        self.sync_host(pref);
+        if let Some(path) = &self.storage_path {
+            let cache = path.with_extension("host.json");
+            if load_device_override(&cache).as_ref() != Some(&self.host) {
+                // The host remains authoritative if this device cannot cache its last theme.
+                let _ = save_device_override(&cache, Some(&self.host));
+            }
+        }
     }
 
     /// Sets or clears the device-local appearance override and persists it if a storage path is set.
@@ -341,8 +352,10 @@ fn save_device_override(path: &Path, pref: Option<&AppearancePreference>) -> Res
             };
             let json = serde_json::to_string_pretty(&record)
                 .map_err(|_| "Couldn’t serialize device theme.".to_owned())?;
-            fs::write(path, json)
-                .map_err(|_| "Couldn’t save this device’s theme.".to_owned())
+            let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            let result = fs::write(&temp, json).and_then(|_| fs::rename(&temp, path));
+            if result.is_err() { let _ = fs::remove_file(&temp); }
+            result.map_err(|_| "Couldn’t save this device’s theme.".to_owned())
         }
     }
 }
@@ -1036,7 +1049,7 @@ mod tests {
         let path = dir.join(unique);
 
         let mut store = AppearanceStore::new(Some(path.clone()));
-        store.sync_host(AppearancePreference {
+        store.remember_host(AppearancePreference {
             mode: AppearanceMode::Light,
             palettes: ThemePair {
                 light: "grove".into(),
@@ -1071,6 +1084,10 @@ mod tests {
         // Clearing removes file and falls back to host.
         store.set_device_override(None).unwrap();
         assert!(!path.exists());
+        let cold = AppearanceStore::new(Some(path.clone()));
+        assert!(!cold.has_device_override());
+        assert_eq!(cold.effective(), store.host());
+        fs::remove_file(path.with_extension("host.json")).unwrap();
         assert_eq!(store.effective().mode, AppearanceMode::Light);
         assert_eq!(store.effective().palettes.light, "grove");
     }

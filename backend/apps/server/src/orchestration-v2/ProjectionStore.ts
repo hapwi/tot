@@ -358,6 +358,8 @@ export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
 >;
 
 export interface ProjectionTimelinePageOptions {
+  readonly recent?: boolean;
+  readonly beforePosition?: number;
   readonly afterPosition?: number;
   readonly itemId?: TurnItemId;
   readonly view?: "messages" | "activity";
@@ -5340,13 +5342,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               .filter((row) =>
                 options.itemId === undefined
                   ? row.position > (options.afterPosition ?? -1) &&
+                    (options.beforePosition === undefined || row.position < options.beforePosition) &&
                     (options.view === "activity" ||
                       ["user_message", "assistant_message", "proposed_plan"].includes(
                         row.item.type,
                       ))
                   : row.sourceItemId === options.itemId,
               );
-            const page = matching.slice(0, options.limit);
+            const page = options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit);
             const items = yield* Effect.forEach(page, (row) =>
               Effect.gen(function* () {
                 if (row.synthetic !== undefined)
@@ -7001,12 +7004,13 @@ return (service
             const matching = projection.visibleTurnItems.filter((row) =>
               options.itemId === undefined
                 ? row.position > (options.afterPosition ?? -1) &&
+                    (options.beforePosition === undefined || row.position < options.beforePosition) &&
                   (options.view === "activity" ||
                     ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type))
                 : row.sourceItemId === options.itemId,
             );
             return {
-              items: matching.slice(0, options.limit),
+              items: options.recent ? matching.slice(-options.limit) : matching.slice(0, options.limit),
               totalItems: projection.visibleTurnItems.length,
               hasMore: matching.length > options.limit,
             };

@@ -1,7 +1,9 @@
+import { isGroupProjectPath } from "@t3tools/shared/repositoryGroup";
 import { legacyProjectBotMessageText } from "@t3tools/shared/totProjectMessage";
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { repositoryGroupPreparer } from "../project/RepositoryGroupFolder.ts";
 import { freshProjectCommit } from "@t3tools/shared/projectGitSource";
 import { assertSeparateManagedWorkspace, managedWorkspaceRoot } from "@t3tools/shared/totManagedWorkspace";
 import {
@@ -919,6 +921,7 @@ const make = Effect.gen(function* () {
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const projects = yield* ProjectService.ProjectService;
+  const prepareRepositoryGroup = yield* repositoryGroupPreparer;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -2101,6 +2104,12 @@ const make = Effect.gen(function* () {
               return yield* failure("invalid_request", "The predecessor changed while checking its checkout.");
             workspaceStrategy = { type: "worktree", baseRef: base.commitSha, startFromOrigin: false };
           }
+          if (workspaceStrategy === undefined && cwd === project.workspaceRoot &&
+              isGroupProjectPath(project.workspaceRoot)) {
+            const grouped = yield* prepareRepositoryGroup(project.workspaceRoot, commandId)
+              .pipe(Effect.mapError(e => failure("invalid_request", errorMessage(e))));
+            if (grouped) workspaceStrategy = { type: "existing_worktree", worktreePath: grouped };
+          }
           if (workspaceStrategy === undefined) {
             const fresh = parent.thread.id.startsWith("tot-project-bot:") && cwd === project.workspaceRoot;
             const commit = fresh ? yield* Effect.tryPromise({
@@ -2581,6 +2590,8 @@ const make = Effect.gen(function* () {
         const timeline = yield* threadManagement
           .getTimelinePage(input.threadId, {
             afterPosition,
+            ...(input.recent ? { recent: true } : {}),
+            ...(input.beforePosition === undefined ? {} : { beforePosition: input.beforePosition }),
             limit,
             view,
             ...(input.itemId === undefined ? {} : { itemId: input.itemId }),

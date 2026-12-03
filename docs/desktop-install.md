@@ -68,7 +68,7 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Update the app from inside Tot
 
-From Tot chat, press **⌘,** on macOS or **Ctrl+,** on Linux to open Settings, including when the sidebar is hidden. Select **Updates → This desktop app → Check for updates**. Download the offered version, then choose **Install & relaunch**. The 0.79.0 Electron client starts the transition using its existing updater.
+When Tot finds an update, an **Updates available** icon appears beside Settings at the bottom of the sidebar. Click it to see which computers have updates. To check manually, press **⌘,** on macOS or **Ctrl+,** on Linux and choose **Updates → Check for updates**. Choose the desktop or host to update, or **Update all** when several are available, and confirm the restart. The 0.79.0 Electron client starts the transition using its existing updater.
 
 Rune downloads the exact release assets using short-lived URLs from the connected host, verifies their sizes and checksums, and stages them beside the installed app. On Mac it also checks the bundle identifier, architecture and version. A Developer ID installation requires the expected team signature and a successful Gatekeeper assessment. Linux installs using the managed launcher update the original AppImage. If the app reports a manual installation is required, use the matching installer from the stable release.
 
@@ -175,3 +175,7 @@ The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `
 New desktop clients download their own platform's update directly from GitHub. For this private repository, the selected Tot host authorizes short-lived GitHub CDN URLs; it sends only metadata and never relays the new client's app archive or AppImage. Pairing cookies and the host's GitHub token are not sent with file downloads. Update the host as well as the client to enable that authorization endpoint. Older clients retain their existing update path for their first upgrade.
 
 Linux AppImage updates reuse embedded block maps when available. Mac updates keep one verified ZIP and block map to reuse unchanged ranges on subsequent updates. Missing/corrupt caches, older releases without differential metadata, or failed range downloads fall back to a direct full download. Verification and unpacking have distinct status text; install and restart still require a second click. These changes do not add Intel Mac, Linux arm64 or Windows packages, change signing, or update a remote host automatically.
+
+### Group repositories for one worker
+
+In **Settings → Projects**, add the repository folders on the connected host, then choose **Group repositories** and select the members. The group appears as a project. Its workers receive independent checkouts of each repository under one working directory, starting from committed revisions. Each member has its own Git history and branch. To use the same group on another host, register the corresponding repositories there and group the same members. Matching Git remote identities give the group the same identifier across hosts. Repositories without a network remote are local to their host.
