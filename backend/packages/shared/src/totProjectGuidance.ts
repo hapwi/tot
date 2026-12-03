@@ -41,12 +41,3 @@ export const HTML_RENDER_DESIGN_GUIDE = [
   "Use meaningful structure (headings, lists, tables, figure and figcaption) and give charts and glyphs an accessible name or text equivalent.",
   "For example, a weather answer could pair 58°F with a cloud glyph and Cloudy as one focal row, with Phoenix and the high and low small and quiet beneath.",
 ].join(" ");
-
-// Native delegation derives the child thread ID from the encoded MCP command. A reserved request
-// key can only narrow a thread's tools. Membership also requires its recorded parent and checkout.
-export function contributorSlot(threadId?: string | null) {
-  return threadId && /^thread:delegated-task:command%3Amcp%3A.+%3Adelegate-task%3A(tot-team-[a-f0-9]{32})$/.exec(threadId)?.[1];
-}
-
-/** Drivers with a native tool boundary for shared-work contributors. */
-export const sharedContributorDrivers: readonly string[] = ["codex", "claudeAgent", "antigravity"];

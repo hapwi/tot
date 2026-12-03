@@ -35,11 +35,8 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   );
   const path = join(directory, "apps/server/src/totChat.ts");
   const helper = (await readFile(path, "utf8")).replace(
-    'import { contributorSlot, totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";',
-    `import { contributorSlot } from ${JSON.stringify(new URL("../backend/packages/shared/src/totProjectGuidance.ts", import.meta.url).href)}; const totChatApplicationInstructions = () => ${JSON.stringify(policy)};`,
-  ).replace(
-    '"@t3tools/shared/totManagedWorkspace"',
-    JSON.stringify(new URL("../backend/packages/shared/src/totManagedWorkspace.ts", import.meta.url).href),
+    'import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";',
+    `const totChatApplicationInstructions = () => ${JSON.stringify(policy)};`,
   ).replace(
     '"@t3tools/shared/t3McpToolPresentation"',
     JSON.stringify(new URL("../backend/packages/shared/src/t3McpToolPresentation.ts", import.meta.url).href),
@@ -76,10 +73,6 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   });
   assert.deepEqual(totChatCoordinatorConfig("thread:delegated-task:research"), {});
   assert.deepEqual(totChatCoordinatorConfig("project-worker"), {});
-  const contributor = "thread:delegated-task:command%3Amcp%3Atest%3Adelegate-task%3Atot-team-" + "a".repeat(32);
-  assert.deepEqual(totChatCoordinatorConfig(contributor), {
-    "features.apps": false, "features.plugins": false, "features.multi_agent": false, "features.shell_tool": false,
-  });
   delete process.env.TOT_CHAT_GATEWAY_URL;
   assert.deepEqual(totChatCoordinatorConfig("tot-chat:main"), {});
   const mode = "Upstream collaboration mode instructions";

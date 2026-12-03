@@ -49,7 +49,6 @@ test("private children sharing Tot's workspace receive an execution role rather 
     "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
     "packages/shared/src/totResultCard.ts",
     "packages/shared/src/totProjectGuidance.ts",
-    "packages/shared/src/totManagedWorkspace.ts",
   ];
   for (const path of relative) {
     await mkdir(join(dir, path, ".."), { recursive: true });
@@ -75,9 +74,6 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const helper = (await readFile(helperPath, "utf8")).replace(
     '"@t3tools/provider-core/server/runtimeInstructions"',
     JSON.stringify(pathToFileURL(runtimePath).href),
-  ).replace(
-    '"@t3tools/shared/totManagedWorkspace"',
-    JSON.stringify(pathToFileURL(join(dir, "packages/shared/src/totManagedWorkspace.ts")).href),
   ).replace(
     '"@t3tools/shared/t3McpToolPresentation"',
     JSON.stringify(new URL("../backend/packages/shared/src/t3McpToolPresentation.ts", import.meta.url).href),

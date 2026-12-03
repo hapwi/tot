@@ -1,7 +1,6 @@
 import { workerDetailKind } from "../shared/project-worker-details.ts";
 import { isRecord } from "../shared/json.ts";
 import { createHash } from "node:crypto";
-import { projectTeams, projectTeamTitle } from "../../foundry/workspace.ts";
 import type { ActAs, Persona } from "../act-as.ts";
 import type { Store } from "../store.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
@@ -13,8 +12,8 @@ import type { ChatMethods } from "../shared/chat-contracts.ts";
 export const projectWorkersTool: McpTool = {
   name: "tot_project_workers",
   description:
-    "For questions about workspace activity, use view: activity. It reads native worker status and recorded assignments across this registered project bot's conversations. A recorded assignment or pending review alone does not establish a running worker. With no arguments also get detailed records for your own conversation. Supply an owner from its teams list to read the workspace discussion, and its before cursor for older messages. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
-  inputSchema: { type: "object", properties: { view: { enum: ["activity"] }, owner: { type: "string" }, before: { type: "integer", minimum: 1 } }, additionalProperties: false },
+    "For questions about worker activity, use view: activity. It reads native worker status across this registered project bot's conversations. With no arguments also get detailed records for your own conversation. Worker completions arrive automatically. If a worker hits a provider usage limit, use tot_worker_control with wait-for-reset on that exact worker and run.",
+  inputSchema: { type: "object", properties: { view: { enum: ["activity"] } }, additionalProperties: false },
 };
 
 type ShellThread = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "thread.updated" }>["thread"];
@@ -111,23 +110,6 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
 
 export type WorkspaceWorker = NonNullable<ReturnType<typeof workspaceWorkerState>>;
 
-export function workspaceRuns(
-  workers: ReadonlyMap<string, WorkspaceWorker>, projectId: string, roots: ReadonlySet<string>,
-  ownerId: string, projectBot?: string,
-) {
-  const owner = workers.get(ownerId);
-  const matches = owner?.projectId === projectId && roots.has(owner.parent) &&
-    (!projectBot || projectBot === owner.parent);
-  return {
-    ownerRun: matches ? owner.run : null,
-    contributor(threadId: string | undefined) {
-      const worker = threadId ? workers.get(threadId) : undefined;
-      return roots.size > 0 && (!owner || matches) && worker?.projectId === projectId && worker.parent === ownerId
-        ? worker.run : null;
-    },
-  };
-}
-
 export function registeredProjectBotThreads(
   store: Pick<Store, "get">, actAs: Pick<ActAs, "threadIdsOf">, botId: string, projectId: string,
 ) {
@@ -157,36 +139,13 @@ export function projectActivity(
     const worker = workspaceWorkerState(store, row);
     if (worker) byId.set(row.id, worker);
   }
-  const workspaces = [...roots].flatMap(root =>
-    projectTeams(store, environmentId, thread.projectId, root).filter(board => !board.completed),
-  );
   const active = (run: WorkspaceWorker["run"] | null) =>
     Boolean(run && (run.activeRunId || run.attention || run.paused ||
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status)));
-  const owners = new Set(workspaces.map(board => board.owner));
-  const workers = [...byId.entries()].filter(([id, row]) =>
-    row.projectId === thread.projectId && roots.has(row.parent) && !owners.has(id) && active(row.run),
+  const workers = [...byId.entries()].filter(([, row]) =>
+    row.projectId === thread.projectId && roots.has(row.parent) && active(row.run),
   );
   const limit = 12;
-  const teams = workspaces.map(board => {
-    const { ownerRun, contributor } = workspaceRuns(byId, thread.projectId, roots, board.owner, board.projectBot);
-    const assignments = board.assignments
-      .filter(task => task.status !== "withdrawn" && task.status !== "integrated")
-      .map(task => ({
-        id: task.id, title: task.title.slice(0, 200), recordedStatus: task.status,
-        threadId: task.threadId, run: contributor(task.threadId),
-      }));
-    const rank = (task: typeof assignments[number]) => active(task.run) ? 2 :
-      Number(task.recordedStatus === "ready" || task.recordedStatus === "applying");
-    assignments.sort((a, b) => rank(b) - rank(a));
-    return {
-      rank: active(ownerRun) ? 2 : assignments[0] ? rank(assignments[0]) : 0,
-      team: {
-        title: projectTeamTitle(board).slice(0, 200), owner: board.owner, ownerRun,
-        assignments: assignments.slice(0, limit), omittedAssignments: Math.max(0, assignments.length - limit),
-      },
-    };
-  }).sort((a, b) => b.rank - a.rank);
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const dismissedRows = store.db
     .prepare(
@@ -223,8 +182,6 @@ export function projectActivity(
   return {
     workers: workers.slice(0, limit).map(([threadId, row]) => ({ threadId, ...row.run })),
     omittedWorkers: Math.max(0, workers.length - limit),
-    workspaces: teams.slice(0, limit).map(({ team }) => team),
-    omittedWorkspaces: Math.max(0, teams.length - limit),
     ...(dismissedByUser.length ? { dismissedByUser } : {}),
   };
 }

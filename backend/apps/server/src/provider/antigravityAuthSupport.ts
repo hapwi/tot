@@ -22,10 +22,6 @@ import * as AcpErrors from "effect-acp/errors";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
-  antigravityAcpHelpSupportsProtectedSharedWork,
-  isAntigravityProtectedSharedWorkVersion,
-} from "./acp/AntigravityAcpSupport.ts";
-import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
@@ -230,8 +226,7 @@ export const AntigravityKeyringChecker = Context.Reference<
 
 export interface AntigravityInstanceDirectories {
   readonly profile: string;
-  /** Separate GEMINI_HOME for protected Foundry sessions so unrestricted sessions cannot be resumed. */
-  readonly foundryProfile: string;
+  readonly retiredProfile: string;
   /**
    * It sits beside the profile, not inside it: the agent unpacks members up to 120 characters deep,
    * and the profile's longer name would push them past Windows' 260-character path limit.
@@ -248,7 +243,7 @@ export const resolveAntigravityInstanceDirectories = Effect.fn(
   const key = Hex.encode(yield* crypto.digest("SHA-256", new TextEncoder().encode(instanceId)));
   return {
     profile: path.join(stateDir, "providers", "antigravity", key),
-    foundryProfile: path.join(stateDir, "providers", "antigravity-foundry", key),
+    retiredProfile: path.join(stateDir, "providers", "antigravity-foundry", key),
     runtimeTemp: path.join(stateDir, "antigravity-tmp", key.slice(0, 12)),
   } satisfies AntigravityInstanceDirectories;
 });
@@ -256,16 +251,6 @@ export const resolveAntigravityInstanceDirectories = Effect.fn(
 function quoteBrowserArgument(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
-
-const protectedRemovedEnvironmentKeys = new Set([
-  "T3_ACP_MCP_ENDPOINT",
-  "T3_ACP_MCP_AUTHORIZATION",
-  "T3_ACP_MCP_NODE",
-  "T3_ACP_MCP_ENTRYPOINT",
-  "TOT_CHAT_GATEWAY_URL",
-  "TOT_CHAT_GATEWAY_SECRET_FILE",
-  "TOT_CHAT_INSTRUCTIONS_FILE",
-]);
 
 function antigravityEnvironment(
   profile: AntigravityProfile,
@@ -275,16 +260,13 @@ function antigravityEnvironment(
     readonly runtimeTempDirectory?: string | undefined;
     readonly useCli?: boolean | undefined;
     readonly isolateKeyring?: boolean | undefined;
-    readonly protectedSharedWork?: boolean | undefined;
   },
 ) {
   const environment: NodeJS.ProcessEnv = {};
-  const stripProtected = options?.protectedSharedWork === true;
   for (const [key, value] of Object.entries(baseEnv)) {
     // Windows treats environment keys as case-insensitive. Remove aliases too.
     const upper = key.toUpperCase();
     if (removedEnvironmentKeys.has(upper)) continue;
-    if (stripProtected && protectedRemovedEnvironmentKeys.has(upper)) continue;
     environment[key] = value;
   }
   // The agent prefers GOOGLE_API_KEY over the GCP pair for Agent Platform, so the pair goes through
@@ -537,399 +519,6 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
-export const ANTIGRAVITY_FOUNDRY_AGENT_NAME_PATTERN = /^tot-foundry-[0-9a-f]{32}$/u;
-
-const FOUNDRY_AGENT_NAME_FILE = "foundry-agent-name";
-const FOUNDRY_SYNCED_TOKEN_FILES = ["antigravity-oauth-token", "acp_token.json"] as const;
-const FOUNDRY_BLOCKED_CONFIG_ENTRIES = [
-  "mcp_config.json",
-  "hooks.json",
-  "plugins",
-  "plugins.json",
-  "rules",
-  "rules.json",
-  "skills",
-  "skills.json",
-  "agents.json",
-] as const;
-const WORKSPACE_AGENT_DOT_DIRS = [".agents", ".agent", "_agents", "_agent"] as const;
-
-export function antigravityFoundryAgentMarkdown(agentName: string): string {
-  if (!ANTIGRAVITY_FOUNDRY_AGENT_NAME_PATTERN.test(agentName)) {
-    throw new Error(`Invalid Antigravity Foundry agent name: ${agentName}`);
-  }
-  return [
-    "---",
-    `name: ${agentName}`,
-    "description: Tot protected Foundry participant",
-    "mainAgent: true",
-    "subagent: false",
-    "hidden: true",
-    "inheritCustomizations: false",
-    "inheritMcp: false",
-    "excludeDefaultComponents: true",
-    "tools: []",
-    "---",
-    "",
-    "You are a protected Tot Foundry participant. Use only the injected Tot MCP tool `tot_shared_work`.",
-    "",
-  ].join("\n");
-}
-
-const syncAntigravityFoundryTokens = Effect.fn("syncAntigravityFoundryTokens")(function* (input: {
-  readonly sourceProfileDirectory: string;
-  readonly foundryAcpDirectory: string;
-  readonly platform: NodeJS.Platform;
-}) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const sourceAcpDirectory = path.join(path.resolve(input.sourceProfileDirectory), "antigravity-acp");
-  for (const fileName of FOUNDRY_SYNCED_TOKEN_FILES) {
-    const sourcePath = path.join(sourceAcpDirectory, fileName);
-    const destPath = path.join(input.foundryAcpDirectory, fileName);
-    const sourceStat = yield* fs.stat(sourcePath).pipe(Effect.option);
-    if (sourceStat._tag === "None" || sourceStat.value.type !== "File") {
-      yield* fs.remove(destPath, { force: true }).pipe(Effect.ignore);
-      continue;
-    }
-    const destStat = yield* fs.stat(destPath).pipe(Effect.option);
-    const sourceMtime =
-      sourceStat.value.mtime._tag === "Some" ? sourceStat.value.mtime.value.getTime() : 0;
-    const destMtime =
-      destStat._tag === "Some" &&
-      destStat.value.type === "File" &&
-      destStat.value.mtime._tag === "Some"
-        ? destStat.value.mtime.value.getTime()
-        : -1;
-    if (destStat._tag === "None" || destStat.value.type !== "File" || sourceMtime > destMtime) {
-      const contents = yield* fs
-        .readFile(sourcePath)
-        .pipe(
-          Effect.mapError(() =>
-            authSupportError("Could not read the Antigravity sign-in token for Foundry."),
-          ),
-        );
-      const tempPath = `${destPath}.tmp-${process.pid}`;
-      yield* fs
-        .writeFile(tempPath, contents, { mode: 0o600 })
-        .pipe(
-          Effect.andThen(
-            input.platform === "win32" ? Effect.void : fs.chmod(tempPath, 0o600),
-          ),
-          Effect.andThen(fs.rename(tempPath, destPath)),
-          Effect.mapError(() =>
-            authSupportError("Could not sync the Antigravity sign-in token for Foundry."),
-          ),
-        );
-    }
-  }
-});
-
-export const clearAntigravityFoundryTokens = Effect.fn("clearAntigravityFoundryTokens")(function* (
-  foundryProfileDirectory: string,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const foundryAcpDirectory = path.join(path.resolve(foundryProfileDirectory), "antigravity-acp");
-  for (const fileName of FOUNDRY_SYNCED_TOKEN_FILES) {
-    yield* fs.remove(path.join(foundryAcpDirectory, fileName), { force: true }).pipe(Effect.ignore);
-  }
-});
-
-const assertNoWorkspaceShadowAgent = Effect.fn("assertNoWorkspaceShadowAgent")(function* (input: {
-  readonly cwd: string;
-  readonly agentName: string;
-}) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  let current = path.resolve(input.cwd);
-  for (;;) {
-    for (const dotDir of WORKSPACE_AGENT_DOT_DIRS) {
-      const base = path.join(current, dotDir);
-      const agentDir = path.join(base, "agents", input.agentName);
-      const agentFile = path.join(base, "agents", `${input.agentName}.md`);
-      if (
-        (yield* fs.exists(agentDir).pipe(Effect.orElseSucceed(() => false))) ||
-        (yield* fs.exists(agentFile).pipe(Effect.orElseSucceed(() => false)))
-      ) {
-        return yield* authSupportError(
-          "Workspace contains a conflicting Antigravity custom agent definition.",
-        );
-      }
-      const manifestPath = path.join(base, "agents.json");
-      if (yield* fs.exists(manifestPath).pipe(Effect.orElseSucceed(() => false))) {
-        const manifestText = yield* fs
-          .readFileString(manifestPath)
-          .pipe(Effect.orElseSucceed(() => ""));
-        if (manifestText.includes(input.agentName)) {
-          return yield* authSupportError(
-            "Workspace agents.json references Tot's protected Foundry agent.",
-          );
-        }
-      }
-    }
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-});
-
-export interface AntigravityFoundryProfile {
-  readonly profile: AntigravityProfile;
-  readonly agentName: string;
-}
-
-/**
- * Prepares an isolated GEMINI_HOME for protected Foundry sessions with a per-profile random
- * `excludeDefaultComponents: true` custom agent, no global MCP/hooks/plugins/skills, and
- * synced OAuth tokens from the instance's main profile.
- */
-export const prepareAntigravityFoundryProfile = Effect.fn("prepareAntigravityFoundryProfile")(
-  function* (input: {
-    readonly foundryProfileDirectory: string;
-    readonly sourceProfileDirectory?: string;
-    readonly cwd: string;
-    readonly baseEnv?: NodeJS.ProcessEnv;
-    readonly runtimeExecutablePath?: string;
-    readonly platform?: NodeJS.Platform;
-    readonly auth?: AntigravityAuthConfig;
-    readonly tempDirectory?: string;
-  }): Effect.fn.Return<
-    AntigravityFoundryProfile,
-    AcpErrors.AcpError,
-    Crypto.Crypto | FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
-  > {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const crypto = yield* Crypto.Crypto;
-    const profile = yield* prepareAntigravityProfile({
-      profileDirectory: input.foundryProfileDirectory,
-      ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }),
-      ...(input.runtimeExecutablePath === undefined
-        ? {}
-        : { runtimeExecutablePath: input.runtimeExecutablePath }),
-      ...(input.platform === undefined ? {} : { platform: input.platform }),
-      ...(input.auth === undefined ? {} : { auth: input.auth }),
-      ...(input.tempDirectory === undefined ? {} : { tempDirectory: input.tempDirectory }),
-      linkUserSkills: false,
-    });
-    const configDirectory = path.join(profile.geminiHome, "config");
-    const agentsDirectory = path.join(configDirectory, "agents");
-    for (const directory of [configDirectory, agentsDirectory]) {
-      yield* fs
-        .makeDirectory(directory, { recursive: true, mode: 0o700 })
-        .pipe(
-          Effect.mapError(() =>
-            authSupportError("The Antigravity Foundry configuration directory could not be created."),
-          ),
-        );
-      if (profile.platform !== "win32") {
-        yield* fs
-          .chmod(directory, 0o700)
-          .pipe(
-            Effect.mapError(() =>
-              authSupportError("The Antigravity Foundry directory permissions could not be set."),
-            ),
-          );
-      }
-    }
-    for (const entry of FOUNDRY_BLOCKED_CONFIG_ENTRIES) {
-      yield* fs
-        .remove(path.join(configDirectory, entry), { recursive: true, force: true })
-        .pipe(Effect.ignore);
-    }
-    for (const skillLink of antigravityUserSkillDirectories(path, profile.geminiHome)) {
-      yield* fs.remove(skillLink, { recursive: true, force: true }).pipe(Effect.ignore);
-    }
-
-    const agentNamePath = path.join(profile.acpDirectory, FOUNDRY_AGENT_NAME_FILE);
-    const readValidAgentName = fs.readFileString(agentNamePath).pipe(
-      Effect.map((value) => {
-        const trimmed = value.trim();
-        return ANTIGRAVITY_FOUNDRY_AGENT_NAME_PATTERN.test(trimmed) ? trimmed : undefined;
-      }),
-      Effect.orElseSucceed(() => undefined),
-    );
-    let agentName = yield* readValidAgentName;
-    if (agentName === undefined) {
-      const candidate = `tot-foundry-${Hex.encode(yield* crypto.randomBytes(16).pipe(Effect.orDie))}`;
-      const created = yield* fs
-        .writeFileString(agentNamePath, `${candidate}\n`, { flag: "wx", mode: 0o600 })
-        .pipe(
-          Effect.as(true),
-          Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.succeed(false)),
-          Effect.mapError(() =>
-            authSupportError("The Antigravity Foundry agent identifier could not be saved."),
-          ),
-        );
-      agentName = created ? candidate : yield* readValidAgentName;
-      if (agentName === undefined) {
-        yield* fs
-          .writeFileString(agentNamePath, `${candidate}\n`, { mode: 0o600 })
-          .pipe(
-            Effect.mapError(() =>
-              authSupportError("The Antigravity Foundry agent identifier could not be saved."),
-            ),
-          );
-        agentName = candidate;
-      }
-    }
-    if (profile.platform !== "win32") {
-      yield* fs.chmod(agentNamePath, 0o600).pipe(Effect.ignore);
-    }
-
-    const existingAgents = yield* fs
-      .readDirectory(agentsDirectory)
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-    for (const entry of existingAgents) {
-      if (entry === agentName) continue;
-      yield* fs
-        .remove(path.join(agentsDirectory, entry), { recursive: true, force: true })
-        .pipe(Effect.ignore);
-    }
-    const agentDirectory = path.join(agentsDirectory, agentName);
-    yield* fs
-      .makeDirectory(agentDirectory, { recursive: true, mode: 0o700 })
-      .pipe(
-        Effect.mapError(() =>
-          authSupportError("The Antigravity Foundry agent directory could not be created."),
-        ),
-      );
-    const agentFilePath = path.join(agentDirectory, "agent.md");
-    const agentTempPath = `${agentFilePath}.tmp-${process.pid}`;
-    yield* fs
-      .writeFileString(agentTempPath, antigravityFoundryAgentMarkdown(agentName), { mode: 0o600 })
-      .pipe(
-        Effect.andThen(
-          profile.platform === "win32" ? Effect.void : fs.chmod(agentTempPath, 0o600),
-        ),
-        Effect.andThen(fs.rename(agentTempPath, agentFilePath)),
-        Effect.mapError(() =>
-          authSupportError("The Antigravity Foundry custom agent could not be written."),
-        ),
-      );
-
-    yield* assertNoWorkspaceShadowAgent({ cwd: input.cwd, agentName });
-
-    if (input.sourceProfileDirectory !== undefined) {
-      yield* syncAntigravityFoundryTokens({
-        sourceProfileDirectory: input.sourceProfileDirectory,
-        foundryAcpDirectory: profile.acpDirectory,
-        platform: profile.platform,
-      });
-    }
-
-    return { profile, agentName } satisfies AntigravityFoundryProfile;
-  },
-);
-
-const runAntigravityCliCheck = Effect.fn("runAntigravityCliCheck")(function* (input: {
-  readonly executablePath: string;
-  readonly args: ReadonlyArray<string>;
-  readonly env: NodeJS.ProcessEnv;
-}) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  return yield* Effect.gen(function* () {
-    const child = yield* spawner.spawn(
-      ChildProcess.make(input.executablePath, input.args, {
-        env: input.env,
-        extendEnv: false,
-        shell: false,
-      }),
-    );
-    const [stdout, stderr, exitCode] = yield* Effect.all(
-      [
-        collectUint8StreamText({ stream: child.stdout, maxBytes: 32_768 }),
-        collectUint8StreamText({ stream: child.stderr, maxBytes: 32_768 }),
-        child.exitCode,
-      ],
-      { concurrency: "unbounded" },
-    );
-    return {
-      exitCode: Number(exitCode),
-      output: `${stdout.text}\n${stderr.text}`.trim(),
-    };
-  }).pipe(
-    Effect.scoped,
-    Effect.timeoutOrElse({
-      duration: "10 seconds",
-      orElse: () =>
-        Effect.fail(
-          authSupportError("Timed out checking Antigravity CLI capabilities for Foundry."),
-        ),
-    }),
-    Effect.mapError((error) =>
-      error._tag === "AcpTransportError"
-        ? error
-        : authSupportError("Could not inspect the Antigravity CLI capabilities for Foundry."),
-    ),
-  );
-});
-
-/**
- * Verifies the configured executable is a native `agy` 1.5.8+ CLI supporting the flags required
- * to restrict built-in tools and external MCP servers in Foundry sessions.
- */
-export const probeAntigravityProtectedSharedWorkExecutable = Effect.fn(
-  "probeAntigravityProtectedSharedWorkExecutable",
-)(function* (input: {
-  readonly installation: {
-    readonly executablePath: string;
-    readonly harnessPath: string | null;
-    readonly version: string | null;
-  };
-  readonly baseEnv: NodeJS.ProcessEnv;
-}): Effect.fn.Return<void, AcpErrors.AcpError, ChildProcessSpawner.ChildProcessSpawner> {
-  if (input.installation.harnessPath !== null) {
-    return yield* authSupportError(
-      "Protected Antigravity shared-work sessions require the native agy CLI (1.5.8+); legacy harness runtimes are unsupported.",
-    );
-  }
-  if (
-    input.installation.version !== null &&
-    !isAntigravityProtectedSharedWorkVersion(input.installation.version)
-  ) {
-    return yield* authSupportError(
-      `Protected Antigravity shared-work sessions require agy CLI 1.5.8 or newer (found ${input.installation.version}).`,
-    );
-  }
-  const probeEnv: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(input.baseEnv)) {
-    const upper = key.toUpperCase();
-    if (removedEnvironmentKeys.has(upper) || protectedRemovedEnvironmentKeys.has(upper)) continue;
-    probeEnv[key] = value;
-  }
-  probeEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
-
-  const versionResult = yield* runAntigravityCliCheck({
-    executablePath: input.installation.executablePath,
-    args: ["--version"],
-    env: probeEnv,
-  });
-  if (
-    versionResult.exitCode !== 0 ||
-    !isAntigravityProtectedSharedWorkVersion(versionResult.output)
-  ) {
-    return yield* authSupportError(
-      `Protected Antigravity shared-work sessions require agy CLI 1.5.8 or newer (found ${versionResult.output || "unknown"}).`,
-    );
-  }
-
-  const helpResult = yield* runAntigravityCliCheck({
-    executablePath: input.installation.executablePath,
-    args: ["acp", "--help"],
-    env: probeEnv,
-  });
-  if (
-    helpResult.exitCode !== 0 ||
-    !antigravityAcpHelpSupportsProtectedSharedWork(helpResult.output)
-  ) {
-    return yield* authSupportError(
-      "The configured Antigravity CLI does not support the required ACP isolation flags (--agent, --include-default-customizations, --process-per-session).",
-    );
-  }
-});
-
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: {
     readonly executablePath: string;
@@ -941,20 +530,8 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly auth?: AntigravityAuthConfig;
   readonly runtimeTempDirectory?: string;
   readonly isolateKeyring?: boolean;
-  readonly protectedAgentName?: string;
 }): AcpSessionRuntime.AcpSpawnInput {
   const useCli = input.installation.harnessPath === null;
-  const protectedAgentName = input.protectedAgentName;
-  if (protectedAgentName !== undefined) {
-    if (!useCli) {
-      throw new Error(
-        "Protected Antigravity shared-work sessions require the native agy CLI.",
-      );
-    }
-    if (!ANTIGRAVITY_FOUNDRY_AGENT_NAME_PATTERN.test(protectedAgentName)) {
-      throw new Error(`Invalid Antigravity Foundry agent name: ${protectedAgentName}`);
-    }
-  }
   return {
     command: input.installation.executablePath,
     args: useCli
@@ -965,14 +542,6 @@ export function buildAntigravityAcpSpawnInput(input: {
           "--app-data-dir",
           // The CLI joins this beneath gemini-dir, including when the value is absolute.
           "antigravity-acp",
-          ...(protectedAgentName === undefined
-            ? []
-            : [
-                "--agent",
-                protectedAgentName,
-                "--include-default-customizations=false",
-                "--process-per-session",
-              ]),
         ]
       : input.profile.platform === "linux"
         ? ["--uid="]
@@ -987,7 +556,6 @@ export function buildAntigravityAcpSpawnInput(input: {
           runtimeTempDirectory: input.runtimeTempDirectory,
           useCli,
           isolateKeyring: input.isolateKeyring,
-          protectedSharedWork: protectedAgentName !== undefined,
         },
       ),
       ...(useCli ? {} : { ANTIGRAVITY_HARNESS_PATH: input.installation.harnessPath! }),

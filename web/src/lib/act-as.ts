@@ -8,7 +8,6 @@ import { ProjectPinController, sortProjectBots } from "./project-pin";
 import { addressesTot, customizeRequest, personaInvocation } from "./persona-routing";
 export { actAsReply } from "./persona-routing";
 import type { ActiveImageGeneration } from "./chat/image-generation";
-import type { WorkspacePreviewActivity, WorkspaceTeam, WorkspaceAssignment } from "./chat/workspace-activity";
 
 export type PersonaThreadSummary = {
   threadId: string;
@@ -32,13 +31,6 @@ export type PersonaWorkerSummary = {
 export type PersonaSummary = Persona & {
   lastActivityAtMs?: number;
   pinned?: boolean;
-  /** A preview is available to open; an entry point, never activity on its own. */
-  hasWorkspacePreview?: boolean;
-  /** Boards whose preview has real evidence; only non-running states need the user. */
-  workspacePreviewActivity?: WorkspacePreviewActivity[];
-  teams?: (WorkspaceTeam & {
-    assignments: (WorkspaceAssignment & { files: { path: string; edits: number }[] })[];
-  })[];
   threadIds?: string[];
   threads?: PersonaThreadSummary[];
   workers?: PersonaWorkerSummary[];
@@ -150,27 +142,13 @@ export function recordProjectVisit(project: { id: string } | { environmentId: st
 export function refreshPersonas() {
   return catalog.refresh().finally(syncPoll);
 }
-const settledAssignment = new Set(["integrated", "withdrawn"]);
-/**
- * A project still changes while a team has an unsettled assignment or an empty board (its owner
- * may still assign), or while a preview needs the user.
- */
-const teamOpen = (item: PersonaSummary) =>
-  Boolean(
-    item.teams?.some(
-      (team) =>
-        !team.assignments.length ||
-        team.assignments.some((task) => !settledAssignment.has(task.status)),
-    ) || item.workspacePreviewActivity?.some((preview) => preview.state !== "running"),
-  );
-// While a persona works, or an idle project's team still changes, the list refreshes so its card,
-// assignments and reply state stay current.
+// While a persona works, the list refreshes so its card and reply state stay current.
 let poll: ReturnType<typeof setInterval> | null = null;
 function syncPoll() {
   const wanted =
     catalog.subscriberCount > 0 &&
     catalog.getSnapshot().some(
-      (item) => (item.projectBot && item.queued) || personaStatus(item).state !== "ready" || teamOpen(item),
+      (item) => (item.projectBot && item.queued) || personaStatus(item).state !== "ready",
     );
   if (wanted && !poll) poll = setInterval(() => void refreshPersonas(), 3000);
   if (!wanted && poll) {

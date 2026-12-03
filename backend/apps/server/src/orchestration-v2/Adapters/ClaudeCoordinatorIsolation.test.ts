@@ -41,29 +41,6 @@ afterEach(() => {
 });
 
 describe("Tot coordinator Claude isolation", () => {
-  it("restricts fresh and resumed shared contributors to the signed project gateway", () => {
-    const tot = {type:"http",url:"http://127.0.0.1:1/chat/mcp"};
-    for (const resume of [false,true]) {
-      const input = {
-        modelSelection: MODEL, nativeThreadId:"contributor",resume,cwd:root,
-        threadId:"thread:delegated-task:command%3Amcp%3Acred%3Adelegate-task%3Atot-team-"+"a".repeat(32),
-        tools:["Bash"],settings:{launchArgs:"--dangerously-skip-permissions"},
-        mcpServers:{tot, other:{type:"stdio",command:"unused"}}
-      };
-      const options = ClaudeAdapterV2.makeClaudeQueryOptions(input as never);
-      assert.deepEqual(options.tools,[]);
-      assert.deepEqual(options.mcpServers,{tot});
-      assert.deepEqual(options.allowedTools,["mcp__tot__tot_shared_work"]);
-      assert.deepEqual(options.settingSources,[]);
-      assert.deepEqual(options.skills,[]);
-      assert.deepEqual(options.plugins,[]);
-      assert.deepEqual(options.settings,{disableAllHooks:true});
-      assert.strictEqual(options.permissionMode,"dontAsk");
-      assert.strictEqual(options.strictMcpConfig,true);
-      assert.isUndefined(options.extraArgs);
-      assert.throws(()=>ClaudeAdapterV2.makeClaudeQueryOptions({...input,mcpServers:{}} as never),/gateway/);
-    }
-  });
   it.runIf(process.env.TOT_NATIVE_PLUGIN_FIXTURES === "1" && process.platform === "linux")(
     "loads and refreshes an installed plugin's real skill and MCP tools with networking blocked",
     async () => {

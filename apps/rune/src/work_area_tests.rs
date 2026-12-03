@@ -176,17 +176,6 @@ fn route_mock(method: &str, target: &str, simulator_supported: bool, native_simu
                 ("400 Bad Request", "application/json", br#"{"error":"Unexpected fixture action"}"#.to_vec())
             }
         }
-        ("POST", "/api/project-work/preview") if request_guard
-            && input["projectId"] == "proj-demo" && input["action"] == "list" => json_ok(json!({"workspaces": [{
-                "owner": "current", "title": "Header work", "workspaceRef": "WORK123",
-                "preview":{"version":3,"current":{"whole":false,"ids":["header"]}},
-                "assignments":[{"id":"header","title":"Header handoff","paths":["src/lib.rs"]}],
-                "commands":[{"id":"script:dev","name":"Development server"}],
-                "services":[{"name":"script:dev","state":"running","command":"bun run dev",
-                    "url":"http://localhost:5317/","output":"Preview is ready","exit":null}]
-            }, {
-                "owner": "old", "title":"Old workspace", "workspaceRef":"WORK321","reviewed":true
-            }]})),
         ("GET", "/api/workbench/targets") => json_ok(json!({
             "targets": [
                 { "id": "checkout", "kind": "checkout", "title": "Project checkout", "branch": "main", "baseRef": "origin/main" },
@@ -354,7 +343,6 @@ fn sample_catalog() -> Catalog {
             "id": "bot-demo",
             "name": "Demo App",
             "projectId": "proj-demo",
-            "hasWorkspacePreview": true,
             "threadId": "bot-thread-1",
             "working": true,
             "workers": [{
@@ -739,7 +727,7 @@ fn click(rt: &mut Runtime<Harness>, key: &str) {
 }
 
 #[test]
-fn workbench_project_brief_pulls_and_workspace_use_host_contracts() {
+fn workbench_project_brief_and_pulls_use_host_contracts() {
     use crate::work_area_project::{models::{PullRequestAction, PullRequestFilter}, state::PullRequestTab};
 
     let server = MockWorkbenchServer::start(false);
@@ -751,7 +739,6 @@ fn workbench_project_brief_pulls_and_workspace_use_host_contracts() {
     let mut ui = harness_runtime(Harness { wa, browser: Browser::new(), narrow: true }, (390., 844.));
     ui.frame(0.);
 
-    assert!(shown(&ui, "subtab-workspace"));
     click(&mut ui, "subtab-brief");
     wait_until(&mut ui.state.wa, &catalog, |s| {
         matches!(s.active_tab().map(|t| &t.kind), Some(WorkTabKind::Project(p))
@@ -826,23 +813,6 @@ fn workbench_project_brief_pulls_and_workspace_use_host_contracts() {
             if p.extra.pull.as_ref().and_then(|r| r.notice.as_deref()) == Some("Merged."))
     });
 
-    ui.invalidate();
-    ui.frame(0.);
-    click(&mut ui, "subtab-workspace");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        ui.state.wa.poll(&catalog, true);
-        ui.invalidate();
-        ui.frame(0.);
-        if shown(&ui, "workspace-open-app") { break; }
-        assert!(Instant::now() < deadline, "Workspace did not load");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(shown(&ui, "workspace-handoff-header"));
-    assert!(shown(&ui, "workspace-terminal-script:dev"));
-    ui.state.browser.new_tab("about:blank");
-    click(&mut ui, "workspace-open-app");
-    assert_eq!(ui.state.wa.take_open_url().as_deref(), Some("http://localhost:5317/"));
 }
 
 #[test]

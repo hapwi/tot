@@ -17,8 +17,6 @@ export type ReadStore = Pick<Store, "db" | "get" | "all">;
 
 const tableFor = (key: string) => {
   if (key.startsWith("worker-wake:")) return "worker_wakes";
-  if (key.startsWith("project-version:")) return "project_versions";
-  if (key.startsWith("shared-work-blob:")) return "shared_work_blobs";
   return "settings";
 };
 /**
@@ -89,9 +87,6 @@ export class Store {
     chmodSync(join(directory, "tot.sqlite"), 0o600);
     this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS project_versions (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS project_file_chunks (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL);
-      CREATE TABLE IF NOT EXISTS shared_work_blobs (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL,
         text TEXT NOT NULL, work_id TEXT, created_at TEXT NOT NULL);

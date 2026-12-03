@@ -1,4 +1,3 @@
-import { contributorSlot } from "@t3tools/provider-core/server/runtimeInstructions";
 import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -121,16 +120,12 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
         },
         client: undefined,
-        capabilities: new Set<McpInvocationContext.McpCapability>(
-          process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(request.threadId)
-            ? []
-            : [
-                "orchestration",
-                "worktree",
-                "pull-requests",
-                ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
-              ],
-        ),
+        capabilities: new Set<McpInvocationContext.McpCapability>([
+          "orchestration",
+          "worktree",
+          "pull-requests",
+          ...(request.capabilities ?? (browserToolsAvailable ? (["preview"] as const) : [])),
+        ]),
         issuedAt,
       };
       yield* SynchronizedRef.update(state, ({ records }) => {

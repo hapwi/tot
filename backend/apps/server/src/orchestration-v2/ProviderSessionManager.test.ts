@@ -2456,6 +2456,19 @@ for (const totGateway of [false, true]) it.effect(
           runtimePolicy: policy,
         });
 
+        if (directory) {
+          const privateCheckout = join(directory, "project-workspaces", "a".repeat(64), "b".repeat(64));
+          mkdirSync(privateCheckout, { recursive: true });
+          const contributor = ThreadId.make("thread:delegated-task:command%3Amcp%3Aold%3Adelegate-task%3Atot-team-" + "c".repeat(32));
+          for (const [targetThread, cwd] of [[threadId, privateCheckout], [contributor, policy.cwd]] as const) {
+            const rejected = yield* manager.open({
+              threadId: targetThread, providerSessionId, modelSelection,
+              runtimePolicy: { ...policy, cwd },
+            }).pipe(Effect.flip);
+            assert.equal(rejected._tag, "ProviderSessionOpenError");
+          }
+        }
+
         const original = (yield* Ref.get(mcpConfigs)).at(-1);
         assert.isDefined(original);
         const originalHeader = totGateway

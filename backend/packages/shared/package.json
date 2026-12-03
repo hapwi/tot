@@ -3,14 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
-
+    "./retiredProjectSession": "./src/retiredProjectSession.ts",
     "./repositoryGroup": "./src/repositoryGroup.ts",
     "./projectGitSource": "./src/projectGitSource.ts",
     "./totProjectMessage": "./src/totProjectMessage.ts",
-    "./totManagedWorkspace": {
-      "types": "./src/totManagedWorkspace.ts",
-      "import": "./src/totManagedWorkspace.ts"
-    },
     "./githubMarkdownLinks": {
       "types": "./src/githubMarkdownLinks.ts",
       "import": "./src/githubMarkdownLinks.ts"

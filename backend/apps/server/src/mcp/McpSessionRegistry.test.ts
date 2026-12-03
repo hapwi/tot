@@ -178,36 +178,3 @@ it.effect("does not keep credentials of other threads alive", () =>
     expect(yield* registry.resolve(token)).toBeUndefined();
   }),
 );
-
-it.effect(
-  "issues shared contributors a native identity without independent execution capabilities",
-  () =>
-    Effect.gen(function* () {
-      const previous = process.env.TOT_CHAT_GATEWAY_URL;
-      process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:43123/chat/mcp";
-      try {
-        const registry = yield* makeRegistry(() => 1_000);
-        const issued = yield* registry.issue({
-          threadId: ThreadId.make(
-            "thread:delegated-task:command%3Amcp%3Atest%3Adelegate-task%3Atot-team-" +
-              "a".repeat(32),
-          ),
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          capabilities: new Set([
-            "preview",
-            "device",
-            "orchestration",
-            "worktree",
-            "pull-requests",
-          ]),
-        });
-        const scope = yield* registry.resolve(
-          issued.config.authorizationHeader.replace(/^Bearer\s+/, ""),
-        );
-        expect(scope?.capabilities.size).toBe(0);
-      } finally {
-        if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
-        else process.env.TOT_CHAT_GATEWAY_URL = previous;
-      }
-    }),
-);

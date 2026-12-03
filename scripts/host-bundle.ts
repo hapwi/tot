@@ -22,12 +22,11 @@ export const bundledProjectGuidance = "backend/packages/shared/src/totProjectGui
 
 export const bundledWorkspaceContracts = [
   bundledProjectGuidance,
+  "backend/packages/shared/src/retiredProjectSession.ts",
   "backend/packages/shared/src/repositoryGroup.ts",
   "backend/packages/shared/src/totProjectMessage.ts",
   "backend/packages/shared/src/projectScripts.ts",
   "backend/packages/shared/src/projectGitSource.ts",
-  "backend/packages/shared/src/totManagedWorkspace.ts",
-  "backend/packages/shared/src/totWorkspaceCredential.ts",
 ];
 
 /** The exact tracked source inventory copied into every released host. */
@@ -40,7 +39,6 @@ export function hostBundleFiles(root: string) {
       "src",
       "scripts",
       ...bundledWorkspaceContracts,
-      "foundry",
       "desktop/guards.ts",
       "desktop/pairing-link.ts",
       "desktop/release-version.ts",
@@ -75,7 +73,6 @@ export async function stageHostBundle(root: string, output: string) {
       "src",
       "scripts",
       ...bundledWorkspaceContracts,
-      "foundry",
       "desktop",
       "vendor/hapstack",
       "vendor/shadcn",
@@ -112,14 +109,6 @@ export async function stageHostBundle(root: string, output: string) {
     join(output, "bin/Node-LICENSE.txt"),
   );
   await chmod(join(output, "bin/node"), 0o755);
-  if (process.platform === "linux") {
-    // The Foundry sandbox binds npm from the same distribution as the host's Node.
-    const npm = join(dirname(dirname(process.execPath)), "lib/node_modules/npm");
-    await cp(npm, join(output, "lib/node_modules/npm"), {
-      recursive: true,
-      verbatimSymlinks: true,
-    });
-  }
   buildTailnet(root, join(output, "bin/tot-tailnet"));
   execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
     cwd: output,

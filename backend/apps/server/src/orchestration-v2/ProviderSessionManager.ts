@@ -1,5 +1,4 @@
-import { isManagedWorkspace } from "@t3tools/shared/totManagedWorkspace";
-import { contributorSlot, sharedContributorDrivers } from "@t3tools/provider-core/server/runtimeInstructions";
+import { retiredProjectSession } from "@t3tools/shared/retiredProjectSession";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -487,9 +486,8 @@ export const layerWithOptions = (
                 // the credential it started with, so a thread that detaches and
                 // re-attaches across a workspace handoff must come back to the
                 // same token or the process's tool calls fail auth.
-                const restricted = process.env.TOT_CHAT_GATEWAY_URL && contributorSlot(threadId);
                 const { browser: browserToolsAvailable, device: deviceToolsAvailable } =
-                  restricted ? {browser:false, device:false} : yield* agentAccessSettings(threadId);
+                  yield* agentAccessSettings(threadId);
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests"]);
@@ -518,7 +516,6 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
-                    (!restricted || resolved.capabilities.size === 0) &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable
                   ) {
@@ -1390,7 +1387,6 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
-        // No caller passes this yet, so MCP preparation sees no cwd here.
         readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
       }) =>
         Effect.suspend(() => {
@@ -1407,6 +1403,12 @@ export const layerWithOptions = (
           // thread's lock: a concurrent attach of the same thread waits, so it
           // never sees an attachment that this call is about to roll back.
           const attach = Effect.gen(function* () {
+            if (retiredProjectSession(input.threadId, input.runtimePolicy?.cwd)) {
+              return yield* new ProviderSessionActivityError({
+                providerSessionId: input.providerSessionId,
+                cause: "This retired project worker is available as history only.",
+              });
+            }
             const attached = yield* attachThread(input).pipe(
               // Recorded with no gap for an interrupt: cleanup undoes only an
               // attach this call made, never one an earlier open made.
@@ -1783,6 +1785,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId: input.threadId,
                 providerInstanceId: runtime.instanceId,
+                ...(input.runtimePolicy ? { runtimePolicy: input.runtimePolicy } : {}),
               }),
             ).pipe(
               Effect.andThen(runtime.ensureThread(input)),
@@ -1816,6 +1819,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId,
                 providerInstanceId: runtime.instanceId,
+                ...(input.runtimePolicy ? { runtimePolicy: input.runtimePolicy } : {}),
               }),
             ).pipe(
               Effect.andThen(
@@ -1855,6 +1859,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId: input.targetThreadId,
                 providerInstanceId: runtime.instanceId,
+                ...(input.runtimePolicy ? { runtimePolicy: input.runtimePolicy } : {}),
               }),
             ).pipe(
               Effect.andThen(runtime.forkThread(input)),
@@ -1881,6 +1886,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId: input.threadId,
                 providerInstanceId: runtime.instanceId,
+                ...(input.runtimePolicy ? { runtimePolicy: input.runtimePolicy } : {}),
               }),
             ).pipe(
               // A start that fails or is stopped may never emit turn.terminal,
@@ -2133,6 +2139,13 @@ export const layerWithOptions = (
             input.providerSessionId,
             Effect.gen(function* () {
               const cwd = input.runtimePolicy.cwd;
+              if (retiredProjectSession(input.threadId, cwd)) {
+                return yield* new ProviderSessionOpenError({
+                  providerSessionId: input.providerSessionId,
+                  instanceId: input.modelSelection.instanceId,
+                  cause: "This retired project worker is available as history only.",
+                });
+              }
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
                   Effect.map((stat) => stat.type === "Directory"),
@@ -2147,17 +2160,6 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               const existing = (yield* Ref.get(sessions)).get(key);
-              if (process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(cwd))) {
-                const driver = existing?.runtime.driver ?? (yield* registry.get(input.modelSelection.instanceId).pipe(
-                  Effect.mapError((cause) => new ProviderSessionOpenError({
-                    instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId, cause,
-                  })),
-                )).driver;
-                if (!sharedContributorDrivers.includes(driver)) return yield* new ProviderSessionOpenError({
-                  instanceId: input.modelSelection.instanceId, providerSessionId: input.providerSessionId,
-                  cause: "This provider has no protected shared contributor runtime.",
-                });
-              }
               if (existing !== undefined) {
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {

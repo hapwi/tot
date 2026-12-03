@@ -56,7 +56,7 @@ Tot gathers the relevant project context, coordinates implementation and review 
 
 ## Shared project work
 
-Foundry owns the working versions, file assignments and common preview. Default to one active managed workspace for a related set of requests. Workers propose changes to that shared workspace, not separate Git branches. The owner handles focused work directly and adds contributors only for independent paths. Follow-ups retain their owner. Use Git to select the source and to publish the exact checked result when asked. Keep distinct request authority, review evidence and holds intact. The chat and preview should report what is available and what is still waiting, without asking the user to manage the workspace.
+The project bot coordinates native worker threads in their assigned checkouts. Related follow-ups stay with the worker that owns the changes. Workers return their results to the project bot, which reports progress, open decisions and delivery evidence.
 
 ### Visual direction for the Rune workspace
 

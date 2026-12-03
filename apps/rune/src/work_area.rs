@@ -22,7 +22,6 @@ pub enum ProjectSubView {
     #[default]
     Files,
     Changes,
-    Workspace,
     Changelog,
     PullRequests,
 }
@@ -33,7 +32,6 @@ impl ProjectSubView {
             Self::Brief => "Brief",
             Self::Files => "Files",
             Self::Changes => "Changes",
-            Self::Workspace => "Workspace",
             Self::Changelog => "Changelog",
             Self::PullRequests => "Pull requests",
         }
@@ -344,7 +342,6 @@ pub struct WorkAreaState {
     pub host_projects: Vec<HostProject>,
     pub projects_error: Option<String>,
     pub catalog_projects: Vec<HostProject>,
-    pub workspace_preview_projects: std::collections::HashSet<String>,
     pub project_jobs: ProjectJobs,
     pub catalog_agents: Vec<AgentCandidate>,
     hidden_agents: std::collections::HashMap<String, u64>,
@@ -684,7 +681,6 @@ impl WorkAreaState {
             host_projects: vec![],
             projects_error: None,
             catalog_projects: vec![],
-            workspace_preview_projects: std::collections::HashSet::new(),
             project_jobs: ProjectJobs::default(),
             catalog_agents: vec![],
             can_stop_work: false,
@@ -803,8 +799,6 @@ impl WorkAreaState {
             }
         }
         self.catalog_projects = projects;
-        self.workspace_preview_projects = catalog.project_bots.iter().filter(|bot| bot.has_workspace_preview)
-            .filter_map(|bot| bot.project_id.clone()).collect();
         let mut seen = std::collections::HashSet::new();
         agents.retain(|agent| seen.insert(agent.thread_id.clone()));
 
@@ -1377,7 +1371,6 @@ impl WorkAreaState {
             p.view = view;
             match view {
                 ProjectSubView::Brief => !p.extra.brief_loading,
-                ProjectSubView::Workspace => true,
                 ProjectSubView::PullRequests => !p.extra.pulls.loading,
                 ProjectSubView::Files => p.entries.is_empty() && !p.files_loading,
                 ProjectSubView::Changes => !p.changes_loading,
@@ -1387,7 +1380,6 @@ impl WorkAreaState {
         if needs_load {
             match view {
                 ProjectSubView::Brief => self.load_brief(tab_id),
-                ProjectSubView::Workspace => self.load_workspace_preview(tab_id),
                 ProjectSubView::PullRequests => self.load_pull_requests(tab_id, false),
                 ProjectSubView::Files => {
                     let path = self
@@ -1446,7 +1438,7 @@ impl WorkAreaState {
             return;
         };
         match view {
-            ProjectSubView::Brief | ProjectSubView::PullRequests | ProjectSubView::Workspace => {}
+            ProjectSubView::Brief | ProjectSubView::PullRequests => {}
             ProjectSubView::Files => self.load_files(tab_id, ""),
             ProjectSubView::Changes => self.load_changes(tab_id),
             ProjectSubView::Changelog => self.load_changelogs(tab_id),
@@ -1799,11 +1791,6 @@ impl WorkAreaState {
         let active = self.active.filter(|_| open && self.picker.is_none());
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             if let WorkTabKind::Record(r) = &mut tab.kind { changed |= r.poll(&self.host, active == Some(idx)); }
-            if let WorkTabKind::Project(p) = &mut tab.kind {
-                let refresh = (active == Some(idx) && p.view == ProjectSubView::Workspace)
-                    .then_some((&self.client, p.project_id.as_str()));
-                changed |= p.extra.workspace.poll(refresh);
-            }
         }
         if crate::browser::take_emptied()
             && let Some(slot) = self.browser_slot()

@@ -83,7 +83,7 @@ export function readPinnedWorkflow(workflow: WorkflowPin, path: unknown = "hap-m
 
 export function workerHapmodeGuidance(workflow: WorkflowPin) {
   const handoff = workflow.enabled
-    ? " If the local path is unavailable, use tot_shared_work action workflow with path hap-mode/SKILL.md, then hap-mode/references/runtime.md and the named playbook relative to skills/. Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
+    ? " Follow the pin's task routing and delegation defaults. In your handoff, name the Hapmode playbook or skill you actually used and the concrete choice or check it guided. Say if the pinned files were unavailable."
     : "";
   return privateWorkflowGuidance(workflow) + handoff;
 }

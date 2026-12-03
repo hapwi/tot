@@ -1,7 +1,3 @@
-import * as path from "node:path";
-import * as os from "node:os";
-import { isManagedWorkspace } from "@t3tools/shared/totManagedWorkspace";
-import {prepareIsolatedProviderHome} from "@t3tools/provider-core/server/isolatedProviderHome";
 import * as Predicate from "effect/Predicate";
 import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
@@ -163,7 +159,6 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
-  contributorSlot,
   isTotProjectLead,
   isTotCoordinatorRuntime,
   isTotPersonaRuntime,
@@ -756,14 +751,13 @@ export function buildCodexTurnStartParams(input: {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
     // Enforce the parent role at the provider turn, without lowering its workers' permission ceiling.
     const projectLead = isTotProjectLead(input.threadId);
-    const restricted = Boolean(process.env.TOT_CHAT_GATEWAY_URL && (contributorSlot(input.threadId) || isManagedWorkspace(input.runtimePolicy.cwd)));
-    const requestedSandbox = !restricted && input.runtimePolicy.sandboxPolicy !== undefined
+    const requestedSandbox = input.runtimePolicy.sandboxPolicy !== undefined
       ? yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy)
       : undefined;
     const leadWrites = projectLead && Boolean(input.runtimePolicy.cwd) &&
       input.runtimePolicy.interactionMode !== "plan" && input.runtimePolicy.runtimeMode !== "approval-required" &&
       (!requestedSandbox || requestedSandbox.type === "dangerFullAccess" || requestedSandbox.type === "workspaceWrite");
-    const sandboxPolicy = restricted || (projectLead && !leadWrites) ? { type: "readOnly" as const, networkAccess: false } :
+    const sandboxPolicy = projectLead && !leadWrites ? { type: "readOnly" as const, networkAccess: false } :
       requestedSandbox ?? runtimeModeDefaults.sandboxPolicy;
     // A saved Tot persona is already authorized to read its own skill and context.
     // Keep its read-only sandbox, but let normal sandboxed reads run without the
@@ -771,7 +765,7 @@ export function buildCodexTurnStartParams(input: {
     const personaReads = input.runtimePolicy.runtimeMode === "approval-required" &&
       sandboxPolicy?.type === "readOnly" &&
       isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId);
-    const approvalPolicy = (restricted || (projectLead && !leadWrites)) ? "never" :
+    const approvalPolicy = projectLead && !leadWrites ? "never" :
       input.runtimePolicy.approvalPolicy === undefined
         ? personaReads ? "on-request" : runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
@@ -1354,7 +1348,7 @@ export function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
-      ...totChatCoordinatorConfig(mcpSession?.threadId,input.runtimePolicy?.cwd),
+      ...totChatCoordinatorConfig(mcpSession?.threadId),
       ...(mcpSession === undefined
         ? {}
         : {
@@ -1761,19 +1755,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
         // Reuse native extensions without importing personal instructions or external T3 routing.
         const coordinator = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId);
-        const managed = isManagedWorkspace(input.runtimePolicy.cwd);
-        const prepareConversationHome = () => managed ? {
-          home:prepareIsolatedProviderHome({
-            isolatedHome: path.join(path.dirname(process.env.TOT_CHAT_GATEWAY_SECRET_FILE!), "managed-codex", input.providerSessionId.replace(/[^a-zA-Z0-9_-]/g,"_")),
-            sharedHome:sessionSettings.homePath || sessionEnvironment?.CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(),".codex"),
-            linked:["auth.json","models_cache.json","requirements.toml","managed_config.toml"], loginFiles:["auth.json"]
-          }), customConfig:false,
-        } : prepareCodexCoordinatorHome({
+        const prepareConversationHome = () => prepareCodexCoordinatorHome({
           coordinatorHome: coordinator ? totCoordinatorCodexHome() : totPersonaCodexHome(input.threadId!),
           sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME ||
             (sessionEnvironment?.HOME ? `${sessionEnvironment.HOME}/.codex` : undefined),
         });
-        const coordinatorHome = (managed || coordinator || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId))
+        const coordinatorHome = (coordinator || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId))
           ? yield* Effect.try({
               try: prepareConversationHome,
               catch: (cause) =>
@@ -1799,7 +1786,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings:
             coordinatorHome === undefined
               ? sessionSettings
-              : { ...sessionSettings, homePath: coordinatorHome.home, launchArgs: managed ? "" : launchArgs ?? sessionSettings.launchArgs },
+              : { ...sessionSettings, homePath: coordinatorHome.home, launchArgs: launchArgs ?? sessionSettings.launchArgs },
           environment:
             coordinatorHome === undefined
               ? sessionEnvironment

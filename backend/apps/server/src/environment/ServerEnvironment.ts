@@ -1,4 +1,3 @@
-import { sharedContributorDrivers } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   EnvironmentId,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -269,8 +268,6 @@ export const make = Effect.gen(function* () {
       totNativeProjectDispatch: true,
       totManagedWorktreeCleanup: true,
       totManagedWorktreeDiscard: true,
-      totSharedProjectWork: true,
-      totSharedProjectDrivers: [...sharedContributorDrivers],
       totProjectBotWorktreeCleanup: true,
       totProjectStorageCleanup: true,
       totProjectStorageReview: true,

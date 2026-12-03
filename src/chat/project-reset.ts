@@ -1,7 +1,6 @@
 import type { Store } from "../store.ts";
 import { realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { resetFoundry } from "../../foundry/reset.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { resetGit } from "./git-reset.ts";
 import type { ResetScope } from "./project-reset-intent.ts";
@@ -9,7 +8,7 @@ import type { ResetScope } from "./project-reset-intent.ts";
 export const projectResetTool = {
   name: "tot_project_reset",
   description:
-    "Reset this project's Foundry work to local main, remove all secondary Git worktrees, or delete local branches except main. Use only for an explicit whole-project cleanup. The host selects the scope from the user's message, stops affected workers and discards dirty work. Ordinary merged-work cleanup uses the existing cleanup tools.",
+    "Remove all secondary Git worktrees or delete local branches except main in this project. Use only for an explicit whole-project cleanup. The host selects the scope from the user's message, stops affected workers and discards dirty work. Ordinary merged-work cleanup uses the existing cleanup tools.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
 
@@ -19,7 +18,6 @@ async function executeReset(
     projectId: string;
     environmentId: string;
     root: string;
-    managedRoot: string;
     threadId: string;
   },
   authority: { scope: ResetScope; key: string },
@@ -103,10 +101,7 @@ async function executeReset(
   const otherProjects = projects
     .filter((p) => p.id !== actor.projectId)
     .map((p) => p.workspaceRoot);
-  const result =
-    authority.scope === "foundry"
-      ? await resetFoundry(chat.store, key, { ...actor, otherProjects }, guard, stop)
-      : await resetGit(chat.store, key, actor.root, authority.scope, otherProjects, guard, stop);
+  const result = await resetGit(chat.store, key, actor.root, authority.scope, otherProjects, guard, stop);
   if (!result.retained.length) chat.store.set(key + ":done", result);
   return result;
 }

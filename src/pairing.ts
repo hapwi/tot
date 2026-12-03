@@ -114,7 +114,6 @@ const writes: Record<string, string> = {
   "/api/workbench/client": "chat:write",
   "/api/workbench/github/pull-request/action": "work:manage",
   "/api/workbench/simulator": "work:manage",
-  "/api/project-work/preview": "work:manage",
   "/api/workbench/action/check": "chat:write",
   "/api/workbench/action/ack": "chat:write",
   "/api/message": "chat:write",
