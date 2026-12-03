@@ -55,12 +55,15 @@ pub fn coordinator_is_working(
     if !matches!(session.state.as_str(), "running" | "in_progress") {
         return false;
     }
-    let has_live_coord_attention = decisions.items.iter().any(|card| {
+    !coordinator_needs_attention(decisions)
+}
+
+pub fn coordinator_needs_attention(decisions: &DecisionState) -> bool {
+    decisions.items.iter().any(|card| {
         card.id.owner == crate::decisions::DecisionOwner::Coordinator
             && card.blocking
             && card.availability.is_live_pending()
-    });
-    !has_live_coord_attention
+    })
 }
 
 /// Resolves the sidebar trailing status for a project row.

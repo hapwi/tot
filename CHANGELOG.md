@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Working visible as a sent message enters host history and reuse the open host connection for project lookups. Tot and its workers start implementation and tests locally and carry development targets and PR holds through follow-ups.
+
 - Send consecutive text messages to Tot and project bots without waiting for each HTTP response. Compatible hosts accept them in order and notify Rune when replies change. The composer keeps keyboard focus after Enter or Send.
 - Bring the model picker, saved prompts, project and persona addressing, and unread receipts to Rune on iPhone. Worker cards in Team and In flight put the timer in the lower right, with room for the title and actions above.
 - Project bots assign approved feature and PR work immediately, ask about unresolved decisions while the worker proceeds, and steer the same worker with the answer. Follow-ups carry the correction alone when the worker already has the current Hapstack instructions.

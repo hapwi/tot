@@ -1049,7 +1049,7 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     assert!(find(&rt, "load-earlier").is_some_and(|r| r[1] >= y && r[1] < y + 60.), "not at the top");
     let before = find(&rt, "entry/m10").unwrap()[1];
     rt.state.earlier.request((), |_| {
-        Ok(HistoryPage { messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
+        Ok(HistoryPage { tracked_send: None, messages: (0..10).map(|i| reply(&format!("m{i}"))).collect(), older: None })
     });
     let start = Instant::now();
     while rt.state.older_messages.is_empty() {
@@ -1062,7 +1062,7 @@ fn load_earlier_prepends_in_place_and_live_refresh_keeps_the_pages_joined() {
     let after = find(&rt, "entry/m10").unwrap()[1];
     assert!((after - before).abs() <= 2., "first message moved from {before} to {after}");
     // The recent window slides forward; the shown conversation stays continuous.
-    rt.state.recent_loaded(HistoryPage { messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
+    rt.state.recent_loaded(HistoryPage { tracked_send: None, messages: (11..41).map(|i| reply(&format!("m{i}"))).collect(), older: None });
     let ids: Vec<_> = rt.state.older_messages.iter().chain(&rt.state.messages).filter_map(|m| m.id.clone()).collect();
     assert_eq!(ids, (0..41).map(|i| format!("m{i}")).collect::<Vec<_>>());
     rt.state.older = Some(HistoryCursor::Main("earlier".into()));
@@ -1429,11 +1429,24 @@ fn enter_and_click_display_and_dispatch_immediately_against_delayed_host_without
     // Once history includes both, bubbles yield cleanly with zero duplicates.
     rt.state.messages = serde_json::from_value(json!([
         {"role":"user","text":"First via Enter","id":id1},
-        {"role":"user","text":"Second via Click","id":id2}
+        {"role":"user","text":"Second via Click","id":"native-item-id"},
+        {"role":"assistant","text":"Checking.","id":"progress"}
     ]))
     .unwrap();
     rt.state.reconcile();
     assert!(rt.state.outbox.is_empty());
+    settle(&mut rt);
+    assert!(find(&rt, "working-indicator").is_some(), "commentary must not hide Working during handoff");
+    let receipt = |id: &str, working: bool| HistoryPage {
+        tracked_send: Some(serde_json::from_value(json!({ "id": id, "working": working })).unwrap()),
+        messages: vec![], older: None,
+    };
+    rt.state.recent_loaded(receipt(&id1, false));
+    assert!(rt.state.thread_starting(), "an older send cannot finish the current one");
+    rt.state.recent_loaded(receipt(&id2, true));
+    assert!(rt.state.thread_starting());
+    rt.state.recent_loaded(receipt(&id2, false));
+    assert!(!rt.state.thread_starting(), "the matching terminal receipt clears Working");
     server.join().unwrap();
 }
 

@@ -560,34 +560,20 @@ export class T3ChatClient {
     return (await this.shellSnapshot()).projects;
   }
   async shellSnapshot(projectSnapshot?: { projectId: string; leadThreadId: string }) {
-    // A short-lived public shell stream, not a poll of messages or private storage.
-    const client = new T3ChatClient(this.store);
+    // Take just the initial frame on the existing authenticated RPC connection.
+    const subscription = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<ShellSnapshot>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("Tot Chat did not provide its project snapshot.")),
-          15000,
-        );
-        void client
-          .request(
-            "orchestration.subscribeShell",
-            projectSnapshot ? { projectSnapshot } : {},
-            {
-              onItem: (item) => {
-                if (item.kind === "snapshot") {
-                  clearTimeout(timer);
-                  resolve(item.snapshot);
-                }
-              },
-            },
-          )
-          .catch((error) => {
-            clearTimeout(timer);
-            reject(error);
-          });
+        timer = setTimeout(() => reject(new Error("Tot Chat did not provide its project snapshot.")), 15000);
+        void this.request("orchestration.subscribeShell", projectSnapshot ? { projectSnapshot } : {}, {
+          signal: subscription.signal,
+          onItem: (item) => { if (item.kind === "snapshot") resolve(item.snapshot); },
+        }).then(() => reject(new Error("Tot Chat ended the stream without a project snapshot.")), reject);
       });
     } finally {
-      client.close();
+      clearTimeout(timer);
+      subscription.abort();
     }
   }
   async readImageAttachment(

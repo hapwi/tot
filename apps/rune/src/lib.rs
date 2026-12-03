@@ -75,6 +75,7 @@ struct RecentSend {
     id: String,
     at: std::time::Instant,
     run_seen: bool,
+    last_receipt: Option<std::time::Instant>,
 }
 
 struct State {
@@ -195,13 +196,14 @@ impl State {
         }
     }
     fn load(&mut self) {
+        let tracking = self.send_started.get(&self.page).map(|send| send.id.clone());
         let host = self.host.clone();
         match self.target() {
             target @ (History::Main | History::Thread(..)) => {
                 self.history.request(target, move |target| match target {
-                    History::Main => host.history_page(None, false, None),
+                    History::Main => host.history_with_receipt(None, false, None, None, tracking.as_deref()),
                     History::Thread(thread, project) => {
-                        host.history_page(Some(&thread), project, None)
+                        host.history_with_receipt(Some(&thread), project, None, None, tracking.as_deref())
                     }
                     _ => unreachable!(),
                 })
@@ -239,6 +241,15 @@ impl State {
     /// conversation stays continuous while the recent window slides forward.
     fn recent_loaded(&mut self, page: HistoryPage) {
         self.history_loaded = true;
+        if let Some(receipt) = page.tracked_send
+            && let Some(send) = self.send_started.get_mut(&self.page)
+            && receipt.id == send.id {
+            if receipt.working {
+                send.last_receipt = Some(std::time::Instant::now());
+            } else {
+                self.send_started.remove(&self.page);
+            }
+        }
         if self.older_messages.is_empty() {
             self.messages = page.messages;
             self.older = page.older;
@@ -682,8 +693,13 @@ impl State {
         self.retry_entry(None)
     }
     fn retry_entry(&mut self, id: Option<&str>) -> bool {
-        self.outbox
-            .retry(&self.page, id, &self.host, self.wake.as_ref())
+        let direct = self.outbox.entries(&self.page).iter()
+            .find(|entry| entry.is_failed() && id.is_none_or(|wanted| entry.id == wanted))
+            .filter(|entry| matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_)))
+            .map(|entry| entry.id.clone());
+        if !self.outbox.retry(&self.page, id, &self.host, self.wake.as_ref()) { return false; }
+        if let Some(id) = direct { self.track_send(id); }
+        true
     }
     /// Drops a failed message and returns its text to an empty composer.
     #[allow(dead_code)]
@@ -797,11 +813,16 @@ impl State {
             self.wake.as_ref(),
         );
         if direct {
-            self.next_history_read = 0.;
-            self.send_started.insert(self.page.clone(), RecentSend { id, at: std::time::Instant::now(), run_seen: false });
+            self.track_send(id);
         }
         self.attachment_note = None;
         true
+    }
+    fn track_send(&mut self, id: String) {
+        self.next_history_read = 0.;
+        self.send_started.insert(self.page.clone(), RecentSend {
+            id, at: std::time::Instant::now(), run_seen: false, last_receipt: None,
+        });
     }
     /// User messages in the loaded history with this text.
     fn matching(&self, text: &str) -> usize {
@@ -818,18 +839,23 @@ impl State {
     }
     fn thread_starting(&self) -> bool {
         let Some(send) = self.send_started.get(&self.page) else { return false };
-        if send.run_seen { return false; }
-        let id = &send.id;
-        if send.at.elapsed().as_secs() >= 15 && !self.outbox.is_sending(&self.page) { return false; }
-        let entries = self.outbox.entries(&self.page);
-        if entries.iter().any(|entry| entry.is_sending() && matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))) {
-            return true;
+        let blocked = match &self.page {
+            Page::Main => activity::coordinator_needs_attention(&self.decisions),
+            Page::Project(id) => self.catalog.project_bots.iter().find(|c| c.id == *id)
+                .and_then(|channel| channel.thread_id.as_deref())
+                .is_some_and(|thread| self.decisions.live_attention_for_thread(thread).is_some()),
+            Page::Worker { .. } => false,
+        };
+        if blocked { return false; }
+        if let Some(entry) = self.outbox.entries(&self.page).iter().find(|entry| entry.id == send.id) {
+            if entry.is_failed() || entry.is_queued() { return false; }
+            if entry.is_sending() { return true; }
         }
-        if let Some(entry) = entries.iter().find(|entry| &entry.id == id) {
-            return entry.is_confirmed();
-        }
-        self.messages.last().is_some_and(|m| m.role == "user" &&
-            (m.delivery_id.as_ref() == Some(id) || m.id.as_ref() == Some(id)))
+        // History may echo this send before the separate run projection catches up.
+        // A receipt for this exact message survives commentary and different native item IDs.
+        if self.outbox.sending_message(&self.page, &send.id) { return true; }
+        if send.run_seen && send.last_receipt.is_none() { return false; }
+        send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15)
     }
     fn has_visible_working_indicator(&self) -> bool {
         let rail_visible = if self.narrow.get() {
@@ -1080,7 +1106,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    s.send_started.retain(|page, send| send.at.elapsed().as_secs() < 15 || s.outbox.is_sending(page));
+    s.send_started.retain(|page, send| send.last_receipt.unwrap_or(send.at).elapsed() < Duration::from_secs(15) || s.outbox.sending_message(page, &send.id));
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
     }
@@ -1274,6 +1300,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if changed { workspace_view::chat_media::load_visible(s); }
     let outcomes = s.outbox.poll(&s.host, s.wake.as_ref());
     for outcome in outcomes {
+        if let Some(send) = s.send_started.get_mut(&outcome.page)
+            && send.id == outcome.id {
+            if outcome.ok {
+                send.at = std::time::Instant::now();
+            } else if send.last_receipt.is_none() && s.outbox.entries(&outcome.page).iter()
+                .any(|entry| entry.id == outcome.id && entry.is_failed()) {
+                s.send_started.remove(&outcome.page);
+            }
+        }
         if outcome.ok {
             // The host has the message: read that page's run state now and briefly often, so
             // Working shows as soon as the run is confirmed rather than on the next 5s read.
@@ -1336,8 +1371,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.next_read = now + 5.0;
     }
     let recent = s.send_started.get(&s.page);
-    let waiting_for_reply = s.thread_starting() || recent.is_some_and(|send| send.run_seen &&
-        s.messages.last().is_some_and(|m| m.role == "user" && m.id.as_ref() == Some(&send.id)));
+    let waiting_for_reply = recent.is_some_and(|send| {
+        if send.last_receipt.is_some() {
+            return send.at.elapsed() < Duration::from_secs(4);
+        }
+        s.thread_starting() || (send.run_seen && s.messages.last()
+            .is_some_and(|m| m.role == "user" && m.id.as_ref() == Some(&send.id)))
+    });
     let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s) && waiting_for_reply;
     let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
     if watch_reply && now >= s.next_history_read && !s.history.is_pending() {

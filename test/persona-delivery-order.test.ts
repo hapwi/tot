@@ -457,6 +457,32 @@ test("project bot dispatch rejection is not acceptance; a pre-start failure clea
   assert.deepEqual(f.recorded, ["act-as-reply:pre-start-failure"]);
 });
 
+test("direct project send activity follows its native message through startup, holds and completion", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const id = "local-project-request";
+  const sent = await f.threads.send(bot.id, "Start locally.", id, id, [], { projectConversation: true });
+  const page = {
+    thread: { threadId: sent.threadId! },
+    items: [{ type: "user_message", messageId: sent.messageId!, runId: "turn" }],
+    recentRuns: [{ runId: "turn", status: "queued", queueHeld: false }],
+  };
+  const read = () => f.threads.trackedProjectSend(id, page);
+  assert.notEqual(id, sent.messageId);
+  assert.deepEqual(read(), { id, working: true });
+  page.recentRuns[0]!.queueHeld = true;
+  assert.deepEqual(read(), { id, working: false });
+  page.recentRuns = [{ runId: "turn", status: "running", queueHeld: false }];
+  assert.deepEqual(read(), { id, working: true });
+  page.recentRuns[0]!.status = "completed";
+  assert.deepEqual(read(), { id, working: false });
+  page.items = [];
+  f.store.set(`act-as-outcome:${sent.messageId}`, "completed");
+  assert.deepEqual(read(), { id, working: false });
+  page.thread.threadId = "different-project";
+  assert.equal(read(), undefined);
+});
+
 test("follow-ups queued by a busy provider keep separate results in the project bot thread", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
