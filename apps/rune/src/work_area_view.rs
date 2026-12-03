@@ -118,6 +118,44 @@ const ICON_REFRESH: Icon = Icon {
     body: r#"<path d="M12.6 6.2A5 5 0 1 0 13 9.4M12.8 2.9V6.4H9.3" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+const ICON_WRAP: Icon = Icon {
+    name: "wa-wrap", view: 16.,
+    body: r#"<path d="M2 3.5h12M2 7.5h9a2.5 2.5 0 0 1 0 5H7m2-2-2 2 2 2M2 11.5h2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const ICON_COPY: Icon = Icon {
+    name: "wa-copy", view: 16.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5" y="5" width="8.5" height="8.5" rx="1.4"/><path d="M10 3H4.4A1.4 1.4 0 0 0 3 4.4V10"/></g>"#,
+};
+const ICON_NEW_TAB: Icon = Icon {
+    name: "wa-new-tab", view: 16.,
+    body: r#"<path d="M7 3H4a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V9M9 3h4v4m0-4L7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const ICON_SOURCE: Icon = Icon {
+    name: "wa-source", view: 16.,
+    body: r#"<path d="M5.5 5 2.5 8l3 3m5-6 3 3-3 3m-1-7-3 8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+const ICON_PREVIEW: Icon = Icon {
+    name: "wa-preview", view: 16.,
+    body: r#"<path d="M1.5 8S3.8 4 8 4s6.5 4 6.5 4S12.2 12 8 12 1.5 8 1.5 8Z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/>"#,
+};
+
+fn viewer_action<S: 'static>(
+    key: &str, label: &str, glyph: &'static Icon, active: bool, c: &ThemeColors,
+    press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
+    let button = header_action(key, label, label.to_owned(), glyph, None, 24., c, press);
+    if active { button.fill(c.active) } else { button }
+}
+
+fn reference_action<S: 'static>(
+    key: &str, path: &str, project: &str, c: &ThemeColors,
+    get_mut: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    let reference = format!("`{path}` in {project}");
+    viewer_action(key, "Reference in message", &ICON_CHAT, false, c,
+        move |s: &mut S, _| get_mut(s).reference(reference.clone()))
+}
+
 fn txt(value: impl Into<String>, font: TextStyle, color: Color) -> El {
     text(value.into()).font(font).color(color)
 }
@@ -543,7 +581,7 @@ fn top_tab_bar<S: 'static>(
             height,
             c,
             move |s: &mut S, _| {
-                get_mut(s).bench.toggle_expanded();
+                get_mut(s).toggle_expanded();
             },
         ));
     }
@@ -1191,7 +1229,6 @@ fn file_viewer_pane<S: 'static>(
     let mut header = row()
         .key("file-viewer-header")
         .w_full()
-        .flex_wrap()
         .px(10.)
         .py(6.)
         .gap(6.)
@@ -1199,55 +1236,37 @@ fn file_viewer_pane<S: 'static>(
         .border_sides([0., 0., 1., 0.], c.edge_soft);
 
     if narrow && !standalone {
-        header = header.child(chip_button(
-            "file-back-to-list",
-            "← Files",
-            false,
-            c,
-            move |s: &mut S| get_mut(s).clear_selected_file(tab_id),
-        ));
+        header = header.child(viewer_action("file-back-to-list", "Back to files", &icons::CHEVRON_LEFT, false, c,
+            move |s: &mut S, _| get_mut(s).clear_selected_file(tab_id)));
     }
-
-    header = header.child(
-        txt(selected_path, LABEL, c.text)
-            .single_line()
-            .grow(1.)
-            .min_w(0.),
-    );
-
+    header = header.child(txt(selected_path, LABEL, c.text)
+        .key("file-viewer-path").truncate_head().help(selected_path.clone())
+        .grow(1.).shrink().min_w(0.));
+    let mut actions = row().key("file-viewer-actions").gap(2.).items_center();
     if is_md {
-        header = header.child(chip_button(
-            "file-toggle-md",
-            if p.render_markdown { "Source" } else { "Preview" },
-            false,
-            c,
-            move |s: &mut S| get_mut(s).toggle_markdown(tab_id),
-        ));
+        let (label, glyph) = if render_markdown { ("Show source", &ICON_SOURCE) } else { ("Show preview", &ICON_PREVIEW) };
+        actions = actions.child(viewer_action("file-toggle-md", label, glyph, false, c,
+            move |s: &mut S, _| get_mut(s).toggle_markdown(tab_id)));
     }
     if !render_markdown {
-        header = header.child(chip_button(
-            "file-toggle-wrap",
-            if p.wrap_lines { "Wrap: On" } else { "Wrap: Off" },
-            p.wrap_lines,
-            c,
-            move |s: &mut S| get_mut(s).toggle_wrap(tab_id),
-        ));
+        let label = if p.wrap_lines { "Turn line wrap off" } else { "Turn line wrap on" };
+        actions = actions.child(viewer_action("file-toggle-wrap", label, &ICON_WRAP, p.wrap_lines, c,
+            move |s: &mut S, _| get_mut(s).toggle_wrap(tab_id)));
     }
-
-    let reload_path = selected_path.clone();
-    header = header.child(chip_button("file-viewer-refresh", "Refresh", false, c,
-        move |s: &mut S| get_mut(s).open_file(tab_id, &reload_path)));
     if !standalone {
         let path = selected_path.clone();
-        header = header.child(chip_button("file-open-new-tab", "Open in new tab", false, c,
-            move |s: &mut S| get_mut(s).open_file_tab(tab_id, &path)));
+        actions = actions.child(viewer_action("file-open-new-tab", "Open in new tab", &ICON_NEW_TAB, false, c,
+            move |s: &mut S, _| get_mut(s).open_file_tab(tab_id, &path)));
     }
-    header = header.child(project_tools::reference_button(
-        "file-reference", selected_path, &p.project_title, c, get_mut
-    ));
+    actions = actions.child(reference_action("file-reference", selected_path, &p.project_title, c, get_mut));
     if let Some(content) = p.file_content.as_ref().and_then(|file| file.text.clone()) {
-        header = header.child(project_tools::copy_button::<S>("file-copy", "Copy file", content, c));
+        actions = actions.child(viewer_action("file-copy", "Copy file", &ICON_COPY, false, c,
+            move |_: &mut S, tx| tx.copy(content.clone())));
     }
+    let reload_path = selected_path.clone();
+    actions = actions.child(viewer_action("file-viewer-refresh", "Refresh file", &ICON_REFRESH, false, c,
+        move |s: &mut S, _| get_mut(s).open_file(tab_id, &reload_path)));
+    let header = header.child(actions);
 
     let body = col()
         .key("file-viewer-body")
@@ -1377,19 +1396,27 @@ fn changes_view<S: 'static>(
         };
         controls = controls.child(txt(meta.clone(), META, c.muted).truncate().help(meta).shrink().min_w(0.));
     }
-    controls = controls.child(el().grow(1.)).child(
-        el().key("changes-refresh")
-            .size(24., 24.)
-            .center()
-            .radius(6.)
-            .role("button")
-            .label("Refresh changes")
-            .cursor(Cursor::Pointer)
-            .focusable(true)
-            .hover_fill(c.hover)
-            .on_press(move |s: &mut S| get_mut(s).refresh_changes(tab_id))
-            .child(icon(&ICON_REFRESH, 12.5).color(c.muted)),
-    );
+    let mut actions = row().key("diff-viewer-actions").gap(2.).items_center();
+    if let Some(path) = &p.selected_change {
+        if !p.changes_files.iter().any(|file| file.path == *path && file.status == "deleted") {
+            let path = path.clone();
+            actions = actions.child(viewer_action("diff-open-file", "Open file", &ICON_FILE, false, c,
+                move |s: &mut S, _| get_mut(s).open_change_file(tab_id, &path)));
+        }
+        actions = actions.child(reference_action("diff-reference", path, &p.project_title, c, get_mut));
+        if let Some(diff) = &p.change_diff {
+            let label = if p.wrap_lines { "Turn line wrap off" } else { "Turn line wrap on" };
+            let diff = diff.clone();
+            actions = actions
+                .child(viewer_action("diff-toggle-wrap", label, &ICON_WRAP, p.wrap_lines, c,
+                    move |s: &mut S, _| get_mut(s).toggle_wrap(tab_id)))
+                .child(viewer_action("diff-copy", "Copy diff", &ICON_COPY, false, c,
+                    move |_: &mut S, tx| tx.copy(diff.clone())));
+        }
+    }
+    actions = actions.child(viewer_action("changes-refresh", "Refresh changes", &ICON_REFRESH, false, c,
+        move |s: &mut S, _| get_mut(s).refresh_changes(tab_id)));
+    controls = controls.child(el().grow(1.)).child(actions);
 
     let list_pane = changes_list_pane(tab_id, p, c, get_mut);
     let diff_pane = diff_viewer_pane(tab_id, p, c, narrow, get_mut);
@@ -1526,8 +1553,6 @@ fn diff_viewer_pane<S: 'static>(
             .child(txt("Select a changed file to inspect its diff.", BODY, c.muted));
     };
 
-    let open_path = path.clone();
-    // The path has a line of its own, so the actions below never run over it in a slim pane.
     let mut title = row()
         .key("diff-viewer-title")
         .w_full()
@@ -1555,43 +1580,13 @@ fn diff_viewer_pane<S: 'static>(
     {
         title = title.child(change_counts(a, d, c));
     }
-    let can_open = !p.changes_files.iter().any(|file| file.path == *path && file.status == "deleted");
-    let mut actions = row()
-        .key("diff-viewer-actions")
-        .w_full()
-        .flex_wrap()
-        .gap(4.)
-        .items_center();
-    if can_open {
-        actions = actions.child(chip_button(
-            "diff-open-file",
-            "Open file",
-            false,
-            c,
-            move |s: &mut S| get_mut(s).open_change_file(tab_id, &open_path),
-        ));
-    }
-    actions = actions.child(project_tools::reference_button("diff-reference", path, &p.project_title, c, get_mut));
-    if let Some(diff) = &p.change_diff {
-        actions = actions
-            .child(chip_button(
-                "diff-toggle-wrap",
-                if p.wrap_lines { "Wrap: On" } else { "Wrap: Off" },
-                p.wrap_lines,
-                c,
-                move |s: &mut S| get_mut(s).toggle_wrap(tab_id),
-            ))
-            .child(project_tools::copy_button::<S>("diff-copy", "Copy diff", diff.clone(), c));
-    }
     let header = col()
         .key("diff-viewer-header")
         .w_full()
         .px(10.)
         .py(6.)
-        .gap(6.)
         .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(title)
-        .child(actions);
+        .child(title);
 
     let body = col()
         .key("diff-viewer-body")

@@ -32,7 +32,7 @@ ${T3_CODE_ORCHESTRATION_SECTIONS.join("\n\n")}
 `;
 
 export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_URL
-  ? "Tot browser tools are tot_browser_*. Use the authenticated device/host binding; no silent device fallback. Prefer semantic refs and bounded text snapshots; request images only for visual evidence. A timeout is not cancellation or proof an action failed. html_preview checks HTML; html_render publishes it."
+  ? "For public information, use the available web search or fetch tool first. Use tot_browser_* when web search or fetch cannot retrieve the needed evidence, or when the user requests the browser or a website interaction. Use the authenticated device/host binding; no silent device fallback. Prefer semantic refs and bounded text snapshots; request images only for visual evidence. A timeout is not cancellation or proof an action failed. html_preview checks HTML; html_render publishes it."
   : `
 
 ## T3 Code browser

@@ -222,6 +222,145 @@ fn paired_scope_and_approved_origin_are_validated() {
 }
 
 #[test]
+fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
+    for (size, embedded) in [((1180., 500.), false), ((600., 480.), false), ((390., 844.), true)] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.catalog.personas.push(serde_json::from_value(json!({
+            "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true,
+            "threads": [{"threadId": "persona-routine", "title": "Scheduled review", "working": true}]
+        })).unwrap());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        if embedded {
+            press(&mut rt, "open-channels");
+            settle(&mut rt);
+        }
+        if find(&rt, "open-personas").is_none() {
+            press(&mut rt, "sidebar-toggle");
+            settle(&mut rt);
+        }
+        assert!(find(&rt, "persona/reviewer").is_none());
+        assert!(find(&rt, "persona/editor").is_none());
+        press(&mut rt, "open-personas");
+        settle(&mut rt);
+        let [px, py, pw, ph] = find(&rt, "persona-directory").unwrap();
+        assert!(px >= 0. && px + pw <= size.0 && py + ph <= size.1, "directory outside the window: {px}, {py}, {pw}, {ph}");
+        for key in ["persona/editor", "persona/reviewer"] {
+            let [x, y, w, h] = find(&rt, key).unwrap();
+            assert!(x >= px && x + w <= px + pw && y >= py && y + h <= py + ph && h >= 48.);
+        }
+        assert!(find(&rt, "message").is_none());
+        press(&mut rt, "persona/reviewer");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
+        assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-thread"));
+        assert!(find(&rt, "message").is_some());
+        if !embedded {
+            let [_, y, _, h] = find(&rt, "conversation-header").unwrap();
+            for key in ["conversation-persona-mark", "conversation-title", "conversation-meta"] {
+                let [_, child_y, _, child_h] = find(&rt, key).unwrap();
+                assert!((child_y + child_h / 2. - y - h / 2.).abs() <= 1., "{key} off center at {}", size.0);
+            }
+        }
+        if embedded {
+            press(&mut rt, "open-channels");
+            settle(&mut rt);
+        }
+        if find(&rt, "open-personas").is_none() {
+            press(&mut rt, "sidebar-toggle");
+            settle(&mut rt);
+        }
+        press(&mut rt, "open-flight");
+        settle(&mut rt);
+        press(&mut rt, "flight-persona/persona-routine");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: Some("persona-routine".into()) });
+        assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-routine"));
+        assert!(!rt.state.in_flight);
+    }
+}
+
+#[test]
+fn persona_directory_scrolls_without_displacing_the_split_work_area() {
+    let mut s = state("http://127.0.0.1:1", false);
+    for n in 0..14 {
+        s.catalog.personas.push(serde_json::from_value(json!({
+            "id": format!("persona-{n}"), "name": format!("Persona {n}")
+        })).unwrap());
+    }
+    let mut rt = Runtime::new(s, view, (1400., 480.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "work-area");
+    settle(&mut rt);
+    press(&mut rt, "open-personas");
+    settle(&mut rt);
+    let directory = find(&rt, "persona-directory").unwrap();
+    let work_area = find(&rt, "work-area-page").unwrap();
+    assert!(directory[0] + directory[2] <= work_area[0]);
+    let [x, y, w, h] = find(&rt, "persona-directory-scroll").unwrap();
+    assert!(!rt.scroll_at_bottom("persona-directory-scroll").unwrap());
+    rt.wheel(x + w / 2., y + h / 2., -1200.);
+    settle(&mut rt);
+    assert!(rt.scroll_at_bottom("persona-directory-scroll").unwrap());
+    let [_, last_y, _, last_h] = find(&rt, "persona/persona-13").unwrap();
+    assert!(last_y >= y && last_y + last_h <= y + h);
+    press(&mut rt, "persona/persona-13");
+    assert_eq!(rt.state.page, Page::Persona { id: "persona-13".into(), thread: None });
+}
+
+#[test]
+fn agent_chat_shows_inline_images_using_the_exact_host_message() {
+    for (page, message_id) in [(Page::Main, "reply"), (Page::Project("project".into()), "bot-thread:reply")] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request = line.split_whitespace().nth(1).unwrap();
+            let uri = reqwest::Url::parse(&format!("http://localhost{request}")).unwrap();
+            assert_eq!(uri.path(), "/api/media");
+            let args: std::collections::HashMap<_, _> = uri.query_pairs().into_owned().collect();
+            assert_eq!(args["messageId"], message_id);
+            assert_eq!(args["src"], "/tmp/finished-ui.png");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+            }
+            let png = rune::FramePixels {
+                width: 64, height: 32, scale: 1., rgba: vec![255; 64 * 32 * 4].into(),
+            }.to_png().unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", png.len()).unwrap();
+            stream.write_all(&png).unwrap();
+        });
+        let mut s = state(&endpoint, false);
+        s.page = page;
+        s.next_read = f64::MAX;
+        s.messages = vec![serde_json::from_value(json!({
+            "id": "reply", "role": "assistant", "text":
+                "Finished UI\n\n![Screenshot](/tmp/finished-ui.png)\n\n![Remote](https://example.test/tracking.png)"
+        })).unwrap()];
+        let mut rt = Runtime::new(s, view, (1000., 680.), Env::new(true, 1.));
+        workspace_view::chat_media::load_visible(&mut rt.state);
+        let start = Instant::now();
+        while !workspace_view::chat_media::poll(&mut rt.state) {
+            assert!(start.elapsed().as_secs() < 5, "image did not load");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        settle(&mut rt);
+        assert!(rt.state.media.inline_images.values().any(|v| v.as_ref().is_some_and(|image| image.is_ready())),
+            "{message_id}: host image did not decode");
+        let screenshot = rt.elements().into_iter()
+            .find(|e| e.role == "image" && e.label.as_deref() == Some("Screenshot")).unwrap();
+        assert_eq!([screenshot.rect[2], screenshot.rect[3]], [64., 32.], "{message_id}: decoded image must render at its intrinsic size");
+        assert_eq!(rt.state.media.inline_images.len(), 1);
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn narrow_layout_opens_worker_and_returns_to_its_project() {
     let mut rt = Runtime::new(
         state("http://127.0.0.1:1", true),
@@ -1153,12 +1292,12 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
     // Close, minimise and zoom at (16, 19), 14pt on a 23pt pitch.
     let lights = [12., 15., 68., 22.];
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Project("project".into());
+    let s = state("http://127.0.0.1:1", false);
     let mut rt = Runtime::new(s, view, (495., 760.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.set_titlebar_inset(76.);
     let check = |rt: &Runtime<State>, scene: &str| {
+        assert!(find(rt, "open-channels").is_none(), "{scene}: redundant Channels button");
         for e in rt.elements() {
             if e.role == "button" {
                 assert!(!overlaps(e.rect, lights), "{scene}: {:?} {:?} under the lights", e.key, e.rect);
@@ -1166,14 +1305,18 @@ fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
         }
     };
     settle(&mut rt);
-    check(&rt, "project");
-    press(&mut rt, "open-channels");
+    check(&rt, "main chat");
+    press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     assert!(rt.state.sidebar);
     check(&rt, "channels");
     rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
     settle(&mut rt);
     assert!(!rt.state.sidebar);
+    rt.state.page = Page::Project("project".into());
+    rt.invalidate();
+    settle(&mut rt);
+    check(&rt, "project");
     press(&mut rt, "sidebar-toggle");
     settle(&mut rt);
     press(&mut rt, "open-flight");
@@ -2558,4 +2701,38 @@ fn team_worker_timer_sits_below_the_title_and_actions() {
             assert_eq!(rt.state.page, Page::Project("project".into()));
         }
     }
+}
+
+#[test]
+fn local_host_startup_retries_and_opens_chat_in_the_same_runtime() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc};
+
+    let mut state = state("http://127.0.0.1:1", false);
+    let calls = AtomicUsize::new(0);
+    state.local_startup = Some(local_startup::Startup::new(move || {
+        if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            Err("Host not ready".into())
+        } else {
+            Ok(())
+        }
+    }));
+    let (send, wakes) = mpsc::channel();
+    let mut rt = Runtime::new(state, view, (620., 520.), Env::new(true, 1.));
+    rt.poll = Some(poll);
+    rt.frame(0.);
+    assert!(find(&rt, "local-host-startup").is_some());
+    assert!(find(&rt, "message").is_none());
+    rt.state.local_startup.as_mut().unwrap().start(Arc::new(move || { let _ = send.send(()); }));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.frame(0.1);
+    assert!(find(&rt, "retry-local-host").is_some());
+    assert!(find(&rt, "message").is_none());
+
+    press(&mut rt, "retry-local-host");
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.frame(0.2);
+    assert!(rt.state.local_startup.is_none());
+    settle(&mut rt);
+    assert!(find(&rt, "local-host-startup").is_none());
+    assert!(find(&rt, "message").is_some());
 }

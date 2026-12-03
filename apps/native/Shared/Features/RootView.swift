@@ -37,6 +37,7 @@ struct RootView: View {
                         close: { setChannelsOpen(false) },
                         retry: { runeUnavailable = nil; store.reconnect() },
                         main: { setChannelsOpen(false); showChat() },
+                        inFlight: { setChannelsOpen(false); section = .inFlight },
                         usage: { setChannelsOpen(false); section = .limits },
                         settings: { setChannelsOpen(false); section = .settings },
                         openChannel: { channel in setChannelsOpen(false); channelThread = channel }
@@ -381,8 +382,9 @@ struct RootView: View {
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
         case .settings: SettingsView()
-        case .threads:
-            ThreadsView().navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+        case .threads, .inFlight:
+            ThreadsView(inFlightOnly: selected == .inFlight)
+                .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         case .terminals: AgentTerminalsView()
         case .limits: UsageLimitsView()
         }

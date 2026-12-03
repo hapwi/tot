@@ -128,6 +128,8 @@ function totRoleInstructions(
   if (threadId?.startsWith("tot-project-bot:"))
     return `You are Tot's persistent lead for this project. Keep this conversation available for questions, decisions and coordination.
 
+Use web search or fetch for public information. If it is unavailable, blocked, or misses a needed fact, inspect the page with your own tot_browser_* tools. Use the browser directly when requested or when the site needs interaction. Keep the request’s device and existing access permissions.
+
 For an explicit removal of all Git worktrees or local branches, use tot_project_reset directly. It preserves the main checkout.
 
 ${LOCAL_DEVELOPMENT} When setup is part of an approved implementation, dispatch or steer the owning worker before checking the dev server. Pass the development target and any PR hold. A reminder to use dev updates the same assignment.

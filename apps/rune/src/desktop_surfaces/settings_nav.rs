@@ -77,7 +77,6 @@ macro_rules! glyph {
 const MEMORY: Icon = glyph!("settings-memory", r#"<path d="M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2V4ZM5 17h14M9 8h6m-6 4h4"/>"#);
 const APPEARANCE: Icon = glyph!("settings-appearance", r#"<circle cx="12" cy="12" r="9"/><path d="M12 3v18M15 7l3-3m-3 7 5-5m-5 9 6-6m-6 10 6-6"/>"#);
 const PROJECTS: Icon = glyph!("settings-projects", r#"<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>"#);
-const PERSONAS: Icon = glyph!("settings-personas", r#"<circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0M17 5a3 3 0 0 1 0 6m0 3a5 5 0 0 1 4 5"/>"#);
 const ROUTINES: Icon = glyph!("settings-routines", r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#);
 const PROVIDERS: Icon = glyph!("settings-providers", r#"<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M8 1v4m8-4v4M8 19v4m8-4v4M1 8h4m-4 8h4m14-8h4m-4 8h4"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#);
 const APPS: Icon = glyph!("settings-apps", r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 10v4m4-6v8m4-6v4"/>"#);
@@ -90,7 +89,7 @@ fn tab_icon(tab: SettingsTab) -> &'static Icon {
         SettingsTab::Memory => &MEMORY,
         SettingsTab::Appearance => &APPEARANCE,
         SettingsTab::Projects => &PROJECTS,
-        SettingsTab::Personas => &PERSONAS,
+        SettingsTab::Personas => &icons::PERSONAS,
         SettingsTab::Routines => &ROUTINES,
         SettingsTab::Hapstack => &icons::HAPSTACK,
         SettingsTab::Providers => &PROVIDERS,

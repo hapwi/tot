@@ -994,7 +994,7 @@ fn mini_chat_frame_and_split_widths_stay_in_bounds() {
     use rune::Phase;
     let area = [900., 640.];
     let mut m = MiniChat::default();
-    assert!(m.open, "full Work area shows the mini chat until hidden");
+    assert!(!m.open, "mini chat stays closed until opened");
     // Bottom-right by default, 384 × 460, 10pt from the edges.
     assert_eq!(m.frame(area), [506., 170., 384., 460.]);
     // A drag moves it and stays inside, below the tab strip.
@@ -1122,10 +1122,12 @@ fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
         && (handle[0] + handle[2] - bench[0]).abs() <= 1.,
         "resizing stays in the gutter: {handle:?} between {conversation:?} and {bench:?}");
 
-    // ⌘⇧B expands: the Work area fills the panel and the same conversation floats over it.
+    // Expanding does not pop open the mini chat. It is available on request.
     rt.key(chord('b', true));
     settle_app(&mut rt);
-    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
+    assert!(rt.state.work_area_state.bench.expanded && !on(&rt, "mini-chat"));
+    assert_eq!(rt.state.browser.occluder(), None);
+    click_app(&mut rt, "work-area-mini-chat-toggle");
     assert!(on(&rt, "mini-chat-header") && on(&rt, "transcript") && on(&rt, "message"));
     assert_eq!(rt.state.editor.text, "half-written reply");
     let [x, y, w, h] = rt.state.browser.occluder().expect("the page makes room for the chat");
@@ -1176,6 +1178,8 @@ fn mini_chat_uses_the_main_thread_and_restores_the_project_draft() {
     assert_eq!(rt.state.page, project);
 
     click_app(&mut rt, "work-area-size-toggle");
+    assert!(!on(&rt, "mini-chat"));
+    click_app(&mut rt, "work-area-mini-chat-toggle");
     assert!(on(&rt, "mini-chat"));
     assert_eq!(rt.state.page, crate::Page::Main);
     assert_eq!(rt.state.editor.text, "main draft");
@@ -1242,11 +1246,11 @@ fn click_app(rt: &mut Runtime<crate::State>, key: &str) {
 
 #[test]
 fn narrower_windows_show_one_view_at_a_time() {
-    // Below the split width the Work area fills the panel with the mini chat; no expand control.
+    // Below the split width the Work area fills the panel; mini chat remains opt-in.
     let mut rt = app(900.);
     rt.key(chord('e', false));
     settle_app(&mut rt);
-    assert!(on(&rt, "work-area-page") && on(&rt, "mini-chat") && !on(&rt, "work-area-size-toggle"));
+    assert!(on(&rt, "work-area-page") && !on(&rt, "mini-chat") && !on(&rt, "work-area-size-toggle"));
     rt.key(chord('b', true));
     assert!(!rt.state.work_area_state.bench.expanded);
 
@@ -1335,7 +1339,9 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     assert!(over[1].0[0] > over[19].0[0] + 100. && over.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[0] < 300.)),
         "the conversation stays in place under the sliding panel");
     settle_app(&mut rt);
-    assert!(on(&rt, "mini-chat"), "then it moves into the mini chat");
+    assert!(!on(&rt, "mini-chat"), "expansion keeps mini chat closed");
+    click_app(&mut rt, "work-area-mini-chat-toggle");
+    assert!(on(&rt, "mini-chat"), "the conversation moves into mini chat only when opened");
     rt.key(chord('e', false));
     let out = frames(&mut rt, 20, "expanded close");
     assert!(out[19].0[0] > out[1].0[0] + 100. && out.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[2] > 0.99)),

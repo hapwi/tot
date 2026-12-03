@@ -1132,12 +1132,12 @@ export class PersonaThreads {
 
   private observeProjectWorkerActivity(item: ShellEvent) {
     const observeBot = (thread: ShellThread) => {
-      if (!thread.id.startsWith("tot-project-bot:")) return false;
       const owner = this.actAs.threadOwner(thread.id);
-      if (!owner?.projectBot || owner.projectId !== thread.projectId) return false;
+      if (!owner || (owner.projectBot && owner.projectId !== thread.projectId)) return false;
       const reply = thread.latestVisibleMessage;
       const replyChanged = !thread.activeRunId && reply?.role === "assistant" &&
         this.recordProjectReply(thread.id, reply.id, reply.updatedAt);
+      if (!owner.projectBot) return replyChanged;
       const status = thread.activityRunStatus ?? thread.status;
       const state = status === "running" ? "working" : status === "waiting" ? "waiting" : "idle";
       const queued = awaitingProjectRunStart(status) || thread.status === "queued";
@@ -1350,9 +1350,9 @@ export class PersonaThreads {
         const projection = await read(threadId);
         if (projection?.thread?.id !== threadId || (bot.projectBot && projection.thread.projectId !== bot.projectId))
           continue;
+        const reply = projection.messages.findLast(m => m.role === "assistant" && !m.streaming && (m.text.trim() || m.attachments?.length));
+        if (reply && this.recordProjectReply(threadId, reply.id, reply.updatedAt)) this.actAs.changed();
         if (bot.projectBot) {
-          const reply = projection.messages.findLast(m => m.role === "assistant" && !m.streaming && (m.text.trim() || m.attachments?.length));
-          if (reply && this.recordProjectReply(threadId, reply.id, reply.updatedAt)) this.actAs.changed();
           this.deferredProjectResults.delete(threadId);
           await this.relayCompletedWorkerResults(bot, projection);
         }
