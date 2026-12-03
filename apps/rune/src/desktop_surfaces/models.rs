@@ -386,8 +386,6 @@ pub struct UsageLimitsSnapshot {
     pub accounts: Vec<UsageAccount>,
     #[serde(default)]
     pub notices: Vec<UsageNotice>,
-    #[serde(default)]
-    pub links: Vec<ExternalUsageLink>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -452,15 +450,6 @@ impl UsageNotice {
             _ => Some(msg.to_owned()),
         }
     }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalUsageLink {
-    #[serde(default)]
-    pub driver: Option<String>,
-    pub label: String,
-    pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

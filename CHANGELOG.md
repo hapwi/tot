@@ -8,7 +8,7 @@ Candidate: 0.83.0
 - Floating chat stays visible and interactive at the same position over native Mac browser tabs when moved or minimized.
 - Keep Work area open alongside chat or In flight. Attach file references to drafts and browse recently used projects.
 - The Rune composer shows the selected provider and model, with favorites, access and model options in the picker. Chat has more room and reports delivery failures inline.
-- Refreshed provider settings, usage meters, inset controls, empty states and project changes. Appearance saves use a toast.
+- Refreshed provider settings, usage meters, inset controls, empty states and project changes. Usage now focuses on quotas, reset credits and account notices. Appearance saves use a toast.
 - Settings can check and coordinate updates for the desktop and connected Tot hosts.
 
 ## 0.82.0 - 2026-12-03

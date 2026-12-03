@@ -1,5 +1,4 @@
 import {
-  collectExternalUsageLinks,
   collectLimitAccounts,
   collectLimitNotices,
   usageSnapshotAt,
@@ -101,7 +100,6 @@ export function usageVisualView(visual: UsageVisualSnapshot, now: number) {
   const accounts = collectLimitAccounts(current);
   const notices = collectLimitNotices(current);
   const pools = collectLimitPools(accounts, readAt);
-  const links = collectExternalUsageLinks(visual.snapshot);
   let firstReset = Infinity;
   for (const account of accounts) {
     for (const window of account.limits.windows) {
@@ -119,10 +117,9 @@ export function usageVisualView(visual: UsageVisualSnapshot, now: number) {
     readAt,
     pools,
     notices,
-    links,
     historical: now >= ageAt || resetSince,
     nextLabelChange,
     resetSince,
-    empty: pools.length === 0 && notices.length === 0 && links.length === 0,
+    empty: pools.length === 0 && notices.length === 0,
   };
 }

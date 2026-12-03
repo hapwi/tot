@@ -418,18 +418,6 @@ fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_c
             credit_id: Some("cred-1".into()),
         }],
         notices: vec![],
-        links: vec![
-            ExternalUsageLink {
-                driver: None,
-                label: "Claude Usage Portal".into(),
-                url: "https://claude.ai/settings/usage".into(),
-            },
-            ExternalUsageLink {
-                driver: None,
-                label: "Bad Link".into(),
-                url: "javascript:alert(1)".into(),
-            },
-        ],
     });
 
     let mut rt = Runtime::new(
@@ -442,12 +430,6 @@ fn usage_reset_credit_requires_confirmation_allows_cancel_and_posts_only_after_c
         Env::new(false, 1.),
     );
     rt.frame(0.);
-
-    // Portal link button is present for valid HTTPS URL.
-    assert!(rt
-        .elements()
-        .iter()
-        .any(|el| el.key.as_deref() == Some("usage-portal-open-0")));
 
     // 1. Clicking "Use reset" MUST open confirmation and MUST NOT POST yet.
     click_key(&mut rt, "usage-redeem-acct-1");

@@ -30,7 +30,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { ProviderIcon } from "@/components/provider-icon";
 import {
-  ArrowUpRightIcon,
   ChevronDownIcon,
   GaugeIcon,
   RefreshCwIcon,
@@ -45,7 +44,6 @@ import { providerLabel } from "@/lib/provider-label";
 import { cn } from "@/lib/utils";
 import type { ChatRpc } from "@/lib/chat/rpc";
 import {
-  collectExternalUsageLinks,
   collectLimitAccounts,
   collectLimitNotices,
   usageSnapshotAt,
@@ -794,15 +792,13 @@ export function UsageView({
     const current = usageSnapshotAt(snapshot, now);
     const pools = collectLimitPools(collectLimitAccounts(current), now);
     const notices = collectLimitNotices(current);
-    const links = collectExternalUsageLinks(snapshot);
     const drivers = [
       ...new Set([
         ...pools.map((pool) => pool.driver),
         ...notices.flatMap((notice) => (notice.driver ? [notice.driver] : [])),
-        ...links.map((link) => link.driver),
       ]),
     ];
-    return { pools, notices, links, drivers };
+    return { pools, notices, drivers };
   }, [snapshot, now]);
 
   const drivers = view?.drivers ?? [];
@@ -853,7 +849,6 @@ export function UsageView({
   const pools = view?.pools.filter((pool) => !hidden.has(pool.driver)) ?? [];
   const notices =
     view?.notices.filter((notice) => !notice.driver || !hidden.has(notice.driver)) ?? [];
-  const links = view?.links.filter((link) => !hidden.has(link.driver)) ?? [];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -959,7 +954,7 @@ export function UsageView({
                   {status}
                 </p>
               ) : null}
-              {pools.length === 0 && notices.length === 0 && links.length === 0 ? (
+              {pools.length === 0 && notices.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   {drivers.length > 0 && shown.length === 0
                     ? "Every provider is filtered out."
@@ -975,7 +970,7 @@ export function UsageView({
                   busyKey={busyKey}
                 />
               ))}
-              <LimitExtras links={links} notices={notices} />
+              <LimitNotices notices={notices} />
             </>
           )}
         </div>
@@ -984,57 +979,27 @@ export function UsageView({
   );
 }
 
-/** What bars cannot show: external usage pages and stale, failed or missing reads. */
-export function LimitExtras({
-  links,
-  notices,
-}: {
-  links: ReturnType<typeof collectExternalUsageLinks>;
-  notices: readonly LimitNotice[];
-}) {
+export function LimitNotices({ notices }: { notices: readonly LimitNotice[] }) {
+  if (!notices.length) return null;
   return (
-    <>
-      {links.map((link) => (
-        <section
-          key={`${link.driver}:${link.url}`}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 p-4"
+    <ul className="flex flex-col gap-2 rounded-xl border border-border/60 p-4 text-xs">
+      {notices.map((notice) => (
+        <li
+          key={`${notice.subject}:${notice.message}`}
+          className="flex items-start gap-2 text-muted-foreground"
         >
-          <div className="min-w-0 flex-1 space-y-1">
-            <h2 className="text-sm font-medium">{link.label}</h2>
-            <p className="text-xs break-words text-muted-foreground">{link.accounts.join(", ")}</p>
-            {link.message ? (
-              <p className="max-w-xl text-xs text-muted-foreground">{link.message}</p>
-            ) : null}
-          </div>
-          <Button asChild variant="ghost" size="xs">
-            <a href={link.url} target="_blank" rel="noreferrer">
-              Manage usage
-              <ArrowUpRightIcon className="size-3.5" />
-            </a>
-          </Button>
-        </section>
+          {notice.driver ? (
+            <ProviderIcon driverKind={notice.driver} className="mt-px size-3.5" />
+          ) : (
+            <TriangleAlertIcon className="mt-px size-3.5 text-amber-600 dark:text-amber-400" />
+          )}
+          <span className="min-w-0 break-words">
+            <span className="font-medium text-foreground">{notice.subject}</span>{" "}
+            {notice.message}
+          </span>
+        </li>
       ))}
-      {notices.length > 0 ? (
-        <ul className="flex flex-col gap-2 rounded-xl border border-border/60 p-4 text-xs">
-          {notices.map((notice) => (
-            <li
-              key={`${notice.subject}:${notice.message}`}
-              className="flex items-start gap-2 text-muted-foreground"
-            >
-              {notice.driver ? (
-                <ProviderIcon driverKind={notice.driver} className="mt-px size-3.5" />
-              ) : (
-                <TriangleAlertIcon className="mt-px size-3.5 text-amber-600 dark:text-amber-400" />
-              )}
-              <span className="min-w-0 break-words">
-                <span className="font-medium text-foreground">{notice.subject}</span>{" "}
-                {notice.message}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </>
+    </ul>
   );
 }
 
