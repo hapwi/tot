@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.84.3
+
 - Unblock host updates when an idle session has an orphaned unconfirmed routine notification receipt, and retire stale orphaned uncertain tool-result receipts on reconcile.
 - Detect when a Linux desktop window shares the local host with a background hosting updater session so Settings › Updates shows one unified computer card with real hostnames across the fleet instead of conflicting "This desktop" and "Hosting computer" cards, and recover cleanly if the local supervisor restarts mid-handshake.
 - Replace the large sidebar update status pill above Usage with a compact progress ring, loading spinner, and status indicator on the update icon beside Settings.
