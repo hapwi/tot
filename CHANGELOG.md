@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.82.0
+
 - Ask Tot to open a project, file, worker thread, or web page in the Rune window where you sent the message. Tot confirms when the requested view opens and reports if you switch away first.
 - Desktop workers can receive photos and files with or without a message. You can paste an image alongside text and download attachments from Tot-owned project and worker conversations.
 - Open a saved Brief document inside Work area, use the keyboard to open a file in its own tab, and submit a pull request comment with Command-Enter on Mac or Ctrl-Enter on Linux.
