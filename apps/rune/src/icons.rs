@@ -226,10 +226,39 @@ pub const GRID: Icon = Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.8" y="2.8" width="4.2" height="4.2" rx="1"/><rect x="9" y="2.8" width="4.2" height="4.2" rx="1"/><rect x="2.8" y="9" width="4.2" height="4.2" rx="1"/><rect x="9" y="9" width="4.2" height="4.2" rx="1"/></g>"#,
 };
 
-/// Microphone for starting Live Voice from the empty composer.
+/// Microphone for starting Live Voice from the empty composer and unmuted call controls.
 pub const MIC: Icon = Icon {
     name: "mic",
     view: 16.0,
     body: r#"<rect x="5.6" y="1.9" width="4.8" height="8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
 <path d="M3.4 7.8a4.6 4.6 0 0 0 9.2 0M8 12.4V14.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+/// Muted microphone for active Live Voice controls.
+pub const MIC_OFF: Icon = Icon {
+    name: "mic-off",
+    view: 16.0,
+    body: r#"<rect x="5.6" y="1.9" width="4.8" height="8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.45"/>
+<path d="M3.4 7.8a4.6 4.6 0 0 0 7.7 3.4M8 12.4V14.3M2.4 2.4L13.6 13.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+
+/// Downward handset for ending a Live Voice call.
+pub const PHONE_OFF: Icon = Icon {
+    name: "phone-off",
+    view: 16.0,
+    body: r#"<path d="M2.2 10.1c1.6-1.5 3.6-2.2 5.8-2.2s4.2.7 5.8 2.2a.9.9 0 0 1 .1 1.2l-1 1.2a.9.9 0 0 1-1.2.1l-1.5-1.1a.8.8 0 0 1-.3-.7v-.9a7.6 7.6 0 0 0-3.8 0v.9a.8.8 0 0 1-.3.7l-1.5 1.1a.9.9 0 0 1-1.2-.1l-1-1.2a.9.9 0 0 1 .1-1.2Z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>"#,
+};
+
+/// Ascending signal bars for a connected Live Voice call.
+pub const VOICE_SIGNAL: Icon = Icon {
+    name: "voice-signal",
+    view: 16.0,
+    body: r#"<path d="M3.5 12.5V9.8M8 12.5V6.6M12.5 12.5V3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+
+/// Six-dot drag handle for the movable Live Voice overlay.
+pub const GRIP: Icon = Icon {
+    name: "grip",
+    view: 16.0,
+    body: r#"<circle cx="5.7" cy="4.2" r="1.1" fill="currentColor"/><circle cx="10.3" cy="4.2" r="1.1" fill="currentColor"/><circle cx="5.7" cy="8" r="1.1" fill="currentColor"/><circle cx="10.3" cy="8" r="1.1" fill="currentColor"/><circle cx="5.7" cy="11.8" r="1.1" fill="currentColor"/><circle cx="10.3" cy="11.8" r="1.1" fill="currentColor"/>"#,
 };

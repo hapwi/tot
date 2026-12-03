@@ -2346,6 +2346,26 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-strip")));
 }
 
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn connecting_voice_hides_waveform_and_timer_until_connected() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    let call = crate::voice::VoiceCall::connecting_fixture();
+    let snapshot = call.snapshot();
+    s.voice = Some((call, snapshot));
+    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Connecting…")));
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-waveform")));
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-mute")));
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-end") && e.label.as_deref() == Some("End call")));
+}
+
+#[cfg(not(target_os = "ios"))]
 #[test]
 fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_controls() {
     let mut s = state("http://127.0.0.1:1", false);
@@ -2356,8 +2376,33 @@ fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_control
     let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
     rt.on_key = Some(on_key);
     rt.frame(0.);
-    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
+    let elements = rt.elements();
+    let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot is speaking")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
+    let [sx, sy, sw, sh] = by_key("voice-strip").rect;
+    let inside_strip = |rect: [f32; 4]| {
+        rect[0] >= sx - 0.5
+            && rect[0] + rect[2] <= sx + sw + 0.5
+            && rect[1] >= sy - 0.5
+            && rect[1] + rect[3] <= sy + sh + 0.5
+    };
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Live Voice")));
+    assert!(
+        elements
+            .iter()
+            .filter(|e| inside_strip(e.rect))
+            .all(|e| !matches!(e.text.as_deref(), Some("You" | "Tot")))
+    );
+    for key in ["voice-header", "voice-waveform", "voice-interrupt", "voice-mute", "voice-end"] {
+        let rect = by_key(key).rect;
+        assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
+    }
+    let [mx, _, mw, _] = by_key("voice-mute").rect;
+    let [ex, _, _, _] = by_key("voice-end").rect;
+    assert!(mx + mw < ex, "mute and end controls must not overlap");
+
     rt.key(chord('b'));
     rt.frame(0.5);
     let rect = |rt: &Runtime<State>, key: &str| {

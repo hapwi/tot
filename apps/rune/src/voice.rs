@@ -27,8 +27,8 @@ const RATE: u32 = 24_000;
 const FRAME: usize = 960;
 /// Hold the microphone this long after Tot's audio stops, so its tail is not heard back.
 const ECHO_TAIL_MS: u64 = 300;
-const METER_INTERVAL: Duration = Duration::from_millis(65);
-pub const METER_BARS: usize = 9;
+const METER_INTERVAL: Duration = Duration::from_millis(55);
+pub const METER_BARS: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -125,7 +125,7 @@ struct AudioLevels {
 }
 
 fn peak_level(peak: f32) -> u8 {
-    ((peak - 0.015).max(0.).sqrt() * 140.).min(100.) as u8
+    ((peak - 0.008).max(0.).sqrt() * 165.).min(100.) as u8
 }
 
 enum Command {
@@ -141,12 +141,22 @@ pub struct VoiceCall {
 
 impl VoiceCall {
     #[cfg(test)]
+    pub(crate) fn connecting_fixture() -> Self {
+        Self {
+            shared: Arc::new(Mutex::new(Snapshot::connecting())),
+            commands: channel().0,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn connected_fixture() -> Self {
         let now = Instant::now();
         let mut state = Snapshot::connecting();
         state.connected_at = Some(now);
         state.phase = Phase::Speaking;
-        state.speaker = [0, 12, 40, 61, 32, 12, 50, 15, 0];
+        state.speaker = [
+            0, 6, 18, 34, 52, 68, 44, 24, 14, 38, 62, 76, 54, 30, 16, 42, 58, 36, 14, 0,
+        ];
         state.elapsed_seconds = Some(0);
         Self {
             shared: Arc::new(Mutex::new(state)),
@@ -635,6 +645,16 @@ mod tests {
         snapshot.phase = Phase::Closing;
         assert!(!snapshot.sample(connected + Duration::from_secs(8), 0, 0));
         assert_eq!(snapshot.elapsed_seconds, Some(3));
+    }
+
+    #[test]
+    fn peak_level_ignores_noise_floor_and_responds_to_speech() {
+        assert_eq!(peak_level(0.0), 0);
+        assert_eq!(peak_level(0.005), 0);
+        let soft = peak_level(0.02);
+        let normal = peak_level(0.08);
+        assert!(soft >= 15 && normal > soft, "soft={soft}, normal={normal}");
+        assert_eq!(peak_level(0.8), 100);
     }
 
     #[test]
