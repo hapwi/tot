@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.4.2
+## 1.4.2 - 2026-12-03
+
+GitHub published release `468411165` as Latest stable from `c128bb2a1686f0e876fe5b68d71d619d54eab339` with twelve verified assets. [Tot 1.4.2](https://github.com/hapwi/tot/releases/tag/v1.4.2)
 
 - Tot reconnects to this computer when you reopen it, even if the previous window is still shutting down. If it needs another try, you can retry in the same window without going back to setup.
 
