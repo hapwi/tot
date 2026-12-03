@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.82.0
+## 0.82.0 - 2026-12-03
+
+GitHub published release `467182224` as Latest stable from `3ee5d4f2d58a86596c73bf5d166289802ffa2398` with twelve verified assets. [Tot 0.82.0](https://github.com/hapwi/tot/releases/tag/v0.82.0)
 
 - Ask Tot to open a project, file, worker thread, or web page in the Rune window where you sent the message. Tot confirms when the requested view opens and reports if you switch away first.
 - Desktop workers can receive photos and files with or without a message. You can paste an image alongside text and download attachments from Tot-owned project and worker conversations.
