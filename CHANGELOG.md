@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.83.0
+- Opening or selecting a new browser tab displays its start screen and parks the previous webpage.
+
+## 0.83.0 - 2026-12-03
+
+GitHub published release `467233247` as Latest stable from `78b34adc98709bdb36afa587d50ba62d4f347ace` with twelve verified assets. [Tot 0.83.0](https://github.com/hapwi/tot/releases/tag/v0.83.0)
 
 - Browse repository folders on the connected host, import T3 project registrations, edit project names, icons, actions and checkout defaults, and choose eligible worktrees to remove. Tot can open the project removal confirmation in the requesting window.
 - Floating chat stays visible and interactive at the same position over native Mac browser tabs when moved or minimized.

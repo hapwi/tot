@@ -191,6 +191,8 @@ struct PendingAnnotation {
     context: String,
 }
 
+type Presentation = (TabId, [i32; 4], [Option<[i32; 4]>; 2]);
+
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
@@ -202,7 +204,7 @@ pub struct Browser {
     rect: Option<[f32; 4]>,
     panel_rect: Option<[f32; 4]>,
     scale: f32,
-    shown: Option<(TabId, [i32; 4], [Option<[i32; 4]>; 2])>,
+    shown: Option<Presentation>,
     opened: Vec<TabId>,
     pending_shortcuts: std::collections::VecDeque<Shortcut>,
     pending_cycle: Option<bool>,
@@ -390,7 +392,6 @@ impl Browser {
         if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.shown = None;
         if self.tabs.is_empty() {
             EMPTIED.with(|e| e.set(true));
         }
@@ -415,7 +416,6 @@ impl Browser {
         if index < self.tabs.len() && index != self.active {
             self.dismiss_panel();
             self.active = index;
-            self.shown = None;
             self.sync_address();
         }
     }
@@ -570,14 +570,21 @@ impl Browser {
             }
             _ => None,
         };
-        if target != self.shown {
-            match target {
-                Some((id, rect, cuts)) => self.send(Cmd::Show { id: Some(id), rect, cuts }),
-                None => self.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 2] }),
-            }
-            self.shown = target;
+        if let Some(command) = self.presentation_change(target) {
+            self.send(command);
         }
         changed
+    }
+
+    /// Preserve the last native presentation across tab changes so selecting a Rune start
+    /// page parks the previous webview, even when the new tab has no viewport to lay out.
+    fn presentation_change(&mut self, target: Option<Presentation>) -> Option<Cmd> {
+        if target == self.shown { return None; }
+        self.shown = target;
+        Some(match target {
+            Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 2] },
+        })
     }
 
     fn apply(&mut self, event: Event) {
@@ -1079,6 +1086,26 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
 mod tests {
     use super::resolve;
     use crate::browser_engine::allowed;
+
+    #[test]
+    fn switching_to_a_blank_tab_parks_the_previous_native_page() {
+        use super::{Browser, Cmd, HOME};
+        let mut browser = Browser::new();
+        browser.new_tab(HOME);
+        browser.new_tab("https://example.com");
+        let web = browser.tab().unwrap().id;
+        let visible = Some((web, [2, 8, 640, 480], [None; 2]));
+        assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
+        browser.select(0);
+        assert!(browser.active_blank());
+        assert!(matches!(browser.presentation_change(None), Some(Cmd::Show { id: None, .. })));
+        browser.select(1);
+        assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
+        browser.new_tab(HOME);
+        browser.close_tab(0);
+        assert!(browser.active_blank());
+        assert!(matches!(browser.presentation_change(None), Some(Cmd::Show { id: None, .. })));
+    }
 
     #[test]
     fn address_entry_resolves_urls_hosts_and_searches() {
