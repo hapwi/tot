@@ -221,6 +221,10 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.deepEqual(f.shellRequests[0], { projectId: "calendar", leadThreadId: "thread" });
   assert.equal(f.messages[0]?.text, "Update the calendar.");
   assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
+  const assignment = JSON.stringify(f.messages[0]?.context);
+  assert.match(assignment, /dispatch the full requested outcome to its project worker now/);
+  assert.match(assignment, /Dispatch unblocked work before asking the user/);
+  assert.match(assignment, /t3_thread_send on that same worker/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);
   assert.doesNotMatch(JSON.stringify(f.messages[0]), /Publish on Thursdays|tot-project-memory/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");

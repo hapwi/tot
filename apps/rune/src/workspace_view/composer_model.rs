@@ -15,7 +15,7 @@ const ROW_SELECTED: TextStyle = TextStyle::new(13., 500.).lh(18.);
 /// worker run on their own provider sessions, which this client can't switch, so those
 /// routes get no picker rather than one that would quietly change Tot's model instead.
 pub(crate) fn shows_picker(s: &State) -> bool {
-    !s.embedded && s.can_chat && s.page == Page::Main && s.surfaces.lead_model_data.is_some()
+    s.can_chat && s.page == Page::Main && s.surfaces.lead_model_data.is_some()
 }
 
 /// Tot's own turn in progress: its session keeps the model it started with.
@@ -33,7 +33,7 @@ fn turn_lock(s: &State) -> Option<&'static str> {
 /// The composer with its model row under it. The model list and saved prompts float above
 /// the composer as anchored popovers (see [`overlays`]), so opening one never moves the chat.
 pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) -> El {
-    if s.embedded || !s.can_chat {
+    if !s.can_chat {
         return if let Some(preview) = super::message_actions::preview(s, c) {
             col().w(width).child(preview).child(composer)
         } else { composer };
@@ -52,7 +52,7 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, composer: El) 
 /// The open composer popover (model picker or saved prompts) with its light-dismiss layer,
 /// attached at the window root so no panel clips it.
 pub(crate) fn overlays(s: &State, c: &Colors, window: (f32, f32)) -> Vec<El> {
-    if s.embedded || !s.can_chat {
+    if !s.can_chat {
         return Vec::new();
     }
     let popover = if s.stash.open {
@@ -721,17 +721,18 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
     let scroller = |node: El| col().min_h(0.).shrink().scroll(rune::ScrollSpec { stick_bottom: false }).child(node);
     let models = scroller(list).grow(1.).min_w(0.);
     let side = side_column(s, c);
+    let body_height = (window.1 - 180.).clamp(72., PICKER_H);
     let body = if wide {
-        let mut body = row().w_full().h(PICKER_H).shrink().min_h(0.).child(scroller(rail)).child(models);
+        let mut body = row().w_full().h(body_height).shrink().min_h(0.).child(scroller(rail)).child(models);
         if let Some(side) = side {
             body = body.child(scroller(side).w(SIDE_W).border_sides([0., 0., 0., 1.], c.edge_soft).fill(c.chrome));
         }
         body
     } else {
         let mut body = col().w_full().shrink().min_h(0.)
-            .child(row().w_full().h(PICKER_H * 0.6).shrink().min_h(0.).child(scroller(rail)).child(models));
+            .child(row().w_full().h(if side.is_some() { body_height * 0.6 } else { body_height }).shrink().min_h(0.).child(scroller(rail)).child(models));
         if let Some(side) = side {
-            body = body.child(scroller(side).w_full().max_h(170.).border_sides([1., 0., 0., 0.], c.edge_soft).fill(c.chrome));
+            body = body.child(scroller(side).w_full().max_h((body_height * 0.4).min(170.)).border_sides([1., 0., 0., 0.], c.edge_soft).fill(c.chrome));
         }
         body
     };
@@ -1062,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_main_desktop_conversation_offers_the_lead_model() {
+    fn main_conversation_offers_the_lead_model_on_desktop_and_phone() {
         let state = Arc::new(Mutex::new(host_state("tot-t3", "gpt-5", "[]")));
         let origin = fixture(state, Arc::new(Mutex::new(Vec::new())));
         let mut rt = runtime(&origin, Page::Main, false);
@@ -1079,9 +1080,9 @@ mod tests {
         }
         assert!(element(&rt, "composer").is_some(), "the project conversation keeps its composer");
         assert!(element(&rt, "composer-model").is_none());
-        // Nor on the embedded iPhone view, nor before the host's state has been read.
+        // The phone uses the same scoped lead model.
         let phone = runtime(&origin, Page::Main, true);
-        assert!(element(&phone, "composer-model").is_none());
+        assert!(element(&phone, "composer-model").is_some());
         rt.state.page = Page::Main;
         rt.state.surfaces.lead_model_data = None;
         rt.invalidate();

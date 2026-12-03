@@ -88,34 +88,18 @@ export function workerHapmodeGuidance(workflow: WorkflowPin) {
   return privateWorkflowGuidance(workflow) + handoff;
 }
 
-/** Accepted receipts establish initialization. The native worker retains its
- * full context through follow-ups; retain a compact engineering reminder while its pin stays the same.
- */
+/** Identity of the workflow instructions already accepted by this worker. */
+export function workerWorkflowVersion(workflow: WorkflowPin) {
+  return workflow.enabled ? JSON.stringify([workflow.bundle.commit, workflow.bundle.entryPath]) : "off";
+}
+
 export function workerWorkflowContext(
   message: string,
   workflow: WorkflowPin,
   initialized?: WorkflowPin,
   owned = false,
 ) {
-  const same =
-    initialized &&
-    initialized.enabled === workflow.enabled &&
-    (!workflow.enabled ||
-      (initialized.enabled &&
-        initialized.bundle.commit === workflow.bundle.commit &&
-        initialized.bundle.entryPath === workflow.bundle.entryPath));
-  if (same) {
-    const localHandoff = owned
-      ? "If this changes code, hand off the verified scoped local commit or the exact reason it must stay uncommitted. Preserve unrelated files and existing approval gates."
-      : null;
-    // Follow-ups stay short; the full pinned-only rule with its exact path went out on first contact.
-    const reminder = workflow.enabled
-      ? `For engineering changes, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Routine commands need no workflow.`
-      : null;
-    return [reminder, localHandoff].reduce(
-      (text, line) => (!line || text.includes(line) ? text : `${text}\n\n${line}`),
-      message,
-    );
-  }
+  if (initialized && workerWorkflowVersion(initialized) === workerWorkflowVersion(workflow))
+    return message;
   return `${message}\n\n<tot-workflow-context>\n${workerHapmodeGuidance(workflow)}\n</tot-workflow-context>\n\n${workerRole} ${owned ? ownedDelivery : externalDelivery}\n\n${workerUiGuidance}`;
 }

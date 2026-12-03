@@ -857,7 +857,10 @@ export class PersonaThreads {
       const checkoutNote = persona.selfSource
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
         : "";
-      const projectContext = [workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
+      const assignment = persona.projectBot
+        ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
+        : "";
+      const projectContext = [assignment, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
       const command =
         previous?.dispatch?.command ??

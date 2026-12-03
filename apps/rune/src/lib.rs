@@ -93,7 +93,11 @@ struct State {
     loading_mark: Latest<(Artwork, Option<rune::Image>)>,
     read_receipts: HashMap<String, String>,
     window_focused: bool,
+    phone_visible: Option<Box<dyn Fn() -> bool>>,
     next_history_read: f64,
+    chat_updates: Option<host::chat_updates::ChatUpdates>,
+    next_chat_update: f64,
+    reply_changed: bool,
     startup_cache: Option<startup_cache::StartupCache>,
     /// Project icons fetched from the host this session; cached ones still refresh once.
     fresh_marks: HashSet<String>,
@@ -358,7 +362,7 @@ impl State {
     }
 
     fn mark_visible_reply_read(&mut self) -> bool {
-        if self.embedded || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
+        if self.phone_visible.as_ref().is_some_and(|visible| !visible()) || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
             !workspace_view::conversation_shown(self) || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
         let Some((key, last)) = self.sidebar_reply() else { return false; };
         if self.read_receipts.get(key).is_some_and(|r| r == last) { return false; }
@@ -383,8 +387,8 @@ impl State {
                     self.messages.clear();
                     self.forget_earlier();
                     self.load();
-                } else if previous_reply.as_deref() != self.sidebar_reply().map(|(_, reply)| reply) && !self.history.is_pending() {
-                    self.load();
+                } else if previous_reply.as_deref() != self.sidebar_reply().map(|(_, reply)| reply) {
+                    self.reply_changed = true;
                 }
                 self.load_next_mark();
             }
@@ -662,6 +666,7 @@ impl State {
             return false;
         }
         self.editor = TextEdit::new("");
+        self.editor.focused = true;
         self.drafts.remove(&self.page);
         self.references.remove(&self.page);
         if self.page == Page::Main {
@@ -741,7 +746,7 @@ impl State {
             return false;
         }
         let target = match &self.page {
-            Page::Main if !self.embedded => {
+            Page::Main => {
                 let to = if let Some((to, body)) = workspace_view::composer_commands::leading_address(&text, &self.catalog) {
                     text = body;
                     Some(to)
@@ -756,7 +761,6 @@ impl State {
                 if text.is_empty() && !with_files { return false; }
                 to.map_or(outbox::DeliveryTarget::Main, outbox::DeliveryTarget::Addressed)
             }
-            Page::Main => outbox::DeliveryTarget::Main,
             Page::Project(id) if self.catalog.project_bots.iter().any(|c| c.id == *id) => {
                 outbox::DeliveryTarget::Project(id.clone())
             }
@@ -781,6 +785,7 @@ impl State {
         };
         let baseline = self.matching(&text);
         let direct = matches!(target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_));
+        self.outbox.ordered_delivery = self.catalog.ordered_chat_delivery;
         let id = self.outbox.enqueue_with(
             self.page.clone(),
             target,
@@ -1299,6 +1304,26 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         s.decisions.refresh_if_idle();
     }
+    if s.window_actions.visible && s.phone_visible.as_ref().is_none_or(|visible| visible()) && s.catalog.ordered_chat_delivery {
+        if s.chat_updates.is_none() && let Some(wake) = &s.wake {
+            s.chat_updates = host::chat_updates::ChatUpdates::start(s.host.clone(), wake.clone());
+        }
+    } else {
+        s.chat_updates = None;
+    }
+    if now >= s.next_chat_update && let Some(updates) = &s.chat_updates {
+        let main = !s.history.is_pending() && updates.take(host::chat_updates::MAIN);
+        let projects = !s.refresh.is_pending() && updates.take(host::chat_updates::PROJECTS);
+        if main || projects {
+            if main && s.page == Page::Main && workspace_view::conversation_shown(s) { s.load(); }
+            if projects { s.refresh_catalog(); }
+            s.next_chat_update = now + 0.25;
+        }
+    }
+    if s.reply_changed && !s.history.is_pending() {
+        s.reply_changed = false;
+        s.load();
+    }
     if now >= s.next_read {
         if !s.refresh.is_pending() {
             s.refresh_catalog();
@@ -1350,6 +1375,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .orb
         .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
+    if s.chat_updates.as_ref().is_some_and(|updates| updates.pending()) {
+        next_wake = next_wake.min(Duration::from_millis(250));
+    }
     if watch_reply { next_wake = next_wake.min(Duration::from_secs_f64(reply_interval)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
@@ -1371,12 +1399,13 @@ fn workspace(
     client: desktop_surfaces::DesktopClient,
     work_area_client: work_area_client::WorkAreaClient,
     can_answer: bool,
-    embedded: bool,
+    phone_visible: Option<Box<dyn Fn() -> bool>>,
     can_chat: bool,
     can_operate: bool,
     desktop_navigation: bool,
     hosting_here: bool,
 ) -> App<State> {
+    let embedded = phone_visible.is_some();
     let spec = AppSpec {
         fonts: APP_FONTS,
         families: APP_FAMILIES,
@@ -1422,10 +1451,9 @@ fn workspace(
         let visit_storage = if embedded { None } else {
             project_visits::ProjectVisits::for_host(&host.project_visit_identity())
         };
-        let startup = if embedded { None } else {
-            startup_cache::StartupCache::for_host(&host.cache_identity)
-        };
+        let startup = startup_cache::StartupCache::for_host(&host.cache_identity);
         let mut state = State::new(host, client, embedded, can_chat);
+        state.phone_visible = phone_visible;
         if let Some(storage) = visit_storage {
             state.visits = storage.read();
             state.visit_storage = Some(storage);
@@ -1485,7 +1513,11 @@ impl State {
             loading_mark: Latest::default(),
             read_receipts: HashMap::new(),
             window_focused: true,
+            phone_visible: None,
             next_history_read: 0.,
+            chat_updates: None,
+            next_chat_update: 0.,
+            reply_changed: false,
             startup_cache: None,
             fresh_marks: HashSet::new(),
             host,
@@ -1574,7 +1606,7 @@ pub fn run(connection: Connection) -> Result<(), String> {
         None,
     )?;
     let can_answer = decisions::can_answer_from_scopes(None, !connection.access_token.is_empty());
-    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, false, true, true, false, false).run();
+    workspace(Host::new(connection, None)?, client, work_area_client, can_answer, None, true, true, false, false).run();
     Ok(())
 }
 
@@ -1650,7 +1682,7 @@ pub fn run_desktop(reader: impl std::io::Read, hosting_here: bool) -> Result<(),
         serde_json::from_reader(reader).map_err(|_| "Could not read the Tot host connection.")?;
     let navigation = record.desktop_navigation;
     let (host, client, work_area_client, can_answer, can_chat, can_operate) = record.host()?;
-    let app = workspace(host, client, work_area_client, can_answer, false, can_chat, can_operate, navigation, hosting_here);
+    let app = workspace(host, client, work_area_client, can_answer, None, can_chat, can_operate, navigation, hosting_here);
     if hosting_here && !rune::is_headless() {
         run_hosting_window(app);
     } else {
@@ -1748,7 +1780,8 @@ impl SetupOrb {
 /// The UIKit host passes its paired connection over this in-process call on the main thread.
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize) -> *mut std::ffi::c_void {
+pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize,
+    context: *const std::ffi::c_void, is_visible: extern "C" fn(*const std::ffi::c_void) -> u8) -> *mut std::ffi::c_void {
     if data.is_null() || len == 0 || len > 65536 {
         return std::ptr::null_mut();
     }
@@ -1757,7 +1790,9 @@ pub unsafe extern "C" fn tot_rune_create(data: *const u8, len: usize) -> *mut st
         .ok()
         .and_then(|record| record.host().ok())
         .map(|(host, client, work_area_client, can_answer, can_chat, can_operate)| {
-            workspace(host, client, work_area_client, can_answer, true, can_chat, can_operate, false, false)
+            // Swift retains the coordinator until it destroys this view. Rune calls this on the UIKit thread.
+            let visible = Box::new(move || is_visible(context) != 0);
+            workspace(host, client, work_area_client, can_answer, Some(visible), can_chat, can_operate, false, false)
         })
         .map(rune::ios::view_app)
         .unwrap_or(std::ptr::null_mut())
