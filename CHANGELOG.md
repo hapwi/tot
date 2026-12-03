@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.0.0
+## 1.0.0 - 2026-12-03
+
+GitHub published release `467496845` as Latest stable from `16fd6f9b12231a6279132181dfff347e89914b98` with twelve verified assets. [Tot 1.0.0](https://github.com/hapwi/tot/releases/tag/v1.0.0)
 
 - Foundry boards, file reservations, publication queues, and the Workspace preview tab have been retired. For new work, message a project bot. It assigns native workers and can open previews from project terminals. Integrations that call Foundry tools or its preview endpoint need to switch to the native project workflow.
 - Keep chatting while Tot checks its workers or confirms an earlier message. Each message keeps its own delivery receipt.
