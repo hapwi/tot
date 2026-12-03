@@ -32,6 +32,7 @@ pub(crate) mod voice_strip {
     pub(crate) struct OverlayPosition;
     pub(super) fn can_start(_: &State) -> bool { false }
     pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
+    pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(crate) fn poll(_: &mut State) -> bool { false }
     pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
     pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
@@ -687,7 +688,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             if home_selected { NAV } else { NAV_ITEM },
             if home_selected { c.text } else { c.secondary },
         ).grow(1.))
-        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c));
+        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
+        .children(voice_strip::sidebar_call_button(s, c))
+        .hover_group();
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(56.).child(home)
     } else {

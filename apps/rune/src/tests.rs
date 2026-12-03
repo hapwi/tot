@@ -2377,6 +2377,34 @@ fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
+fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    let phone = elements.iter().find(|e| e.key.as_deref() == Some("main-call")).expect("phone in Tot chat row");
+    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start voice call with Tot")));
+    let row = find(&rt, "main").unwrap();
+    assert!(phone.rect[0] >= row[0] && phone.rect[0] + phone.rect[2] <= row[0] + row[2], "phone stays in the row");
+    press(&mut rt, "main-call");
+    assert!(rt.state.voice.is_some(), "the phone starts Live Voice");
+    assert_eq!(rt.state.page, Page::Project("project".into()), "the call leaves the page as it was");
+    rt.frame(0.);
+    assert!(find(&rt, "voice-docked").is_some());
+    assert!(find(&rt, "main-call").is_none(), "no second call while one is active");
+    press(&mut rt, "main");
+    assert_eq!(rt.state.page, Page::Main, "the row itself still opens Tot chat");
+
+    let mut s = state("http://127.0.0.1:1", false);
+    s.can_chat = false;
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "main-call").is_none(), "no phone without chat access");
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
 fn connecting_voice_hides_waveform_and_timer_until_connected() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Main;

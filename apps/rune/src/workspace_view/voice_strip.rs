@@ -121,13 +121,48 @@ pub(super) fn can_start(s: &State) -> bool {
 }
 
 pub(super) fn start(s: &mut State) {
-    if !can_start(s) {
+    if can_start(s) {
+        call_main(s);
+    }
+}
+
+/// The sidebar's Tot chat row calls the main chat from any page, without opening it.
+pub(super) fn can_call_main(s: &State) -> bool {
+    s.can_chat && s.voice.is_none()
+}
+
+fn call_main(s: &mut State) {
+    if !can_call_main(s) {
         return;
     }
     s.voice_notice = None;
+    // Tests never open the microphone or the host's voice socket.
+    #[cfg(not(test))]
     let call = VoiceCall::start(s.host.clone(), s.wake.clone());
+    #[cfg(test)]
+    let call = VoiceCall::connecting_fixture();
     let snapshot = call.snapshot();
     s.voice = Some((call, snapshot));
+}
+
+/// A phone in the Tot chat row, shown while the row is hovered or focused.
+pub(super) fn sidebar_call_button(s: &State, c: &Colors) -> Option<El> {
+    can_call_main(s).then(|| {
+        el().key("main-call")
+            .size(24., 24.)
+            .center()
+            .radius(6.)
+            .role("button")
+            .label("Start voice call with Tot")
+            .help("Start voice call")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .hover_alone()
+            .hover_fill(c.well_hover)
+            .group_opacity(0., 1.)
+            .child(glyph(&icons::PHONE, 13., c.secondary))
+            .on_press(call_main)
+    })
 }
 
 pub(crate) fn poll(s: &mut State) -> bool {

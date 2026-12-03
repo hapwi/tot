@@ -242,6 +242,13 @@ pub const MIC_OFF: Icon = Icon {
 <path d="M3.4 7.8a4.6 4.6 0 0 0 7.7 3.4M8 12.4V14.3M2.4 2.4L13.6 13.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
 
+/// Handset for starting a Live Voice call.
+pub const PHONE: Icon = Icon {
+    name: "phone",
+    view: 16.0,
+    body: r#"<path d="M4.9 2.2l1.4 2.4a.9.9 0 0 1-.2 1.1l-1 .9a8.4 8.4 0 0 0 4.3 4.3l.9-1a.9.9 0 0 1 1.1-.2l2.4 1.4a.9.9 0 0 1 .4 1.1l-.4 1.1a1.6 1.6 0 0 1-1.7 1A10.6 10.6 0 0 1 2.1 4.3a1.6 1.6 0 0 1 1-1.7l1.1-.4a.9.9 0 0 1 .7 0Z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/>"#,
+};
+
 /// Downward handset for ending a Live Voice call.
 pub const PHONE_OFF: Icon = Icon {
     name: "phone-off",
