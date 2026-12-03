@@ -49,3 +49,19 @@ test("live work updates reuse unchanged records and invalidate their saved depen
     "cursor bookkeeping does not rebuild historical records",
   );
 });
+
+test("the latest unread reply uses the same completed message as paginated history", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-reply-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const projector = new StateProjector({ store } as never);
+  for (const [index, id] of ["canonical", "work:result", "streaming", "user"].entries())
+    store.put("messages", { id, role: id === "user" ? "user" : "assistant", text: "hello",
+      work_id: "work", project_id: "__workspace__", created_at: String(index) });
+  store.set("message-source:canonical", { itemId: "item" });
+  store.set("message-source:streaming", { streaming: true });
+  assert.equal(projector.latestAssistantReplyId(), "canonical");
+  const latest = projector.messages(2);
+  assert.deepEqual(latest.messages.map(m => m.id), ["streaming", "user"]);
+  assert.deepEqual(projector.messages(2, latest.cursor).messages.map(m => m.id), ["canonical"]);
+});

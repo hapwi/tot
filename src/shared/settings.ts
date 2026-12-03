@@ -718,9 +718,11 @@ export interface Settings {
   [key: `chat-selected-project:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;
   [key: `chat-draft-context:${string}`]: NonNullable<ChatMessage["context"]>;
+  [key: `project-last-reply:${string}`]: { id: string; at: string };
   [key: `chat-intake:${string}`]: {
     delivery: "steer" | "start" | "pending";
     afterWorkId?: string;
+    observedRunId?: string;
     createdAt: string;
   };
   [key: `chat-request:${string}`]: SavedChatRequest;

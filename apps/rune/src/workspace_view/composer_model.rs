@@ -3,7 +3,7 @@
 
 use super::{Colors, selected_fill, well};
 use crate::{Page, State, activity, icons};
-use rune::{Align, Curve, Cursor, El, Easing, Key, Shadow, Side, TextStyle, Transition, col, el, icon, row, text, text_input};
+use rune::{Align, Anim, Cursor, El, Key, Shadow, Side, TextStyle, Transition, col, el, icon, row, text, text_input};
 
 const CHIP: TextStyle = TextStyle::new(12., 500.).lh(16.);
 const META: TextStyle = TextStyle::new(12., 400.).lh(16.);
@@ -82,8 +82,7 @@ fn close_popovers(s: &mut State) {
     s.browser.popover(None);
 }
 
-/// A floating card above the composer: it rises a few points as it fades in, and settles
-/// back down as it fades out. Reports its layout rect to the embedded browser so native web
+/// A floating card anchored above the composer. Reports its layout rect so native web
 /// views cut a rounded hole for the popover when opened from Mini Chat.
 pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
     node.fill(if c.dark { c.card } else { c.panel })
@@ -95,9 +94,8 @@ pub(super) fn floating(node: El, c: &Colors, radius: f32) -> El {
         .role("dialog")
         .anchored_fit("composer", Side::Top, Align::Start, 8.)
         .on_layout(|s: &mut State, rect| s.browser.popover(Some(rect)))
-        .transition(Transition::offset(0., 10.).combined(Transition::opacity()))
-        .transition_motion(Curve::tween(0.2, Easing::EASE_OUT), Curve::tween(0.15, Easing::EASE_IN))
-        .enter_in_instant()
+        .transition(Transition::none())
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
         .on_escape(|s: &mut State, tx| {
             close_popovers(s);
             tx.focus_when_shown("message", true);

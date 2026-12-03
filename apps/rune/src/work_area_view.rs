@@ -420,7 +420,7 @@ fn top_tab_bar<S: 'static>(
                     strip = strip.child(strip_tab(
                         format!("work-area-page-{}", page.id),
                         &page.label(),
-                        &browser::GLOBE,
+                        if page.bot_controlled() { &icons::SPARK } else { &browser::GLOBE },
                         wa.active == Some(i) && wa.picker.is_none() && p == active,
                         page.loading && !page.blank(),
                         tab_w,
@@ -882,6 +882,26 @@ fn picker_view<S: 'static>(
         .child(list)
 }
 
+pub(crate) fn project_tabs<S: 'static, T: Copy + Eq + 'static, const N: usize>(
+    key: &str, label: &str, choices: [(T, String, String); N], current: T, c: &ThemeColors,
+    select: impl Fn(&mut S, T) + 'static,
+) -> El {
+    use rune_kit::headless::{Tabs, TabItem};
+    let mut tabs = Tabs::new(key).label(label)
+        .selected(choices.iter().position(|(value, _, _)| *value == current).unwrap_or(0))
+        .tablist(row().flex_wrap().min_w(0.).gap(2.).padding(3.).radius(10.)
+            .fill(c.well).border_gradient(1., c.well_top, c.well_rim));
+    for (value, id, name) in &choices {
+        let selected = *value == current;
+        let face = row().min_h(28.).px(8.).center().radius(7.).cursor(Cursor::Pointer)
+            .child(txt(name, TAB_FONT, if selected { c.text } else { c.secondary }).key(id.clone()));
+        tabs = tabs.tab(TabItem::new(id.clone(), name.clone()).trigger(if selected {
+            face.fill(c.active).border_gradient(1., c.edge_top, c.edge)
+        } else { face.hover_fill(c.hover) }));
+    }
+    tabs.on_select(move |s: &mut S, index, _| select(s, choices[index].0)).build_parts().0
+}
+
 fn project_view<S: 'static>(
     wa: &WorkAreaState,
     tab_id: u64,
@@ -919,18 +939,13 @@ fn project_view<S: 'static>(
         }
     }
 
-    let mut sub_tabs = row().key("work-area-project-subtabs").w_full().flex_wrap().gap(4.).items_center();
-    for (view, key) in [
-        (ProjectSubView::Brief, "subtab-brief"),
-        (ProjectSubView::Files, "subtab-files"),
-        (ProjectSubView::Changes, "subtab-changes"),
-        (ProjectSubView::Changelog, "subtab-changelog"),
+    let sub_tabs = project_tabs("work-area-project-subtabs", "Project views", [
+        (ProjectSubView::Brief, "subtab-brief"), (ProjectSubView::Files, "subtab-files"),
+        (ProjectSubView::Changes, "subtab-changes"), (ProjectSubView::Changelog, "subtab-changelog"),
         (ProjectSubView::PullRequests, "subtab-pull-requests"),
-    ] {
-        sub_tabs = sub_tabs.child(chip_button(key, view.label(), p.view == view, c,
-            move |s: &mut S| get_mut(s).set_project_view(tab_id, view)));
-    }
-    let header = col().key("work-area-project-header").w_full().px(8.).py(6.).gap(6.)
+    ].map(|(v, id)| (v, id.into(), v.label().into())), p.view, c,
+        move |s: &mut S, view| get_mut(s).set_project_view(tab_id, view));
+    let header = col().key("work-area-project-header").w_full().items_start().px(4.).py(6.).gap(6.)
         .border_sides([0., 0., 1., 0.], c.edge_soft).child(project_info).child(sub_tabs);
 
     let body = match p.view {
@@ -945,12 +960,14 @@ fn project_view<S: 'static>(
 
     col()
         .key(&format!("project-surface-{}", p.project_id))
+        .padding(if narrow { 6. } else { 12. }).gap(6.)
         .w_full()
         .h_full()
         .min_w(0.)
         .min_h(0.)
         .child(header)
-        .child(el().w_full().grow(1.).min_w(0.).min_h(0.).child(body))
+        .child(el().w_full().grow(1.).min_w(0.).min_h(0.).radius(10.).clip_rounded(10.)
+            .fill(c.well).border_gradient(1., c.well_top, c.well_rim).child(body))
 }
 
 fn files_view<S: 'static>(
@@ -1346,20 +1363,10 @@ fn changes_view<S: 'static>(
         .gap(6.)
         .items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(chip_button(
-            "scope-working-tree",
-            ChangesScope::WorkingTree.label(),
-            p.changes_scope == ChangesScope::WorkingTree,
-            c,
-            move |s: &mut S| get_mut(s).set_changes_scope(tab_id, ChangesScope::WorkingTree),
-        ))
-        .child(chip_button(
-            "scope-branch",
-            ChangesScope::Branch.label(),
-            p.changes_scope == ChangesScope::Branch,
-            c,
-            move |s: &mut S| get_mut(s).set_changes_scope(tab_id, ChangesScope::Branch),
-        ));
+        .child(project_tabs("changes-scope", "Changes scope", [
+            (ChangesScope::WorkingTree, "scope-working-tree"), (ChangesScope::Branch, "scope-branch")
+        ].map(|(scope, key)| (scope, key.into(), scope.label().into())), p.changes_scope, c,
+            move |s: &mut S, scope| get_mut(s).set_changes_scope(tab_id, scope)));
 
     if !narrow && !p.changes_branch.is_empty() {
         let meta = match &p.changes_base_ref {

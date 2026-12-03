@@ -621,6 +621,13 @@ fn shows_sidebar_footer(s: &State) -> bool {
     !s.embedded
 }
 
+fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<El> {
+    let reply = reply?;
+    (s.read_receipts.get(key).map(String::as_str) != Some(reply)).then(||
+        el().key(format!("sidebar-unread/{key}")).size(6., 6.).radius(3.)
+            .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
+}
+
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let row_h = if narrow { 44. } else { 32. };
     let pad = if narrow { 4. } else { 10. };
@@ -647,7 +654,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             "Tot chat",
             if home_selected { NAV } else { NAV_ITEM },
             if home_selected { c.text } else { c.secondary },
-        ));
+        ).grow(1.))
+        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c));
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(56.).child(home)
     } else {
@@ -887,6 +895,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         if selected && !matches!(s.page, Page::Project(_)) {
             item = rail_selected(item, c);
         }
+        item = item.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
         let slot_key = format!("sidebar-status/{}", p.id);
         if let Some(state) = activity::channel_sidebar_status(p, &s.decisions) {
             // Active status (working spinner, attention, paused, etc.) takes over the rightmost slot.

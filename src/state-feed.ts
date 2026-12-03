@@ -169,6 +169,12 @@ function reader(store: ReadStore): ProjectionRead {
 }
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
+// A final fallback can duplicate a provider item, even across a history page boundary.
+const visibleTranscriptRow = `(m.id != (m.work_id || ':result') OR m.work_id IS NULL OR NOT EXISTS (
+  SELECT 1 FROM messages item JOIN settings source ON source.key = 'message-source:' || item.id
+  WHERE item.work_id = m.work_id AND item.text = m.text AND json_extract(source.value, '$.itemId') IS NOT NULL
+))`;
+
 export class StateProjector {
   private workCache = new Map<
     string,
@@ -309,6 +315,13 @@ export class StateProjector {
       ],
     };
   }
+  latestAssistantReplyId() {
+    return this.store.db.prepare(`SELECT m.id FROM messages m
+      LEFT JOIN settings source ON source.key = 'message-source:' || m.id
+      WHERE m.role = 'assistant' AND COALESCE(json_extract(source.value, '$.streaming'), 0) = 0
+      AND ${visibleTranscriptRow}
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get()?.id ?? null;
+  }
   messages(limit = MESSAGE_WINDOW, before: string | null = null, store = reader(this.store)) {
     let boundary: [string, number] | null = null;
     if (before) {
@@ -329,7 +342,7 @@ export class StateProjector {
     }
     const rows = this.store.db
       .prepare(
-        `SELECT rowid AS position,* FROM messages ${boundary ? "WHERE (created_at < ? OR (created_at = ? AND rowid < ?))" : ""} ORDER BY created_at DESC,rowid DESC LIMIT ?`,
+        `SELECT m.rowid AS position,m.* FROM messages m WHERE ${visibleTranscriptRow} ${boundary ? "AND (created_at < ? OR (created_at = ? AND rowid < ?))" : ""} ORDER BY created_at DESC,rowid DESC LIMIT ?`,
       )
       .all(
         ...(boundary ? [boundary[0], boundary[0], boundary[1]] : []),
@@ -342,16 +355,7 @@ export class StateProjector {
       hasOlder && first
         ? Buffer.from(JSON.stringify([first.created_at, first.position])).toString("base64url")
         : null;
-    const seen = new Set(
-      page
-        .filter((row) => store.get(`message-source:${row.id}`)?.itemId)
-        .map((row) => `${row.work_id}\0${row.text}`),
-    );
-    const messages = page
-      .filter(
-        (row) => row.id !== `${row.work_id}:result` || !seen.has(`${row.work_id}\0${row.text}`),
-      )
-      .map(({ position: _position, ...row }) => this.message(row, store));
+    const messages = page.map(({ position: _position, ...row }) => this.message(row, store));
     if (!before) {
       const answered = new Set(
         messages

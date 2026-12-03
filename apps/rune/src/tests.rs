@@ -1810,11 +1810,13 @@ fn worker_handoffs_sit_outgoing_with_their_sender_and_replies_stay_leading() {
 #[test]
 fn accepted_message_has_no_delivery_caption_and_shows_working_at_once() {
     let mut s = state("http://127.0.0.1:1", false);
+    s.can_operate = true;
     s.editor = TextEdit::new("Start the review");
     assert!(s.send());
     let id = s.outbox.entries(&Page::Main)[0].id.clone();
     let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
     rt.frame(0.);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("send-button") && e.label.as_deref() == Some("Stop this turn")));
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Sending…")));
     rt.state.outbox.clear_in_flight(&Page::Main);
     rt.state.outbox.apply_result(&Page::Main, &id, Ok(()), &rt.state.host.clone(), None);
@@ -2288,4 +2290,25 @@ fn composer_grows_with_wrapping_and_preserves_draft_during_file_drag() {
     let [_, cy, _, ch] = find(&rt, "composer").unwrap();
     let [_, vy, _, vh] = find(&rt, "composer-text-viewport").unwrap();
     assert!(vh <= 7. * 22.5 + 1. && vy >= cy && vy + vh <= cy + ch);
+}
+
+#[test]
+fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.catalog.latest_reply_id = Some("reply".into());
+    s.history_loaded = true;
+    s.messages = serde_json::from_value(json!([{"id":"reply","role":"assistant","text":"Done"}])).unwrap();
+    s.in_flight = true;
+    assert!(!s.mark_visible_reply_read());
+    s.in_flight = false;
+    s.away_from_latest = true;
+    assert!(!s.mark_visible_reply_read());
+    s.away_from_latest = false;
+    s.messages[0].streaming = true;
+    assert!(!s.mark_visible_reply_read());
+    s.messages[0].streaming = false;
+    assert!(s.mark_visible_reply_read());
+    assert_eq!(s.read_receipts["main"], "reply");
+    s.catalog.latest_reply_id = Some("another".into());
+    assert!(!s.mark_visible_reply_read());
 }

@@ -33,8 +33,27 @@ export const totConversationInput = Effect.fn("totConversationInput")(function* 
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
   message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "creationSource">,
+  steering?: Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "createdBy" | "createdAt">,
 ) {
-  const text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
+  let text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
+  if (steering?.runId && steering.createdBy === "user" && process.env.TOT_CHAT_GATEWAY_URL &&
+      (threadId.startsWith("tot-chat:") || threadId.startsWith("tot-project-bot:"))) {
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [steering.runId], messageRoles: ["user"], messageLimit: 12,
+    });
+    const earlier = messages.filter(m => m.id !== steering.id && m.createdBy === "user" &&
+      !m.notification && !m.delegatedCompletion && m.text.trim() &&
+      DateTime.toEpochMillis(m.createdAt) <= DateTime.toEpochMillis(steering.createdAt))
+      .sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt))
+      .map(m => m.text.slice(0, 1000));
+    if (earlier.length) text = `Earlier user messages in this same turn (quoted context):
+${JSON.stringify(earlier)}
+
+Carry forward any parts still unanswered. Apply corrections, cancellations and changes of scope in the latest message.
+
+Latest message:
+${text}`;
+  }
   const brief = message.context?.totProjectContext;
   if (process.env.TOT_CHAT_GATEWAY_URL && threadId.startsWith("tot-project-bot:") &&
       message.creationSource === "server" && brief)

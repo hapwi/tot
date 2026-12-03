@@ -157,6 +157,7 @@ impl Tab {
     pub(crate) fn blank(&self) -> bool {
         self.artifact.is_none() && (self.url == HOME || self.url.is_empty())
     }
+    pub(crate) fn bot_controlled(&self) -> bool { crate::browser_engine::bot_input(self.id) }
     /// The strip label: the page's own title, else its host, else "New tab".
     pub(crate) fn label(&self) -> String {
         let title = self.title.trim();
@@ -432,7 +433,7 @@ impl Browser {
             return self.new_tab(&url);
         }
         if self.tabs[self.active].artifact.is_some() { return; }
-        self.human_control(self.active);
+        if !self.can_navigate() { return; }
         let tab = &mut self.tabs[self.active];
         tab.url = url.clone();
         tab.title.clear();
@@ -449,16 +450,23 @@ impl Browser {
         }
     }
     pub fn back(&mut self) {
-        self.human_control(self.active);
+        if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Back { id });
     }
     pub fn forward(&mut self) {
-        self.human_control(self.active);
+        if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Forward { id });
     }
     pub fn reload(&mut self) {
-        self.human_control(self.active);
+        if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Reload { id, hard: false });
+    }
+    fn can_navigate(&mut self) -> bool {
+        if self.tab().is_some_and(|tab| tab.bot_controlled()) {
+            self.notice = Some("Take control to navigate this tab.".into());
+            return false;
+        }
+        self.user_input(self.active)
     }
     /// Rune UI over the page in window points, or `None` when nothing floats over it.
     pub fn occlude(&self, rect: Option<[f32; 4]>) {
@@ -707,7 +715,7 @@ impl Browser {
             Event::Shortcut(s) => self.pending_shortcuts.push_back(s),
             Event::HumanInput { id } => {
                 if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
-                    self.human_control(index);
+                    self.user_input(index);
                 }
             }
             Event::DeviceAction { request, result } => self.finish_device_action(request, result),
@@ -742,7 +750,7 @@ impl Browser {
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Reload => self.reload(),
             Shortcut::HardReload => {
-                self.human_control(self.active);
+                if !self.user_input(self.active) { return; }
                 self.on_active(|id| Cmd::Reload { id, hard: true });
             }
             Shortcut::ZoomIn => self.adjust_zoom(1),
@@ -1026,7 +1034,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             move |s: &mut S| {
                 let browser = get(s);
                 if loading {
-                    browser.human_control(browser.active);
+                    if !browser.user_input(browser.active) { return; }
                     browser.on_active(|id| Cmd::Stop { id });
                 } else {
                     browser.reload();

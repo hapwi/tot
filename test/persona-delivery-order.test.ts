@@ -28,6 +28,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   store.set("project-bot-relay-started-at", projectRelayStart);
   actAs.save({ id: "reviewer", name: "Code Reviewer", instructions: "Review the requested code." });
   let dispatches = 0;
+  const interrupts: unknown[] = [];
   const messages: {
     type: string;
     messageId?: string;
@@ -140,6 +141,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
           runtimeMode: command.runtimeMode,
           interactionMode: command.interactionMode ?? "default",
         });
+      if (command.type === "run.interrupt") interrupts.push(command);
       if (command.type !== "message.dispatch") return;
       messages.push(command);
       dispatches++;
@@ -184,6 +186,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     changeLeadModel: (model: string) => {
       leadModel = model;
     },
+    interrupts,
     dispatches: () => dispatches,
     loseAcceptance: (value = true) => (loseAcceptance = value),
     gateDispatch: (gate: () => Promise<void>) => (dispatchGate = gate),
@@ -520,7 +523,7 @@ test("a direct project reply after a main-chat request stays in the project acro
   f.projection.runs.push({ id: "shared-run", userMessageId: first.messageId!, status: "running" });
   const correction = await f.threads.send(bot.id, "Focus on the toolbar.", "correction", "correction", [], { projectConversation: true });
   assert.equal(correction.threadId, first.threadId);
-  assert.equal(f.messages.at(-1)?.deliveryIntent, "steer_or_start");
+  assert.equal(f.messages.at(-1)?.deliveryIntent, "auto");
   f.projection.messages.push({ id: correction.messageId, role: "user", runId: "shared-run" });
   f.projection.runs[0]!.status = "completed";
   f.projection.turnItems.push({
@@ -1525,4 +1528,36 @@ test("a rolled-back persona run settles its pending send without relaying discar
   assert.equal(f.threads.working("reviewer"), false);
   assert.match([...f.replies.values()].join(" "), /rolled back/);
   assert.doesNotMatch([...f.replies.values()].join(" "), /Discarded output/);
+});
+
+test("Stop holds the current project queue and never interrupts a successor using an old message", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await f.threads.send(bot.id, "Review", "original", "original", [], { projectConversation: true });
+  const threadId = first.threadId!;
+  Object.assign(f.projectThreads.get(threadId)!, { activeRunId: "active" });
+  const queued = await f.threads.send(bot.id, "Also check", "follow", "follow", [], { projectConversation: true });
+  f.projection.runs.push({ id: "active", userMessageId: first.messageId!, status: "running" },
+    { id: "second", userMessageId: queued.messageId!, status: "queued" });
+  await f.threads.interruptProjectTurn(bot.id, { messageId: "follow" });
+  assert.deepEqual(f.interrupts, [{ type: "run.interrupt", commandId: "project-chat-interrupt:active", threadId, runId: "active", holdQueue: true }]);
+  f.projection.runs[0]!.status = "completed";
+  f.projection.runs[1]!.status = "running";
+  await assert.rejects(f.threads.interruptProjectTurn(bot.id, { messageId: "original" }), /turn has finished/);
+  assert.equal(f.interrupts.length, 1);
+  await f.threads.interruptProjectTurn(bot.id, { threadId, runId: "second" });
+  assert.equal(f.interrupts.length, 2);
+  await assert.rejects(f.threads.interruptProjectTurn(bot.id, { threadId: "other", runId: "second" }), /conversation changed/);
+});
+
+test("project unread follows a completed reply when later inputs and streaming text are present", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const { threadId } = await f.threads.send(bot.id, "Review", "latest-source", "latest-source");
+  f.projection.messages.push(nativeMessage("answer", { role: "assistant", text: "Ready" }),
+    nativeMessage("progress", { role: "assistant", text: "In progress", streaming: true }),
+    nativeMessage("later", { role: "user" }));
+  const scope = new Set([threadId!]);
+  await (f.threads as unknown as { check(scope: Set<string>, updated: Set<string>): Promise<void> }).check(scope, scope);
+  assert.equal(f.store.get(`project-last-reply:${threadId}`)?.id, "answer");
 });

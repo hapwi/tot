@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Show Stop immediately after sending a desktop chat message and check promptly for the first reply, then return to the normal refresh interval. Stop targets the displayed run and holds queued follow-ups. Follow-up messages carry earlier requests from the same turn.
+- Route single-project status questions to the owning project bot. Show a small unread dot beside Tot chat and direct project conversations until the latest reply is viewed on this desktop.
+- Keep bot-controlled browser pages under explicit Take control and Hand back controls, identify them in the tab strip, and remove the element annotation hint.
+- Open and dismiss composer menus without fading across the input. Use inset, keyboard-navigable tabs across Work area project views.
+- Keep pending host theme changes through Settings navigation and apply rapid preference changes in submission order.
+
 ## 1.0.0 - 2026-12-03
 
 GitHub published release `467496845` as Latest stable from `16fd6f9b12231a6279132181dfff347e89914b98` with twelve verified assets. [Tot 1.0.0](https://github.com/hapwi/tot/releases/tag/v1.0.0)

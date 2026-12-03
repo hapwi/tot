@@ -387,7 +387,7 @@ fn annotation_hint(mode: AnnotationMode) -> &'static str {
     match mode {
         AnnotationMode::Region => "Drag on the page to outline an area.",
         AnnotationMode::Draw => "Draw freely on the page.",
-        _ => "Click an element on the page to mark it.",
+        _ => "",
     }
 }
 

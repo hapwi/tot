@@ -5,6 +5,8 @@ use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    #[serde(default)]
+    pub streaming: bool,
     pub role: String,
     pub text: String,
     sender_thread_id: Option<String>,
@@ -59,6 +61,8 @@ pub fn size_label(bytes: u64) -> String {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadItem {
+    #[serde(default)]
+    streaming: bool,
     #[serde(rename = "type")]
     kind: Option<String>,
     item_id: Option<Value>,
@@ -117,6 +121,7 @@ impl ThreadItem {
             text = body.trim_start();
         }
         (!text.is_empty() || !self.photos.is_empty()).then(|| Message {
+            streaming: self.streaming,
             role: role.into(),
             text: text.into(),
             sender_thread_id: sender,
