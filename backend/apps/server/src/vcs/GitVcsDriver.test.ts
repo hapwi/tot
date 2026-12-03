@@ -117,6 +117,49 @@ const makeCheckpointFixture = Effect.fn("makeCheckpointFixture")(function* (
   return { git, checkpointRef };
 });
 
+it.effect("checkpoint capture reuses identical trees but never ignores edits or HEAD movement", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-reuse-" });
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const second = CheckpointRef.make("refs/t3/checkpoints/second");
+    const third = CheckpointRef.make("refs/t3/checkpoints/third");
+    const fourth = CheckpointRef.make("refs/t3/checkpoints/fourth");
+    const originalIndex = yield* fs.readFile(path.join(cwd, ".git", "index"));
+    yield* fs.writeFileString(path.join(cwd, "untracked.txt"), "one\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    assert.equal(yield* driver.checkpoints.captureCheckpoint({
+      cwd, checkpointRef: second, previousCheckpointRef: checkpointRef,
+    }), "reused");
+    const [, first, reused] = (yield* git(["rev-parse", "HEAD", checkpointRef, second])).stdout.trim().split("\n");
+    assert.equal(first, reused);
+    assert.deepEqual(yield* fs.readFile(path.join(cwd, ".git", "index")), originalIndex);
+
+    yield* fs.writeFileString(path.join(cwd, "untracked.txt"), "two\n");
+    assert.notEqual(yield* driver.checkpoints.captureCheckpoint({
+      cwd, checkpointRef: third, previousCheckpointRef: second,
+    }), "reused");
+    assert.equal((yield* git(["show", `${third}:untracked.txt`])).stdout, "two\n");
+
+    yield* git(["commit", "--allow-empty", "-m", "advanced HEAD"]);
+    assert.notEqual(yield* driver.checkpoints.captureCheckpoint({
+      cwd, checkpointRef: fourth, previousCheckpointRef: third,
+    }), "reused");
+    const [head, parent] = (yield* git(["rev-parse", "HEAD", `${fourth}^1`])).stdout.trim().split("\n");
+    assert.equal(head, parent);
+
+    // The hint alone cannot make a deleted or moved ref valid for reuse.
+    yield* git(["update-ref", "-d", fourth]);
+    const fallback = CheckpointRef.make("refs/t3/checkpoints/fallback");
+    assert.notEqual(yield* driver.checkpoints.captureCheckpoint({
+      cwd, checkpointRef: fallback, previousCheckpointRef: fourth,
+    }), "reused");
+    assert.equal((yield* git(["show", `${fallback}:untracked.txt`])).stdout, "two\n");
+  }).pipe(Effect.provide(layerGitCaptureContract)),
+);
+
 it.effect("checkpoint capture skips untracked nested repositories without a commit", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

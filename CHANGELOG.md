@@ -2,12 +2,21 @@
 
 ## Unreleased
 
+Candidate: 1.5.0
+
+Talk with Tot in Live Voice and use a smoother desktop workspace.
+
 - Live Voice sends less repeated context on spoken turns and leaves excess readback in the chat without cutting off a sentence.
 - Use Live Voice for quick updates and requests in main Tot chat. Tot confirms a project handoff only after the project bot accepts it. If the handoff is blocked, Tot says why.
 - Start a Live Voice call with Tot from any page: hover or tab to the Tot chat row in the desktop sidebar and choose the phone. The call starts without leaving the page you're on.
 - Live Voice calls stay in one flat panel, docked in the sidebar or floating when the sidebar is hidden. While connected, the panel shows the call status, an inset elapsed timer and an inset audio-responsive waveform, with Mute and End as the main controls.
 - Interrupt Tot in Live Voice by talking. On iPhone you can talk over Tot at any time, and the separate Interrupt button is gone. On the desktop, Rune listens for your voice over Tot's echo, stops Tot and keeps your first words. A small stop button remains while Tot speaks, for loud speakers that drown out your voice.
 - Talk with Tot in Live Voice from the desktop or iPhone. Start it from the microphone in an empty main chat composer on the desktop, or the waveform button on iPhone. Each spoken request is sent to Tot chat in order, and Tot reads its reply aloud as it arrives, skipping code, cards and links. Approvals stay in the chat. Live Voice uses your own OpenAI API key. Save it in Rune under Settings › Providers › Live Voice on the computer that hosts Tot. The key stays on the host, and saving or removing it takes effect without a restart. `TOT_OPENAI_VOICE_API_KEY` still overrides it. Talk over Tot to interrupt it. On iPhone, calls continue with the screen locked.
+- The sidebar toggle now sits beside Tot chat on desktop. In split view, Agent terminals and Project changes stay over the conversation, apart from the Work area controls.
+- The updater keeps device, version and progress readable during a restart, and Check for updates stays in place when you scroll release notes.
+- Worker conversations open with messages rather than spending the first page on hidden tool activity. Opening a second Agent tab no longer leaves the first stuck loading.
+- Quiet status checks no longer redraw identical conversation content. A slow checkpoint cannot hold turn startup indefinitely, and unchanged work can reuse its previous snapshot.
+- Settings keeps read errors on the relevant page and uses the same inset controls across the directory.
 
 ## 1.4.2 - 2026-12-03
 

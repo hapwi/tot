@@ -383,6 +383,24 @@ fn make_state(endpoint: &str) -> WorkAreaState {
 }
 
 #[test]
+fn quickly_opened_agent_tabs_each_keep_their_own_history_request() {
+    let server = MockWorkbenchServer::start(true);
+    let catalog = sample_catalog();
+    let mut wa = make_state(&server.endpoint);
+    for id in ["slow-first", "second"] {
+        wa.open_agent(&crate::work_area::AgentCandidate {
+            project_bot_id: "bot".into(), project_name: "Field Notes".into(),
+            thread_id: id.into(), title: id.into(), role: None,
+            status: "Finished".into(), attention: None,
+        });
+    }
+    wait_until(&mut wa, &catalog, |wa| {
+        wa.tabs.iter().all(|tab| matches!(&tab.kind, WorkTabKind::Agent(agent)
+            if !agent.loading && !agent.messages.is_empty()))
+    });
+}
+
+#[test]
 fn workbench_project_tools_roundtrip_with_disposable_fixture() {
     let server = MockWorkbenchServer::start(true);
     let catalog = sample_catalog();
@@ -976,7 +994,7 @@ fn mini_chat_frame_and_split_widths_stay_in_bounds() {
     use rune::Phase;
     let area = [900., 640.];
     let mut m = MiniChat::default();
-    assert!(m.open, "full Work area shows the mini chat until hidden");
+    assert!(!m.open, "mini chat stays closed until opened");
     // Bottom-right by default, 384 × 460, 10pt from the edges.
     assert_eq!(m.frame(area), [506., 170., 384., 460.]);
     // A drag moves it and stays inside, below the tab strip.
@@ -1186,7 +1204,7 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
         let strips: Vec<_> = nodes.iter().filter(|e| e.key.as_deref() == Some("work-area-tabs") && !e.exiting).collect();
         assert_eq!(strips.len(), 1);
         assert!(!on(rt, "chrome-usage"));
-        for key in ["sidebar-toggle", "work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes"] {
+        for key in ["work-area-tabs", "work-area-add", "chrome-agent-terminals", "chrome-project-changes"] {
             let [x, y, _, h] = nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
             assert!(x >= 76. && (y + h / 2. - 26.).abs() < 0.5, "{key} is at {x}, {y} with height {h}");
         }
@@ -1198,6 +1216,25 @@ fn work_area_tabs_and_actions_share_the_traffic_lights_centerline() {
     assert!(on(&rt, "changes-menu"));
     click_app(&mut rt, "chrome-project-changes");
     assert!(!on(&rt, "changes-menu") && rt.state.work_area);
+}
+
+#[test]
+fn thread_actions_stay_left_of_work_area_tabs_through_reversals() {
+    for width in [360., 900., 1400.] {
+        let mut rt = app(width);
+        rt.set_titlebar_inset(76.);
+        rt.poll = Some(reveal_poll);
+        settle_app(&mut rt);
+        let verify = |rt: &Runtime<crate::State>| {
+            let [x, w, _] = track(rt, "chrome-actions").unwrap();
+            let [tabs, _, _] = track(rt, "work-area-chrome-lane").unwrap();
+            assert!(x + w <= tabs + 0.5, "global actions overlap Work area chrome at {width}: {x} + {w} > {tabs}");
+        };
+        for seconds in [8, 5, 35, 35] {
+            rt.key(chord('e', false));
+            for _ in 0..seconds { rt.frame(1. / 60.); verify(&rt); }
+        }
+    }
 }
 
 fn click_app(rt: &mut Runtime<crate::State>, key: &str) {
@@ -1302,7 +1339,9 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     assert!(over[1].0[0] > over[19].0[0] + 100. && over.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[0] < 300.)),
         "the conversation stays in place under the sliding panel");
     settle_app(&mut rt);
-    assert!(on(&rt, "mini-chat"), "then it moves into the mini chat");
+    assert!(!on(&rt, "mini-chat"), "expansion keeps mini chat closed");
+    click_app(&mut rt, "work-area-mini-chat-toggle");
+    assert!(on(&rt, "mini-chat"), "the conversation moves into mini chat only when opened");
     rt.key(chord('e', false));
     let out = frames(&mut rt, 20, "expanded close");
     assert!(out[19].0[0] > out[1].0[0] + 100. && out.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[2] > 0.99)),

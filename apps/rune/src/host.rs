@@ -33,7 +33,7 @@ pub struct Host {
     instance: String,
     token: String,
 }
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
     #[serde(skip_serializing)]
@@ -65,7 +65,7 @@ pub struct Channel {
     teams: Vec<Team>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 struct Team {
     owner: String,
     title: String,
@@ -73,14 +73,14 @@ struct Team {
     owner_run: Option<Run>,
     assignments: Vec<Assignment>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Assignment {
     title: String,
     thread_id: Option<String>,
     run: Option<Run>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worker {
     pub thread_id: String,
@@ -88,7 +88,7 @@ pub struct Worker {
     #[serde(flatten)]
     pub run: Run,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     pub timing: Option<Timing>,
@@ -105,7 +105,7 @@ pub struct Run {
     #[serde(default)]
     pub active_subagent_count: Option<usize>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timing {
     start_ms: u64,
@@ -326,7 +326,7 @@ pub struct Catalog {
     #[serde(default)]
     pub personas: Vec<Persona>,
 }
-#[derive(Deserialize, serde::Serialize)]
+#[derive(PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Persona {
     pub id: String,
@@ -341,7 +341,7 @@ pub struct Persona {
     #[serde(default, skip_serializing)]
     pub threads: Vec<PersonaThread>,
 }
-#[derive(Deserialize, serde::Serialize)]
+#[derive(PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonaThread {
     pub thread_id: String,

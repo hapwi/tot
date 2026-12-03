@@ -12,22 +12,35 @@ const META: TextStyle = TextStyle::new(12., 400.).lh(17.);
 const BIG: TextStyle = TextStyle::new(25., 600.).lh(32.);
 const TEMP: TextStyle = TextStyle::new(40., 600.).lh(47.);
 
-pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, message: &crate::transcript::Message) -> El {
-    let scope = format!("result/{entry}/");
-    let expanded = state.expanded_messages.iter().filter(|key| key.starts_with(&scope)).cloned().collect();
-    let mut markdown = decorated(body, *c, scope, expanded)
-        .missing_image(rune_kit::markdown::MissingImage::AltText);
-    if body.contains("![") && let Some(media) = super::chat_media::inline_message_id(state, message) {
-        let images: std::collections::HashMap<_, _> = state.media.inline_images.iter()
-            .filter(|((id, _), _)| id == &media)
-            .filter_map(|((_, src), image)| Some((src.clone(), image.as_ref()?.clone())))
-            .collect();
-        if !images.is_empty() {
-            markdown = markdown.images(move |src| images.get(src).cloned())
-                .image_frame(|node, _| node.cursor(Cursor::Default));
+pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &State, entry: &str, palette: &str, message: &crate::transcript::Message) -> El {
+    // Image-rich replies can gain decoded media independently of their text.
+    // Keep that path live without rebuilding every plain-text reply on each poll.
+    if body.contains("![") {
+        let scope = format!("result/{entry}/");
+        let expanded = state.expanded_messages.iter().filter(|key| key.starts_with(&scope)).cloned().collect();
+        let mut markdown = decorated(body, *c, scope, expanded)
+            .missing_image(rune_kit::markdown::MissingImage::AltText);
+        if body.contains("![") && let Some(media) = super::chat_media::inline_message_id(state, message) {
+            let images: std::collections::HashMap<_, _> = state.media.inline_images.iter()
+                .filter(|((id, _), _)| id == &media)
+                .filter_map(|((_, src), image)| Some((src.clone(), image.as_ref()?.clone())))
+                .collect();
+            if !images.is_empty() {
+                markdown = markdown.images(move |src| images.get(src).cloned())
+                    .image_frame(|node, _| node.cursor(Cursor::Default));
+            }
         }
+        return markdown.render(style);
     }
-    markdown.render(style)
+    let scope = format!("result/{entry}/");
+    let mut expanded: Vec<&str> = state.expanded_messages.iter()
+        .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();
+    expanded.sort_unstable();
+    // Unchanged replies are not parsed/rebuilt for catalog polling, typing, or a new
+    // reply streaming below them. Theme changes and result disclosures invalidate the row.
+    rune::memo::memo(&scope, (body, c.dark, palette, &expanded), || {
+        decorated(body, *c, scope.clone(), expanded.iter().map(|id| (*id).to_owned()).collect()).render(style)
+    })
 }
 
 fn decorated(body: &str, c: Colors, scope: String, expanded: HashSet<String>) -> Markdown {

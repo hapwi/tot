@@ -56,7 +56,7 @@ pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
 pub fn preference_row(title: &str, note: &str, control: El, stacked: bool, c: &ThemeColors) -> El {
     let copy = col().gap(2.)
         .child(txt(title, LABEL, c.text).wrap())
-        .child(txt(note, META, c.secondary).w_full().wrap());
+        .children((!note.trim().is_empty()).then(|| txt(note, META, c.secondary).w_full().wrap()));
     if stacked {
         col().w_full().gap(8.).child(copy.w_full()).child(control)
     } else {

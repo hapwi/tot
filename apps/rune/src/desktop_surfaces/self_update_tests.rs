@@ -1859,7 +1859,7 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
                     |st: &mut HarnessState| &mut st.surfaces,
                     |st: &mut HarnessState| st.surfaces.open_updates(),
                     &c,
-                    false,
+                    cx.window_size(),
                 )
             } else {
                 rune::el().size(400., 400.)

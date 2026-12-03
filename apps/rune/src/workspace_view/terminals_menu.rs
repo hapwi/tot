@@ -164,7 +164,7 @@ fn button(key: &'static str, title: &str, c: &Colors) -> El {
         .child(label(title, META, c.text))
 }
 
-pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, right: f32) -> El {
+pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, anchor_end: f32) -> El {
     let menu = &s.terminals_menu;
     let running = menu.count();
     let mut title = row()
@@ -267,13 +267,15 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), top: f32, right: 
     if let Some(error) = &menu.error {
         rows = rows.child(label(error, META, c.error).wrap().padding(8.).role("alert"));
     }
+    let card_w = (size.0 - 16.).clamp(1., 340.);
+    let left = (anchor_end - card_w).clamp(8., (size.0 - card_w - 8.).max(8.));
     let card = surface(
         col()
             .key("terminals-menu")
             .role("dialog")
             .label("Agent terminals")
-            .pin(None, Some(top), Some(right), None)
-            .w((size.0 - 2. * right).clamp(1., 340.))
+            .absolute(left, top)
+            .w(card_w)
             .max_h((size.1 - top - 8.).max(1.))
             .padding(6.)
             .gap(6.)

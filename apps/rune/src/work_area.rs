@@ -233,6 +233,7 @@ pub struct AgentTab {
     pub messages: Vec<Message>,
     pub loading: bool,
     pub error: Option<String>,
+    history_job: Latest<Result<HistoryPage, String>>,
 }
 
 pub struct SimulatorTab {
@@ -361,7 +362,6 @@ pub struct WorkAreaState {
 
     capabilities_job: Latest<Result<WorkbenchCapabilities, String>>,
     projects_job: Latest<Result<ProjectsResponse, String>>,
-    agent_history_job: Latest<(u64, Result<HistoryPage, String>)>,
     sim_inventory_job: Latest<(u64, SimulatorInventory)>,
     sim_action_job: Latest<(u64, Result<String, String>)>,
     sim_screenshot_job: Latest<(u64, Result<Vec<u8>, String>)>,
@@ -701,7 +701,6 @@ impl WorkAreaState {
             reveal: Reveal::default(),
             capabilities_job: Latest::default(),
             projects_job: Latest::default(),
-            agent_history_job: Latest::default(),
             sim_inventory_job: Latest::default(),
             sim_action_job: Latest::default(),
             sim_screenshot_job: Latest::default(),
@@ -722,10 +721,11 @@ impl WorkAreaState {
             if let WorkTabKind::Project(p) | WorkTabKind::File(p) = &tab.kind {
                 p.extra.set_waker(&wake);
                 p.local.set_waker(&wake);
+            } else if let WorkTabKind::Agent(agent) = &tab.kind {
+                agent.history_job.set_waker(wake.clone());
             }
         }
         self.projects_job.set_waker(wake.clone());
-        self.agent_history_job.set_waker(wake.clone());
         self.sim_inventory_job.set_waker(wake.clone());
         self.sim_action_job.set_waker(wake.clone());
         self.sim_screenshot_job.set_waker(wake.clone());
@@ -1049,6 +1049,7 @@ impl WorkAreaState {
                 messages: vec![],
                 loading: false,
                 error: None,
+                history_job: Latest::default(),
             })),
         });
         self.active = Some(self.tabs.len() - 1);
@@ -1451,18 +1452,17 @@ impl WorkAreaState {
     }
 
     pub fn load_agent_history(&mut self, tab_id: u64) {
-        let Some(agent) = self.find_agent_mut(tab_id) else {
-            return;
-        };
-        let thread_id = agent.thread_id.clone();
+        let host = self.host.clone();
+        let wake = self.wake.clone();
+        let Some(agent) = self.find_agent_mut(tab_id) else { return; };
+        if agent.loading { return; }
         let environment = agent.environment.clone();
         agent.loading = true;
         agent.error = None;
-        let host = self.host.clone();
-        self.agent_history_job
-            .request((tab_id, thread_id), move |(id, thr)| {
-                (id, host.history_in_environment(Some(&thr), false, None, environment.as_deref()))
-            });
+        if let Some(wake) = wake { agent.history_job.set_waker(wake); }
+        agent.history_job.request(agent.thread_id.clone(), move |thread| {
+            host.history_in_environment(Some(&thread), false, None, environment.as_deref())
+        });
     }
 
     pub fn load_simulator_inventory(&mut self, tab_id: u64) {
@@ -1835,20 +1835,16 @@ impl WorkAreaState {
                 }
             }
         }
-        if let Some((tab_id, res)) = self.agent_history_job.take() {
-            if let Some(agent) = self.find_agent_mut(tab_id) {
-                agent.loading = false;
-                match res {
-                    Ok(page) => {
-                        agent.messages = page.messages;
-                        agent.error = None;
-                    }
-                    Err(err) => agent.error = Some(err),
-                }
-            }
-            changed = true;
-        }
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if let WorkTabKind::Agent(agent) = &mut tab.kind
+                && let Some(result) = agent.history_job.take() {
+                agent.loading = false;
+                match result {
+                    Ok(page) => agent.messages = page.messages,
+                    Err(error) => agent.error = Some(error),
+                }
+                changed |= open && active == Some(index);
+            }
             if let WorkTabKind::Simulator(sim) = &mut tab.kind {
                 let (inventory, error, repaint) = sim.remote.poll(&self.client, self.wake.clone(),
                     open && self.picker.is_none() && self.active == Some(index));

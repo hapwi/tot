@@ -85,7 +85,7 @@ fn control(title: &str, c: &Colors) -> El {
         .cursor(Cursor::Pointer)
 }
 
-pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, right: f32) -> El {
+pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, anchor_end: f32) -> El {
     let menu = &s.changes_menu;
     let mut list = col().w_full().gap(2.).min_h(0.).shrink().scroll(ScrollSpec { stick_bottom: false });
     if let Some(data) = &menu.data {
@@ -137,9 +137,11 @@ pub(super) fn overlay(s: &State, c: &Colors, width: f32, height: f32, top: f32, 
         .child(control("Refresh project changes", c).key("changes-refresh")
             .disabled(menu.read.is_pending()).child(label("Refresh", META, c.secondary))
             .on_press(|s: &mut State| s.changes_menu.refresh(&s.host, s.wake.as_ref())));
+    let card_w = (width - 16.).clamp(1., 320.);
+    let left = (anchor_end - card_w).clamp(8., (width - card_w - 8.).max(8.));
     let card = surface(col().key("changes-menu")
-        .pin(None, Some(top), Some(right), None)
-        .w((width - 2. * right).clamp(1., 320.)).max_h((height - top - 8.).max(1.))
+        .absolute(left, top)
+        .w(card_w).max_h((height - top - 8.).max(1.))
         .padding(6.).gap(4.).child(header).child(list), c, 11.);
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))

@@ -159,7 +159,7 @@ fn launcher_displays_cached_project_artwork() {
 }
 
 #[test]
-fn narrow_panes_fill_the_width_wrap_details_and_drop_shortcuts() {
+fn narrow_panes_fill_the_width_without_extra_copy_or_shortcuts() {
     let rt = runtime(4, false, (260., 760.));
     let els = rt.elements();
     let [bx, _, bw, _] = rect(&els, "work-area-body");
@@ -168,7 +168,7 @@ fn narrow_panes_fill_the_width_wrap_details_and_drop_shortcuts() {
     let actions = rect(&els, "work-area-launcher-actions");
     assert!((actions[0] - (bx + NARROW_GUTTER)).abs() <= 0.5 && (actions[2] - (bw - 2. * NARROW_GUTTER)).abs() <= 0.5);
     let sim = rect(&els, "launcher-simulator");
-    assert!(sim[3] > 52., "simulator detail wraps onto a second line: {sim:?}");
+    assert_eq!(sim[3], 52., "one compact Simulator action: {sim:?}");
     assert!(rects(&els, "launcher-keycap-").is_empty());
     for r in rects(&els, "launcher-") {
         assert!(r[0] >= bx && r[0] + r[2] <= bx + bw + 0.5, "{r:?} overflows {bx}+{bw}");
