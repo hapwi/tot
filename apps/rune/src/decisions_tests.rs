@@ -111,6 +111,7 @@ fn coordinator_approval_status(status: &str, live: bool) -> CoordinatorStatus {
             state: "waiting".into(),
             environment_id: Some("env-local".into()),
             thread_id: Some("coord-thr-1".into()),
+            active_work_id: None,
             active_run_id: Some("coord-run-1".into()),
         }),
         pending: vec![CoordinatorPendingRequest {
@@ -491,6 +492,7 @@ fn host_responding_stubs(count: usize) -> CoordinatorStatus {
             state: "waiting".into(),
             environment_id: Some("env-local".into()),
             thread_id: Some("coord-thr-1".into()),
+            active_work_id: None,
             active_run_id: Some("coord-run-1".into()),
         }),
         pending: (0..count)
@@ -945,6 +947,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
                     state: "waiting".into(),
                     environment_id: Some("env-local".into()),
                     thread_id: Some("coord-thr-1".into()),
+                    active_work_id: None,
                     active_run_id: Some("coord-run-1".into()),
                 }),
                 pending: vec![

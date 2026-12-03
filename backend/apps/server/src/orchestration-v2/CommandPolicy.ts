@@ -183,7 +183,9 @@ function resolveDeliveryIntent(
           (candidate) => candidate.id === providerThread.providerSessionId,
         );
   const capabilities = providerSession?.capabilities.turns;
-  if (capabilities?.supportsActiveSteering === true) {
+  if (capabilities?.supportsActiveSteering === true &&
+      !(capabilities.activeSteeringInterruptsTools &&
+        (projection.thread?.id.startsWith("tot-chat:") || projection.thread?.id.startsWith("tot-project-bot:")))) {
     return { type: "steer_active", targetRunId: activeRun.id };
   }
   // Automatic input must never turn into an implicit restart of accepted work.

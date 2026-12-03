@@ -31,6 +31,20 @@ describe("Tot conversation context", () => {
       vi.unstubAllEnvs();
     }
   });
+  it("carries the first user question into a same-turn steer and skips agent notifications", async () => {
+    vi.stubEnv("TOT_CHAT_GATEWAY_URL", "http://localhost");
+    try {
+      const first = { ...fact("first", "How does Tot compare?", 1), role: "user", runId: "run", createdBy: "user" } as OrchestrationV2ConversationMessage;
+      const second = { ...first, ...fact("second", "Open X", 3), role: "user", runId: first.runId, createdBy: "user" } as OrchestrationV2ConversationMessage;
+      const store = { getThreadRecords: (_thread: unknown, _fields: unknown, filter: { messageRoles?: readonly string[] }) =>
+        Effect.succeed({ messages: filter.messageRoles?.includes("user") ? [second, fact("agent", "Hidden notification"), first] : [] }) };
+      const result = await Effect.runPromise(totConversationInput(store as Parameters<typeof totConversationInput>[0], first.threadId, second, second));
+      expect(result).toContain(first.text);
+      expect(result).not.toContain("Hidden notification");
+      expect(result).toMatch(/Latest message:\nOpen X$/);
+      expect(second.text).toBe("Open X");
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("provides delivered worker and persona outcomes, not progress, as dated reports", () => {
     const input = withTotConversationOutcomes("Is the release live?", [
       fact("background-result:old", "The correction is underway."),

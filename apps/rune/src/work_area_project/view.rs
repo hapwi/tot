@@ -731,16 +731,9 @@ fn pull_request_list<S: 'static>(
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let pulls = &p.extra.pulls;
-    let mut filters = row().gap(4.).items_center();
-    for filter in PullRequestFilter::ALL {
-        filters = filters.child(chip(
-            &format!("pulls-filter-{}", filter.wire()),
-            filter.label(),
-            pulls.filter == filter,
-            c,
-            move |s: &mut S| get_mut(s).set_pull_request_filter(tab_id, filter),
-        ));
-    }
+    let filters = crate::work_area_view::project_tabs("pulls-filters", "Pull request status",
+        PullRequestFilter::ALL.map(|f| (f, format!("pulls-filter-{}", f.wire()), f.label().into())), pulls.filter, c,
+        move |s: &mut S, filter| get_mut(s).set_pull_request_filter(tab_id, filter));
     let shown = pulls.shown();
     let mut top = row()
         .w_full()
@@ -1131,23 +1124,11 @@ fn pull_request_overview<S: 'static>(
         summary.checks.total as u64,
         commits as u64,
     ];
-    let mut tabs = row()
-        .key("pull-tabs")
-        .w_full()
-        .flex_wrap()
-        .gap(4.)
-        .items_center()
-        .py(6.)
-        .border_sides([0., 0., 1., 0.], c.edge_soft);
-    for (tab, count) in PullRequestTab::ALL.into_iter().zip(counts) {
-        tabs = tabs.child(chip(
-            &format!("pull-tab-{}", tab.label().to_lowercase()),
-            &format!("{} {count}", tab.label()),
-            pull.tab == tab,
-            c,
-            move |s: &mut S| get_mut(s).set_pull_request_tab(tab_id, tab),
-        ));
-    }
+    let tabs = crate::work_area_view::project_tabs("pull-tabs", "Pull request details",
+        std::array::from_fn::<_, 4, _>(|i| {
+            let tab = PullRequestTab::ALL[i];
+            (tab, format!("pull-tab-{}", tab.label().to_lowercase()), format!("{} {}", tab.label(), counts[i]))
+        }), pull.tab, c, move |s: &mut S, tab| get_mut(s).set_pull_request_tab(tab_id, tab));
     let content = match pull.tab {
         PullRequestTab::Conversation => conversation(tab_id, pull, pr, avatars, c, narrow, get_mut),
         PullRequestTab::Files => files(tab_id, pr, c, narrow, get_mut),

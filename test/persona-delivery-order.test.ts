@@ -520,7 +520,7 @@ test("a direct project reply after a main-chat request stays in the project acro
   f.projection.runs.push({ id: "shared-run", userMessageId: first.messageId!, status: "running" });
   const correction = await f.threads.send(bot.id, "Focus on the toolbar.", "correction", "correction", [], { projectConversation: true });
   assert.equal(correction.threadId, first.threadId);
-  assert.equal(f.messages.at(-1)?.deliveryIntent, "steer_or_start");
+  assert.equal(f.messages.at(-1)?.deliveryIntent, "auto");
   f.projection.messages.push({ id: correction.messageId, role: "user", runId: "shared-run" });
   f.projection.runs[0]!.status = "completed";
   f.projection.turnItems.push({

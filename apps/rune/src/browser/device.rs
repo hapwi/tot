@@ -30,6 +30,7 @@ impl Control {
 }
 
 pub(super) struct Binding {
+    native_id: TabId,
     key: Key,
     control: Control,
     revision: u64,
@@ -39,14 +40,19 @@ pub(super) struct Binding {
     observation_scope: uuid::Uuid,
 }
 
+impl Drop for Binding {
+    fn drop(&mut self) { crate::browser_engine::set_bot_input(self.native_id, false); }
+}
+
 impl Binding {
     pub(super) fn invalidate_observation(&mut self) {
         self.observation_scope = uuid::Uuid::new_v4();
     }
 
-    fn new(key: Key, reserve: bool) -> Self {
+    fn new(native_id: TabId, key: Key, reserve: bool) -> Self {
+        crate::browser_engine::set_bot_input(native_id, reserve);
         Self {
-            key, control: if reserve { Control::Tot } else { Control::Idle },
+            native_id, key, control: if reserve { Control::Tot } else { Control::Idle },
             revision: 0, returned: false, release: None, active_at: None, observation_scope: uuid::Uuid::new_v4(),
         }
     }
@@ -62,6 +68,7 @@ impl Binding {
             self.returned = self.control == Control::You && control == Control::Tot;
             self.revision += 1;
             self.control = control;
+            crate::browser_engine::set_bot_input(self.native_id, control == Control::Tot);
             self.invalidate_observation();
         }
     }
@@ -243,7 +250,7 @@ impl Browser {
             self.tabs.len() - 1
         };
         let tab = &mut self.tabs[index];
-        let binding = tab.binding.get_or_insert_with(|| Binding::new(key, message["localTabId"].is_null()));
+        let binding = tab.binding.get_or_insert_with(|| Binding::new(tab.id, key, message["localTabId"].is_null()));
         session.send(binding.report("attached", tab.local_id));
         true
     }
@@ -328,7 +335,8 @@ impl Browser {
                     session.send(binding.report("control-changed", id));
                 } else {
                     session.send(binding.report("detached", id));
-                    let binding = Binding::new(target, true);
+                    self.tabs[index].binding.take();
+                    let binding = Binding::new(self.tabs[index].id, target, true);
                     session.send(binding.report("attached", id));
                     self.tabs[index].binding = Some(binding);
                 }
@@ -513,9 +521,12 @@ impl Browser {
         })
     }
 
-    pub(super) fn human_control(&mut self, index: usize) {
-        if let Some(tab) = self.tabs.get_mut(index) { tab.human_at = Some(Instant::now()); }
-        self.set_device_control(index, Control::You);
+    pub(super) fn user_input(&mut self, index: usize) -> bool {
+        let Some(tab) = self.tabs.get_mut(index) else { return false; };
+        if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) { return false; }
+        tab.human_at = Some(Instant::now());
+        if let Some(binding) = &mut tab.binding { binding.invalidate_observation(); }
+        true
     }
     fn set_device_control(&mut self, index: usize, control: Control) {
         let Some(tab) = self.tabs.get_mut(index) else { return; };
@@ -535,7 +546,7 @@ impl Browser {
     }
     pub(super) fn toggle_device_control(&mut self) {
         match self.tab().and_then(|t| t.binding.as_ref()).map(|b| b.control) {
-            Some(Control::Tot) => self.human_control(self.active),
+            Some(Control::Tot) => self.set_device_control(self.active, Control::You),
             Some(Control::You) => self.set_device_control(self.active, Control::Tot),
             _ => {}
         }
@@ -588,7 +599,10 @@ mod tests {
         assert_eq!(browser.tab().unwrap().local_id.to_string(), id.as_str().unwrap());
         let resize = json!({"operation":"resize", "localTabId":id, "binding":key, "viewport":{"width":375,"height":667}});
         assert_eq!(browser.manage_device_tabs(&session, &resize, true).0["viewport"]["width"], 375);
-        browser.human_control(browser.active);
+        assert!(!browser.user_input(browser.active));
+        assert_eq!(browser.device_control_label(), Some("Take control"));
+        browser.toggle_device_control();
+        assert!(browser.user_input(browser.active));
         assert_eq!(browser.manage_device_tabs(&session, &resize, true).0["error"], "busy");
         assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
             "expectedOwner":{"threadId":"other","tabId":"agent"}, "expectedUrl":"https://page.example/"}), true).0["error"], "changed");

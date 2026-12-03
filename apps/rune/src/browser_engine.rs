@@ -28,6 +28,17 @@ mod mac_overlay;
 
 pub(crate) type TabId = u64;
 
+// Native input callbacks run outside the Rune view and must see a handoff immediately.
+static BOT_INPUT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<TabId>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(super) fn set_bot_input(id: TabId, owned: bool) {
+    let mut tabs = BOT_INPUT.lock().unwrap();
+    if owned { tabs.insert(id); } else { tabs.remove(&id); }
+}
+
+pub(super) fn bot_input(id: TabId) -> bool { BOT_INPUT.lock().unwrap().contains(&id) }
+
 pub(crate) fn next_tab_id() -> TabId {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -671,6 +682,7 @@ mod imp {
         let observer = out.clone();
         view.connect_key_press_event(move |view, key| {
             let Some(shortcut) = shortcut(key) else {
+                if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
                 observer.post(Event::HumanInput { id });
                 return gtk::glib::Propagation::Proceed;
             };
@@ -686,11 +698,13 @@ mod imp {
         });
         let observer = out.clone();
         view.connect_button_press_event(move |_, _| {
+            if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
             observer.post(Event::HumanInput { id });
             gtk::glib::Propagation::Proceed
         });
         let observer = out.clone();
         view.connect_scroll_event(move |_, _| {
+            if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
             observer.post(Event::HumanInput { id });
             gtk::glib::Propagation::Proceed
         });
@@ -1001,6 +1015,7 @@ mod imp {
                         out.post(Event::Shortcut(Shortcut::MiniChat));
                         return std::ptr::null_mut();
                     }
+                    if super::bot_input(id) { return std::ptr::null_mut(); }
                     out.post(Event::HumanInput { id });
                     break;
                 }

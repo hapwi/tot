@@ -349,7 +349,7 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const text = yield* totConversationInput(projections, input.threadId, message);
+          const text = yield* totConversationInput(projections, input.threadId, message, message);
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,

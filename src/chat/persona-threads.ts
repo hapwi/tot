@@ -661,6 +661,29 @@ export class PersonaThreads {
     );
   }
 
+  async interruptProjectMessage(id: string, sourceId: string) {
+    const bot = this.actAs.recipient(id), session = this.main.requireSession();
+    if (!bot.projectBot || !bot.projectId || !projectAuthorized(this.main.store, bot.projectId, session.environmentId))
+      throw new Error("Choose an available project bot.");
+    const messageId = personaMessageId(id, sourceId);
+    const receipt = this.main.store.get<{ threadId: string; messageId: string }>(`act-as-delivered:${sourceId}`);
+    if (!receipt) return { status: "starting" };
+    if (receipt.messageId !== messageId || !this.main.store.get(`project-conversation:${messageId}`) ||
+        this.actAs.threadOf(id) !== receipt.threadId) throw new Error("The project conversation changed.");
+    const threadId = receipt.threadId;
+    const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
+    if (this.main.session()?.epoch !== session.epoch || projection.thread.id !== threadId ||
+        projection.thread.projectId !== bot.projectId || this.actAs.threadOf(id) !== threadId)
+      throw new Error("The project conversation changed.");
+    const runId = projection.messages.find(m => m.id === messageId)?.runId;
+    const run = runId && projection.runs.find(r => r.id === runId);
+    if (!run) return { status: "starting" };
+    if (terminalRunStatuses.has(run.status)) return { ok: true };
+    if (!["running", "waiting"].includes(run.status)) return { status: "starting" };
+    await this.main.command({ type: "run.interrupt", commandId: `project-chat-interrupt:${run.id}`, threadId, runId: run.id, holdQueue: true });
+    return { ok: true };
+  }
+
   async deliveryAccepted(id: string, messageId: string, threadId: string, environmentId: string) {
     const session = this.main.session();
     if (session?.threadId !== threadId || session.environmentId !== environmentId) return false;
@@ -837,7 +860,7 @@ export class PersonaThreads {
           creationSource: "server",
           modelSelection: this.personaModel(persona, session),
           // The backend resolves the run and model together under the thread lock.
-          ...(!queue ? { deliveryIntent: options.projectConversation ? "steer_or_start" : "auto", preserveActiveModel: true } : {}),
+          ...(!queue ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
           dispatchMode: { type: queue ? "queue_after_active" : "start_immediately" },
         } as unknown as ChatCommand);
       if (persona.projectBot && options.continuation && sourceWorkId) {
@@ -1053,6 +1076,9 @@ export class PersonaThreads {
       if (!thread.id.startsWith("tot-project-bot:")) return false;
       const owner = this.actAs.threadOwner(thread.id);
       if (!owner?.projectBot || owner.projectId !== thread.projectId) return false;
+      const reply = thread.latestVisibleMessage;
+      if (reply?.role === "assistant" && this.main.store.get(`project-last-reply:${thread.id}`) !== reply.id)
+        this.main.store.set(`project-last-reply:${thread.id}`, reply.id);
       const status = thread.activityRunStatus ?? thread.status;
       const state = status === "running" ? "working" : status === "waiting" ? "waiting" : "idle";
       const queued = awaitingProjectRunStart(status) || thread.status === "queued";

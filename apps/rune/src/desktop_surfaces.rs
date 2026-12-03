@@ -224,6 +224,8 @@ pub struct DesktopSurfacesState {
 
     // Async slots
     pub(crate) settings_load: Latest<Result<HostSettingsSnapshot, String>>,
+    prefs_writing: bool,
+    prefs_queue: std::collections::VecDeque<(PreferencesPatch, HostPreferences)>,
     pub(crate) prefs_save: Latest<Result<(HostPreferences, bool), String>>,
     pub(crate) owner_save: Latest<Result<Option<String>, String>>,
     pub(crate) usage_load: Latest<Result<UsageLimitsSnapshot, String>>,
@@ -414,6 +416,8 @@ impl DesktopSurfacesState {
             usage_error: None,
             usage_notice: None,
             settings_load: Latest::default(),
+            prefs_writing: false,
+            prefs_queue: Default::default(),
             prefs_save: Latest::default(),
             owner_save: Latest::default(),
             usage_load: Latest::default(),
@@ -607,22 +611,28 @@ impl DesktopSurfacesState {
         }
 
         if let Some(result) = self.prefs_save.take() {
-            match result {
-                Ok((saved, synced_appearance)) => {
-                    self.host_prefs = saved.clone();
-                    self.appearance.remember_host(saved.appearance);
-                    self.settings_error = None;
-                    if synced_appearance {
-                        self.appearance_toast_until = Some(now + 3.5);
+            self.prefs_writing = false;
+            if let Some((patch, expected)) = self.prefs_queue.pop_front() {
+                self.start_prefs_save(patch, expected);
+                if let Err(error) = result { self.settings_error = Some(error); }
+            } else {
+                match result {
+                    Ok((saved, synced_appearance)) => {
+                        self.host_prefs = saved.clone();
+                        self.appearance.remember_host(saved.appearance);
+                        self.settings_error = None;
+                        if synced_appearance {
+                            self.appearance_toast_until = Some(now + 3.5);
+                            self.settings_notice = None;
+                        } else { self.settings_notice = Some("Saved to host.".into()); }
+                    }
+                    Err(error) => {
+                        self.settings_error = Some(error);
                         self.settings_notice = None;
-                    } else { self.settings_notice = Some("Saved to host.".into()); }
-                }
-                Err(error) => {
-                    self.settings_error = Some(error);
-                    self.settings_notice = None;
-                    self.request_settings_load();
+                    }
                 }
             }
+            if !self.prefs_writing { self.request_settings_load(); }
             changed = true;
         }
 
@@ -1072,7 +1082,7 @@ impl DesktopSurfacesState {
             {
                 self.request_usage_load();
             }
-            self.next_sync = now + 20.0;
+            self.next_sync = now + 5.0;
         }
 
         changed | self.poll_fleet(now)
@@ -1108,6 +1118,7 @@ impl DesktopSurfacesState {
     // -----------------------------------------------------------------------
 
     pub(crate) fn request_settings_load(&mut self) {
+        if self.prefs_writing { return; }
         let client = self.client.clone();
         self.settings_load
             .request((), move |_| client.fetch_settings());
@@ -1442,6 +1453,17 @@ impl DesktopSurfacesState {
         let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
         self.appearance_toast_until = None;
         self.settings_notice = (!synced_appearance).then(|| "Saving…".into());
+        self.settings_load.cancel();
+        if self.prefs_writing {
+            self.prefs_queue.push_back((patch, expected));
+        } else {
+            self.start_prefs_save(patch, expected);
+        }
+    }
+
+    fn start_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
+        self.prefs_writing = true;
+        let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
         let client = self.client.clone();
         self.prefs_save.request((), move |_| {
             client.save_preferences(&patch)?;

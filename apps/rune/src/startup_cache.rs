@@ -42,6 +42,14 @@ impl StartupCache {
         }
     }
 
+    pub(crate) fn read_receipts(&self) -> std::collections::HashMap<String, String> {
+        fs::read(self.dir.join("read-receipts.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub(crate) fn write_receipts(&self, receipts: &std::collections::HashMap<String, String>) {
+        if let Ok(bytes) = serde_json::to_vec(receipts) { write_atomic(&self.dir, "read-receipts.json", &bytes); }
+    }
+
     pub(crate) fn read_catalog(&self) -> Option<String> {
         fs::read_to_string(self.dir.join(CATALOG)).ok()
     }

@@ -2,7 +2,7 @@
 
 use super::{Colors, LABEL, META, glyph, label, recipient_mark};
 use crate::{Page, State, host::Catalog, icons};
-use rune::{Cursor, Curve, Easing, El, Key, KeyEvent, ScrollSpec, Transition, Tx, col, el, row};
+use rune::{Anim, Cursor, El, Key, KeyEvent, ScrollSpec, Transition, Tx, col, el, row};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,14 +251,12 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
             list = list.child(item);
         }
         stack = stack.child(
-            col().key("composer-commands").w_full().padding(4.).radius(10.).continuous_corners()
+            col().key("composer-commands").w(width).anchored("composer", rune::Side::Top, rune::Align::Start, 8.).padding(4.).radius(10.).continuous_corners()
                 .fill(c.card).border_gradient(1., c.edge_top, c.edge).shadow(3., 12., c.shadow)
                 .role("region").label("Composer commands")
-                // Slides up from the composer's top edge and leaves the same way; the composer
-                // itself never moves or re-animates.
-                .transition(Transition::offset(0., 8.).combined(Transition::opacity()))
-                .transition_motion(Curve::tween(0.16, Easing::EASE_OUT), Curve::tween(0.12, Easing::EASE_IN))
-                .enter_in_instant()
+                // Dismiss in the same frame as the draft changes, with no outgoing overlay.
+                .transition(Transition::none())
+                .transition_motion(Anim::INSTANT, Anim::INSTANT)
                 .on_mount(|s: &mut State, _| s.refresh_catalog())
                 .child(col().key("composer-commands-scroll").w_full().h(h).scroll(ScrollSpec { stick_bottom: false }).child(list)),
         );
@@ -310,6 +308,12 @@ mod tests {
         press(&mut rt, "message");
         key(&mut rt, Key::Text("/".to_owned()));
         assert!(find(&rt, "composer-command-create-persona").is_some());
+        for _ in 0..12 {
+            let [_, y, _, h] = find(&rt, "composer-commands").unwrap();
+            let composer_y = find(&rt, "composer").unwrap()[1];
+            assert!(y + h <= composer_y, "menu at {y} + {h}, composer at {composer_y}");
+            rt.frame(1. / 60.);
+        }
         key(&mut rt, Key::Down);
         key(&mut rt, Key::Enter);
         assert_eq!(recipient(&rt.state).map(|r| r.id.as_str()), Some("project-bot-1"));

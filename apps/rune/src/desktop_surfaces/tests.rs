@@ -1126,3 +1126,19 @@ fn own_device_pairing_qr_expiry_redaction_and_tailscale_network_mode() {
     let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
     let _ = handle.join();
 }
+
+#[test]
+fn pending_theme_changes_survive_navigation_and_save_in_order() {
+    let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
+    let mut s = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    s.appearance_target = AppearanceTarget::Host;
+    // A previous settings read may have finished just before the palette click.
+    s.settings_load.request((), |_| Ok(HostSettingsSnapshot::default()));
+    s.apply_appearance_change(Some(AppearanceMode::Dark), None, None);
+    s.request_settings_load();
+    s.apply_appearance_change(Some(AppearanceMode::Light), None, None);
+    assert_eq!(s.appearance.effective().mode, AppearanceMode::Light);
+    assert_eq!(s.prefs_queue.len(), 1);
+    assert_eq!(s.prefs_queue[0].0.theme.as_deref(), Some("light"));
+    assert!(s.settings_load.take().is_none());
+}

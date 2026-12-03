@@ -2191,6 +2191,13 @@ const server = createServer(async (req, res) => {
         );
       if (url.pathname === "/api/coordinator/answer")
         return json(res, 200, await provider.answer(answerInput(input)));
+      if (url.pathname === "/api/chat/interrupt" && "messageId" in input) {
+        const { messageId } = strings(input, ["messageId"]);
+        if (!/^[a-zA-Z0-9-]{16,80}$/.test(messageId)) throw new Error("Choose an exact sent message.");
+        return json(res, 200, "projectBotId" in input
+          ? await personaThreads.interruptProjectMessage(strings(input, ["projectBotId"]).projectBotId, messageId)
+          : await chatProvider.interruptMessage(messageId));
+      }
       if (url.pathname === "/api/chat/interrupt")
         return json(res, 200, await chatProvider.interruptTurn(strings(input, ["sessionId", "epoch", "threadId", "runId"])));
       if (url.pathname === "/api/chat/setup") {
@@ -3080,12 +3087,15 @@ const server = createServer(async (req, res) => {
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       return json(res, 200, {
         serverTimeMs: Date.now(),
+        latestReplyId: store.db.prepare("SELECT id FROM messages WHERE role='assistant' ORDER BY created_at DESC, rowid DESC LIMIT 1").get()?.id ?? null,
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
+          const threadId = actAs.threadOf(bot.id);
           return {
             ...bot,
             pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
-            threadId: actAs.threadOf(bot.id),
+            threadId,
+            latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`) : null,
             ...personaThreads.activity(bot.id),
           };
         }),

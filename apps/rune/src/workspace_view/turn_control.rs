@@ -7,6 +7,7 @@ use serde_json::json;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
+    Submitted { message: String, project: Option<String> },
     Main {
         session: String,
         epoch: String,
@@ -115,8 +116,24 @@ impl Target {
             Page::Project(_) => None,
         }
     }
+    fn composer(s: &State) -> Option<Self> {
+        if !s.can_operate { return None; }
+        if let Some(target @ Self::Submitted { .. }) = &s.turn_control.sending
+            && target.visible_in(&s.page) { return Some(target.clone()); }
+        if let Some((message, _)) = s.send_started.get(&s.page)
+            && (s.thread_starting() || matches!(&s.page, Page::Project(id) if s.catalog.project_bots.iter().any(|p| &p.id == id && p.working))) {
+            let project = match &s.page { Page::Main => None, Page::Project(id) => Some(id.clone()), _ => return None };
+            return Some(Self::Submitted { message: message.clone(), project });
+        }
+        Self::current(s)
+    }
     pub(crate) fn request(&self) -> (&'static str, serde_json::Value) {
         match self {
+            Self::Submitted { message, project } => {
+                let mut body = json!({"messageId": message});
+                if let Some(id) = project { body["projectBotId"] = json!(id); }
+                ("/api/chat/interrupt", body)
+            }
             Self::Main {
                 session,
                 epoch,
@@ -150,13 +167,16 @@ impl Target {
     }
     fn thread(&self) -> Option<&str> {
         match self {
-            Self::Main { .. } => None,
+            Self::Main { .. } | Self::Submitted { .. } => None,
             Self::Worker { thread, .. }
             | Self::Paused { thread, .. }
             | Self::Queued { thread, .. } => Some(thread),
         }
     }
     fn visible_in(&self, page: &Page) -> bool {
+        if let Self::Submitted { project, .. } = self {
+            return match page { Page::Main => project.is_none(), Page::Project(id) => project.as_ref() == Some(id), _ => false };
+        }
         match page {
             Page::Main => self.thread().is_none(),
             Page::Worker { thread, .. } => self.thread() == Some(thread),
@@ -355,7 +375,7 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
 /// The composer's send button while a turn runs and the draft is empty: the same 44pt slot and
 /// 30pt face as Send, so stopping never moves the composer.
 pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
-    let target = Target::current(s)?;
+    let target = Target::composer(s)?;
     let busy = s.turn_control.busy(&target);
     let pending = s.turn_control.pending_on(&target);
     let help = if pending { "Stop requested" } else { "Stop this turn" };
@@ -377,7 +397,7 @@ pub(super) fn composer_stop(s: &State, c: &Colors) -> Option<El> {
                     .child(el().size(10., 10.).radius(2.5).fill(if pending { c.muted } else { c.composer })),
             )
             .on_press(move |s: &mut State| {
-                if Target::current(s).as_ref() == Some(&target) {
+                if Target::composer(s).as_ref() == Some(&target) {
                     s.turn_control.stop(target.clone(), s.host.clone(), s.wake.as_ref());
                 }
             }),
@@ -470,6 +490,7 @@ pub(super) fn error(s: &State) -> Option<&str> {
                     .as_ref()
                     == Some(target)
             }
+            Target::Submitted { .. } => target.visible_in(&s.page),
             _ => Target::current(s).as_ref() == Some(target),
         };
         if current {

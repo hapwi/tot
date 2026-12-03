@@ -784,6 +784,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...(this.store.get(`chat-draft-context:${work.id}`)
           ? { context: this.store.get(`chat-draft-context:${work.id}`)! }
           : {}),
+        ...(targetRunId ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
         dispatchMode: targetRunId ? { type: "steer_active", targetRunId } : { type: "queue_after_active" },
         ...actor,
       });
@@ -3719,6 +3720,22 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     )
       throw new Error("Choose the exact active Tot Chat run.");
     return this.submit(text, clientId);
+  }
+  async interruptMessage(messageId: string) {
+    const session = this.session();
+    if (!this.active() || !session) throw new Error("Tot chat is unavailable.");
+    const work = this.work(messageId);
+    if (!work) return { status: "starting" };
+    const binding = this.store.get(`work-source:${messageId}`);
+    if (work.message_id !== messageId || !this.owns(work) || !binding || binding.sessionId !== session.id ||
+        binding.epoch !== session.epoch || binding.threadId !== session.threadId)
+      throw new Error("This message belongs to another conversation.");
+    const input = this.store.get(`provider-input:${messageId}`);
+    if (input?.phase === "terminal" || terminalRunStatuses.has(work.status)) return { ok: true };
+    if (!input?.runId || !this.synchronized || !["running", "waiting"].includes(session.state))
+      return { status: "starting" };
+    if (session.activeRunId !== input.runId) throw new Error("This message is no longer the active turn.");
+    return this.interruptTurn({ sessionId: session.id, epoch: session.epoch, threadId: session.threadId, runId: input.runId });
   }
   /** Stop only the displayed chat turn, keeping queued messages on hold just like Mini Chat. */
   async interruptTurn(input: { sessionId: string; epoch: string; threadId: string; runId: string }) {

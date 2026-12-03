@@ -235,3 +235,20 @@ test("the composer can interrupt only its displayed turn and holds queued messag
     type: "run.interrupt", runId: "run", threadId: session.threadId, holdQueue: true, commandId: null,
   });
 });
+
+test("an early Stop waits for its submitted message and cannot interrupt a different run", async (t) => {
+  const { store, chat, session } = setupCoordinator(t);
+  const id = "user-message-000001";
+  const dispatch = t.mock.method(chat, "command", async () => ({}));
+  assert.deepEqual(await chat.interruptMessage(id), { status: "starting" });
+  store.put("work", { id, message_id: id, coordinator_id: "tot-t3:session", project_id: "__workspace__", request: "Hello", status: "sending", prompt: "", created_at: session.createdAt, updated_at: session.createdAt });
+  store.set(`work-source:${id}`, { backend: "tot-t3", sessionId: session.id, epoch: session.epoch, threadId: session.threadId });
+  assert.deepEqual(await chat.interruptMessage(id), { status: "starting" });
+  store.set(`provider-input:${id}`, { runId: "original", phase: "accepted" });
+  store.set("chat-session:session", { ...session, state: "running", activeRunId: "other" });
+  await assert.rejects(chat.interruptMessage(id), /no longer the active turn/);
+  assert.equal(dispatch.mock.callCount(), 0);
+  store.set("chat-session:session", { ...session, state: "running", activeRunId: "original" });
+  assert.deepEqual(await chat.interruptMessage(id), { ok: true });
+  assert.equal(dispatch.mock.calls[0].arguments[0].runId, "original");
+});

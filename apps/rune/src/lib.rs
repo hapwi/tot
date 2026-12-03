@@ -85,6 +85,9 @@ struct State {
     marks: HashMap<String, Option<rune::Image>>,
     persona_marks: HashMap<String, (Option<String>, Option<rune::Image>)>,
     loading_mark: Latest<(Artwork, Option<rune::Image>)>,
+    read_receipts: HashMap<String, String>,
+    window_focused: bool,
+    next_history_read: f64,
     startup_cache: Option<startup_cache::StartupCache>,
     /// Project icons fetched from the host this session; cached ones still refresh once.
     fresh_marks: HashSet<String>,
@@ -334,12 +337,36 @@ impl State {
                 self.persona_marks.insert(id, (version, host::decode_mark(data, &mime)));
             }
         }
+        self.read_receipts = cache.read_receipts();
         self.startup_cache = Some(cache);
     }
+    fn sidebar_reply(&self) -> Option<(&str, &str)> {
+        match &self.page {
+            Page::Main => Some(("main", self.catalog.latest_reply_id.as_deref()?)),
+            Page::Project(id) => {
+                let channel = self.catalog.project_bots.iter().find(|p| p.id == *id)?;
+                Some((id, channel.latest_reply_id.as_deref()?))
+            }
+            Page::Worker { .. } => None,
+        }
+    }
+
+    fn mark_visible_reply_read(&mut self) -> bool {
+        if self.embedded || !self.window_focused || !self.window_actions.visible || self.away_from_latest ||
+            !workspace_view::conversation_shown(self) || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
+        let Some((key, last)) = self.sidebar_reply() else { return false; };
+        if self.read_receipts.get(key).is_some_and(|r| r == last) { return false; }
+        if !self.messages.iter().rev().any(|m| m.role == "assistant" && (m.id.as_deref() == Some(last) || m.delivery_id.as_deref() == Some(last))) { return false; }
+        self.read_receipts.insert(key.to_owned(), last.to_owned());
+        if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
+        true
+    }
+
     fn refreshed(&mut self, result: Result<Catalog, String>) {
         match result {
             Ok(catalog) => {
                 let previous = self.target();
+                let previous_reply = self.sidebar_reply().map(|(_, reply)| reply.to_owned());
                 self.catalog = catalog;
                 self.catalog_loaded = true;
                 self.catalog_received = std::time::Instant::now();
@@ -349,6 +376,8 @@ impl State {
                     self.history_loaded = false;
                     self.messages.clear();
                     self.forget_earlier();
+                    self.load();
+                } else if previous_reply.as_deref() != self.sidebar_reply().map(|(_, reply)| reply) && !self.history.is_pending() {
                     self.load();
                 }
                 self.load_next_mark();
@@ -777,7 +806,7 @@ impl State {
     }
     fn thread_starting(&self) -> bool {
         let Some((id, at)) = self.send_started.get(&self.page) else { return false };
-        if at.elapsed().as_secs() >= 15 { return false; }
+        if at.elapsed().as_secs() >= 15 && !self.outbox.is_sending(&self.page) { return false; }
         let entries = self.outbox.entries(&self.page);
         if entries.iter().any(|entry| entry.is_sending() && matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))) {
             return true;
@@ -1037,7 +1066,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    s.send_started.retain(|_, (_, at)| at.elapsed().as_secs() < 15);
+    s.send_started.retain(|page, (_, at)| at.elapsed().as_secs() < 15 || s.outbox.is_sending(page) ||
+        matches!(page, Page::Project(id) if s.catalog.project_bots.iter().any(|p| &p.id == id && p.working)));
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
     }
@@ -1244,7 +1274,9 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let startup_working = s.activity.startup_page().is_some_and(|page| {
         activity::active_thread_working(page, &s.catalog, &s.decisions, s.activity.coordinator_session())
     });
-    if startup_working && let Some(page) = s.activity.startup_page() {
+    if startup_working && let Some(page @ Page::Main) = s.activity.startup_page()
+        && s.activity.coordinator_session().is_some_and(|session| session.active_run_id.is_some() &&
+            session.active_work_id.as_ref().is_some_and(|work| s.send_started.get(page).is_some_and(|(id, _)| id == work))) {
         s.send_started.remove(page);
     }
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
@@ -1269,6 +1301,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.activity.refresh_coordinator_if_idle(&s.host);
         s.next_read = now + 5.0;
     }
+    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s) && (s.thread_starting() ||
+        activity::active_thread_working(&s.page, &s.catalog, &s.decisions, s.activity.coordinator_session()));
+    if watch_reply && now >= s.next_history_read && !s.history.is_pending() {
+        s.load();
+        s.next_history_read = now + 0.65;
+    }
+    changed |= s.mark_visible_reply_read();
     s.warm_recent_project();
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.in_flight || match &s.page {
@@ -1299,6 +1338,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .orb
         .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
+    if watch_reply { next_wake = next_wake.min(Duration::from_millis(650)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
     }
@@ -1392,7 +1432,7 @@ fn workspace(
     // The Work area's web views attach to the native window and must leave before it does.
     .on_window(browser::attach_window)
     .on_window_released(browser::detach_window)
-    .on_focus(|s, focused, tx| s.orb.set_focused(focused, tx))
+    .on_focus(|s, focused, tx| { s.window_focused = focused; s.orb.set_focused(focused, tx); tx.request_poll(); })
     .on_visibility(|s, visible, tx| {
         s.window_actions.visible = visible;
         work_window::update_context(s);
@@ -1431,6 +1471,9 @@ impl State {
             marks: HashMap::new(),
             persona_marks: HashMap::new(),
             loading_mark: Latest::default(),
+            read_receipts: HashMap::new(),
+            window_focused: true,
+            next_history_read: 0.,
             startup_cache: None,
             fresh_marks: HashSet::new(),
             host,
