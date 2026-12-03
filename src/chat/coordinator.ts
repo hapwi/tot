@@ -3723,6 +3723,26 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("Choose the exact active Tot Chat run.");
     return this.submit(text, clientId);
   }
+  trackedSend(id: string) {
+    const session = this.session();
+    const binding = this.store.get(`work-source:${id}`);
+    if (!session || binding?.sessionId !== session.id || binding.epoch !== session.epoch ||
+        binding.threadId !== session.threadId || binding.lane === "background") return;
+    const work = this.work(id);
+    if (work?.message_id !== id) return;
+    const input = this.store.get(`provider-input:${id}`);
+    const runId = input?.runId ?? input?.targetRunId;
+    const run = runId && this.store.get(`chat-run:${session.id}:${runId}`);
+    const intake = this.store.get(`chat-intake:${id}`);
+    const held = this.store.get(`stop:${id}`) ||
+      (intake?.afterWorkId && this.store.get(`stop:${intake.afterWorkId}`)) ||
+      (runId && this.store.get(`stopped-run:${runId}`));
+    const working = ["sending", "running"].includes(work.status) && !held &&
+      !["terminal", "rejected"].includes(input?.phase ?? "") &&
+      (!run || (run.status !== "waiting" && !run.queueHeld && !terminalRunStatuses.has(run.status)));
+    return { id, working };
+  }
+
   async interruptMessage(messageId: string) {
     const session = this.session();
     if (!this.active() || !session) throw new Error("Tot chat is unavailable.");

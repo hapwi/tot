@@ -2872,14 +2872,10 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/messages") {
       if (url.searchParams.get("view") === "native") void chatProvider.syncPublicFacts().catch(() => {});
       else await chatProvider.syncPublicFacts();
-      return json(
-        res,
-        200,
-        projector.messages(
-          pageLimit(url.searchParams.get("limit"), 50),
-          url.searchParams.get("before"),
-        ),
-      );
+      const page = projector.messages(pageLimit(url.searchParams.get("limit"), 50), url.searchParams.get("before"));
+      const id = url.searchParams.get("trackMessageId");
+      const trackedSend = id && /^[a-zA-Z0-9-]{16,80}$/.test(id) ? chatProvider.trackedSend(id) : undefined;
+      return json(res, 200, { ...page, trackedSend });
     }
     if (url.pathname.startsWith("/api/work/")) {
       const work = engine.work(decodeURIComponent(url.pathname.slice("/api/work/".length)));
@@ -3281,6 +3277,11 @@ const server = createServer(async (req, res) => {
         await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
         data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
       } else data.artifacts = [];
+      const id = url.searchParams.get("trackMessageId");
+      if (nativeEnvironment && id && /^[a-zA-Z0-9-]{16,80}$/.test(id)) {
+        const trackedSend = personaThreads.trackedProjectSend(id, data);
+        if (trackedSend) return json(res, 200, { ...data, trackedSend });
+      }
       return json(res, 200, data);
     }
     if (url.pathname === "/api/events") {

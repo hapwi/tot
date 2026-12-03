@@ -93,6 +93,12 @@ test("private children sharing Tot's workspace receive an execution role rather 
   }
   const projectBot = text("tot-project-bot:example", "/projects/example");
   assert.match(projectBot, chatVoice);
+  for (const role of [projectBot, text("mcp:project", "/projects/example"),
+    text("thread:delegated-task:child", "/projects/example")]) {
+    assert.match(role, /local checkout and dev server/);
+    assert.match(role, /development or sandbox targets/);
+    assert.match(role, /real transactions each require explicit authorization for that action and target/);
+  }
   assert.doesNotMatch(projectBot, /COORDINATOR_ONLY_POLICY_SENTINEL/);
   for (const id of ["thread:delegated-task:child", "thread:delegated-task:nested-child"])
     for (const cwd of [workspace, undefined]) {

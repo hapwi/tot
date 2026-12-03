@@ -695,6 +695,7 @@ export interface T3Tools {
       }>;
       nextPosition: number | null;
       recentRuns: Array<{
+        queueHeld?: boolean;
         completedAt: string | null;
         model: string;
         ordinal: number;

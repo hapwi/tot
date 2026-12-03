@@ -7,7 +7,14 @@ pub enum HistoryCursor {
     Thread(u64),
 }
 
+#[derive(Deserialize)]
+pub struct TrackedSend {
+    pub id: String,
+    pub working: bool,
+}
+
 pub struct HistoryPage {
+    pub tracked_send: Option<TrackedSend>,
     pub messages: Vec<Message>,
     pub older: Option<HistoryCursor>,
 }
@@ -15,6 +22,7 @@ pub struct HistoryPage {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MainWindow {
+    tracked_send: Option<TrackedSend>,
     messages: Vec<Message>,
     #[serde(default)]
     has_older: bool,
@@ -24,6 +32,7 @@ struct MainWindow {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ThreadWindow {
+    tracked_send: Option<TrackedSend>,
     items: Vec<ThreadItem>,
     history_before: Option<u64>,
 }
@@ -41,6 +50,13 @@ impl Host {
     pub(crate) fn history_in_environment(
         &self, thread: Option<&str>, project: bool, before: Option<&HistoryCursor>, environment: Option<&str>,
     ) -> Result<HistoryPage, String> {
+        self.history_with_receipt(thread, project, before, environment, None)
+    }
+
+    pub(crate) fn history_with_receipt(
+        &self, thread: Option<&str>, project: bool, before: Option<&HistoryCursor>,
+        environment: Option<&str>, message_id: Option<&str>,
+    ) -> Result<HistoryPage, String> {
         let page = if let Some(id) = thread {
             let request = self
                 .client
@@ -48,6 +64,7 @@ impl Host {
                 .query(&[("threadId", id)]);
             let request = if let Some(env) = environment { request.query(&[("environmentId", env)]) } else { request };
             let request = if project { request.query(&[("view", "messages")]) } else { request };
+            let request = request.query(&[("trackMessageId", message_id)]);
             let window: ThreadWindow = self.execute(match before {
                 None => request.query(&[("window", "recent")]),
                 Some(HistoryCursor::Thread(position)) => {
@@ -56,6 +73,7 @@ impl Host {
                 _ => return Err("This history cursor belongs to Tot chat.".into()),
             })?;
             HistoryPage {
+                tracked_send: window.tracked_send,
                 messages: window
                     .items
                     .into_iter()
@@ -71,6 +89,7 @@ impl Host {
                 .client
                 .get(self.origin.join("/api/messages").unwrap())
                 .query(&[("limit", "50"), ("view", "native")]);
+            let request = request.query(&[("trackMessageId", message_id)]);
             let window: MainWindow = self.execute(match before {
                 None => request,
                 Some(HistoryCursor::Main(cursor)) => request.query(&[("before", cursor)]),
@@ -79,6 +98,7 @@ impl Host {
                 }
             })?;
             HistoryPage {
+                tracked_send: window.tracked_send,
                 older: window
                     .cursor
                     .filter(|c| window.has_older && !c.is_empty())

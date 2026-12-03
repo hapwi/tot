@@ -67,6 +67,7 @@ impl OutboxEntry {
     }
 
     /// The host accepted it; history has not shown it yet.
+    #[cfg(test)]
     pub fn is_confirmed(&self) -> bool {
         matches!(self.status, EntryStatus::Confirmed)
     }
@@ -149,6 +150,10 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
 
     pub fn is_sending(&self, page: &P) -> bool {
         self.pages.get(page).is_some_and(|p| !p.in_flight.is_empty())
+    }
+
+    pub fn sending_message(&self, page: &P, id: &str) -> bool {
+        self.pages.get(page).is_some_and(|queue| queue.in_flight.iter().any(|flight| flight.id == id))
     }
 
     pub fn any_in_flight(&self) -> bool {

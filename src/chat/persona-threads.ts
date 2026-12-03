@@ -666,6 +666,21 @@ export class PersonaThreads {
     );
   }
 
+  trackedProjectSend(id: string, page: {
+    thread: { threadId: string };
+    items: readonly { type: string; messageId: string | null; runId: string | null }[];
+    recentRuns: readonly { runId: string; status: string; queueHeld?: boolean }[];
+  }) {
+    const receipt = this.main.store.get<{ messageId: string; threadId: string }>(`act-as-delivered:${id}`);
+    if (receipt?.threadId !== page.thread.threadId ||
+        !this.main.store.get(`project-conversation:${receipt.messageId}`)) return;
+    const runId = page.items.find(item => item.type === "user_message" && item.messageId === receipt.messageId)?.runId;
+    const run = page.recentRuns.find(item => item.runId === runId);
+    const working = !this.main.store.get(`act-as-outcome:${receipt.messageId}`) &&
+      (!run || (!run.queueHeld && (awaitingProjectRunStart(run.status) || run.status === "running")));
+    return { id, working };
+  }
+
   async interruptProjectTurn(id: string, target: { messageId: string } | { threadId: string; runId: string }) {
     const bot = this.actAs.recipient(id), session = this.main.requireSession();
     if (!bot.projectBot || !bot.projectId || !projectAuthorized(this.main.store, bot.projectId, session.environmentId))
@@ -858,7 +873,7 @@ export class PersonaThreads {
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
         : "";
       const assignment = persona.projectBot
-        ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
+        ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward the development target and holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
         : "";
       const projectContext = [assignment, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");
