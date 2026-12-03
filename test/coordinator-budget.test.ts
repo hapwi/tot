@@ -5,7 +5,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatCommand } from "../src/chat/contracts.ts";
 
 const runId = "coordinator-run";
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, optedIn = true) {
   const f = coordinatorFixture(t, T3ChatCoordinator);
   f.store.set("chat-current-session", "chat");
   f.store.set("chat-session:chat", {
@@ -23,7 +23,7 @@ function fixture(t: test.TestContext) {
   let projection: Record<string, unknown> = {};
   const commands: ChatCommand[] = [];
   t.mock.method(f.coordinator, "active", () => true);
-  t.mock.method(f.coordinator.rpc, "request", async () => projection as never);
+  t.mock.method(f.coordinator.rpc, "request", async (method: string) => (method === "server.getSettings" ? { autoResumeLimitedThreads: optedIn } : projection) as never);
   t.mock.method(f.coordinator, "command", async (command: ChatCommand) => {
     commands.push(command);
     return { sequence: 1 } as never;
@@ -81,6 +81,15 @@ test("a coordinator usage limit with a verified reset arms T3's own resume contr
   ]);
   assert.deepEqual([f.state().phase, f.state().resetAt], ["armed", resetAt]);
   assert.equal(f.coordinator.view().session?.budgetWait?.phase, "armed");
+});
+
+test("a coordinator with default settings stays stopped at its reset", async (t) => {
+  const f = fixture(t, false);
+  const resetAt = later();
+  f.failed(resetAt);
+  f.coordinator.recordBudget(runId, { resetAt });
+  await f.coordinator.pumpBudget();
+  assert.deepEqual([f.state().phase, f.commands.length], ["held", 0]);
 });
 
 test("a stopped coordinator run, a newer run or a passed reset arms nothing", async (t) => {

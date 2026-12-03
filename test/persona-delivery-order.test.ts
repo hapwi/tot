@@ -457,6 +457,18 @@ test("project bot dispatch rejection is not acceptance; a pre-start failure clea
   assert.deepEqual(f.recorded, ["act-as-reply:pre-start-failure"]);
 });
 
+test("project history identifies repeated photo captions by their original send IDs", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const photos = [{ type: "image" as const, id: "shot", name: "shot.png", mimeType: "image/png", sizeBytes: 32 }];
+  for (const id of ["first-photo", "second-photo"]) {
+    const sent = await f.threads.send(bot.id, "Same caption", id, id, photos, { projectConversation: true });
+    assert.notEqual(sent.messageId, id);
+    assert.equal(f.threads.projectClientRequestId("host", sent.threadId!, sent.messageId!), id);
+    assert.equal(f.threads.projectClientRequestId("host", "other-thread", sent.messageId!), undefined);
+  }
+});
+
 test("direct project send activity follows its native message through startup, holds and completion", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);

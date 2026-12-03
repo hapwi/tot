@@ -20,7 +20,6 @@ import { coordinatorEvent, latestExecutedRun, rootProviderFailure } from "../cha
 import { isRecord, errorMessage } from "../shared/json.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { OrderedFollowThrough } from "../ordered-work.ts";
-import type { BudgetInspection } from "../shared/task-records.ts";
 import type { Settings } from "../shared/settings.ts";
 type StreamTarget = {
   key: string;
@@ -1155,7 +1154,6 @@ export class WorkerStream {
       const inspection = this.store.get(
         `budget-inspection:${canonicalTaskId(this.store, event.workId)}:${event.runId}`,
       );
-      if (inspection && ["probing", "armed", "unknown"].includes(inspection.phase)) return null;
       if (inspection?.phase === "pending" && this.worker.connection()?.owner === "tot")
         return { defer: true };
     }
@@ -1357,35 +1355,18 @@ export class WorkerStream {
       typeof failure.resetAt === "string" &&
       Date.parse(failure.resetAt) > Date.parse(run.completedAt ?? run.requestedAt)
     ) {
-      const owned = this.worker.connection()?.owner === "tot";
-      const request = {
-        workId: event.workId,
-        threadId: event.threadId,
-        runId: event.runId,
-        kind: "usage-reset" as const,
-        at: failure.resetAt,
-        timeZone: "UTC",
-        identity: `usage-reset:${failure.resetAt}`,
-        reason: "Provider budget reached. Continue the same authorized scope after its reset.",
-      };
-      const wake = owned
-        ? {
-            ...request,
-            key,
-            environmentId: event.environmentId,
-            projectId: projection.thread.projectId,
-            phase: "waiting" as const,
-            recordedAt: now(),
-          }
-        : this.autonomy.schedule(request);
       this.store.set(taskKey, {
-        ...wake,
+        key, workId: event.workId, environmentId: event.environmentId,
+        projectId: projection.thread.projectId, threadId: event.threadId, runId: event.runId,
+        kind: "usage-reset", at: failure.resetAt, timeZone: "UTC", recordedAt: now(),
+        identity: `usage-reset:${failure.resetAt}`, phase: "held",
         providerInstanceId: projection.thread.providerInstanceId,
+        reason: "Provider budget reached. Choose whether to resume at reset or continue on another model.",
       });
       return save({
         phase: "armed",
         resetAt: failure.resetAt,
-        ...(owned ? { nativeRecovery: "pending" as const } : {}),
+        nativeRecovery: "manual",
         resumeCheckAt: undefined,
         error: undefined,
       });
@@ -1418,105 +1399,6 @@ export class WorkerStream {
         ? { phase: "probing", probes: probes + 1, nextAttemptAt: next, error: undefined }
         : { phase: "unknown", probes: probes + 1 },
     );
-  }
-  // Snooze immediately. Authorize the backend's idempotent continuation only after the
-  // reset, so holds and checkout reservations taken during the wait still apply.
-  private async recoverOwnedLimit(saved: BudgetInspection) {
-    const { workId, environmentId, threadId, runId, resetAt, nativeRecovery } = saved;
-    if (!resetAt || !nativeRecovery || nativeRecovery === "released" || nativeRecovery === "manual")
-      return nativeRecovery;
-    const due = Date.parse(resetAt) <= Date.now();
-    if (!due && nativeRecovery === "snoozed") return nativeRecovery;
-    const connection = this.worker.connection();
-    const runtime = this.store.get("chat-t3-runtime");
-    const allowed = () => {
-      const current = this.worker.connection();
-      const wait = this.store.get(`task-budget-wait:${canonicalTaskId(this.store, workId)}`);
-      const slot = wait && this.store.get(`native-mcp-pending:${workId}:${wait.projectId}`);
-      const replacement = slot && this.store.get(slot);
-      return (
-        !(
-          replacement &&
-          replacement.phase === "uncertain" &&
-          replacement.replacesRunId === runId
-        ) &&
-        connection?.owner === "tot" &&
-        connection.environmentId === environmentId &&
-        current?.owner === "tot" &&
-        current.environmentId === environmentId &&
-        current.endpoint === connection.endpoint &&
-        runtime?.environmentId === environmentId &&
-        runtime.endpoint === connection.endpoint &&
-        JSON.stringify(runtime) === JSON.stringify(this.store.get("chat-t3-runtime")) &&
-        !["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, workId) ?? "") &&
-        !continuationGate(this.store, workId) &&
-        !automationPaused(this.store, this.coordinator?.session())
-      );
-    };
-    if (!allowed()) return nativeRecovery;
-    const projection = await this.threadControls(threadId);
-    const { thread } = projection;
-    const owner = () =>
-      this.store
-        .get(`workers:${workId}`, [])
-        .some(
-          (worker) =>
-            worker.environmentId === environmentId &&
-            worker.projectId === thread.projectId &&
-            worker.threadId === threadId &&
-            worker.runId === runId &&
-            worker.status === "failed",
-        );
-    if (
-      !owner() ||
-      thread.id !== threadId ||
-      thread.archivedAt ||
-      thread.settledOverride === "settled" ||
-      projection.runs.some((run) => run.status === "queued") ||
-      projection.runtimeRequests.some((request) => request.status === "pending")
-    )
-      return nativeRecovery;
-    const failed = projection.runs.find((run) => run.id === runId);
-    if (
-      !failed ||
-      failed.status !== "failed" ||
-      failed.providerInstanceId !== thread.providerInstanceId ||
-      failed.modelSelection?.model !== thread.modelSelection?.model
-    )
-      return "manual";
-    const prefix = `tot-worker-limit:${threadId}:${runId}:${resetAt}`;
-    const recovery = thread.limitRecovery;
-    if (
-      !recovery &&
-      nativeRecovery === "pending" &&
-      Date.parse(saved.observedAt) - Date.parse(resetAt) > 24 * 60 * 60 * 1000
-    )
-      return "manual";
-    if (recovery?.runId === runId) {
-      if (recovery.autoResume) return "released";
-      if (recovery.requestId !== prefix + ":snooze") return "manual";
-      if (!due) return "snoozed";
-    } else if (nativeRecovery === "snoozed") return "manual";
-    if (Date.parse(thread.snoozedUntil ?? "") > (due ? Date.now() : Date.parse(resetAt)))
-      return nativeRecovery;
-    if (due) await assertWriterAvailable(this.store, workId, threadId, this.worker);
-    if (!owner() || !allowed()) return nativeRecovery;
-    const client = new T3ChatClient(this.store);
-    try {
-      await client.request(
-        "orchestration.dispatchCommand",
-        {
-          type: "thread.metadata.update",
-          commandId: prefix + (due ? ":resume" : ":snooze"),
-          threadId,
-          limitRecovery: { runId, resetAt, snooze: !due, autoResume: due },
-        },
-        { mutation: true },
-      );
-    } finally {
-      client.close();
-    }
-    return due ? "released" : "snoozed";
   }
   // A usage-limited worker the user (or T3) resumed natively starts a new run on the same thread.
   // The stream only follows live runs, so this checks the armed or probing ones and, once the exact
@@ -1560,7 +1442,7 @@ export class WorkerStream {
           maxCharsPerItem: 1,
         });
         if (latest.thread?.latestRunId === saved.runId) {
-          const nativeRecovery = await this.recoverOwnedLimit(saved);
+          const nativeRecovery = saved.nativeRecovery ? "manual" : undefined;
           if (this.store.get(key)?.phase !== saved.phase) continue;
           if (nativeRecovery === "manual" && saved.nativeRecovery !== "manual") {
             const waitKey =

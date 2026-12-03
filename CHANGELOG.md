@@ -4,6 +4,9 @@
 
 Candidate: 1.2.0
 
+- Direct project chats replace the pending photo or text bubble when the host confirms the message.
+- Addressed messages in Tot chat appear above their project bot replies, including after reopening the conversation.
+- A usage-limited project worker asks whether to resume at reset or continue on another model. Your choice in direct project chat carries the existing thread and checkout forward.
 - Every project bot in In flight has the same raised header above its workers.
 - The model picker shows your choice immediately. Stars have their own buttons, and you can add or remove several favorites while they save.
 

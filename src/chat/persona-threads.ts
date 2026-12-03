@@ -1,5 +1,5 @@
 import { terminalRunStatuses, waitingForDelegation } from "../shared/live-thread.ts";
-import { bindActingFor } from "../acting-for.ts";
+import { actingFor, bindActingFor } from "../acting-for.ts";
 import { projectAuthorized } from "../connections.ts";
 import { ownedShellProjectActivity, rememberProjectActivity } from "../project-recency.ts";
 import type { Persona } from "../act-as.ts";
@@ -664,6 +664,12 @@ export class PersonaThreads {
     throw new Error(
       "Tot could not find the original persona thread for that reply. Your message was retained.",
     );
+  }
+
+  projectClientRequestId(environmentId: string, threadId: string, messageId: string) {
+    if (!this.main.store.get(`project-conversation:${messageId}`)) return;
+    const owner = actingFor(this.main.store, { environmentId, threadId, messageId });
+    if (owner?.route === "persona") return owner.originId;
   }
 
   trackedProjectSend(id: string, page: {

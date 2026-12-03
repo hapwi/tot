@@ -3272,14 +3272,17 @@ const server = createServer(async (req, res) => {
       if (nativeEnvironment) {
         data.items = data.items.map((item) => {
           const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
+          const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
+            ? intake.clientRequestId
+            : item.type === "user_message" && item.messageId
+              ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
+              : undefined;
           return {
             ...item,
             ...(item.attachments?.length ? {
               photos: item.attachments.map((file) => ({ ...file, threadId, itemId: item.itemId })),
             } : {}),
-            ...(intake?.environmentId === nativeEnvironment && intake.threadId === threadId ? {
-              clientRequestId: intake.clientRequestId,
-            } : {}),
+            ...(clientRequestId ? { clientRequestId } : {}),
           };
         });
       }
