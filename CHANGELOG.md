@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.3.2
+## 1.3.2 - 2026-12-03
+
+GitHub published release `467828515` as Latest stable from `d22897432e928d5c83449b599908159256a48fa3` with twelve verified assets. [Tot 1.3.2](https://github.com/hapwi/tot/releases/tag/v1.3.2)
 
 - Removed the extra Channels button in narrow desktop windows. Use the sidebar toggle to open your channels.
 - Team and other chat controls keep their desktop size in narrow windows. The Team panel has an inset Close button that opens without a blue focus ring.
