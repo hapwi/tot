@@ -1184,7 +1184,7 @@ mod imp {
                     } else if !already_floating {
                         self.dock(&views);
                         if let Some(view) = views.get(&id) {
-                            self.overlay.borrow_mut().update(view, [0; 4], [None; 2]);
+                            self.overlay.borrow_mut().update(view, [0; 4], [None; 3]);
                             match actions::Floating::start(id, view, self.out.clone()) {
                                 Ok(window) => {
                                     *self.floating.borrow_mut() = Some(window);
