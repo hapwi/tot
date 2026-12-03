@@ -2,15 +2,16 @@
 
 ## Unreleased
 
-- Show saved project names and icons while the desktop reconnects, and keep a temporarily offline paired host in the workspace.
-- Use the panel background while a new Linux browser tab waits for its first page.
-- Accept new Tot chat messages during worker reconciliation and lost acknowledgements. Each message keeps its own delivery receipt.
-- Retire Foundry boards, file reservations and publication queues. Project bots coordinate native workers in their assigned checkouts and can open previews from project terminals.
+Candidate: 1.0.0
 
-- Simplify empty states to an icon and a short title, drop Settings page subtitles and the obsolete cookie-import note, shorten remaining descriptions, and center text in settings and Add project fields.
-- Turn the composer's send button into Stop while a turn runs with an empty draft, and drop the separate "Starting…" stage so a sent message shows Working at once in Tot chat and project chats.
-- Slide the slash-command menu up from the composer's top edge without re-animating the composer, raise the floating mini chat above the browser's start page, and give Hapstack its own layered icon in Settings.
-- Show one Updates card when this computer runs both the desktop and its host, and stop restoring a finished update failure once Tot already runs the version it was installing.
+- Foundry boards, file reservations, publication queues, and the Workspace preview tab have been retired. For new work, message a project bot. It assigns native workers and can open previews from project terminals. Integrations that call Foundry tools or its preview endpoint need to switch to the native project workflow.
+- Keep chatting while Tot checks its workers or confirms an earlier message. Each message keeps its own delivery receipt.
+- Show saved project names and icons when the desktop opens. A paired desktop stays in the workspace while its host is temporarily offline.
+- Match the panel background while a new Linux browser tab waits for its first page.
+- Show Stop in place of Send while a turn runs with an empty draft. Tot chat and project chats show Working as soon as a message is sent.
+- Simplify empty states and Settings descriptions, and center text in Settings and Add project fields.
+- Open the slash-command menu above the composer, keep mini chat above the browser start page, and give Hapstack a distinct icon in Settings.
+- Show one Updates card on a computer that hosts Tot. A completed update clears its earlier failure message.
 
 ## 0.84.3 - 2026-12-03
 
