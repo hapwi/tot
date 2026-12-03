@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.84.2
+## 0.84.2 - 2026-12-03
+
+GitHub published release `467367292` as Latest stable from `002f1208e19abed0827a2efabd4fdd06ef5413b9` with twelve verified assets. [Tot 0.84.2](https://github.com/hapwi/tot/releases/tag/v0.84.2)
 
 - Unlock lead model, option, and access settings on idle Tot Chat sessions instead of locking on historical work rows, and speed up message dispatch and startup polling on long conversations.
 - Present a modern desktop browser User-Agent in the embedded Work area browser, inset the web viewport inside the panel frame with continuous bottom corners, hide the native web view behind full-window modals (including image previews), and cut out floating composer popovers in Mini Chat.
