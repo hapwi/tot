@@ -676,6 +676,22 @@ impl Host {
         }
         Ok(bytes)
     }
+    pub(crate) fn chat_image(&self, message_id: &str, src: &str) -> Result<(Vec<u8>, String), String> {
+        use std::io::Read;
+        const LIMIT: u64 = 40 * 1024 * 1024;
+        let request = self.client.get(self.origin.join("/api/media").unwrap())
+            .query(&[("messageId", message_id), ("src", src)]);
+        let response = self.response(request)?;
+        let mime = response.headers().get("content-type").and_then(|v| v.to_str().ok())
+            .filter(|v| matches!(*v, "image/png" | "image/jpeg" | "image/webp" | "image/gif"))
+            .ok_or("This chat preview is not a supported image.")?.to_owned();
+        let mut bytes = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| "The image was interrupted.")?;
+        if bytes.is_empty() || bytes.len() as u64 > LIMIT {
+            return Err("The image is empty or exceeds the preview limit.".into());
+        }
+        Ok((bytes, mime))
+    }
     /// A missing icon removes the cached one. A failed request leaves it available offline.
     pub fn artwork(&self, persona: bool, id: &str) -> Result<Option<(Vec<u8>, String)>, String> {
         use std::io::Read;

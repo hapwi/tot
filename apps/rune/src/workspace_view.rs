@@ -2459,7 +2459,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
             }
         } else {
-            let content = result_cards::markdown(body, &prose, &c, s, &entry);
+            let content = result_cards::markdown(body, &prose, &c, s, &entry, message);
             if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
                 let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                 if let Some(id) = sender_id {

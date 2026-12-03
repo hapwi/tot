@@ -1,11 +1,14 @@
 //! Bounded inline photo previews and user-directed downloads of chat attachments.
-use crate::{attachments::DraftStatus, transcript::Attachment, Page, State};
+use crate::{attachments::DraftStatus, transcript::{Attachment, Message}, History, Page, State};
+use pulldown_cmark::{Event, Parser, Tag};
 use rune::{FileDialogOptions, Image, ImageCache, Latest, Tx};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub(crate) struct Media {
     pub previews: HashMap<String, Option<Image>>,
+    pub inline_images: HashMap<(String, String), Option<Image>>,
+    inline_preview: Latest<((String, String), Option<Image>)>,
     /// The draft attachment open in the larger preview, if any.
     pub viewer: Option<Viewer>,
     full: Latest<(String, Result<Image, String>)>,
@@ -147,11 +150,56 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.media.previews.insert(id,thumbnail);
         changed = true;
     }
+    if let Some((reference, image)) = s.media.inline_preview.take() {
+        s.media.inline_images.insert(reference, image);
+        changed = true;
+    }
     changed
+}
+
+pub(super) fn inline_message_id(s: &State, message: &Message) -> Option<String> {
+    if message.role != "assistant" || message.streaming { return None; }
+    let id = message.id.as_deref()?;
+    match s.target() {
+        History::Main => Some(id.to_owned()),
+        History::Thread(thread, _) => Some(format!("{thread}:{id}")),
+        _ => None,
+    }
+}
+
+fn load_inline(s: &mut State) {
+    if s.media.inline_preview.is_pending() { return; }
+    let mut seen = std::collections::HashSet::new();
+    let mut recent = Vec::new();
+    for message in s.older_messages.iter().chain(&s.messages).rev() {
+        if !message.text.contains("![") { continue; }
+        let Some(message_id) = inline_message_id(s, message) else { continue; };
+        for event in Parser::new(&message.text) {
+            let Event::Start(Tag::Image { dest_url, .. }) = event else { continue; };
+            if !dest_url.starts_with('/') && !dest_url.starts_with("file:///") { continue; }
+            let key = (message_id.clone(), dest_url.into_string());
+            if seen.insert(key.clone()) { recent.push(key); }
+            if recent.len() >= 24 { break; }
+        }
+        if recent.len() >= 24 { break; }
+    }
+    s.media.inline_images.retain(|key, _| seen.contains(key));
+    let Some(next) = recent.into_iter().find(|key| !s.media.inline_images.contains_key(key)) else { return; };
+    let host = s.host.clone();
+    if let Some(wake) = &s.wake { s.media.inline_preview.set_waker(wake.clone()); }
+    s.media.inline_preview.request(next, move |key| {
+        let image = host.chat_image(&key.0, &key.1).ok().and_then(|(bytes, mime)| {
+            let image = ImageCache::new(Arc::new(|| {})).load_mime(bytes, &mime, 920., 1.);
+            image.wait().ok()?;
+            Some(image)
+        });
+        (key, image)
+    });
 }
 
 /// Called after conversation history or attachments change. One background read at a time.
 pub(crate) fn load_visible(s: &mut State) {
+    load_inline(s);
     if s.media.thumbnail.is_pending() { return; }
     let drafts = s.attachments.entries(&s.page).iter().filter_map(|item| {
         if let DraftStatus::Ready(a) = &item.status { Some(a) } else { None }
