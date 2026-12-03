@@ -1,0 +1,239 @@
+#if os(iOS)
+import AVFAudio
+import Foundation
+import Observation
+
+/// A Live Voice call with the main Tot chat. The Tot host runs the call: it hears the caller
+/// through OpenAI, sends each request to the chat in order and reads Tot's reply back. The phone
+/// streams audio and shows the host's state.
+@MainActor @Observable
+final class LiveVoice {
+    enum Phase: String {
+        case connecting, listening, hearing, thinking, needsInput = "needs-input", speaking, closing
+
+        func label(muted: Bool) -> String {
+            switch self {
+            case .connecting: "Connecting…"
+            case .listening: muted ? "Muted" : "Listening"
+            case .hearing: "Hearing you"
+            case .thinking: "Tot is working"
+            case .needsInput: "Tot needs your input in the chat"
+            case .speaking: "Tot is speaking"
+            case .closing: "Ending…"
+            }
+        }
+    }
+
+    struct Caption: Equatable {
+        let fromTot: Bool
+        let text: String
+    }
+
+    private(set) var active = false
+    private(set) var phase = Phase.connecting
+    private(set) var caption: Caption?
+    private(set) var notice: String?
+    private(set) var muted = false
+    /// Why the last call ended on its own, until dismissed or another call starts.
+    var endedReason: String?
+
+    @ObservationIgnored private var call: UUID?
+    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var urlSession: URLSession?
+    @ObservationIgnored private var audio: LiveVoiceAudio?
+    @ObservationIgnored private var connected = false
+    @ObservationIgnored private var run: Task<Void, Never>?
+    @ObservationIgnored private var deadline: Task<Void, Never>?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    private struct Ticket: Decodable, Sendable {
+        let ticket: String
+        let path: String
+    }
+
+    func start(api: BackendClient) {
+        guard !active else { return }
+        let id = UUID()
+        call = id
+        active = true
+        phase = .connecting
+        caption = nil
+        notice = nil
+        muted = false
+        endedReason = nil
+        observeAudioSession()
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard let self, self.call == id, !self.connected else { return }
+            self.stop(reason: "Voice took too long to connect. Try again.")
+        }
+        run = Task { [weak self] in
+            do {
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    throw TotError.message("Allow microphone access for Tot in Settings › Privacy & Security › Microphone, then start voice again.")
+                }
+                let ticket: Ticket = try await api.postResult("/api/voice/call", [:])
+                guard let self, self.call == id else { return }
+                guard ticket.path == "/api/voice/socket", ticket.ticket.count == 43,
+                      let address = try api.request(ticket.path).url,
+                      var parts = URLComponents(url: address, resolvingAgainstBaseURL: false), parts.scheme == "https" else {
+                    throw TotError.message("The Tot host returned an invalid voice address.")
+                }
+                parts.scheme = "wss"
+                guard let url = parts.url else { throw TotError.message("The Tot host returned an invalid voice address.") }
+                let audio = try LiveVoiceAudio()
+                guard self.call == id else { audio.stop(); return }
+                self.audio = audio
+                let session = URLSession(configuration: .ephemeral)
+                let socket = session.webSocketTask(with: url, protocols: ["tot-voice-v1", "ticket.\(ticket.ticket)"])
+                socket.maximumMessageSize = 1 << 20
+                self.urlSession = session
+                self.socket = socket
+                socket.resume()
+                while self.call == id {
+                    let message = try await socket.receive()
+                    guard self.call == id else { return }
+                    self.handle(message, socket: socket)
+                }
+            } catch {
+                guard let self, self.call == id else { return }
+                self.stop(reason: self.phase == .closing ? nil : Self.reason(for: error))
+            }
+        }
+    }
+
+    func toggleMute() {
+        guard active, phase != .closing else { return }
+        muted.toggle()
+        audio?.setMuted(muted)
+    }
+
+    /// Ends the call after the host finishes any request the caller had just spoken.
+    func end() {
+        guard active, phase != .closing else { return }
+        guard connected else { return stop(reason: nil) }
+        phase = .closing
+        audio?.setMuted(true)
+        audio?.flush()
+        send(["type": "end"])
+        let id = call
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(7))
+            guard let self, self.call == id else { return }
+            self.stop(reason: nil)
+        }
+    }
+
+    /// Ends the call at once, for example when the host connection changes.
+    func cancel() {
+        guard active else { return }
+        send(["type": "end"])
+        stop(reason: nil)
+    }
+
+    private func handle(_ message: URLSessionWebSocketTask.Message, socket: URLSessionWebSocketTask) {
+        switch message {
+        case .data(let pcm):
+            audio?.play(pcm)
+        case .string(let text):
+            guard let event = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
+            switch event["type"] as? String {
+            case "state":
+                if !connected {
+                    connected = true
+                    audio?.connect { frame in socket.send(.data(frame)) { _ in } }
+                }
+                if phase != .closing, let next = (event["phase"] as? String).flatMap(Phase.init(rawValue:)) {
+                    phase = next
+                }
+                let words = (event["caption"] as? [String: Any]).flatMap { $0["text"] as? String } ?? ""
+                caption = words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil
+                    : Caption(fromTot: (event["caption"] as? [String: Any])?["speaker"] as? String == "tot", text: words)
+                notice = event["notice"] as? String
+            case "flush":
+                audio?.flush()
+            case "ended":
+                stop(reason: event["reason"] as? String)
+            default:
+                break
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func send(_ command: [String: String]) {
+        guard let socket, let data = try? JSONSerialization.data(withJSONObject: command),
+              let text = String(data: data, encoding: .utf8) else { return }
+        socket.send(.string(text)) { _ in }
+    }
+
+    private func stop(reason: String?) {
+        guard active else { return }
+        call = nil
+        run?.cancel()
+        deadline?.cancel()
+        run = nil
+        deadline = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
+        audio?.stop()
+        audio = nil
+        socket?.cancel(with: .normalClosure, reason: nil)
+        socket = nil
+        urlSession?.invalidateAndCancel()
+        urlSession = nil
+        connected = false
+        active = false
+        caption = nil
+        notice = nil
+        endedReason = reason
+    }
+
+    private func observeAudioSession() {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+                let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+                guard began else { return }
+                MainActor.assumeIsolated {
+                    self?.interrupted("Voice stopped because a call or another app took over the audio. Start voice again when you’re ready.")
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] _ in
+                guard AVAudioSession.sharedInstance().currentRoute.inputs.isEmpty else { return }
+                MainActor.assumeIsolated {
+                    self?.interrupted("Voice stopped because the microphone disconnected.")
+                }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.interrupted("Voice stopped because iOS restarted its audio. Start voice again.")
+                }
+            },
+        ]
+    }
+
+    private func interrupted(_ reason: String) {
+        guard active else { return }
+        send(["type": "end"])
+        stop(reason: reason)
+    }
+
+    private static func reason(for error: Error) -> String {
+        if let error = error as? TotError { return error.localizedDescription }
+        return "Voice lost its connection to the Tot host. Your chat is unaffected."
+    }
+
+    #if DEBUG
+    /// A fixed call for UI tests and screenshots, with no audio or network.
+    func showFixture() {
+        active = true
+        connected = true
+        phase = .speaking
+        caption = Caption(fromTot: true, text: "Two pull requests merged. The release notes are ready.")
+    }
+    #endif
+}
+#endif

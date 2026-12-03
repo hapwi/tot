@@ -1342,3 +1342,82 @@ fn pending_theme_changes_survive_navigation_and_save_in_order() {
     assert_eq!(s.prefs_queue[0].0.theme.as_deref(), Some("light"));
     assert!(s.settings_load.take().is_none());
 }
+
+#[test]
+fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let secret = "sk-test-0123456789abcdefghijklmnop";
+    let srv = thread::spawn(move || {
+        let (mut socket, _) = server.accept().unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        let mut length = 0usize;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap();
+            }
+        }
+        assert!(first.starts_with("POST /api/voice/key "), "{first}");
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let reply = r#"{"configured":true,"source":"settings"}"#;
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+            reply.len()
+        )
+        .unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()
+    });
+
+    let client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Providers;
+    surfaces.voice_key = Some(VoiceKeyStatus { configured: false, source: None });
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+        },
+        (1100., 1200.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+    let has = |rt: &Runtime<HarnessState>, key: &str| {
+        rt.elements().iter().any(|el| el.key.as_deref() == Some(key))
+    };
+    assert!(has(&rt, "voice-key-section"));
+    assert!(!has(&rt, "voice-key-clear"));
+
+    rt.state.surfaces.voice_key_input = TextEdit::new(secret).secure();
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(rt.elements().iter().all(|el| el.text.as_deref().is_none_or(|t| !t.contains(secret))));
+    click_key(&mut rt, "voice-key-save");
+    assert!(rt.state.surfaces.voice_key_input.text.is_empty());
+
+    let sent = srv.join().unwrap();
+    assert_eq!(sent["action"], "save");
+    assert_eq!(sent["key"], secret);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while rt.state.surfaces.voice_key.as_ref().is_some_and(|k| !k.configured) {
+        assert!(std::time::Instant::now() < deadline, "voice key status never updated");
+        rt.state.surfaces.poll(0.);
+        thread::sleep(Duration::from_millis(10));
+    }
+    rt.invalidate();
+    rt.frame(2. / 60.);
+    assert!(has(&rt, "voice-key-clear"));
+    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice key saved on this Tot host."));
+}

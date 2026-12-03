@@ -1,0 +1,962 @@
+//! Live Voice with the main Tot chat. The host runs the call: this side only captures the
+//! microphone, plays Tot's audio and shows the host's state. Audio is 24 kHz mono PCM16 both ways.
+//!
+//! Desktop microphones have no echo cancellation here, so the microphone is held from the host
+//! while Tot's audio plays and [`BargeIn`] listens locally for the caller talking over it: a
+//! voice that stays clearly louder than Tot's own echo stops Tot and opens the microphone with
+//! the words already said. The Interrupt control stays for speakers loud enough to mask a voice.
+
+use crate::host::Host;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    io::ErrorKind,
+    net::{TcpStream, ToSocketAddrs},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
+    },
+    time::{Duration, Instant},
+};
+use tungstenite::{Error, Message, client::IntoClientRequest, http::header::SEC_WEBSOCKET_PROTOCOL};
+
+const PROTOCOL: &str = "tot-voice-v1";
+const RATE: u32 = 24_000;
+/// 40 ms of 24 kHz mono samples per frame sent to the host.
+const FRAME: usize = 960;
+/// Hold the microphone this long after Tot's audio stops, so its tail is not heard back.
+const ECHO_TAIL_MS: u64 = 300;
+/// Microphone audio held while Tot speaks, so a barge-in keeps its first words.
+const PREROLL: usize = RATE as usize * 400 / 1000;
+/// After the caller talks over Tot, drop Tot's audio until the host confirms the flush.
+const BARGE_WAIT: Duration = Duration::from_secs(2);
+const METER_INTERVAL: Duration = Duration::from_millis(55);
+pub const METER_BARS: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Connecting,
+    Listening,
+    Hearing,
+    Thinking,
+    NeedsInput,
+    Speaking,
+    Closing,
+}
+
+impl Phase {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "connecting" => Self::Connecting,
+            "listening" => Self::Listening,
+            "hearing" => Self::Hearing,
+            "thinking" => Self::Thinking,
+            "needs-input" => Self::NeedsInput,
+            "speaking" => Self::Speaking,
+            "closing" => Self::Closing,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self, muted: bool) -> &'static str {
+        match self {
+            Self::Connecting => "Connecting…",
+            Self::Listening if muted => "Muted",
+            Self::Listening => "Listening",
+            Self::Hearing => "Hearing you",
+            Self::Thinking => "Tot is working",
+            Self::NeedsInput => "Tot needs your input in the chat",
+            Self::Speaking => "Tot is speaking",
+            Self::Closing => "Ending…",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub phase: Phase,
+    /// Who is speaking (`true` for Tot) and the latest words.
+    pub caption: Option<(bool, String)>,
+    pub notice: Option<String>,
+    pub muted: bool,
+    connected_at: Option<Instant>,
+    pub elapsed_seconds: Option<u64>,
+    pub mic: [u8; METER_BARS],
+    pub speaker: [u8; METER_BARS],
+    /// Set once the call is over, with the reason when it ended on its own or failed.
+    pub ended: Option<Option<String>>,
+}
+
+impl Snapshot {
+    fn connecting() -> Self {
+        Self {
+            phase: Phase::Connecting,
+            caption: None,
+            notice: None,
+            muted: false,
+            connected_at: None,
+            elapsed_seconds: None,
+            mic: [0; METER_BARS],
+            speaker: [0; METER_BARS],
+            ended: None,
+        }
+    }
+
+    fn sample(&mut self, now: Instant, mic: u8, speaker: u8) -> bool {
+        let Some(connected_at) = self.connected_at else { return false };
+        if self.phase == Phase::Closing {
+            return false;
+        }
+        let seconds = Some(now.duration_since(connected_at).as_secs());
+        let mic = if self.muted { 0 } else { mic };
+        let changed = self.elapsed_seconds != seconds
+            || self.mic.iter().any(|&level| level != mic)
+            || self.speaker.iter().any(|&level| level != speaker);
+        self.elapsed_seconds = seconds;
+        self.mic.rotate_left(1);
+        self.mic[METER_BARS - 1] = mic;
+        self.speaker.rotate_left(1);
+        self.speaker[METER_BARS - 1] = speaker;
+        changed
+    }
+}
+
+#[derive(Default)]
+struct AudioLevels {
+    mic: AtomicU8,
+    speaker: AtomicU8,
+    /// RMS of the audio last sent to the speaker, as `f32` bits: the echo reference.
+    far: AtomicU32,
+}
+
+/// How a barge-in moves between the audio threads and the call loop.
+const BARGE_IDLE: u8 = 0;
+/// The microphone heard the caller over Tot; the call loop hasn't acted yet.
+const BARGE_HEARD: u8 = 1;
+/// Tot was stopped locally and the host asked to stop; its audio is dropped until it flushes.
+const BARGE_SENT: u8 = 2;
+
+/// Tells the caller's voice from Tot's echo on a microphone without echo cancellation.
+///
+/// It learns how loud Tot's echo arrives (`coupling`, microphone RMS per unit of speaker RMS)
+/// while the caller is quiet, and reports a barge-in once the microphone stays well above that
+/// echo for [`Self::SUSTAIN_MS`]. A Geigel-style window of recent speaker output covers the
+/// output latency between what was played and what the microphone hears.
+struct BargeIn {
+    coupling: f32,
+    above_ms: f32,
+    far: VecDeque<(f32, f32)>,
+}
+
+impl BargeIn {
+    /// Echo is assumed as loud as Tot until learned, so nothing triggers on the first syllable.
+    const START_COUPLING: f32 = 1.0;
+    /// The caller must be this many times louder than the echo estimate (about 10 dB).
+    const MARGIN: f32 = 3.2;
+    /// Quieter than this is room noise, whatever the echo.
+    const MIN_VOICE: f32 = 0.02;
+    const SUSTAIN_MS: f32 = 200.;
+    /// Speaker output this far back can still be arriving at the microphone.
+    const ECHO_WINDOW_MS: f32 = 300.;
+
+    fn new() -> Self {
+        Self { coupling: Self::START_COUPLING, above_ms: 0., far: VecDeque::new() }
+    }
+
+    fn reset(&mut self) {
+        self.above_ms = 0.;
+        self.far.clear();
+    }
+
+    /// One block of microphone audio (`mic` RMS) lasting `ms`, heard while the speaker's latest
+    /// RMS was `far`. True once the caller is talking over Tot.
+    fn observe(&mut self, mic: f32, far: f32, ms: f32) -> bool {
+        self.far.push_back((far, ms));
+        let mut span = 0.;
+        let mut keep = 0;
+        for &(_, d) in self.far.iter().rev() {
+            if span >= Self::ECHO_WINDOW_MS { break; }
+            span += d;
+            keep += 1;
+        }
+        while self.far.len() > keep { self.far.pop_front(); }
+        let reference = self.far.iter().fold(0.0_f32, |m, &(f, _)| m.max(f));
+        let threshold = (self.coupling * reference * Self::MARGIN).max(Self::MIN_VOICE);
+        if mic > threshold {
+            self.above_ms += ms;
+        } else {
+            // A short dip between syllables doesn't restart the count.
+            self.above_ms = (self.above_ms - ms * 0.5).max(0.);
+            if reference > 0.005 {
+                let ratio = mic / reference;
+                // Fall quickly to a quieter echo, rise slowly so a soft voice can't teach it.
+                self.coupling = if ratio < self.coupling {
+                    ratio.max(self.coupling * 0.97)
+                } else {
+                    self.coupling + (ratio - self.coupling) * 0.05
+                };
+            }
+        }
+        self.above_ms >= Self::SUSTAIN_MS
+    }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() { return 0. }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+fn peak_level(peak: f32) -> u8 {
+    ((peak - 0.008).max(0.).sqrt() * 165.).min(100.) as u8
+}
+
+enum Command {
+    Mute(bool),
+    Interrupt,
+    End,
+}
+
+pub struct VoiceCall {
+    shared: Arc<Mutex<Snapshot>>,
+    commands: Sender<Command>,
+}
+
+impl VoiceCall {
+    #[cfg(test)]
+    pub(crate) fn connecting_fixture() -> Self {
+        Self {
+            shared: Arc::new(Mutex::new(Snapshot::connecting())),
+            commands: channel().0,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connected_fixture() -> Self {
+        let now = Instant::now();
+        let mut state = Snapshot::connecting();
+        state.connected_at = Some(now);
+        state.phase = Phase::Speaking;
+        state.speaker = [
+            0, 6, 18, 34, 52, 68, 44, 24, 14, 38, 62, 76, 54, 30, 16, 42, 58, 36, 14, 0,
+        ];
+        state.elapsed_seconds = Some(0);
+        Self {
+            shared: Arc::new(Mutex::new(state)),
+            commands: channel().0,
+        }
+    }
+
+    pub fn start(host: Host, wake: Option<rune::Waker>) -> Self {
+        let shared = Arc::new(Mutex::new(Snapshot::connecting()));
+        let (commands, inbox) = channel();
+        let state = shared.clone();
+        std::thread::Builder::new()
+            .name("tot-voice".into())
+            .spawn(move || {
+                let notify = || {
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                };
+                let reason = run(&host, &state, &inbox, &notify).err();
+                if let Ok(mut snapshot) = state.lock() {
+                    snapshot.ended = Some(reason);
+                }
+                notify();
+            })
+            .ok();
+        Self { shared, commands }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.shared.lock().map(|s| s.clone()).unwrap_or(Snapshot {
+            phase: Phase::Closing,
+            ended: Some(Some("Voice stopped unexpectedly.".into())),
+            ..Snapshot::connecting()
+        })
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        if let Ok(mut snapshot) = self.shared.lock() {
+            snapshot.muted = muted;
+            if muted {
+                snapshot.mic.fill(0);
+            }
+        }
+        let _ = self.commands.send(Command::Mute(muted));
+    }
+
+    pub fn interrupt(&self) {
+        let _ = self.commands.send(Command::Interrupt);
+    }
+
+    pub fn end(&self) {
+        if let Ok(mut snapshot) = self.shared.lock() {
+            snapshot.phase = Phase::Closing;
+        }
+        let _ = self.commands.send(Command::End);
+    }
+}
+
+impl Drop for VoiceCall {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::End);
+    }
+}
+
+/// Microphone capture and speaker playback, held on the call's own thread.
+struct Audio {
+    _input: cpal::Stream,
+    _output: cpal::Stream,
+    frames: Receiver<Vec<i16>>,
+    playback: Arc<Mutex<VecDeque<f32>>>,
+    output_rate: u32,
+    to_output: Resampler,
+    muted: Arc<AtomicBool>,
+    levels: Arc<AudioLevels>,
+    barge: Arc<AtomicU8>,
+    last_played: Arc<AtomicU64>,
+    failed: Arc<Mutex<Option<String>>>,
+}
+
+fn microphone_error(error: cpal::Error) -> String {
+    match error.kind() {
+        cpal::ErrorKind::PermissionDenied => if cfg!(target_os = "macos") {
+            "Allow microphone access for Tot in System Settings › Privacy & Security › Microphone, then start voice again."
+        } else {
+            "Tot isn’t allowed to use the microphone. Check your system’s audio permissions, then start voice again."
+        }.into(),
+        cpal::ErrorKind::DeviceBusy => "Another app is using the microphone. Close it, then start voice again.".into(),
+        _ => "Tot couldn’t open the microphone. Check your audio input, then start voice again.".into(),
+    }
+}
+
+impl Audio {
+    fn open() -> Result<Self, String> {
+        let system = cpal::default_host();
+        let input = system.default_input_device().ok_or("No microphone is available.")?;
+        let output = system.default_output_device().ok_or("No speaker or headphones are available.")?;
+        let input_config = input.default_input_config().map_err(microphone_error)?;
+        let output_config = output.default_output_config()
+            .map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())?;
+
+        let muted = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(Mutex::new(None));
+        let clock = Instant::now();
+        let last_played = Arc::new(AtomicU64::new(0));
+        let playback = Arc::new(Mutex::new(VecDeque::new()));
+        let levels = Arc::new(AudioLevels::default());
+        let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
+        let (frames_tx, frames) = channel();
+
+        let capture = Capture {
+            channels: input_config.channels().max(1) as usize,
+            resampler: Resampler::new(input_config.sample_rate(), RATE),
+            pending: Vec::with_capacity(FRAME * 2),
+            frames: frames_tx,
+            muted: muted.clone(),
+            levels: levels.clone(),
+            last_played: last_played.clone(),
+            clock,
+            rate: input_config.sample_rate(),
+            barge: barge.clone(),
+            detector: BargeIn::new(),
+            preroll: VecDeque::with_capacity(PREROLL),
+        };
+        let input_stream = match input_config.sample_format() {
+            SampleFormat::F32 => build_input::<f32>(&input, input_config.config(), capture, failed.clone()),
+            SampleFormat::I16 => build_input::<i16>(&input, input_config.config(), capture, failed.clone()),
+            SampleFormat::U16 => build_input::<u16>(&input, input_config.config(), capture, failed.clone()),
+            SampleFormat::I32 => build_input::<i32>(&input, input_config.config(), capture, failed.clone()),
+            _ => return Err("This microphone’s audio format isn’t supported.".into()),
+        }?;
+        let play = Playback {
+            channels: output_config.channels().max(1) as usize,
+            queue: playback.clone(),
+            levels: levels.clone(),
+            last_played: last_played.clone(),
+            clock,
+        };
+        let output_stream = match output_config.sample_format() {
+            SampleFormat::F32 => build_output::<f32>(&output, output_config.config(), play, failed.clone()),
+            SampleFormat::I16 => build_output::<i16>(&output, output_config.config(), play, failed.clone()),
+            SampleFormat::U16 => build_output::<u16>(&output, output_config.config(), play, failed.clone()),
+            SampleFormat::I32 => build_output::<i32>(&output, output_config.config(), play, failed.clone()),
+            _ => return Err("This speaker’s audio format isn’t supported.".into()),
+        }?;
+        input_stream.play().map_err(microphone_error)?;
+        output_stream.play().map_err(|_| "Tot couldn’t start audio playback.".to_string())?;
+        Ok(Self {
+            _input: input_stream,
+            _output: output_stream,
+            frames,
+            playback,
+            output_rate: output_config.sample_rate(),
+            to_output: Resampler::new(RATE, output_config.sample_rate()),
+            muted,
+            levels,
+            barge,
+            last_played,
+            failed,
+        })
+    }
+
+    fn play(&mut self, pcm: &[u8]) {
+        let samples: Vec<f32> = pcm.chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        let mut out = Vec::with_capacity(samples.len() * self.output_rate as usize / RATE as usize + 2);
+        self.to_output.process(&samples, &mut out);
+        if let Ok(mut queue) = self.playback.lock() {
+            // Two minutes of queued speech is far beyond any reply; drop the excess.
+            let room = (self.output_rate as usize * 120).saturating_sub(queue.len());
+            queue.extend(out.into_iter().take(room));
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Ok(mut queue) = self.playback.lock() {
+            queue.clear();
+        }
+        self.levels.far.store(0, Ordering::Relaxed);
+        // Nothing more is coming out of the speaker, so the microphone opens now.
+        self.last_played.store(0, Ordering::Relaxed);
+    }
+}
+
+struct Capture {
+    channels: usize,
+    resampler: Resampler,
+    pending: Vec<i16>,
+    frames: Sender<Vec<i16>>,
+    muted: Arc<AtomicBool>,
+    levels: Arc<AudioLevels>,
+    last_played: Arc<AtomicU64>,
+    clock: Instant,
+    rate: u32,
+    barge: Arc<AtomicU8>,
+    detector: BargeIn,
+    /// The latest microphone audio held back while Tot plays, at 24 kHz.
+    preroll: VecDeque<i16>,
+}
+
+impl Capture {
+    fn push(&mut self, mono: &[f32]) {
+        let last = self.last_played.load(Ordering::Relaxed);
+        let since = (self.clock.elapsed().as_millis() as u64).saturating_sub(last);
+        if self.muted.load(Ordering::Relaxed) {
+            self.pending.clear();
+            self.preroll.clear();
+            self.detector.reset();
+            return;
+        }
+        let mut out = Vec::with_capacity(mono.len());
+        self.resampler.process(mono, &mut out);
+        let pcm = out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16);
+        let held = last != 0 && since < ECHO_TAIL_MS && self.barge.load(Ordering::Relaxed) == BARGE_IDLE;
+        if held {
+            // Tot is audible: keep the audio back from the host, and listen for the caller.
+            self.pending.clear();
+            self.preroll.extend(pcm);
+            let excess = self.preroll.len().saturating_sub(PREROLL);
+            self.preroll.drain(..excess);
+            let far = f32::from_bits(self.levels.far.load(Ordering::Relaxed));
+            let ms = mono.len() as f32 * 1000. / self.rate.max(1) as f32;
+            if !self.detector.observe(rms(mono), far, ms) {
+                return;
+            }
+            self.detector.reset();
+            self.barge.store(BARGE_HEARD, Ordering::Relaxed);
+            self.pending.extend(self.preroll.drain(..));
+        } else {
+            self.preroll.clear();
+            self.detector.reset();
+            self.pending.extend(pcm);
+        }
+        let peak = mono.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        self.levels.mic.fetch_max(peak_level(peak), Ordering::Relaxed);
+        while self.pending.len() >= FRAME {
+            let rest = self.pending.split_off(FRAME);
+            let frame = std::mem::replace(&mut self.pending, rest);
+            let _ = self.frames.send(frame);
+        }
+    }
+}
+
+struct Playback {
+    channels: usize,
+    queue: Arc<Mutex<VecDeque<f32>>>,
+    levels: Arc<AudioLevels>,
+    last_played: Arc<AtomicU64>,
+    clock: Instant,
+}
+
+fn build_input<T>(device: &cpal::Device, config: cpal::StreamConfig, mut capture: Capture,
+    failed: Arc<Mutex<Option<String>>>) -> Result<cpal::Stream, String>
+where T: SizedSample + Send + 'static, f32: FromSample<T> {
+    let mut mono = Vec::new();
+    device.build_input_stream::<T, _, _>(config, move |data: &[T], _| {
+        mono.clear();
+        mono.extend(data.chunks(capture.channels)
+            .map(|frame| frame.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() / frame.len() as f32));
+        capture.push(&mono);
+    }, move |error| {
+        if !matches!(error.kind(), cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
+            && let Ok(mut slot) = failed.lock() {
+            slot.get_or_insert_with(|| "The microphone stopped working. Start voice again.".into());
+        }
+    }, None).map_err(microphone_error)
+}
+
+fn build_output<T>(device: &cpal::Device, config: cpal::StreamConfig, play: Playback,
+    failed: Arc<Mutex<Option<String>>>) -> Result<cpal::Stream, String>
+where T: SizedSample + FromSample<f32> + Send + 'static {
+    device.build_output_stream::<T, _, _>(config, move |data: &mut [T], _| {
+        let mut queue = play.queue.lock().ok();
+        let mut played = false;
+        let mut peak = 0.0_f32;
+        let mut energy = 0.0_f32;
+        let mut count = 0usize;
+        for frame in data.chunks_mut(play.channels) {
+            let value = queue.as_mut().and_then(|q| q.pop_front());
+            played |= value.is_some();
+            let value = value.unwrap_or(0.0);
+            peak = peak.max(value.abs());
+            energy += value * value;
+            count += 1;
+            let sample = T::from_sample_(value);
+            frame.iter_mut().for_each(|slot| *slot = sample);
+        }
+        let far = if count == 0 { 0. } else { (energy / count as f32).sqrt() };
+        play.levels.far.store(far.to_bits(), Ordering::Relaxed);
+        if played {
+            play.last_played.store((play.clock.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
+            play.levels.speaker.fetch_max(peak_level(peak), Ordering::Relaxed);
+        }
+    }, move |error| {
+        if !matches!(error.kind(), cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
+            && let Ok(mut slot) = failed.lock() {
+            slot.get_or_insert_with(|| "Audio playback stopped. Start voice again.".into());
+        }
+    }, None).map_err(|_| "Tot couldn’t open your speaker or headphones.".to_string())
+}
+
+/// Streaming linear-interpolation resampler for mono audio.
+struct Resampler {
+    step: f64,
+    pos: f64,
+    last: f32,
+}
+
+impl Resampler {
+    fn new(from: u32, to: u32) -> Self {
+        Self { step: from.max(1) as f64 / to.max(1) as f64, pos: 0.0, last: 0.0 }
+    }
+
+    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        let n = input.len();
+        if n == 0 {
+            return;
+        }
+        let at = |i: isize| if i < 0 { self.last } else { input[i as usize] };
+        while self.pos < (n - 1) as f64 {
+            let i = self.pos.floor() as isize;
+            let (a, b) = (at(i), at(i + 1));
+            out.push(a + (b - a) * (self.pos - i as f64) as f32);
+            self.pos += self.step;
+        }
+        self.pos -= n as f64;
+        self.last = input[n - 1];
+    }
+}
+
+type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
+
+fn connect(url: &reqwest::Url, ticket: &str) -> Result<Socket, String> {
+    const LOST: &str = "Couldn’t reach the Tot host for voice. Check the connection and try again.";
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(url.scheme() == "wss" || (url.scheme() == "ws" && local))
+        || ticket.len() != 43
+        || !ticket.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err("The Tot host returned an invalid voice ticket.".into());
+    }
+    let host = url.host_str().ok_or(LOST)?.trim_matches(['[', ']']);
+    let port = url.port_or_known_default().ok_or(LOST)?;
+    let timeout = Duration::from_secs(5);
+    let tcp = (host, port).to_socket_addrs().map_err(|_| LOST)?.take(8)
+        .filter(|addr| url.scheme() == "wss" || addr.ip().is_loopback())
+        .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
+        .ok_or(LOST)?;
+    tcp.set_read_timeout(Some(timeout)).and_then(|_| tcp.set_write_timeout(Some(timeout))).map_err(|_| LOST)?;
+    let _ = tcp.set_nodelay(true);
+    let mut request = url.as_str().into_client_request().map_err(|_| LOST)?;
+    request.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL,
+        format!("{PROTOCOL}, ticket.{ticket}").parse().map_err(|_| LOST)?);
+    let (socket, response) = tungstenite::client_tls(request, tcp).map_err(|_| LOST)?;
+    if response.headers().get(SEC_WEBSOCKET_PROTOCOL).and_then(|v| v.to_str().ok()) != Some(PROTOCOL) {
+        return Err(LOST.into());
+    }
+    let tcp = match socket.get_ref() {
+        tungstenite::stream::MaybeTlsStream::Plain(stream) => stream,
+        tungstenite::stream::MaybeTlsStream::NativeTls(stream) => stream.get_ref(),
+        _ => return Err(LOST.into()),
+    };
+    tcp.set_read_timeout(Some(Duration::from_millis(15))).map_err(|_| LOST)?;
+    Ok(socket)
+}
+
+/// Applies one host state message. Returns the end reason once the host ends the call.
+fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<String>> {
+    match event["type"].as_str() {
+        Some("state") => {
+            if let Some(phase) = event["phase"].as_str().and_then(Phase::parse)
+                && snapshot.phase != Phase::Closing
+            {
+                snapshot.phase = phase;
+                if !matches!(phase, Phase::Connecting | Phase::Closing)
+                    && snapshot.connected_at.is_none()
+                {
+                    snapshot.connected_at = Some(now);
+                    snapshot.elapsed_seconds = Some(0);
+                }
+            }
+            snapshot.caption = event["caption"]["text"].as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| (event["caption"]["speaker"] == "tot", text.to_owned()));
+            snapshot.notice = event["notice"].as_str().map(str::to_owned);
+            None
+        }
+        Some("ended") => Some(event["reason"].as_str().map(str::to_owned)),
+        _ => None,
+    }
+}
+
+fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notify: &dyn Fn())
+    -> Result<(), String> {
+    let mut audio = Audio::open()?;
+    let (url, ticket) = host.voice_ticket()?;
+    let mut socket = connect(&url, &ticket)?;
+    let mut ending: Option<Instant> = None;
+    let mut barged_at: Option<Instant> = None;
+    let mut next_meter = Instant::now();
+    loop {
+        loop {
+            match commands.try_recv() {
+                Ok(Command::Mute(muted)) => audio.muted.store(muted, Ordering::Relaxed),
+                Ok(Command::Interrupt) => {
+                    audio.flush();
+                    socket.send(Message::text(json!({"type": "interrupt"}).to_string())).map_err(|_| lost())?;
+                }
+                Ok(Command::End) | Err(TryRecvError::Disconnected) => {
+                    if ending.is_none() {
+                        ending = Some(Instant::now());
+                        audio.muted.store(true, Ordering::Relaxed);
+                        audio.flush();
+                        socket.send(Message::text(json!({"type": "end"}).to_string())).map_err(|_| lost())?;
+                    }
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        if ending.is_some_and(|at| at.elapsed() > Duration::from_secs(7)) {
+            let _ = socket.close(None);
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= next_meter {
+            next_meter = now + METER_INTERVAL;
+            let mic = audio.levels.mic.swap(0, Ordering::Relaxed);
+            let speaker = audio.levels.speaker.swap(0, Ordering::Relaxed);
+            if state.lock().is_ok_and(|mut snapshot| snapshot.sample(now, mic, speaker)) {
+                notify();
+            }
+        }
+        if let Some(reason) = audio.failed.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = socket.send(Message::text(json!({"type": "end"}).to_string()));
+            let _ = socket.close(None);
+            return Err(reason);
+        }
+        if audio.barge.load(Ordering::Relaxed) == BARGE_HEARD && ending.is_none() {
+            // The caller is talking over Tot: stop it here at once, then tell the host.
+            audio.flush();
+            audio.barge.store(BARGE_SENT, Ordering::Relaxed);
+            barged_at = Some(Instant::now());
+            socket.send(Message::text(json!({"type": "interrupt", "by": "speech"}).to_string())).map_err(|_| lost())?;
+        }
+        if barged_at.is_some_and(|at| at.elapsed() > BARGE_WAIT) {
+            barged_at = None;
+            audio.barge.store(BARGE_IDLE, Ordering::Relaxed);
+        }
+        for frame in audio.frames.try_iter().take(16) {
+            let bytes: Vec<u8> = frame.iter().flat_map(|s| s.to_le_bytes()).collect();
+            socket.send(Message::binary(bytes)).map_err(|_| lost())?;
+        }
+        match socket.read() {
+            // Tot's audio already in flight when the caller cut in is dropped.
+            Ok(Message::Binary(_)) if barged_at.is_some() => {}
+            Ok(Message::Binary(pcm)) => audio.play(&pcm),
+            Ok(Message::Text(text)) => {
+                let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
+                if event["type"] == "flush" {
+                    audio.flush();
+                    if barged_at.take().is_some() {
+                        audio.barge.store(BARGE_IDLE, Ordering::Relaxed);
+                    }
+                    continue;
+                }
+                let ended = state.lock().ok().and_then(|mut snapshot| apply(&mut snapshot, &event, Instant::now()));
+                notify();
+                if let Some(reason) = ended {
+                    let _ = socket.close(None);
+                    return reason.map_or(Ok(()), Err);
+                }
+            }
+            Ok(Message::Close(_)) | Err(Error::ConnectionClosed | Error::AlreadyClosed) => {
+                return if ending.is_some() { Ok(()) } else { Err(lost()) };
+            }
+            Ok(_) => {}
+            Err(Error::Io(e)) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+            Err(_) => return if ending.is_some() { Ok(()) } else { Err(lost()) },
+        }
+    }
+}
+
+fn lost() -> String {
+    "Voice lost its connection to the Tot host. Your chat is unaffected.".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deterministic noise in -1..1.
+    struct Noise(u64);
+    impl Noise {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 40) as f32 / (1u64 << 24) as f32) * 2. - 1.
+        }
+    }
+
+    /// Tot's speech level for 10 ms block `i`: syllables between 0.05 and 0.3 RMS with pauses.
+    fn tot_level(i: usize) -> f32 {
+        let syllable = (i / 18) % 7;
+        if syllable == 6 { 0.004 } else { 0.05 + 0.25 * ((i * 37 % 11) as f32 / 10.) }
+    }
+
+    /// Runs `seconds` of 10 ms blocks; `echo` couples Tot's level 60 ms late into the microphone
+    /// and `caller(i)` adds the caller's voice. Returns the first block that barged in.
+    fn run_blocks(seconds: f32, echo: f32, caller: impl Fn(usize) -> f32) -> Option<usize> {
+        let mut detector = BargeIn::new();
+        let mut noise = Noise(7);
+        let blocks = (seconds * 100.) as usize;
+        (0..blocks).find(|&i| {
+            let far = tot_level(i);
+            let heard = echo * tot_level(i.saturating_sub(6));
+            let voice = caller(i);
+            let room = 0.004 * noise.next().abs();
+            let mic = (heard * heard + voice * voice + room * room).sqrt();
+            detector.observe(mic, far, 10.)
+        })
+    }
+
+    #[test]
+    fn barge_in_ignores_tot_echo_and_room_noise() {
+        for echo in [0.0, 0.05, 0.15, 0.3] {
+            assert_eq!(run_blocks(8., echo, |_| 0.), None, "echo {echo} alone never interrupts Tot");
+        }
+        assert_eq!(run_blocks(8., 0.0, |_| 0.012), None, "a quiet room never interrupts Tot");
+    }
+
+    #[test]
+    fn barge_in_hears_the_caller_over_tot_within_a_quarter_second() {
+        // Headphones and laptop speakers with typical pickup: the caller starts at 3 s.
+        for (echo, voice) in [(0.0, 0.05), (0.05, 0.12), (0.15, 0.3)] {
+            let at = run_blocks(6., echo, |i| if i >= 300 { voice } else { 0. })
+                .unwrap_or_else(|| panic!("echo {echo}: a {voice} RMS voice was never heard"));
+            assert!((300..=330).contains(&at), "echo {echo}: heard at block {at}");
+        }
+        // A cough or a word under 150 ms doesn't stop Tot.
+        assert_eq!(run_blocks(6., 0.05, |i| if (300..315).contains(&i) { 0.2 } else { 0. }), None);
+    }
+
+    #[test]
+    fn capture_holds_the_microphone_while_tot_plays_and_releases_it_with_the_first_words() {
+        let (frames_tx, frames) = channel();
+        let clock = Instant::now();
+        let last_played = Arc::new(AtomicU64::new(0));
+        let levels = Arc::new(AudioLevels::default());
+        let barge = Arc::new(AtomicU8::new(BARGE_IDLE));
+        let mut capture = Capture {
+            channels: 1,
+            resampler: Resampler::new(RATE, RATE),
+            pending: Vec::new(),
+            frames: frames_tx,
+            muted: Arc::new(AtomicBool::new(false)),
+            levels: levels.clone(),
+            last_played: last_played.clone(),
+            clock,
+            rate: RATE,
+            barge: barge.clone(),
+            detector: BargeIn::new(),
+            preroll: VecDeque::new(),
+        };
+        let block = |level: f32, noise: &mut Noise| -> Vec<f32> {
+            (0..240).map(|_| level * 1.732 * noise.next()).collect()
+        };
+        let mut noise = Noise(3);
+        let playing = |levels: &AudioLevels, last: &AtomicU64| {
+            levels.far.store(0.2_f32.to_bits(), Ordering::Relaxed);
+            last.store((clock.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
+        };
+        // Tot speaking, the microphone hearing only its echo: nothing reaches the host.
+        for _ in 0..100 {
+            playing(&levels, &last_played);
+            capture.push(&block(0.02, &mut noise));
+        }
+        assert_eq!(frames.try_iter().count(), 0);
+        assert_eq!(barge.load(Ordering::Relaxed), BARGE_IDLE);
+        // The caller talks over Tot.
+        let mut blocks = 0;
+        while barge.load(Ordering::Relaxed) == BARGE_IDLE {
+            playing(&levels, &last_played);
+            capture.push(&block(0.2, &mut noise));
+            blocks += 1;
+            assert!(blocks < 40, "the caller was never heard");
+        }
+        let sent: usize = frames.try_iter().map(|frame| frame.len()).sum();
+        assert!(sent >= PREROLL - FRAME, "the first words go to the host ({sent} samples)");
+        // While the host is asked to stop, the microphone stays open though Tot's tail plays.
+        barge.store(BARGE_SENT, Ordering::Relaxed);
+        playing(&levels, &last_played);
+        for _ in 0..8 {
+            capture.push(&block(0.2, &mut noise));
+        }
+        assert!(frames.try_iter().count() >= 1);
+    }
+
+    #[test]
+    fn resampler_keeps_duration_across_chunks() {
+        let mut down = Resampler::new(48_000, RATE);
+        let mut out = Vec::new();
+        for _ in 0..100 {
+            down.process(&[0.5; 480], &mut out);
+        }
+        assert!((out.len() as i64 - 24_000).abs() <= 2, "{}", out.len());
+        assert!(out.iter().skip(1).all(|v| (v - 0.5).abs() < 1e-6));
+
+        let mut up = Resampler::new(RATE, 44_100);
+        let mut out = Vec::new();
+        for _ in 0..50 {
+            up.process(&[0.25; 480], &mut out);
+        }
+        assert!((out.len() as i64 - 44_100).abs() <= 2, "{}", out.len());
+    }
+
+    #[test]
+    fn host_state_updates_the_snapshot_and_ends_with_its_reason() {
+        let mut snapshot = Snapshot::connecting();
+        let now = Instant::now();
+        let state = json!({"type": "state", "phase": "speaking", "caption": {"speaker": "tot", "text": "The build passed."}, "notice": null});
+        assert_eq!(apply(&mut snapshot, &state, now), None);
+        assert_eq!(snapshot.phase, Phase::Speaking);
+        assert_eq!(snapshot.caption, Some((true, "The build passed.".into())));
+        assert_eq!(apply(&mut snapshot, &json!({"type": "state", "phase": "bogus", "caption": null, "notice": "I didn’t catch that."}), now), None);
+        assert_eq!(snapshot.phase, Phase::Speaking);
+        assert_eq!(snapshot.caption, None);
+        assert_eq!(snapshot.notice.as_deref(), Some("I didn’t catch that."));
+        assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": "Voice ended after 2 minutes of quiet."}), now),
+            Some(Some("Voice ended after 2 minutes of quiet.".into())));
+        assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": null}), now), Some(None));
+    }
+
+    #[test]
+    fn only_connected_time_counts_and_muting_does_not_hide_playback() {
+        let mut snapshot = Snapshot::connecting();
+        let start = Instant::now();
+        apply(&mut snapshot, &json!({"type": "state", "phase": "connecting"}), start);
+        assert!(!snapshot.sample(start + Duration::from_secs(8), 45, 12));
+        assert_eq!(snapshot.elapsed_seconds, None);
+
+        let connected = start + Duration::from_secs(9);
+        apply(&mut snapshot, &json!({"type": "state", "phase": "listening"}), connected);
+        assert_eq!(snapshot.elapsed_seconds, Some(0));
+        assert!(snapshot.sample(connected + Duration::from_millis(65), 45, 12));
+        assert_eq!(snapshot.mic[METER_BARS - 1], 45);
+        assert_eq!(snapshot.speaker[METER_BARS - 1], 12);
+
+        snapshot.muted = true;
+        apply(&mut snapshot, &json!({"type": "state", "phase": "speaking"}), connected + Duration::from_secs(2));
+        assert!(snapshot.sample(connected + Duration::from_secs(3), 76, 57));
+        assert_eq!(snapshot.elapsed_seconds, Some(3));
+        assert_eq!(snapshot.mic[METER_BARS - 1], 0);
+        assert_eq!(snapshot.speaker[METER_BARS - 1], 57);
+
+        snapshot.phase = Phase::Closing;
+        assert!(!snapshot.sample(connected + Duration::from_secs(8), 0, 0));
+        assert_eq!(snapshot.elapsed_seconds, Some(3));
+    }
+
+    #[test]
+    fn peak_level_ignores_noise_floor_and_responds_to_speech() {
+        assert_eq!(peak_level(0.0), 0);
+        assert_eq!(peak_level(0.005), 0);
+        let soft = peak_level(0.02);
+        let normal = peak_level(0.08);
+        assert!(soft >= 15 && normal > soft, "soft={soft}, normal={normal}");
+        assert_eq!(peak_level(0.8), 100);
+    }
+
+    #[test]
+    fn voice_socket_requires_tls_off_this_machine() {
+        let ticket = "a".repeat(43);
+        let remote = reqwest::Url::parse("ws://tot.example/api/voice/socket").unwrap();
+        assert!(connect(&remote, &ticket).unwrap_err().contains("invalid voice ticket"));
+        let local = reqwest::Url::parse("ws://127.0.0.1:9/api/voice/socket").unwrap();
+        assert!(connect(&local, "short").unwrap_err().contains("invalid voice ticket"));
+    }
+}
+
+/// Drives a whole call against a local host: `TOT_VOICE_E2E_ENDPOINT=http://127.0.0.1:PORT/`.
+#[cfg(test)]
+#[test]
+#[ignore]
+fn live_call_against_local_host() {
+    let endpoint = std::env::var("TOT_VOICE_E2E_ENDPOINT").expect("TOT_VOICE_E2E_ENDPOINT");
+    let host = Host::new(crate::host::Connection { endpoint, instance_id: String::new(), access_token: String::new() }, None).unwrap();
+    let call = VoiceCall::start(host, None);
+    let started = Instant::now();
+    let mut phases = Vec::new();
+    let mut captions = Vec::new();
+    while started.elapsed() < Duration::from_secs(15) {
+        let snapshot = call.snapshot();
+        if phases.last() != Some(&snapshot.phase) {
+            phases.push(snapshot.phase);
+        }
+        if let Some(caption) = snapshot.caption.clone().filter(|c| captions.last() != Some(c)) {
+            captions.push(caption);
+        }
+        if let Some(reason) = snapshot.ended {
+            panic!("ended early: {reason:?} after {phases:?}");
+        }
+        if phases.contains(&Phase::Speaking) && snapshot.phase == Phase::Listening {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    call.end();
+    while call.snapshot().ended.is_none() && started.elapsed() < Duration::from_secs(25) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!("phases: {phases:?}\ncaptions: {captions:?}");
+    assert_eq!(call.snapshot().ended, Some(None), "a user-ended call has no failure reason");
+    for phase in [Phase::Connecting, Phase::Listening, Phase::Hearing, Phase::Thinking, Phase::Speaking] {
+        assert!(phases.contains(&phase), "{phase:?} missing from {phases:?}");
+    }
+    assert!(captions.contains(&(false, "What changed today?".into())));
+    assert!(captions.iter().any(|(tot, text)| *tot && text.contains("release notes")));
+}

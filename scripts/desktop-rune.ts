@@ -109,6 +109,16 @@ export function runeReleaseAssetNames(version: string, target: Target) {
 const plistValue = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+export const MAC_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>com.apple.security.device.audio-input</key>
+\t<true/>
+</dict>
+</plist>
+`;
+
 export function infoPlist(version: string, displayName = "Tot") {
   const entries: [string, string][] = [
     ["CFBundleDevelopmentRegion", "en"],
@@ -124,6 +134,7 @@ export function infoPlist(version: string, displayName = "Tot") {
     ["LSApplicationCategoryType", "public.app-category.developer-tools"],
     ["LSMinimumSystemVersion", MAC_MINIMUM],
     ["NSPrincipalClass", "NSApplication"],
+    ["NSMicrophoneUsageDescription", "Talk with Tot in Live Voice."],
   ];
   const body = entries
     .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${plistValue(value)}</string>`)
@@ -361,13 +372,17 @@ export async function buildRune({
   );
 
   if (bundle) {
+    // The hardened runtime blocks the microphone unless the signature grants audio input.
+    const entitlements = join(artifacts, `${label}.entitlements.plist`);
+    await writeFile(entitlements, MAC_ENTITLEMENTS);
     execFileSync(
       "/usr/bin/codesign",
       signing.identity
-        ? ["--force", "--options", "runtime", "--timestamp", "--sign", signing.identity, bundle]
-        : ["--force", "--sign", "-", bundle],
+        ? ["--force", "--options", "runtime", "--timestamp", "--entitlements", entitlements, "--sign", signing.identity, bundle]
+        : ["--force", "--entitlements", entitlements, "--sign", "-", bundle],
       { stdio: "inherit" },
     );
+    await rm(entitlements, { force: true });
     if (signing.notary) {
       const submission = join(artifacts, `${label}.notary.zip`);
       await rm(submission, { force: true });

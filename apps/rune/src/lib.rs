@@ -15,6 +15,8 @@ mod project_visits;
 mod startup_cache;
 mod provider_icons;
 mod transcript;
+#[cfg(not(target_os = "ios"))]
+mod voice;
 mod work_area;
 mod work_area_client;
 mod work_window;
@@ -179,6 +181,11 @@ struct State {
     work_area_state: work_area::WorkAreaState,
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
+    /// The Live Voice call with the main chat and the state last drawn for it.
+    voice: Option<workspace_view::voice_strip::Call>,
+    /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
+    voice_notice: Option<String>,
+    voice_overlay: workspace_view::voice_strip::OverlayPosition,
 }
 impl State {
     fn persona(&self, id: &str) -> Option<&host::Persona> {
@@ -1355,6 +1362,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= workspace_view::voice_strip::poll(s);
     changed |= s.attachments.poll(&s.host);
     changed |= workspace_view::chat_media::poll(s);
     if changed { workspace_view::chat_media::load_visible(s); }
@@ -1705,6 +1713,9 @@ impl State {
             work_area_state,
             browser: browser::Browser::new(),
             window_actions: Default::default(),
+            voice: None,
+            voice_notice: None,
+            voice_overlay: Default::default(),
         }
     }
 }

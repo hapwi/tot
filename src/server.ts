@@ -28,6 +28,15 @@ import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
+import {
+  openAIVoiceUpstream,
+  VoiceCall,
+  VoiceSockets,
+  VOICE_PROTOCOL,
+  VOICE_SOCKET_PATH,
+} from "./voice/live-voice.ts";
+import { VoiceKey } from "./voice/voice-key.ts";
+import { mainVoiceChat } from "./voice/main-chat.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import {
@@ -475,6 +484,8 @@ workerGateway.routines = routines;
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
+const voiceSockets = new VoiceSockets();
+const voiceKey = new VoiceKey(dataDir);
 function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
   if (input.chatWindow === undefined) return workArea.bindRequest(id, input, access);
   const window = input.chatWindow;
@@ -485,7 +496,6 @@ function bindChatWindow(id: string, input: Record<string, unknown>, access: Para
   const { clientToken } = workArea.register(window, access);
   workArea.bind(id, clientToken, access);
 }
-
 chatProvider.nativeMcp.browsers = desktopBrowsers;
 const appConnections = new AppConnections({
   store,
@@ -1276,6 +1286,55 @@ const server = createServer(async (req, res) => {
         return json(res, 403, {
           error: "Open Tot at its configured address to perform this action.",
         });
+      if (url.pathname === "/api/voice/call") {
+        res.setHeader("Cache-Control", "no-store");
+        const key = voiceKey.read()?.key;
+        if (!key)
+          return json(res, 503, {
+            error: "Voice needs an OpenAI API key. Add one in Tot Settings › Providers › Live Voice on the computer that hosts Tot.",
+          });
+        if (store.get("coordinator-backend") === "paused")
+          return json(res, 409, { error: "Tot is paused. Resume Tot before starting voice." });
+        const voiceChat = mainVoiceChat(chatProvider);
+        if (!voiceChat)
+          return json(res, 409, { error: "Connect to the main Tot chat before starting voice." });
+        const device = access.device;
+        const ticket = voiceSockets.ticket((client, closed) => {
+          const call = new VoiceCall(client, openAIVoiceUpstream(key, pairing.instanceId), voiceChat, {
+            onClose: closed,
+          });
+          if (device)
+            pairing.stream(device, {
+              end: () => call.end("This device’s access to Tot changed. Pair again to use voice."),
+              once: (_event, callback) => client.once("close", callback),
+            });
+          return call;
+        });
+        return json(res, 201, { ticket, path: VOICE_SOCKET_PATH, protocol: VOICE_PROTOCOL });
+      }
+      if (url.pathname === "/api/voice/key") {
+        res.setHeader("Cache-Control", "no-store");
+        if (!deviceControls)
+          return json(res, 403, { error: "Changing the voice key requires full control of Tot." });
+        let input: Record<string, unknown>;
+        try {
+          input = await body(req, 4096);
+        } catch {
+          // Never echo a parser error: it can contain the submitted key.
+          return json(res, 400, { error: "The voice key request could not be read." });
+        }
+        if (input.action === "status") return json(res, 200, voiceKey.status());
+        if (input.action === "clear") return json(res, 200, voiceKey.clear());
+        if (input.action !== "save") return json(res, 400, { error: "Choose status, save or clear." });
+        try {
+          return json(res, 200, voiceKey.save(input.key));
+        } catch (error) {
+          const invalid = error instanceof Error && error.message.startsWith("That doesn’t look like");
+          return json(res, invalid ? 400 : 500, {
+            error: invalid ? error.message : "Tot couldn’t save the voice key on this host.",
+          });
+        }
+      }
       if (url.pathname === "/api/browser-sign-in/answer") {
         res.setHeader("Cache-Control", "no-store");
         const assertAccess = () => {
@@ -3445,6 +3504,11 @@ const server = createServer(async (req, res) => {
 });
 server.on("upgrade", (req, socket, head) => {
   const path = new URL(req.url ?? "/", origin).pathname;
+  if (path === VOICE_SOCKET_PATH) {
+    if (!req.headers.host || !allowedHosts.has(req.headers.host)) return socket.destroy();
+    voiceSockets.upgrade(req, socket, head);
+    return;
+  }
   if (path === "/api/desktop-browser/socket" || path === "/chat/browser-runtime/socket") {
     if (
       !req.headers.host ||
@@ -3722,6 +3786,7 @@ function close() {
   provider.close();
   pairing.close();
   desktopBrowsers.close();
+  voiceSockets.closeAll("Tot is restarting. Start voice again in a moment.");
   clearInterval(heartbeat);
   clearInterval(recovery);
   clearInterval(hapstackRefresh);

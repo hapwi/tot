@@ -8,14 +8,16 @@ import type { ProjectionStoreV2Shape } from "./orchestration-v2/ProjectionStore.
 export function withTotConversationOutcomes(
   text: string,
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  mode: "chat" | "voice" = "chat",
 ) {
-  let remaining = 9000;
+  const voice = mode === "voice";
+  let remaining = voice ? 3600 : 9000;
   const outcomes = messages.filter((message) =>
     message.creationSource === "server" && message.createdBy === "agent" &&
     message.role === "assistant" && message.runId === null && !message.streaming &&
     !message.id.startsWith("act-as-progress:") && message.text.trim(),
   ).sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt))
-    .slice(-12)
+    .slice(voice ? -4 : -12)
     .reverse().flatMap((message) => {
       const content = message.text.length > 1800 ? message.text.slice(0, 1800) + "… [abridged]" : message.text;
       if (content.length > remaining) return [];
@@ -32,7 +34,7 @@ export function withTotConversationOutcomes(
 export const totConversationInput = Effect.fn("totConversationInput")(function* (
   projections: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
-  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "creationSource">,
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "creationSource">,
   steering?: Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "createdBy" | "createdAt">,
 ) {
   let text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
@@ -62,5 +64,13 @@ ${text}`;
   const records = yield* projections.getThreadRecords(threadId, ["messages"], {
     messageRoles: ["assistant"], messageRunIds: [null], messageLimit: 24,
   });
-  return withTotConversationOutcomes(text, records.messages);
+  const voice = message.createdBy === "user" && message.creationSource === "server" && message.context?.totVoice === true;
+  const input = withTotConversationOutcomes(text, records.messages, voice ? "voice" : "chat");
+  if (!voice) return input;
+  return `Live Voice for this message only. Speak naturally in one or two short sentences.
+For an update, lead with what changed or what is blocked.
+For a request to start project work, give a brief acknowledgment in commentary without claiming it has started, then send the request now through tot_act_as to the registered project bot with exact user evidence. Use the normal owner, approval and ordering rules.
+After the tool returns, say its voiceConfirmation only if present. It confirms the bot received the request, not that a worker started or finished. If the handoff is rejected, held or unconfirmed, say what actually blocked it without claiming success. Ask one short question if needed to resolve a blocker. Don't read tool names, IDs or receipts aloud.
+
+${input}`;
 });

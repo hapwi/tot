@@ -21,6 +21,22 @@ mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
 pub(crate) mod turn_control;
+#[cfg(not(target_os = "ios"))]
+pub(crate) mod voice_strip;
+/// The iPhone app runs Live Voice natively in SwiftUI.
+#[cfg(target_os = "ios")]
+pub(crate) mod voice_strip {
+    use super::{Colors, State};
+    pub(crate) type Call = std::convert::Infallible;
+    #[derive(Default)]
+    pub(crate) struct OverlayPosition;
+    pub(super) fn can_start(_: &State) -> bool { false }
+    pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
+    pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
+    pub(crate) fn poll(_: &mut State) -> bool { false }
+    pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
+    pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
+}
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(22.5);
@@ -703,7 +719,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
             if home_selected { NAV } else { NAV_ITEM },
             if home_selected { c.text } else { c.secondary },
         ).grow(1.))
-        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c));
+        .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
+        .children(voice_strip::sidebar_call_button(s, c))
+        .hover_group();
     primary = primary.child(if narrow && s.embedded {
         row().w_full().pr(56.).child(home)
     } else {
@@ -1005,6 +1023,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(el().grow(1.));
 
+    if narrow || !s.rail_hidden {
+        nav = nav.children(voice_strip::docked(s, c));
+    }
     if shows_sidebar_footer(s) {
         nav = nav.child(sidebar_footer(s, c));
     }
@@ -1847,6 +1868,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
+        let voice_overlay = if !(rail || narrow && s.sidebar) {
+            // A narrow window keeps its 44-point Channels button at the top: start below it.
+            let top = content_y + if narrow { 52. } else { 0. };
+            voice_strip::overlay(s, &c, window_size, [top, right, bottom.max(keyboard), left])
+        } else {
+            None
+        };
+        if voice_overlay.is_none() {
+            s.browser.voice_overlay(None);
+        }
+        window = window.children(voice_overlay);
         if sync_work_area_chat {
             window = window.child(el().key("sync-work-area-chat").size(0., 0.).absolute(0., 0.)
                 .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
@@ -2738,6 +2770,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(match turn_control::composer_stop(s, &c).filter(|_| !ready) {
                     Some(stop) => stop,
+                    None if !ready && !sending && voice_strip::can_start(s) => voice_strip::start_button(&c),
                     None => el().size(44., 44.)
                         .key("send-button")
                         .center()

@@ -2471,6 +2471,164 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     assert!(!s.mark_visible_reply_read());
 }
 
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
+    for width in [390., 1280.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = Page::Main;
+        s.voice_notice = Some("Allow microphone access for Tot, then start voice again.".into());
+        let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
+        rt.frame(0.);
+        let elements = rt.elements();
+        let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        assert_eq!(find("send-button").label.as_deref(), Some("Start voice"));
+        let [sx, _, sw, _] = find("voice-strip").rect;
+        let surface = if width < 720. { "voice-overlay" } else { "voice-docked" };
+        let [x, _, w, _] = find(surface).rect;
+        assert!((sx - x).abs() <= 1. && (sw - w).abs() <= 1., "{width}: voice panel stays inside {surface}");
+        for (key, label) in [("voice-retry", "Try again"), ("voice-dismiss", "Dismiss")] {
+            let [bx, _, bw, _] = find(key).rect;
+            assert_eq!(find(key).label.as_deref(), Some(label));
+            assert!(bx >= sx && bx + bw <= sx + sw, "{width}: {key} stays inside the strip");
+        }
+    }
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    s.editor = TextEdit::new("Typed instead");
+    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    let send = elements.iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
+    assert_eq!(send.label.as_deref(), Some("Send message"));
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-strip")));
+
+    for page in [Page::Project("project".into()), Page::Worker {
+        project: "project".into(), thread: "worker".into(),
+    }] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.page = page;
+        s.voice_notice = Some("Allow microphone access for Tot.".into());
+        let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+        rt.frame(0.);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
+        assert!(elements.iter().all(|e|
+            e.label.as_deref() != Some("Start voice") && e.key.as_deref() != Some("voice-retry")));
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    let phone = elements.iter().find(|e| e.key.as_deref() == Some("main-call")).expect("phone in Tot chat row");
+    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start voice call with Tot")));
+    let row = find(&rt, "main").unwrap();
+    assert!(phone.rect[0] >= row[0] && phone.rect[0] + phone.rect[2] <= row[0] + row[2], "phone stays in the row");
+    press(&mut rt, "main-call");
+    assert!(rt.state.voice.is_some(), "the phone starts Live Voice");
+    assert_eq!(rt.state.page, Page::Project("project".into()), "the call leaves the page as it was");
+    rt.frame(0.);
+    assert!(find(&rt, "voice-docked").is_some());
+    assert!(find(&rt, "main-call").is_none(), "no second call while one is active");
+    press(&mut rt, "main");
+    assert_eq!(rt.state.page, Page::Main, "the row itself still opens Tot chat");
+
+    let mut s = state("http://127.0.0.1:1", false);
+    s.can_chat = false;
+    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(find(&rt, "main-call").is_none(), "no phone without chat access");
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn connecting_voice_hides_waveform_and_timer_until_connected() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    let call = crate::voice::VoiceCall::connecting_fixture();
+    let snapshot = call.snapshot();
+    s.voice = Some((call, snapshot));
+    let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
+    rt.frame(0.);
+    let elements = rt.elements();
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Connecting…")));
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-waveform")));
+    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-mute")));
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-end") && e.label.as_deref() == Some("End call")));
+}
+
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_controls() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    let call = crate::voice::VoiceCall::connected_fixture();
+    let snapshot = call.snapshot();
+    s.voice = Some((call, snapshot));
+    let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+    let elements = rt.elements();
+    let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Tot is speaking")));
+    assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
+    let [sx, sy, sw, sh] = by_key("voice-strip").rect;
+    let inside_strip = |rect: [f32; 4]| {
+        rect[0] >= sx - 0.5
+            && rect[0] + rect[2] <= sx + sw + 0.5
+            && rect[1] >= sy - 0.5
+            && rect[1] + rect[3] <= sy + sh + 0.5
+    };
+    assert!(elements.iter().all(|e| e.text.as_deref() != Some("Live Voice")));
+    assert!(
+        elements
+            .iter()
+            .filter(|e| inside_strip(e.rect))
+            .all(|e| !matches!(e.text.as_deref(), Some("You" | "Tot")))
+    );
+    for key in ["voice-header", "voice-waveform", "voice-interrupt", "voice-mute", "voice-end"] {
+        let rect = by_key(key).rect;
+        assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
+    }
+    let [mx, _, mw, _] = by_key("voice-mute").rect;
+    let [ex, _, _, _] = by_key("voice-end").rect;
+    assert!(mx + mw < ex, "mute and end controls must not overlap");
+
+    rt.key(chord('b'));
+    rt.frame(0.5);
+    let rect = |rt: &Runtime<State>, key: &str| {
+        find(rt, key).unwrap_or_else(|| panic!("{key} is missing from the call layout"))
+    };
+    let [x, y, w, h] = rect(&rt, "voice-header");
+    let [before_x, before_y, _, _] = rect(&rt, "voice-overlay");
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_move(x + w / 2. - 128., y + h / 2. + 150.);
+    rt.frame(0.6);
+    rt.pointer_up(x + w / 2. - 128., y + h / 2. + 150.);
+    rt.frame(0.8);
+    let [after_x, after_y, _, _] = rect(&rt, "voice-overlay");
+    assert!((before_x - after_x - 128.).abs() < 2. && (after_y - before_y - 150.).abs() < 2.);
+    let [x, y, w, h] = rect(&rt, "voice-mute");
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.9);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
+    rt.key(chord('b'));
+    rt.frame(1.2);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("voice-overlay")));
+}
+
 #[test]
 fn team_worker_timer_sits_below_the_title_and_actions() {
     for width in [390., 900., 1180.] {
