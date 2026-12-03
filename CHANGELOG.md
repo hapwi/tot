@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.3.0
+## 1.3.0 - 2026-12-03
+
+GitHub published release `467729907` as Latest stable from `0878ffee8b7374235a5b60af111ef7cb78f247f3` with twelve verified assets. [Tot 1.3.0](https://github.com/hapwi/tot/releases/tag/v1.3.0)
 
 - An update that restarts a worker twice can pick it up again even while its provider is still accepting the resumed turn.
 - Project bots can steer an existing worker to assign a specialist subtask on the requested model. Team and In flight show a small count while its subagents work.
