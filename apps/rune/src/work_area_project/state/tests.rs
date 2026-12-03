@@ -36,6 +36,7 @@ fn runtime(fixture: &Fixture) -> (Runtime<App>, u64) {
                 &ThemeColors::new(true),
                 false,
                 false,
+                &Default::default(),
                 |app| &app.wa,
                 |app| &mut app.wa,
                 |app| &app.browser,

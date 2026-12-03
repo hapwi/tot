@@ -10,6 +10,7 @@ use crate::{
     workspace_view::identity_mark,
 };
 use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Shadow, TextEdit, Tx, col, el, icon, row, text_input};
+use std::collections::HashMap;
 
 /// Widest the launcher column grows; wider panes centre it with equal side gutters.
 pub(super) const COLUMN_W: f32 = 520.;
@@ -25,6 +26,10 @@ const ROW_PAD_X: f32 = 8.;
 /// and projects line up as a single list.
 const GLYPH_W: f32 = 28.;
 const TRAIL_W: f32 = 24.;
+const PROJECTS_VIEWPORT: &str = "work-area-launcher-projects";
+const PROJECT_ROW_H: f32 = 36.;
+const PROJECT_ROW_GAP: f32 = 2.;
+const PROJECT_LIST_MAX_H: f32 = 6. * PROJECT_ROW_H + 5. * PROJECT_ROW_GAP + 2. * WELL_PAD;
 
 /// A recessed well from the theme's well tokens: shaded upper rim, faint lit lower rim.
 fn well(node: El, c: &ThemeColors) -> El {
@@ -132,6 +137,7 @@ fn section(label: &str, count: Option<usize>, c: &ThemeColors) -> El {
 
 pub(super) fn launcher_view<S: 'static>(
     wa: &WorkAreaState,
+    project_marks: &HashMap<String, Option<rune::Image>>,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -215,7 +221,7 @@ pub(super) fn launcher_view<S: 'static>(
         content = content
             .child(el().h(8.))
             .child(section("Projects", Some(projects.len()), c))
-            .child(project_list(wa, projects, c, narrow, get_mut));
+            .child(project_list(wa, projects, project_marks, c, narrow, get_mut));
     }
 
     // Equal spacers centre the column while the pane has room; once the column is taller than
@@ -237,6 +243,7 @@ pub(super) fn launcher_view<S: 'static>(
 fn project_list<S: 'static>(
     wa: &WorkAreaState,
     projects: Vec<crate::work_area_client::HostProject>,
+    project_marks: &HashMap<String, Option<rune::Image>>,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -273,6 +280,7 @@ fn project_list<S: 'static>(
                     .label("Search projects")
                     .placeholder("Search projects", c.muted)
                     .on_edit(move |s: &mut S| &mut get_mut(s).launcher_filter)
+                    .on_input_change(|_: &mut S, tx| tx.scroll_to_y(PROJECTS_VIEWPORT, 0.))
                     .on_submit(move |s: &mut S, _: &mut Tx| {
                         if let Some((id, title, _)) = &submit {
                             open_from_launcher(get_mut(s), id, title);
@@ -298,15 +306,18 @@ fn project_list<S: 'static>(
                     return false;
                 }
                 wa.launcher_filter = TextEdit::new("");
+                tx.scroll_to_y(PROJECTS_VIEWPORT, 0.);
                 true
             }
             _ => false,
         }
     });
 
-    let mut list = well(col().key("work-area-launcher-projects"), c)
+    let mut list = well(col().key(PROJECTS_VIEWPORT), c)
         .w_full()
-        .gap(2.)
+        .max_h(PROJECT_LIST_MAX_H)
+        .scroll(ScrollSpec::default())
+        .gap(PROJECT_ROW_GAP)
         .padding(WELL_PAD)
         .role("list")
         .label("Projects")
@@ -334,9 +345,11 @@ fn project_list<S: 'static>(
             move |s: &mut S, _: &mut Tx| open_from_launcher(get_mut(s), &pid, &title),
             c,
         )
-        .min_h(36.)
+        .min_h(PROJECT_ROW_H)
         .py(4.)
-        .child(el().w(GLYPH_W).center().child(identity_mark(&p.title, None, None, 20., c)))
+        .child(el().w(GLYPH_W).center().child(identity_mark(
+            &p.title, project_marks.get(&p.id).and_then(Option::as_ref), None, 20., c,
+        )))
         .child(
             txt(&p.title, LABEL, if current { c.text } else { c.secondary })
                 .truncate()

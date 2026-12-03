@@ -1,8 +1,15 @@
-use super::{DesktopSurfacesState, DesktopSurface, DesktopClient, SettingsTab, hosting};
+use super::{DesktopClient, DesktopSurface, DesktopSurfacesState, SettingsTab, hosting};
 use super::models::{HostUpdateView, UpdatesSnapshot};
-use super::self_update::{self, ClientUpdateOffer, ClientUpdatePhase, ErrorContext};
-use rune::Latest;
-use serde::Deserialize;
+use super::self_update::{self, ClientUpdateOffer, ClientUpdatePhase, ErrorContext, LastUpdateOutcome};
+use super::ui::{
+    BADGE, LABEL, META, META_ON, badge_pill, banner, card_box, external_url_button,
+    primary_button, secondary_button, txt, well_box,
+};
+use crate::appearance::ThemeColors;
+use rune::{Cursor, El, Latest, ScrollSpec, col, el, row};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Peer {
@@ -16,25 +23,236 @@ pub(super) struct Peer {
 
 impl HostUpdateView {
     pub(super) fn updating(&self) -> bool {
-        self.request.as_ref().is_some_and(|r| matches!(r.phase.as_str(), "queued" | "downloading" | "installing"))
+        self.request
+            .as_ref()
+            .is_some_and(|r| matches!(r.phase.as_str(), "queued" | "downloading" | "installing"))
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Target {
     pub peer: Option<String>,
     pub instance: String,
     pub name: String,
     pub version: String,
+    #[serde(default)]
+    pub from_version: Option<String>,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct SkippedTarget {
+    pub name: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub(super) struct Plan {
     pub desktop: Option<String>,
     pub hosts: Vec<Target>,
+    /// Connected host that is already updating (started elsewhere); we wait for its verified
+    /// recovery before dispatching linked peers without issuing a duplicate start.
+    pub in_progress_host: Option<(Target, Option<String>)>,
+    /// When locally hosted and updating this desktop, the connected host updates together via
+    /// `hosting::install_local` and is verified after relaunch before dispatching linked peers.
+    pub local_host_target: Option<Target>,
+    pub skipped: Vec<SkippedTarget>,
 }
+
 impl Plan {
-    pub fn count(&self) -> usize { self.hosts.len() + usize::from(self.desktop.is_some()) }
+    pub fn count(&self) -> usize {
+        self.hosts.len() + usize::from(self.desktop.is_some())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum StepStatus {
+    Waiting,
+    Starting,
+    Running {
+        detail: String,
+        progress: Option<u8>,
+        request_id: Option<String>,
+        ambiguous_start: bool,
+    },
+    Done,
+    Failed(String),
+}
+
+impl StepStatus {
+    pub(super) fn is_done(&self) -> bool {
+        matches!(self, Self::Done)
+    }
+
+    pub(super) fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed(_))
+    }
+
+    pub(super) fn is_in_flight(&self) -> bool {
+        matches!(self, Self::Starting | Self::Running { .. })
+    }
+
+    pub(super) fn is_terminal(&self) -> bool {
+        matches!(self, Self::Done | Self::Failed(_))
+    }
+
+    pub(super) fn error_message(&self) -> Option<&str> {
+        match self {
+            Self::Failed(msg) => Some(msg.as_str()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct HostStep {
+    pub target: Target,
+    pub status: StepStatus,
+    pub started_at_ms: u64,
+    #[serde(default)]
+    pub disconnected_since_ms: Option<u64>,
+    #[serde(default)]
+    pub dispatched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DesktopStep {
+    pub version: String,
+    #[serde(default)]
+    pub from_version: Option<String>,
+    pub coordinates_local_host: bool,
+    #[serde(default)]
+    pub local_host_instance: Option<String>,
+    pub status: StepStatus,
+    pub started_at_ms: u64,
+    #[serde(default)]
+    pub install_dispatched: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct FleetRun {
+    pub id: String,
+    pub origin: String,
+    pub instance_id: String,
+    pub started_at_ms: u64,
+    pub connected_host: Option<HostStep>,
+    #[serde(default)]
+    pub peers: Vec<HostStep>,
+    pub desktop: Option<DesktopStep>,
+    #[serde(default)]
+    pub skipped: Vec<SkippedTarget>,
+}
+
+impl FleetRun {
+    pub(super) fn connected_host_blocked(&self) -> bool {
+        self.connected_host.as_ref().is_some_and(|h| h.status.is_failed())
+    }
+
+    pub(super) fn connected_host_ready(&self) -> bool {
+        self.connected_host.as_ref().is_none_or(|h| h.status.is_done())
+    }
+
+    pub(super) fn local_host_install_failed(&self) -> bool {
+        self.desktop
+            .as_ref()
+            .is_some_and(|d| d.coordinates_local_host && d.status.is_failed())
+    }
+
+    pub(super) fn peers_all_done(&self) -> bool {
+        self.peers.iter().all(|p| p.status.is_done())
+    }
+
+    pub(super) fn peers_have_failure(&self) -> bool {
+        self.peers.iter().any(|p| p.status.is_failed())
+    }
+
+    pub(super) fn has_failures(&self) -> bool {
+        self.connected_host_blocked()
+            || self.peers_have_failure()
+            || self.desktop.as_ref().is_some_and(|d| d.status.is_failed())
+    }
+
+    pub(super) fn all_done(&self) -> bool {
+        let host_ok = self.connected_host.as_ref().is_none_or(|h| h.status.is_done());
+        let peers_ok = self.peers.iter().all(|p| p.status.is_done());
+        let desktop_ok = self.desktop.as_ref().is_none_or(|d| d.status.is_done());
+        host_ok && peers_ok && desktop_ok
+    }
+
+    /// True while any work is running or still scheduled without being blocked by an earlier failure.
+    pub(super) fn is_active(&self) -> bool {
+        if self.connected_host.as_ref().is_some_and(|h| h.status.is_in_flight())
+            || self.peers.iter().any(|p| p.status.is_in_flight())
+            || self.desktop.as_ref().is_some_and(|d| d.status.is_in_flight())
+        {
+            return true;
+        }
+        if self.has_failures() || self.all_done() {
+            return false;
+        }
+        self.connected_host.as_ref().is_some_and(|h| matches!(h.status, StepStatus::Waiting))
+            || self.peers.iter().any(|p| matches!(p.status, StepStatus::Waiting))
+            || self.desktop.as_ref().is_some_and(|d| matches!(d.status, StepStatus::Waiting))
+    }
+
+    fn total_steps(&self) -> usize {
+        // Count locally-hosted desktop + its host recovery verifier as one combined device step so
+        // progress counts stay honest ("1 of 2 updated" instead of double-counting the local computer).
+        let local_combined = self.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+        let host = usize::from(self.connected_host.is_some() && !local_combined);
+        let desktop = usize::from(self.desktop.is_some());
+        host + self.peers.len() + desktop
+    }
+
+    fn done_steps(&self) -> usize {
+        let local_combined = self.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+        let host = usize::from(
+            !local_combined && self.connected_host.as_ref().is_some_and(|h| h.status.is_done()),
+        );
+        let peers = self.peers.iter().filter(|p| p.status.is_done()).count();
+        let desktop = usize::from(self.desktop.as_ref().is_some_and(|d| {
+            d.status.is_done() && (!local_combined || self.connected_host_ready())
+        }));
+        host + peers + desktop
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SavedFleetRun {
+    saved_at_ms: u64,
+    run: FleetRun,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarUpdateTone {
+    Default,
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarCapsuleAction {
+    Retry,
+    Dismiss,
+    RestartDesktop,
+}
+
+impl SidebarCapsuleAction {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Retry => "Retry",
+            Self::Dismiss => "Dismiss",
+            Self::RestartDesktop => "Restart",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SidebarUpdateCapsule {
+    pub tone: SidebarUpdateTone,
+    pub label: String,
+    pub action: Option<SidebarCapsuleAction>,
 }
 
 #[derive(Default)]
@@ -45,20 +263,40 @@ pub(super) struct Fleet {
     pub(super) checking_host: bool,
     pub(super) checking_desktop: bool,
     pub confirm: Option<Plan>,
-    applying: Option<Plan>,
-    dispatching: bool,
+    pub(super) run: Option<FleetRun>,
+    pub sidebar_open: bool,
     pub feedback: Option<String>,
     pub notes_open: bool,
     pub host_read_error: Option<String>,
     pub peers_error: Option<String>,
     peers_read: Latest<Result<Vec<Peer>, String>>,
     status_read: Latest<Result<HostUpdateView, String>>,
-    starts: Latest<Vec<(Target, Result<HostUpdateView, String>)>>,
+    host_start: Latest<(Target, Result<HostUpdateView, String>)>,
+    peer_starts: Latest<Vec<(Target, Result<HostUpdateView, String>)>>,
     next: f64,
     discovery: Latest<Discovery>,
     discover_at: Option<f64>,
     offline_long: bool,
     pub disconnected_since: Option<f64>,
+    #[cfg(test)]
+    pub(super) coordinates_local_host_override: Option<bool>,
+    #[cfg(test)]
+    pub(super) local_install_override:
+        Option<std::sync::Arc<dyn Fn(&self_update::StagedUpdate) -> Result<(), String> + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) desktop_install_override:
+        Option<std::sync::Arc<dyn Fn(&self_update::StagedUpdate) -> Result<(), String> + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) recovery_timeout_ms_override: Option<u64>,
+}
+
+impl Fleet {
+    pub(super) fn with_restored(run: Option<FleetRun>) -> Self {
+        Self {
+            run,
+            ..Default::default()
+        }
+    }
 }
 
 /// A quiet background read of what can be updated, using the host's cached release check.
@@ -71,33 +309,635 @@ struct Discovery {
 /// release check, so this only reads what it already knows.
 const DISCOVERY_EVERY: f64 = 30. * 60.;
 const DISCOVERY_FIRST: f64 = 8.;
+const ACTIVE_POLL_SECS: f64 = 1.5;
+const SAVED_RUN_FILE: &str = "fleet-update-run.json";
+const MAX_SAVED_RUN_AGE_MS: u64 = 30 * 60 * 1000;
+const HOST_RECOVERY_TIMEOUT_MS: u64 = 15 * 60 * 1000;
 
 pub(super) const PLAN_CHANGED: &str = "Available updates changed. Check again.";
 pub(super) const CHECK_FAILED: &str = "Couldn’t check for desktop updates. Showing the last result.";
+pub(super) const NO_REMOTE_CLIENT_CONTROLLER_NOTE: &str =
+    "Other paired clients (like iPhone or other computers) have no remote update controller and update on each device.";
 
 pub(crate) fn disconnected(s: &str) -> bool {
     let s = s.to_ascii_lowercase();
-    ["502", "503", "504", "could not reach", "couldn’t reach", "could not connect"].iter().any(|part| s.contains(part))
+    [
+        "502",
+        "503",
+        "504",
+        "could not reach",
+        "couldn’t reach",
+        "couldn't reach",
+        "could not connect",
+        "reconnecting",
+        "timed out",
+    ]
+    .iter()
+    .any(|part| s.contains(part))
+}
+
+fn peer_requires_repair(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("pair this computer again")
+        || lower.contains("revoked")
+        || lower.contains("401")
+        || lower.contains("403")
+}
+
+fn saved_run_path(work_dir: &Path) -> std::path::PathBuf {
+    work_dir.join(SAVED_RUN_FILE)
+}
+
+fn persist_saved_run(work_dir: &Path, run: &FleetRun) -> bool {
+    if fs::create_dir_all(work_dir).is_err() {
+        return false;
+    }
+    let path = saved_run_path(work_dir);
+    let tmp = work_dir.join(format!("{SAVED_RUN_FILE}.tmp"));
+    let payload = SavedFleetRun {
+        saved_at_ms: self_update::now_ms(),
+        run: run.clone(),
+    };
+    serde_json::to_vec(&payload).is_ok_and(|bytes|
+        fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &path).is_ok())
+}
+
+fn clear_saved_run(work_dir: &Path) {
+    let _ = fs::remove_file(saved_run_path(work_dir));
+    let _ = fs::remove_file(work_dir.join(format!("{SAVED_RUN_FILE}.tmp")));
+}
+
+pub(super) fn restore_saved_run(
+    work_dir: &Path,
+    client: &DesktopClient,
+    app_version: &str,
+    last_outcome: Option<&LastUpdateOutcome>,
+) -> (Option<FleetRun>, Option<String>) {
+    let path = saved_run_path(work_dir);
+    let Ok(text) = fs::read_to_string(&path) else {
+        return (None, None);
+    };
+    let Ok(saved) = serde_json::from_str::<SavedFleetRun>(&text) else {
+        clear_saved_run(work_dir);
+        return (None, None);
+    };
+    let now_ms = self_update::now_ms();
+    if now_ms.saturating_sub(saved.saved_at_ms) > MAX_SAVED_RUN_AGE_MS {
+        clear_saved_run(work_dir);
+        return (None, None);
+    }
+    if saved.run.origin != client.origin_str() {
+        return (None, None);
+    }
+    if !client.instance_id().is_empty()
+        && !saved.run.instance_id.is_empty()
+        && saved.run.instance_id != client.instance_id()
+    {
+        return (None, None);
+    }
+
+    let mut run = saved.run;
+    // Any HTTP dispatch interrupted by app exit must probe first rather than duplicate-POST.
+    if let Some(host) = &mut run.connected_host
+        && matches!(host.status, StepStatus::Starting)
+    {
+        host.status = StepStatus::Running {
+            detail: "Reconnecting…".into(),
+            progress: None,
+            request_id: None,
+            ambiguous_start: true,
+        };
+    }
+    for peer in &mut run.peers {
+        if matches!(peer.status, StepStatus::Starting) {
+            peer.status = StepStatus::Running {
+                detail: "Reconnecting…".into(),
+                progress: None,
+                request_id: None,
+                ambiguous_start: true,
+            };
+        }
+    }
+
+    if let Some(desktop) = &mut run.desktop
+        && desktop.install_dispatched
+    {
+        match last_outcome {
+            Some(LastUpdateOutcome::Failed(msg)) => {
+                desktop.status = StepStatus::Failed(msg.clone());
+                if desktop.coordinates_local_host {
+                    run.connected_host = None;
+                }
+                clear_saved_run(work_dir);
+                return (Some(run), None);
+            }
+            _ if app_version == desktop.version => {
+                desktop.status = StepStatus::Done;
+                let notice = format!("Updated to Tot desktop v{app_version}.");
+                if run.all_done() {
+                    clear_saved_run(work_dir);
+                    return (None, Some(notice));
+                }
+                persist_saved_run(work_dir, &run);
+                return (Some(run), Some(notice));
+            }
+            _ => {
+                desktop.status = StepStatus::Failed(format!(
+                    "Update to v{} did not apply. Still running v{app_version}.",
+                    desktop.version
+                ));
+                if desktop.coordinates_local_host {
+                    run.connected_host = None;
+                }
+                clear_saved_run(work_dir);
+                return (Some(run), None);
+            }
+        }
+    }
+
+    if run.all_done() {
+        clear_saved_run(work_dir);
+        (None, None)
+    } else {
+        persist_saved_run(work_dir, &run);
+        (Some(run), None)
+    }
+}
+
+enum HostEval {
+    Recovered,
+    StillRunning {
+        detail: String,
+        progress: Option<u8>,
+        request_id: Option<String>,
+        ambiguous_start: bool,
+    },
+    Failed(String),
+}
+
+fn evaluate_host_view(
+    view: &HostUpdateView,
+    target: &Target,
+    expected_req_id: Option<&str>,
+    ambiguous_start: bool,
+) -> HostEval {
+    if !target.instance.is_empty() && view.instance_id != target.instance {
+        return HostEval::Failed(format!(
+            "{}’s identity changed during the update.",
+            target.name
+        ));
+    }
+
+    let backend_matches = view.backend_version == target.version;
+    let app_matches = view.app_version.as_deref() == Some(target.version.as_str());
+
+    if let Some(req) = &view.request {
+        let same_req = expected_req_id.is_some_and(|id| !id.is_empty() && req.id == id);
+        let same_ver = req.version == target.version;
+        let next_req_id = (!req.id.is_empty())
+            .then(|| req.id.clone())
+            .or_else(|| expected_req_id.map(str::to_owned));
+
+        if req.phase == "error" && (same_req || same_ver) {
+            let err = req
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Update failed. Try again.")
+                .to_owned();
+            return HostEval::Failed(err);
+        }
+
+        if matches!(req.phase.as_str(), "queued" | "downloading" | "installing") {
+            if !same_req && !same_ver {
+                return HostEval::Failed(format!(
+                    "Another update (v{}) is in progress on {}.",
+                    req.version, target.name
+                ));
+            }
+            let progress = req.progress.map(|p| p.round().clamp(0., 100.) as u8);
+            let detail = match req.phase.as_str() {
+                "queued" => "Queued…".to_owned(),
+                "downloading" => match progress {
+                    Some(pct) => format!("Downloading · {pct}%"),
+                    None => "Downloading…".to_owned(),
+                },
+                _ => {
+                    if backend_matches && !app_matches {
+                        "Waiting for host app to reopen…".to_owned()
+                    } else if app_matches && !backend_matches {
+                        "Waiting for host service to restart…".to_owned()
+                    } else if backend_matches && app_matches {
+                        "Verifying host recovery…".to_owned()
+                    } else {
+                        "Installing…".to_owned()
+                    }
+                }
+            };
+            return HostEval::StillRunning {
+                detail,
+                progress,
+                request_id: next_req_id,
+                ambiguous_start: false,
+            };
+        }
+
+        if req.phase == "completed" && same_ver {
+            if backend_matches && app_matches {
+                return HostEval::Recovered;
+            }
+            let detail = if !backend_matches {
+                "Waiting for host service to restart…".to_owned()
+            } else {
+                "Waiting for host app to reconnect…".to_owned()
+            };
+            return HostEval::StillRunning {
+                detail,
+                progress: None,
+                request_id: next_req_id,
+                ambiguous_start: false,
+            };
+        }
+    }
+
+    if backend_matches && app_matches && view.available {
+        return HostEval::Recovered;
+    }
+
+    if ambiguous_start {
+        return HostEval::Failed(
+            "Connection interrupted before the update started. Retry when ready.".into(),
+        );
+    }
+
+    let detail = if !backend_matches {
+        "Waiting for host service to restart…".to_owned()
+    } else if !app_matches {
+        "Waiting for host app to reconnect…".to_owned()
+    } else {
+        "Waiting for host update controller…".to_owned()
+    };
+    HostEval::StillRunning {
+        detail,
+        progress: None,
+        request_id: expected_req_id.map(str::to_owned),
+        ambiguous_start: false,
+    }
 }
 
 impl DesktopSurfacesState {
+    pub(super) fn coordinates_local_host(&self) -> bool {
+        #[cfg(test)]
+        if let Some(val) = self.fleet.coordinates_local_host_override {
+            return val;
+        }
+        hosting::coordinates_local_host()
+    }
+
+    fn recovery_timeout_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(ms) = self.fleet.recovery_timeout_ms_override {
+            return ms;
+        }
+        HOST_RECOVERY_TIMEOUT_MS
+    }
+
     pub(super) fn set_fleet_waker(&mut self, wake: rune::Waker) {
         self.fleet.peers_read.set_waker(wake.clone());
         self.fleet.status_read.set_waker(wake.clone());
         self.fleet.discovery.set_waker(wake.clone());
-        self.fleet.starts.set_waker(wake);
+        self.fleet.host_start.set_waker(wake.clone());
+        self.fleet.peer_starts.set_waker(wake);
     }
 
-    /// Desktop or authorized host updates are ready to apply. Settings › Updates owns the
-    /// details; the sidebar only points there.
+    /// Desktop or authorized host updates are ready to apply.
     pub(crate) fn update_available(&self) -> bool {
-        let desktop = matches!(self.client_update_phase, ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. })
-            && self.scopes().can_read;
-        desktop || !self.update_plan().hosts.is_empty()
+        let desktop = matches!(
+            self.client_update_phase,
+            ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. }
+        ) && self.scopes().can_read;
+        let plan = self.update_plan();
+        desktop || !plan.hosts.is_empty()
+    }
+
+    /// True whenever the sidebar update control must remain visible, including during active runs,
+    /// reconnects, or failures after offers disappear.
+    pub(crate) fn sidebar_update_visible(&self) -> bool {
+        self.update_available()
+            || self.fleet.run.is_some()
+            || self.fleet.sidebar_open
+            || self.sidebar_update_capsule().is_some()
+    }
+
+    pub(crate) fn sidebar_update_open(&self) -> bool {
+        self.fleet.sidebar_open
+    }
+
+    pub(crate) fn toggle_sidebar_update_popover(&mut self) {
+        if self.fleet.sidebar_open {
+            self.close_sidebar_update_popover();
+        } else {
+            self.fleet.sidebar_open = true;
+            if self.fleet.run.is_none() && !self.update_check_pending() {
+                self.read_peers();
+            }
+        }
+    }
+
+    pub(crate) fn close_sidebar_update_popover(&mut self) -> bool {
+        if !self.fleet.sidebar_open {
+            return false;
+        }
+        self.fleet.sidebar_open = false;
+        if self.fleet.run.as_ref().is_some_and(FleetRun::all_done) {
+            self.fleet.run = None;
+            clear_saved_run(&self.client_update_env.work_dir);
+        }
+        true
+    }
+
+    pub(crate) fn sidebar_update_tooltip(&self) -> String {
+        if let Some(capsule) = self.sidebar_update_capsule() {
+            return capsule.label;
+        }
+        let plan = self.update_plan();
+        let count = plan.count();
+        if count > 1 {
+            format!("Updates available ({count} devices)")
+        } else if count == 1 {
+            "Update available".into()
+        } else {
+            "Updates available".into()
+        }
+    }
+
+    pub(crate) fn sidebar_update_capsule(&self) -> Option<SidebarUpdateCapsule> {
+        if let Some(run) = &self.fleet.run {
+            return Some(self.describe_fleet_run_capsule(run));
+        }
+
+        // Surface single-device activity/errors started from Settings › Updates too.
+        match &self.client_update_phase {
+            ClientUpdatePhase::Downloading { progress, .. } => {
+                return Some(SidebarUpdateCapsule {
+                    tone: SidebarUpdateTone::Default,
+                    label: format!("Downloading {progress}%"),
+                    action: None,
+                });
+            }
+            ClientUpdatePhase::Installing { .. } => {
+                return Some(SidebarUpdateCapsule {
+                    tone: SidebarUpdateTone::Default,
+                    label: "Restarting…".into(),
+                    action: None,
+                });
+            }
+            ClientUpdatePhase::Error {
+                context: ErrorContext::Download,
+                retained_offer,
+                ..
+            } => {
+                return Some(SidebarUpdateCapsule {
+                    tone: SidebarUpdateTone::Error,
+                    label: "Desktop download failed".into(),
+                    action: Some(if retained_offer.is_some() {
+                        SidebarCapsuleAction::Retry
+                    } else {
+                        SidebarCapsuleAction::Dismiss
+                    }),
+                });
+            }
+            ClientUpdatePhase::Error {
+                context: ErrorContext::Install,
+                retained_staged,
+                ..
+            } => {
+                return Some(SidebarUpdateCapsule {
+                    tone: SidebarUpdateTone::Error,
+                    label: "Desktop update failed".into(),
+                    action: Some(if retained_staged.is_some() {
+                        SidebarCapsuleAction::RestartDesktop
+                    } else {
+                        SidebarCapsuleAction::Dismiss
+                    }),
+                });
+            }
+            _ => {}
+        }
+
+        if self.host_reconnecting() {
+            let label = if self.fleet.offline_long {
+                "Host offline · Open Tot there".into()
+            } else if self.fleet.host_read_error.as_deref().is_some_and(disconnected) {
+                "Host reconnecting…".into()
+            } else {
+                "Host updating…".into()
+            };
+            return Some(SidebarUpdateCapsule {
+                tone: if self.fleet.offline_long {
+                    SidebarUpdateTone::Warning
+                } else {
+                    SidebarUpdateTone::Default
+                },
+                label,
+                action: None,
+            });
+        }
+
+        if let Some(peer) = self
+            .fleet
+            .peers
+            .iter()
+            .find(|p| p.status.as_ref().is_some_and(HostUpdateView::updating))
+        {
+            return Some(SidebarUpdateCapsule {
+                tone: SidebarUpdateTone::Default,
+                label: format!("Updating {}…", peer.label),
+                action: None,
+            });
+        }
+
+        None
+    }
+
+    fn describe_fleet_run_capsule(&self, run: &FleetRun) -> SidebarUpdateCapsule {
+        if run.all_done() {
+            let total = run.total_steps();
+            return SidebarUpdateCapsule {
+                tone: SidebarUpdateTone::Default,
+                label: if total <= 1 {
+                    "Update complete".into()
+                } else {
+                    format!("{total} of {total} updated")
+                },
+                action: Some(SidebarCapsuleAction::Dismiss),
+            };
+        }
+
+        // Check active in-flight steps first.
+        if let Some(desktop) = &run.desktop
+            && desktop.install_dispatched
+            && desktop.status.is_in_flight()
+        {
+            return SidebarUpdateCapsule {
+                tone: SidebarUpdateTone::Default,
+                label: "Restarting…".into(),
+                action: None,
+            };
+        }
+
+        if let Some(host) = &run.connected_host
+            && host.status.is_in_flight()
+        {
+            let reconnecting = host.disconnected_since_ms.is_some()
+                || self.fleet.host_read_error.as_deref().is_some_and(disconnected);
+            let offline_long = self.fleet.offline_long
+                || host
+                    .disconnected_since_ms
+                    .is_some_and(|t| self_update::now_ms().saturating_sub(t) >= 90_000);
+            let label = if offline_long {
+                "Host offline · Open Tot there".into()
+            } else if reconnecting {
+                "Host reconnecting…".into()
+            } else if let StepStatus::Running {
+                progress: Some(pct),
+                ..
+            } = &host.status
+            {
+                format!("Updating host {pct}%")
+            } else {
+                "Updating host…".into()
+            };
+            return SidebarUpdateCapsule {
+                tone: if offline_long {
+                    SidebarUpdateTone::Warning
+                } else {
+                    SidebarUpdateTone::Default
+                },
+                label,
+                action: None,
+            };
+        }
+
+        if run.peers.iter().any(|p| p.status.is_in_flight()) {
+            let total = run.total_steps();
+            let done = run.done_steps();
+            let any_reconnecting = run
+                .peers
+                .iter()
+                .any(|p| p.status.is_in_flight() && p.disconnected_since_ms.is_some());
+            let label = if total > 1 {
+                format!("{done} of {total} updated")
+            } else if any_reconnecting {
+                "Peer reconnecting…".into()
+            } else {
+                format!(
+                    "Updating {}…",
+                    run.peers
+                        .first()
+                        .map_or("linked host", |p| p.target.name.as_str())
+                )
+            };
+            return SidebarUpdateCapsule {
+                tone: SidebarUpdateTone::Default,
+                label,
+                action: None,
+            };
+        }
+
+        if let Some(desktop) = &run.desktop
+            && let StepStatus::Running { progress, .. } = &desktop.status
+        {
+            return SidebarUpdateCapsule {
+                tone: SidebarUpdateTone::Default,
+                label: match progress {
+                    Some(pct) => format!("Downloading {pct}%"),
+                    None => "Downloading…".into(),
+                },
+                action: None,
+            };
+        }
+
+        if run.has_failures() {
+            let mut failed_names: Vec<&str> = Vec::new();
+            let local_combined = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+            if !local_combined
+                && let Some(host) = &run.connected_host
+                && host.status.is_failed()
+            {
+                failed_names.push(&host.target.name);
+            }
+            for peer in &run.peers {
+                if peer.status.is_failed() {
+                    failed_names.push(&peer.target.name);
+                }
+            }
+            if let Some(desktop) = &run.desktop
+                && desktop.status.is_failed()
+            {
+                failed_names.push(if local_combined {
+                    "This desktop & host"
+                } else {
+                    "This desktop"
+                });
+            }
+            let label = if failed_names.len() == 1 {
+                format!("{} failed", failed_names[0])
+            } else {
+                format!("{} updates failed", failed_names.len().max(1))
+            };
+            let action = if self.can_retry_fleet_run(run) {
+                Some(SidebarCapsuleAction::Retry)
+            } else {
+                Some(SidebarCapsuleAction::Dismiss)
+            };
+            return SidebarUpdateCapsule {
+                tone: SidebarUpdateTone::Error,
+                label,
+                action,
+            };
+        }
+
+        let total = run.total_steps();
+        let done = run.done_steps();
+        SidebarUpdateCapsule {
+            tone: SidebarUpdateTone::Default,
+            label: if total > 1 {
+                format!("{done} of {total} updated")
+            } else {
+                "Updating…".into()
+            },
+            action: None,
+        }
+    }
+
+    pub(crate) fn run_sidebar_capsule_action(&mut self) {
+        let Some(action) = self.sidebar_update_capsule().and_then(|c| c.action) else {
+            return;
+        };
+        if self.fleet.run.is_some() {
+            match action {
+                SidebarCapsuleAction::Retry => self.retry_failed_fleet_updates(),
+                SidebarCapsuleAction::Dismiss => self.dismiss_fleet_run(),
+                SidebarCapsuleAction::RestartDesktop => self.restart_ready_desktop_from_fleet(),
+            }
+            return;
+        }
+        match action {
+            SidebarCapsuleAction::Retry => self.request_client_update_download(),
+            SidebarCapsuleAction::RestartDesktop => self.confirm_client_update_install(),
+            SidebarCapsuleAction::Dismiss => {
+                if matches!(self.client_update_phase, ClientUpdatePhase::Error { .. }) {
+                    self.client_update_phase = ClientUpdatePhase::Idle;
+                }
+            }
+        }
     }
 
     /// Settings › Updates, freshly checked.
     pub(crate) fn open_updates(&mut self) {
+        self.fleet.sidebar_open = false;
         self.settings_tab = SettingsTab::Updates;
         self.open(DesktopSurface::Settings);
     }
@@ -106,9 +946,18 @@ impl DesktopSurfacesState {
         if self.fleet.discovery.is_pending() || self.update_check_pending() || self.fleet_busy() {
             return;
         }
-        let desktop = !matches!(self.client_update_env.platform, self_update::TargetPlatform::Unsupported(_))
-            && matches!(self.client_update_phase,
-            ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. } | ClientUpdatePhase::Error { context: ErrorContext::Check, .. });
+        let desktop = !matches!(
+            self.client_update_env.platform,
+            self_update::TargetPlatform::Unsupported(_)
+        ) && matches!(
+            self.client_update_phase,
+            ClientUpdatePhase::Idle
+                | ClientUpdatePhase::Current { .. }
+                | ClientUpdatePhase::Error {
+                    context: ErrorContext::Check,
+                    ..
+                }
+        );
         let version = desktop.then(|| self.client_update_env.app_version.clone());
         let client = self.client.clone();
         self.fleet.discovery.request((), move |_| Discovery {
@@ -127,14 +976,26 @@ impl DesktopSurfacesState {
         }
         // Only a settled phase takes a background answer; a check, download or install the
         // user started keeps its own state, and background failures stay quiet.
-        let settled = matches!(self.client_update_phase,
-            ClientUpdatePhase::Idle | ClientUpdatePhase::Current { .. } | ClientUpdatePhase::Error { context: ErrorContext::Check, .. });
+        let settled = matches!(
+            self.client_update_phase,
+            ClientUpdatePhase::Idle
+                | ClientUpdatePhase::Current { .. }
+                | ClientUpdatePhase::Error {
+                    context: ErrorContext::Check,
+                    ..
+                }
+        );
         match found.desktop {
             Some(Ok(Some(offer))) if settled => {
-                self.client_update_phase = ClientUpdatePhase::Available { offer, checked_at_ms: self_update::now_ms() };
+                self.client_update_phase = ClientUpdatePhase::Available {
+                    offer,
+                    checked_at_ms: self_update::now_ms(),
+                };
             }
             Some(Ok(None)) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
-                self.client_update_phase = ClientUpdatePhase::Current { checked_at_ms: self_update::now_ms() };
+                self.client_update_phase = ClientUpdatePhase::Current {
+                    checked_at_ms: self_update::now_ms(),
+                };
             }
             _ => {}
         }
@@ -142,63 +1003,1066 @@ impl DesktopSurfacesState {
 
     pub(super) fn update_plan(&self) -> Plan {
         use ClientUpdatePhase::*;
+        let mut skipped = Vec::new();
         let desktop = match &self.client_update_phase {
-            Available { offer, .. } | Ready { offer, .. } if self.client_update_env.manual_reason.is_none() && self.scopes().can_read => Some(offer.version.clone()),
-            _ => None,
-        };
-        let mut hosts = Vec::new();
-        if self.scopes().can_manage_limits {
-            for peer in &self.fleet.peers {
-                if let (Some(view), Some(version)) = (&peer.status, &peer.version)
-                    && peer.control && peer.error.is_none() && self.fleet.peers_error.is_none()
-                    && view.available && !view.updating() && view.backend_version != *version
-                {
-                    hosts.push(Target { peer: Some(peer.id.clone()), instance: view.instance_id.clone(), name: peer.label.clone(), version: version.clone() });
+            Available { offer, .. } | Ready { offer, .. } if self.scopes().can_read => {
+                if let Some(reason) = &self.client_update_env.manual_reason {
+                    skipped.push(SkippedTarget {
+                        name: "This desktop".into(),
+                        version: Some(offer.version.clone()),
+                        reason: reason.clone(),
+                    });
+                    None
+                } else {
+                    Some(offer.version.clone())
                 }
             }
-            if let Some(data) = &self.updates_data && let Some(view) = &data.host_update
-                && let Some(version) = data.release_check.as_ref().filter(|r| r.available).and_then(|r| r.version.as_ref())
-                && view.available && !view.updating() && self.fleet.host_read_error.is_none()
-                && view.backend_version != *version && !(hosting::coordinates_local_host() && desktop.is_some())
+            _ => None,
+        };
+
+        let local_hosted = self.coordinates_local_host();
+        let mut hosts = Vec::new();
+        let mut in_progress_host = None;
+        let mut local_host_target = None;
+
+        // 1. Connected hosting computer ALWAYS comes first in the plan.
+        if let Some(data) = &self.updates_data
+            && let Some(view) = &data.host_update
+        {
+            let next_ver = data
+                .release_check
+                .as_ref()
+                .filter(|r| r.available)
+                .and_then(|r| r.version.as_ref());
+
+            if local_hosted && let Some(dver) = &desktop {
+                // Coordinated local desktop + bundled host update via `install_local`.
+                // Never add to `plan.hosts` so we never race `install_local` with POST /api/host-app-update.
+                let inst = if !view.instance_id.is_empty() {
+                    view.instance_id.clone()
+                } else {
+                    self.client.instance_id().to_owned()
+                };
+                local_host_target = Some(Target {
+                    peer: None,
+                    instance: inst,
+                    name: "Hosting computer".into(),
+                    version: dver.clone(),
+                    from_version: (!view.backend_version.is_empty())
+                        .then(|| view.backend_version.clone()),
+                });
+            } else if view.updating() {
+                if let Some(req) = &view.request {
+                    in_progress_host = Some((
+                        Target {
+                            peer: None,
+                            instance: view.instance_id.clone(),
+                            name: "Hosting computer".into(),
+                            version: req.version.clone(),
+                            from_version: (!view.backend_version.is_empty())
+                                .then(|| view.backend_version.clone()),
+                        },
+                        (!req.id.is_empty()).then(|| req.id.clone()),
+                    ));
+                }
+            } else if let Some(version) = next_ver
+                && view.backend_version != *version
             {
-                hosts.push(Target { peer: None, instance: view.instance_id.clone(), name: "Hosting computer".into(), version: version.clone() });
+                if !self.scopes().can_manage_limits {
+                    skipped.push(SkippedTarget {
+                        name: "Hosting computer".into(),
+                        version: Some(version.clone()),
+                        reason: "Read-only access. Update from a full-control device or on the hosting computer.".into(),
+                    });
+                } else if self.fleet.host_read_error.is_some() {
+                    skipped.push(SkippedTarget {
+                        name: "Hosting computer".into(),
+                        version: Some(version.clone()),
+                        reason: "Connection interrupted. Wait for it to reconnect.".into(),
+                    });
+                } else if !view.available {
+                    skipped.push(SkippedTarget {
+                        name: "Hosting computer".into(),
+                        version: Some(version.clone()),
+                        reason: "No remote update controller running. Open Tot on the hosting computer to update it.".into(),
+                    });
+                } else {
+                    hosts.push(Target {
+                        peer: None,
+                        instance: view.instance_id.clone(),
+                        name: "Hosting computer".into(),
+                        version: version.clone(),
+                        from_version: (!view.backend_version.is_empty())
+                            .then(|| view.backend_version.clone()),
+                    });
+                }
+            }
+        } else if local_hosted && let Some(dver) = &desktop {
+            let inst = self.client.instance_id().to_owned();
+            if !inst.is_empty() {
+                local_host_target = Some(Target {
+                    peer: None,
+                    instance: inst,
+                    name: "Hosting computer".into(),
+                    version: dver.clone(),
+                    from_version: None,
+                });
             }
         }
-        Plan { desktop, hosts }
+
+        // 2. Linked remote hosts come strictly AFTER the connected hosting computer.
+        if self.scopes().can_manage_limits {
+            if let Some(err) = &self.fleet.peers_error {
+                skipped.push(SkippedTarget {
+                    name: "Linked computers".into(),
+                    version: None,
+                    reason: err.clone(),
+                });
+            } else {
+                for peer in &self.fleet.peers {
+                    if let Some(err) = &peer.error {
+                        skipped.push(SkippedTarget {
+                            name: peer.label.clone(),
+                            version: peer.version.clone(),
+                            reason: err.clone(),
+                        });
+                        continue;
+                    }
+                    let Some(view) = &peer.status else { continue };
+                    if view.updating() {
+                        skipped.push(SkippedTarget {
+                            name: peer.label.clone(),
+                            version: view.request.as_ref().map(|r| r.version.clone()),
+                            reason: "Already updating.".into(),
+                        });
+                        continue;
+                    }
+                    let Some(version) = &peer.version else {
+                        continue;
+                    };
+                    if view.backend_version == *version {
+                        continue;
+                    }
+                    if !peer.control {
+                        skipped.push(SkippedTarget {
+                            name: peer.label.clone(),
+                            version: Some(version.clone()),
+                            reason: "Read-only link. Pair with full control or update on that computer.".into(),
+                        });
+                    } else if !view.available {
+                        skipped.push(SkippedTarget {
+                            name: peer.label.clone(),
+                            version: Some(version.clone()),
+                            reason: format!(
+                                "No remote update controller running. Open Tot on {} to update it.",
+                                peer.label
+                            ),
+                        });
+                    } else {
+                        hosts.push(Target {
+                            peer: Some(peer.id.clone()),
+                            instance: view.instance_id.clone(),
+                            name: peer.label.clone(),
+                            version: version.clone(),
+                            from_version: (!view.backend_version.is_empty())
+                                .then(|| view.backend_version.clone()),
+                        });
+                    }
+                }
+            }
+        }
+
+        Plan {
+            desktop,
+            hosts,
+            in_progress_host,
+            local_host_target,
+            skipped,
+        }
     }
 
-    pub(super) fn fleet_busy(&self) -> bool { self.fleet.applying.is_some() }
+    pub(super) fn fleet_busy(&self) -> bool {
+        self.fleet.run.as_ref().is_some_and(FleetRun::is_active)
+            || self.fleet.host_start.is_pending()
+            || self.fleet.peer_starts.is_pending()
+    }
 
-    pub(super) fn confirm_plan(&mut self) {
-        if self.update_check_pending() { return; }
-        let Some(plan) = self.fleet.confirm.take() else { return };
-        let current = self.update_plan();
-        if self.fleet_busy() || plan.count() == 0 || !plan.hosts.iter().all(|t| current.hosts.contains(t))
-            || (plan.desktop.is_some() && plan.desktop != current.desktop) {
+    pub(crate) fn confirm_sidebar_fleet_update(&mut self) {
+        if self.update_check_pending() || self.fleet_busy() {
+            return;
+        }
+        let plan = self.update_plan();
+        if plan.count() == 0 {
             self.fleet.feedback = Some(PLAN_CHANGED.into());
             return;
         }
+        self.start_fleet_run(plan);
+    }
+
+    pub(super) fn confirm_plan(&mut self) {
+        if self.update_check_pending() {
+            return;
+        }
+        let Some(plan) = self.fleet.confirm.take() else {
+            return;
+        };
+        let current = self.update_plan();
+        if self.fleet_busy()
+            || plan.count() == 0
+            || !plan.hosts.iter().all(|t| current.hosts.contains(t))
+            || (plan.desktop.is_some() && plan.desktop != current.desktop)
+        {
+            self.fleet.feedback = Some(PLAN_CHANGED.into());
+            return;
+        }
+        let merged = Plan {
+            desktop: plan.desktop,
+            hosts: plan.hosts,
+            in_progress_host: current.in_progress_host,
+            local_host_target: current.local_host_target,
+            skipped: current.skipped,
+        };
+        self.start_fleet_run(merged);
+    }
+
+    fn start_fleet_run(&mut self, plan: Plan) {
+        if self.fleet_busy() || plan.count() == 0 {
+            return;
+        }
         self.fleet.feedback = None;
-        let download = plan.desktop.is_some() && matches!(self.client_update_phase, ClientUpdatePhase::Available { .. });
-        self.fleet.applying = Some(plan);
+        self.fleet.confirm = None;
         self.client_update_confirm_install = false;
-        if download { self.request_client_update_download(); }
+
+        let now_ms = self_update::now_ms();
+        let local_hosted = self.coordinates_local_host();
+
+        let mut connected_host = plan
+            .hosts
+            .iter()
+            .find(|t| t.peer.is_none())
+            .cloned()
+            .map(|target| HostStep {
+                target,
+                status: StepStatus::Waiting,
+                started_at_ms: now_ms,
+                disconnected_since_ms: None,
+                dispatched: false,
+            });
+
+        let peers: Vec<HostStep> = plan
+            .hosts
+            .iter()
+            .filter(|t| t.peer.is_some())
+            .cloned()
+            .map(|target| HostStep {
+                target,
+                status: StepStatus::Waiting,
+                started_at_ms: now_ms,
+                disconnected_since_ms: None,
+                dispatched: false,
+            })
+            .collect();
+
+        // If the connected host is ALREADY updating (e.g., started from iPhone) and we are about
+        // to update peers or this paired desktop, wait for its verified recovery first without
+        // issuing a duplicate start!
+        if connected_host.is_none()
+            && !(local_hosted && plan.desktop.is_some())
+            && let Some((target, req_id)) = plan.in_progress_host
+        {
+            connected_host = Some(HostStep {
+                target,
+                status: StepStatus::Running {
+                    detail: "Waiting for host update to finish…".into(),
+                    progress: None,
+                    request_id: req_id,
+                    ambiguous_start: false,
+                },
+                started_at_ms: now_ms,
+                disconnected_since_ms: None,
+                dispatched: true,
+            });
+        }
+
+        let desktop = plan.desktop.map(|version| DesktopStep {
+            version,
+            from_version: Some(self.client_update_env.app_version.clone()),
+            coordinates_local_host: local_hosted,
+            local_host_instance: plan.local_host_target.as_ref().map(|t| t.instance.clone()),
+            status: StepStatus::Waiting,
+            started_at_ms: now_ms,
+            install_dispatched: false,
+        });
+
+        let instance_id = if !self.client.instance_id().is_empty() {
+            self.client.instance_id().to_owned()
+        } else {
+            self.updates_data
+                .as_ref()
+                .and_then(|d| d.host_update.as_ref())
+                .map(|v| v.instance_id.clone())
+                .unwrap_or_default()
+        };
+
+        let run = FleetRun {
+            id: uuid::Uuid::new_v4().to_string(),
+            origin: self.client.origin_str(),
+            instance_id,
+            started_at_ms: now_ms,
+            connected_host,
+            peers,
+            desktop,
+            skipped: plan.skipped,
+        };
+        persist_saved_run(&self.client_update_env.work_dir, &run);
+        self.fleet.run = Some(run);
+        self.fleet.next = 0.;
+        self.advance_fleet_run(now_ms);
+    }
+
+    fn can_retry_fleet_run(&self, run: &FleetRun) -> bool {
+        if run.is_active() {
+            return false;
+        }
+        if run.connected_host_blocked() || run.peers_have_failure() {
+            return true;
+        }
+        if let Some(desktop) = &run.desktop
+            && desktop.status.is_failed()
+        {
+            return self.client_update_env.manual_reason.is_none()
+                && matches!(
+                    &self.client_update_phase,
+                    ClientUpdatePhase::Available { offer, .. }
+                    | ClientUpdatePhase::Ready { offer, .. }
+                        if offer.version == desktop.version
+                )
+                || matches!(
+                    &self.client_update_phase,
+                    ClientUpdatePhase::Error {
+                        retained_offer: Some(offer),
+                        ..
+                    } if offer.version == desktop.version
+                );
+        }
+        false
+    }
+
+    pub(crate) fn retry_failed_fleet_updates(&mut self) {
+        if self.fleet_busy() {
+            return;
+        }
+        let now_ms = self_update::now_ms();
+        let current_host = self.updates_data.as_ref().and_then(|d| d.host_update.clone());
+        let current_peers = self.fleet.peers.clone();
+        let app_version = self.client_update_env.app_version.clone();
+
+        let Some(run) = self.fleet.run.as_mut() else {
+            return;
+        };
+        if run.is_active() {
+            return;
+        }
+
+        let mut retried = false;
+
+        let local_coordinated = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+        if let Some(host) = &mut run.connected_host
+            && host.status.is_failed()
+        {
+            // Never duplicate-start a host that already recovered to the intended version.
+            if let Some(view) = &current_host
+                && matches!(
+                    evaluate_host_view(view, &host.target, None, false),
+                    HostEval::Recovered
+                )
+            {
+                host.status = StepStatus::Done;
+            } else if local_coordinated {
+                // Locally-hosted recovery check: re-poll without sending POST /api/host-app-update.
+                host.status = StepStatus::Running {
+                    detail: "Checking host recovery…".into(),
+                    progress: None,
+                    request_id: None,
+                    ambiguous_start: false,
+                };
+                host.dispatched = true;
+                host.started_at_ms = now_ms;
+                host.disconnected_since_ms = None;
+            } else {
+                host.status = StepStatus::Waiting;
+                host.dispatched = false;
+                host.started_at_ms = now_ms;
+                host.disconnected_since_ms = None;
+            }
+            retried = true;
+        }
+
+        for peer in &mut run.peers {
+            if !peer.status.is_failed() {
+                continue;
+            }
+            let live_view = peer
+                .target
+                .peer
+                .as_ref()
+                .and_then(|id| current_peers.iter().find(|p| &p.id == id))
+                .and_then(|p| p.status.as_ref());
+            if let Some(view) = live_view
+                && matches!(
+                    evaluate_host_view(view, &peer.target, None, false),
+                    HostEval::Recovered
+                )
+            {
+                peer.status = StepStatus::Done;
+            } else {
+                peer.status = StepStatus::Waiting;
+                peer.dispatched = false;
+                peer.started_at_ms = now_ms;
+                peer.disconnected_since_ms = None;
+            }
+            retried = true;
+        }
+
+        if let Some(desktop) = &mut run.desktop
+            && desktop.status.is_failed()
+        {
+            if app_version == desktop.version {
+                desktop.status = StepStatus::Done;
+                retried = true;
+            } else if self.client_update_env.manual_reason.is_none() {
+                let can_retry_desktop = matches!(
+                    &self.client_update_phase,
+                    ClientUpdatePhase::Available { offer, .. }
+                    | ClientUpdatePhase::Ready { offer, .. }
+                        if offer.version == desktop.version
+                ) || matches!(
+                    &self.client_update_phase,
+                    ClientUpdatePhase::Error {
+                        retained_offer: Some(offer),
+                        ..
+                    } if offer.version == desktop.version
+                );
+                if can_retry_desktop {
+                    desktop.status = StepStatus::Waiting;
+                    desktop.install_dispatched = false;
+                    desktop.started_at_ms = now_ms;
+                    retried = true;
+                }
+            }
+        }
+
+        if retried {
+            persist_saved_run(&self.client_update_env.work_dir, run);
+            self.fleet.next = 0.;
+            self.advance_fleet_run(now_ms);
+        }
+    }
+
+    pub(crate) fn restart_ready_desktop_from_fleet(&mut self) {
+        let Some(version) = self
+            .fleet
+            .run
+            .as_ref()
+            .and_then(|r| r.desktop.as_ref())
+            .filter(|d| !d.install_dispatched)
+            .map(|d| d.version.clone())
+        else {
+            return;
+        };
+        let ready = matches!(
+            &self.client_update_phase,
+            ClientUpdatePhase::Ready { staged, .. } if staged.version == version
+        ) || matches!(
+            &self.client_update_phase,
+            ClientUpdatePhase::Error {
+                context: ErrorContext::Install,
+                retained_staged: Some(staged),
+                ..
+            } if staged.version == version
+        );
+        if !ready {
+            return;
+        }
+        self.trigger_fleet_desktop_install();
+    }
+
+    pub(crate) fn dismiss_fleet_run(&mut self) {
+        if self.fleet_busy() {
+            return;
+        }
+        self.fleet.run = None;
+        self.fleet.feedback = None;
+        clear_saved_run(&self.client_update_env.work_dir);
+    }
+
+    fn trigger_fleet_desktop_install(&mut self) {
+        let now_ms = self_update::now_ms();
+        let Some(run) = self.fleet.run.as_mut() else {
+            return;
+        };
+        let Some(desktop) = run.desktop.as_mut() else {
+            return;
+        };
+        if desktop.install_dispatched {
+            return;
+        }
+        desktop.install_dispatched = true;
+        desktop.started_at_ms = now_ms;
+        desktop.status = StepStatus::Running {
+            detail: if desktop.coordinates_local_host {
+                "Updating host and restarting…".into()
+            } else {
+                "Restarting…".into()
+            },
+            progress: None,
+            request_id: None,
+            ambiguous_start: false,
+        };
+        // In locally-hosted mode, add a post-restart connected_host recovery verifier (with
+        // `dispatched: true`, so it NEVER issues POST /api/host-app-update) before persisting!
+        if desktop.coordinates_local_host && run.connected_host.is_none() {
+            let instance = desktop
+                .local_host_instance
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| run.instance_id.clone());
+            run.connected_host = Some(HostStep {
+                target: Target {
+                    peer: None,
+                    instance,
+                    name: "Hosting computer".into(),
+                    version: desktop.version.clone(),
+                    from_version: desktop.from_version.clone(),
+                },
+                status: StepStatus::Running {
+                    detail: "Waiting for host to recover…".into(),
+                    progress: None,
+                    request_id: None,
+                    ambiguous_start: false,
+                },
+                started_at_ms: now_ms,
+                disconnected_since_ms: None,
+                dispatched: true,
+            });
+        }
+        if !persist_saved_run(&self.client_update_env.work_dir, run) {
+            if let Some(desktop) = &mut run.desktop {
+                desktop.status = StepStatus::Failed("Couldn't save update progress before restarting. Try again.".into());
+                desktop.install_dispatched = false;
+                if desktop.coordinates_local_host {
+                    run.connected_host = None;
+                }
+            }
+            return;
+        }
+
+        self.confirm_client_update_install();
+
+        // If `confirm_client_update_install` failed synchronously (e.g. start_update_helper Err),
+        // reflect it immediately and remove the saved run file so it won't fire on a future launch.
+        if let ClientUpdatePhase::Error {
+            context: ErrorContext::Install,
+            message,
+            ..
+        } = &self.client_update_phase
+        {
+            let msg = message.clone();
+            if let Some(run) = self.fleet.run.as_mut() {
+                if let Some(desktop) = run.desktop.as_mut() {
+                    desktop.status = StepStatus::Failed(msg);
+                    desktop.install_dispatched = false;
+                    if desktop.coordinates_local_host {
+                        run.connected_host = None;
+                    }
+                }
+            }
+            clear_saved_run(&self.client_update_env.work_dir);
+        }
+    }
+
+    fn advance_fleet_run(&mut self, now_ms: u64) -> bool {
+        let mut changed = false;
+
+        // 1. Sync desktop phase changes from `self.client_update_phase` into `run.desktop`.
+        let mut desktop_failed_sync = false;
+        let mut request_download = false;
+        let mut trigger_install = false;
+        let mut dispatch_host: Option<Target> = None;
+        let mut dispatch_peers: Vec<Target> = Vec::new();
+        let mut persist_needed = false;
+        let mut clear_saved_needed = false;
+
+        if let Some(run) = self.fleet.run.as_mut() {
+            if let Some(desktop) = run.desktop.as_mut()
+                && !desktop.status.is_terminal()
+            {
+                match &self.client_update_phase {
+                    ClientUpdatePhase::Downloading {
+                        offer,
+                        progress,
+                        stage,
+                    } if offer.version == desktop.version => {
+                        let next = StepStatus::Running {
+                            detail: stage.label().to_owned(),
+                            progress: Some(*progress),
+                            request_id: None,
+                            ambiguous_start: false,
+                        };
+                        if desktop.status != next {
+                            desktop.status = next;
+                            changed = true;
+                        }
+                    }
+                    ClientUpdatePhase::Error {
+                        context: ErrorContext::Download | ErrorContext::Install,
+                        message,
+                        ..
+                    } => {
+                        desktop.status = StepStatus::Failed(message.clone());
+                        if desktop.install_dispatched {
+                            desktop.install_dispatched = false;
+                            desktop_failed_sync = true;
+                            if desktop.coordinates_local_host {
+                                run.connected_host = None;
+                            }
+                        }
+                        changed = true;
+                        persist_needed = !desktop_failed_sync;
+                        clear_saved_needed = desktop_failed_sync;
+                    }
+                    ClientUpdatePhase::Ready { staged, .. } if staged.version == desktop.version => {
+                        if !desktop.install_dispatched
+                            && matches!(desktop.status, StepStatus::Running { .. })
+                        {
+                            desktop.status = StepStatus::Waiting;
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let local_coordinated = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+
+            if local_coordinated {
+                // LOCALLY-HOSTED ORDER:
+                // 1) Download & install local desktop+host FIRST (never dispatch peers yet!).
+                // 2) After restart, wait for `connected_host` verified recovery.
+                // 3) ONLY THEN dispatch linked remote peers!
+                let desktop_done = run.desktop.as_ref().is_some_and(|d| d.status.is_done());
+                if !desktop_done {
+                    if let Some(desktop) = run.desktop.as_mut()
+                        && !desktop.status.is_failed()
+                        && !desktop.install_dispatched
+                    {
+                        match &self.client_update_phase {
+                            ClientUpdatePhase::Ready { staged, .. }
+                                if staged.version == desktop.version =>
+                            {
+                                trigger_install = true;
+                            }
+                            ClientUpdatePhase::Available { offer, .. }
+                                if offer.version == desktop.version =>
+                            {
+                                desktop.status = StepStatus::Running {
+                                    detail: "Downloading…".into(),
+                                    progress: Some(0),
+                                    request_id: None,
+                                    ambiguous_start: false,
+                                };
+                                request_download = true;
+                                changed = true;
+                            }
+                            ClientUpdatePhase::Error {
+                                context: ErrorContext::Download,
+                                retained_offer: Some(offer),
+                                ..
+                            } if offer.version == desktop.version
+                                && matches!(desktop.status, StepStatus::Waiting) =>
+                            {
+                                desktop.status = StepStatus::Running {
+                                    detail: "Downloading…".into(),
+                                    progress: Some(0),
+                                    request_id: None,
+                                    ambiguous_start: false,
+                                };
+                                request_download = true;
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if run.connected_host_ready() && !run.connected_host_blocked() {
+                    // Local desktop + local host BOTH verified recovered! Dispatch pending peers.
+                    if !self.fleet.peer_starts.is_pending() {
+                        for peer in &mut run.peers {
+                            if matches!(peer.status, StepStatus::Waiting) && !peer.dispatched {
+                                peer.dispatched = true;
+                                peer.status = StepStatus::Starting;
+                                peer.started_at_ms = now_ms;
+                                peer.disconnected_since_ms = None;
+                                dispatch_peers.push(peer.target.clone());
+                            }
+                        }
+                        if !dispatch_peers.is_empty() {
+                            changed = true;
+                            persist_needed = true;
+                        }
+                    }
+                }
+            } else {
+                // PAIRED-REMOTE (OR LOCAL BACKEND-ONLY) ORDER:
+                // 1) Connected hosting computer FIRST.
+                // 2) Wait for connected hosting computer verified recovery (same instance,
+                //    intended app/backend versions, completed status).
+                // 3) ONLY THEN dispatch linked remote peers (and download paired desktop update).
+                // 4) Restart initiating paired desktop LAST after all hosts/peers are Done.
+                if let Some(host) = run.connected_host.as_mut()
+                    && matches!(host.status, StepStatus::Waiting)
+                    && !host.dispatched
+                    && !self.fleet.host_start.is_pending()
+                {
+                    host.dispatched = true;
+                    host.status = StepStatus::Starting;
+                    host.started_at_ms = now_ms;
+                    host.disconnected_since_ms = None;
+                    dispatch_host = Some(host.target.clone());
+                    changed = true;
+                    persist_needed = true;
+                }
+
+                if run.connected_host_ready() && !run.connected_host_blocked() {
+                    // Dispatch waiting linked peers once connected host is verified recovered.
+                    if !self.fleet.peer_starts.is_pending() {
+                        for peer in &mut run.peers {
+                            if matches!(peer.status, StepStatus::Waiting) && !peer.dispatched {
+                                peer.dispatched = true;
+                                peer.status = StepStatus::Starting;
+                                peer.started_at_ms = now_ms;
+                                peer.disconnected_since_ms = None;
+                                dispatch_peers.push(peer.target.clone());
+                            }
+                        }
+                        if !dispatch_peers.is_empty() {
+                            changed = true;
+                            persist_needed = true;
+                        }
+                    }
+
+                    // Download paired desktop update while peers run (now that connected host is up).
+                    let all_peers_done = run.peers_all_done();
+                    let any_peer_failed = run.peers_have_failure();
+                    if let Some(desktop) = run.desktop.as_mut()
+                        && !desktop.status.is_terminal()
+                        && !desktop.install_dispatched
+                    {
+                        match &self.client_update_phase {
+                            ClientUpdatePhase::Available { offer, .. }
+                                if offer.version == desktop.version
+                                    && matches!(desktop.status, StepStatus::Waiting) =>
+                            {
+                                desktop.status = StepStatus::Running {
+                                    detail: "Downloading…".into(),
+                                    progress: Some(0),
+                                    request_id: None,
+                                    ambiguous_start: false,
+                                };
+                                request_download = true;
+                                changed = true;
+                            }
+                            ClientUpdatePhase::Error {
+                                context: ErrorContext::Download,
+                                retained_offer: Some(offer),
+                                ..
+                            } if offer.version == desktop.version
+                                && matches!(desktop.status, StepStatus::Waiting) =>
+                            {
+                                desktop.status = StepStatus::Running {
+                                    detail: "Downloading…".into(),
+                                    progress: Some(0),
+                                    request_id: None,
+                                    ambiguous_start: false,
+                                };
+                                request_download = true;
+                                changed = true;
+                            }
+                            ClientUpdatePhase::Ready { staged, .. }
+                                if staged.version == desktop.version
+                                    && all_peers_done
+                                    && !any_peer_failed =>
+                            {
+                                trigger_install = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            if run.all_done() {
+                clear_saved_needed = true;
+                persist_needed = false;
+            }
+        }
+
+        if clear_saved_needed {
+            clear_saved_run(&self.client_update_env.work_dir);
+        } else if persist_needed && let Some(run) = &self.fleet.run {
+            persist_saved_run(&self.client_update_env.work_dir, run);
+        }
+
+        if let Some(target) = dispatch_host {
+            let client = self.client.clone();
+            self.fleet.host_start.request((), move |_| {
+                let result = client.start_host_update(&target.instance, &target.version);
+                (target, result)
+            });
+            self.fleet.next = 0.;
+        }
+
+        if !dispatch_peers.is_empty() {
+            let client = self.client.clone();
+            self.fleet.peer_starts.request((), move |_| {
+                dispatch_peers
+                    .into_iter()
+                    .map(|t| {
+                        let result = match &t.peer {
+                            Some(id) => client.start_peer_update(id, &t.instance, &t.version),
+                            None => client.start_host_update(&t.instance, &t.version),
+                        };
+                        (t, result)
+                    })
+                    .collect()
+            });
+            self.fleet.next = 0.;
+        }
+
+        if request_download {
+            self.request_client_update_download();
+        }
+
+        if trigger_install {
+            self.trigger_fleet_desktop_install();
+            changed = true;
+        }
+
+        changed
+    }
+
+    fn apply_host_view_to_run(&mut self, view: &HostUpdateView, now_ms: u64) -> bool {
+        let Some(run) = self.fleet.run.as_mut() else {
+            return false;
+        };
+        let Some(host) = run.connected_host.as_mut() else {
+            return false;
+        };
+        let StepStatus::Running {
+            request_id,
+            ambiguous_start,
+            ..
+        } = &host.status
+        else {
+            return false;
+        };
+        let req_id = request_id.clone();
+        let ambiguous = *ambiguous_start;
+        host.disconnected_since_ms = None;
+
+        let next = match evaluate_host_view(view, &host.target, req_id.as_deref(), ambiguous) {
+            HostEval::Recovered => StepStatus::Done,
+            HostEval::StillRunning {
+                detail,
+                progress,
+                request_id,
+                ambiguous_start,
+            } => StepStatus::Running {
+                detail,
+                progress,
+                request_id,
+                ambiguous_start,
+            },
+            HostEval::Failed(msg) => StepStatus::Failed(msg),
+        };
+        if host.status == next {
+            return false;
+        }
+        host.status = next;
+        if host.status.is_done() {
+            host.started_at_ms = now_ms;
+        }
+        persist_saved_run(&self.client_update_env.work_dir, run);
+        true
+    }
+
+    fn apply_host_error_to_run(&mut self, error: &str, now_ms: u64) -> bool {
+        let timeout_ms = self.recovery_timeout_ms();
+        let Some(run) = self.fleet.run.as_mut() else {
+            return false;
+        };
+        let Some(host) = run.connected_host.as_mut() else {
+            return false;
+        };
+        let StepStatus::Running {
+            request_id,
+            ambiguous_start,
+            ..
+        } = &host.status
+        else {
+            return false;
+        };
+
+        if disconnected(error) {
+            let since = *host.disconnected_since_ms.get_or_insert(now_ms);
+            if now_ms.saturating_sub(since) >= timeout_ms
+                || now_ms.saturating_sub(host.started_at_ms) >= timeout_ms
+            {
+                host.status = StepStatus::Failed(
+                    "Timed out waiting for the hosting computer to finish updating.".into(),
+                );
+                persist_saved_run(&self.client_update_env.work_dir, run);
+                return true;
+            }
+            let detail = if now_ms.saturating_sub(since) >= 90_000 {
+                "Host is offline. Open Tot on the hosting computer to reconnect.".to_owned()
+            } else {
+                "Reconnecting…".to_owned()
+            };
+            let next = StepStatus::Running {
+                detail,
+                progress: None,
+                request_id: request_id.clone(),
+                ambiguous_start: *ambiguous_start,
+            };
+            if host.status != next {
+                host.status = next;
+                return true;
+            }
+            return false;
+        }
+
+        // Non-disconnect error (e.g., host identity changed, 403/401) -> fail immediately!
+        host.status = StepStatus::Failed(error.to_owned());
+        persist_saved_run(&self.client_update_env.work_dir, run);
+        true
+    }
+
+    fn apply_peers_to_run(&mut self, peers: &[Peer], now_ms: u64) -> bool {
+        let timeout_ms = self.recovery_timeout_ms();
+        let Some(run) = self.fleet.run.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for step in &mut run.peers {
+            let StepStatus::Running {
+                request_id,
+                ambiguous_start,
+                ..
+            } = &step.status
+            else {
+                continue;
+            };
+            let req_id = request_id.clone();
+            let ambiguous = *ambiguous_start;
+            let Some(peer_id) = step.target.peer.as_deref() else {
+                continue;
+            };
+            let Some(peer) = peers.iter().find(|p| p.id == peer_id) else {
+                step.status = StepStatus::Failed("Linked computer was removed.".into());
+                changed = true;
+                continue;
+            };
+            if let Some(err) = &peer.error {
+                if peer_requires_repair(err) {
+                    step.status = StepStatus::Failed(err.clone());
+                    changed = true;
+                    continue;
+                }
+                let since = *step.disconnected_since_ms.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) >= timeout_ms
+                    || now_ms.saturating_sub(step.started_at_ms) >= timeout_ms
+                {
+                    step.status = StepStatus::Failed(format!(
+                        "Timed out waiting for {} to finish updating.",
+                        step.target.name
+                    ));
+                    changed = true;
+                } else {
+                    let next = StepStatus::Running {
+                        detail: "Reconnecting…".into(),
+                        progress: None,
+                        request_id: req_id,
+                        ambiguous_start: ambiguous,
+                    };
+                    if step.status != next {
+                        step.status = next;
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+            let Some(view) = &peer.status else {
+                continue;
+            };
+            step.disconnected_since_ms = None;
+            let next = match evaluate_host_view(view, &step.target, req_id.as_deref(), ambiguous) {
+                HostEval::Recovered => StepStatus::Done,
+                HostEval::StillRunning {
+                    detail,
+                    progress,
+                    request_id,
+                    ambiguous_start,
+                } => StepStatus::Running {
+                    detail,
+                    progress,
+                    request_id,
+                    ambiguous_start,
+                },
+                HostEval::Failed(msg) => StepStatus::Failed(msg),
+            };
+            if step.status != next {
+                step.status = next;
+                changed = true;
+            }
+        }
+        if changed {
+            if run.all_done() {
+                clear_saved_run(&self.client_update_env.work_dir);
+            } else {
+                persist_saved_run(&self.client_update_env.work_dir, run);
+            }
+        }
+        changed
     }
 
     pub(crate) fn host_reconnecting(&self) -> bool {
-        self.updates_data.as_ref().and_then(|d| d.host_update.as_ref()).is_some_and(HostUpdateView::updating)
+        self.updates_data
+            .as_ref()
+            .and_then(|d| d.host_update.as_ref())
+            .is_some_and(HostUpdateView::updating)
+            || self.fleet.run.as_ref().is_some_and(|r| {
+                r.connected_host
+                    .as_ref()
+                    .is_some_and(|h| h.status.is_in_flight())
+            })
     }
 
     pub(crate) fn reconnect_message(&self) -> &'static str {
-        if self.fleet.offline_long { "Host is offline. Open Tot on the hosting computer to reconnect." }
-        else if self.host_reconnecting() { "Host is updating. Reconnecting…" }
-        else { "Reconnecting to the hosting computer…" }
+        if self.fleet.offline_long {
+            "Host is offline. Open Tot on the hosting computer to reconnect."
+        } else if self.host_reconnecting() {
+            "Host is updating. Reconnecting…"
+        } else {
+            "Reconnecting to the hosting computer…"
+        }
     }
 
     fn read_peers(&mut self) {
         if self.scopes().can_manage_limits && !self.fleet.peers_read.is_pending() {
             let client = self.client.clone();
-            self.fleet.peers_read.request((), move |_| client.peer_updates());
+            self.fleet
+                .peers_read
+                .request((), move |_| client.peer_updates());
         }
     }
 
@@ -209,9 +2073,20 @@ impl DesktopSurfacesState {
 
     /// This desktop has a confirmed answer worth keeping on screen while it is checked again.
     pub(super) fn client_update_has_result(&self) -> bool {
-        matches!(self.client_update_phase,
-            ClientUpdatePhase::Current { .. } | ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. }
-            | ClientUpdatePhase::Error { retained_offer: Some(_), .. } | ClientUpdatePhase::Error { retained_staged: Some(_), .. })
+        matches!(
+            self.client_update_phase,
+            ClientUpdatePhase::Current { .. }
+                | ClientUpdatePhase::Available { .. }
+                | ClientUpdatePhase::Ready { .. }
+                | ClientUpdatePhase::Error {
+                    retained_offer: Some(_),
+                    ..
+                }
+                | ClientUpdatePhase::Error {
+                    retained_staged: Some(_),
+                    ..
+                }
+        )
     }
 
     /// Settings › Updates › Check for updates. The last confirmed results stay in place until
@@ -229,94 +2104,202 @@ impl DesktopSurfacesState {
 
     /// A fresh desktop check answered; a failure note from an earlier attempt no longer applies.
     pub(super) fn clear_check_feedback(&mut self) {
-        if self.fleet.feedback.as_deref().is_some_and(|f| f == CHECK_FAILED || f == PLAN_CHANGED) {
+        if self
+            .fleet
+            .feedback
+            .as_deref()
+            .is_some_and(|f| f == CHECK_FAILED || f == PLAN_CHANGED)
+        {
             self.fleet.feedback = None;
         }
     }
 
     pub(super) fn poll_fleet(&mut self, now: f64) -> bool {
         let mut changed = false;
+        let now_ms = self_update::now_ms();
+
         if let Some(result) = self.fleet.status_read.take() {
             match result {
                 Ok(view) => {
-                    self.updates_data.get_or_insert_with(Default::default).host_update = Some(view);
+                    self.apply_host_view_to_run(&view, now_ms);
+                    self.updates_data
+                        .get_or_insert_with(Default::default)
+                        .host_update = Some(view);
                     self.fleet.disconnected_since = None;
                     self.fleet.host_read_error = None;
                 }
                 Err(e) => {
-                    if disconnected(&e) { self.fleet.disconnected_since.get_or_insert(now); }
+                    if disconnected(&e) {
+                        self.fleet.disconnected_since.get_or_insert(now);
+                    }
+                    self.apply_host_error_to_run(&e, now_ms);
                     self.fleet.host_read_error = Some(e);
                 }
             }
             changed = true;
         }
+
         if let Some(result) = self.fleet.peers_read.take() {
             match result {
                 Ok(mut peers) => {
                     for peer in &mut peers {
                         if peer.error.is_some() {
-                            peer.status = self.fleet.peers.iter().find(|old| old.id == peer.id).and_then(|old| old.status.clone());
+                            peer.status = self
+                                .fleet
+                                .peers
+                                .iter()
+                                .find(|old| old.id == peer.id)
+                                .and_then(|old| old.status.clone());
                         }
                     }
-                    self.fleet.peers = peers; self.fleet.peers_error = None;
+                    self.apply_peers_to_run(&peers, now_ms);
+                    self.fleet.peers = peers;
+                    self.fleet.peers_error = None;
                 }
-                Err(e) => self.fleet.peers_error = Some(if e.contains("404") || e.contains("Not found") {
-                    "Update the hosting computer to manage linked computers here.".into()
-                } else { "Couldn’t check linked computers.".into() }),
+                Err(e) => {
+                    self.fleet.peers_error = Some(
+                        if e.contains("404") || e.contains("Not found") {
+                            "Update the hosting computer to manage linked computers here.".into()
+                        } else {
+                            "Couldn’t check linked computers.".into()
+                        },
+                    );
+                }
             }
             changed = true;
         }
 
-        if let Some(results) = self.fleet.starts.take() {
-            let mut failures = vec![];
-            for (target, result) in results {
-                match result {
-                    Ok(view) => if let Some(id) = &target.peer {
-                        if let Some(peer) = self.fleet.peers.iter_mut().find(|p| &p.id == id) { peer.status = Some(view); }
-                    } else { self.updates_data.get_or_insert_with(Default::default).host_update = Some(view); },
-                    Err(error) => failures.push(format!("{}: {}", target.name, if disconnected(&error) { "Connection interrupted. Check its status before retrying." } else { &error })),
+        if let Some((target, result)) = self.fleet.host_start.take() {
+            match result {
+                Ok(view) => {
+                    let next = match evaluate_host_view(&view, &target, None, false) {
+                        HostEval::Recovered => StepStatus::Done,
+                        HostEval::StillRunning {
+                            detail,
+                            progress,
+                            request_id,
+                            ambiguous_start,
+                        } => StepStatus::Running {
+                            detail,
+                            progress,
+                            request_id,
+                            ambiguous_start,
+                        },
+                        HostEval::Failed(msg) => StepStatus::Failed(msg),
+                    };
+                    self.updates_data
+                        .get_or_insert_with(Default::default)
+                        .host_update = Some(view);
+                    if let Some(run) = self.fleet.run.as_mut()
+                        && let Some(host) = run.connected_host.as_mut()
+                    {
+                        host.status = next;
+                        persist_saved_run(&self.client_update_env.work_dir, run);
+                    }
                 }
-            }
-            self.fleet.dispatching = false;
-            let plan = self.fleet.applying.take();
-            if !failures.is_empty() {
-                self.fleet.feedback = Some(failures.join("\n"));
-            } else if let Some(version) = plan.and_then(|p| p.desktop)
-                && matches!(&self.client_update_phase, ClientUpdatePhase::Ready { staged, .. } if staged.version == version) {
-                self.confirm_client_update_install();
+                Err(error) => {
+                    if let Some(run) = self.fleet.run.as_mut()
+                        && let Some(host) = run.connected_host.as_mut()
+                    {
+                        if disconnected(&error) {
+                            host.status = StepStatus::Running {
+                                detail: "Reconnecting…".into(),
+                                progress: None,
+                                request_id: None,
+                                ambiguous_start: true,
+                            };
+                            host.disconnected_since_ms = Some(now_ms);
+                        } else {
+                            host.status = StepStatus::Failed(error);
+                        }
+                        persist_saved_run(&self.client_update_env.work_dir, run);
+                    }
+                }
             }
             self.fleet.next = 0.;
             changed = true;
         }
-        if let Some(plan) = self.fleet.applying.as_ref() && !self.fleet.dispatching {
-            let staged = match (&plan.desktop, &self.client_update_phase) {
-                (None, _) => true,
-                (Some(v), ClientUpdatePhase::Ready { staged, .. }) => v == &staged.version,
-                _ => false,
-            };
-            if staged {
-                let targets = plan.hosts.clone();
-                let client = self.client.clone();
-                self.fleet.dispatching = true;
-                self.fleet.starts.request((), move |_| targets.into_iter().map(|t| {
-                    let result = match &t.peer {
-                        Some(id) => client.start_peer_update(id, &t.instance, &t.version),
-                        None => client.start_host_update(&t.instance, &t.version),
-                    };
-                    (t, result)
-                }).collect());
-                changed = true;
-            } else if !matches!(self.client_update_phase, ClientUpdatePhase::Downloading { .. }) {
-                self.fleet.applying = None;
-                changed = true;
+
+        if let Some(results) = self.fleet.peer_starts.take() {
+            for (target, result) in results {
+                let Some(peer_id) = target.peer.clone() else {
+                    continue;
+                };
+                match result {
+                    Ok(view) => {
+                        let next = match evaluate_host_view(&view, &target, None, false) {
+                            HostEval::Recovered => StepStatus::Done,
+                            HostEval::StillRunning {
+                                detail,
+                                progress,
+                                request_id,
+                                ambiguous_start,
+                            } => StepStatus::Running {
+                                detail,
+                                progress,
+                                request_id,
+                                ambiguous_start,
+                            },
+                            HostEval::Failed(msg) => StepStatus::Failed(msg),
+                        };
+                        if let Some(peer) = self.fleet.peers.iter_mut().find(|p| p.id == peer_id) {
+                            peer.status = Some(view);
+                            peer.error = None;
+                        }
+                        if let Some(run) = self.fleet.run.as_mut()
+                            && let Some(step) = run
+                                .peers
+                                .iter_mut()
+                                .find(|p| p.target.peer.as_deref() == Some(peer_id.as_str()))
+                        {
+                            step.status = next;
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(run) = self.fleet.run.as_mut()
+                            && let Some(step) = run
+                                .peers
+                                .iter_mut()
+                                .find(|p| p.target.peer.as_deref() == Some(peer_id.as_str()))
+                        {
+                            if disconnected(&error) {
+                                step.status = StepStatus::Running {
+                                    detail: "Reconnecting…".into(),
+                                    progress: None,
+                                    request_id: None,
+                                    ambiguous_start: true,
+                                };
+                                step.disconnected_since_ms = Some(now_ms);
+                            } else {
+                                step.status = StepStatus::Failed(error);
+                            }
+                        }
+                    }
+                }
             }
+            if let Some(run) = &self.fleet.run {
+                if run.all_done() {
+                    clear_saved_run(&self.client_update_env.work_dir);
+                } else {
+                    persist_saved_run(&self.client_update_env.work_dir, run);
+                }
+            }
+            self.fleet.next = 0.;
+            changed = true;
         }
+
+        if self.fleet.run.is_some() {
+            changed |= self.advance_fleet_run(now_ms);
+        }
+
         if let Some(found) = self.fleet.discovery.take() {
             self.apply_discovery(found);
             changed = true;
         }
+
         if self.scopes().can_read {
-            let on_page = self.active == Some(DesktopSurface::Settings) && self.settings_tab == SettingsTab::Updates;
+            let on_page = self.active == Some(DesktopSurface::Settings)
+                && self.settings_tab == SettingsTab::Updates;
             let due = *self.fleet.discover_at.get_or_insert(now + DISCOVERY_FIRST);
             if on_page {
                 self.fleet.discover_at = Some(now + DISCOVERY_EVERY);
@@ -325,27 +2308,630 @@ impl DesktopSurfacesState {
                 self.discover_updates();
             }
         }
+
+        let run_wants_host = self.fleet.run.as_ref().is_some_and(|r| {
+            r.connected_host
+                .as_ref()
+                .is_some_and(|h| matches!(h.status, StepStatus::Running { .. }))
+        });
+        let run_wants_peers = self.fleet.run.as_ref().is_some_and(|r| {
+            r.peers
+                .iter()
+                .any(|p| matches!(p.status, StepStatus::Running { .. }))
+        });
+        let run_active = self.fleet.run.as_ref().is_some_and(FleetRun::is_active);
+
         if self.scopes().can_read && now >= self.fleet.next {
-            let on_page = self.active == Some(DesktopSurface::Settings) && self.settings_tab == SettingsTab::Updates;
-            if !self.updates_load.is_pending() && !self.fleet.status_read.is_pending() && !self.fleet.dispatching {
+            let on_page = self.active == Some(DesktopSurface::Settings)
+                && self.settings_tab == SettingsTab::Updates;
+            let host_dispatching = self.fleet.host_start.is_pending();
+            let peer_dispatching = self.fleet.peer_starts.is_pending();
+            if !self.updates_load.is_pending()
+                && !self.fleet.status_read.is_pending()
+                && !host_dispatching
+            {
                 let client = self.client.clone();
-                self.fleet.status_read.request((), move |_| client.update_status());
+                self.fleet
+                    .status_read
+                    .request((), move |_| client.update_status());
             }
-            if on_page && !self.fleet.dispatching { self.read_peers(); }
-            let active = self.host_reconnecting() || self.fleet.peers.iter().any(|p| p.status.as_ref().is_some_and(HostUpdateView::updating));
-            self.fleet.next = now + if active || on_page && self.fleet.host_read_error.is_some() { 4. } else { 30. };
+            if (on_page || run_wants_peers || self.fleet.sidebar_open) && !peer_dispatching {
+                self.read_peers();
+            }
+            let active_any = run_active
+                || run_wants_host
+                || run_wants_peers
+                || self.host_reconnecting()
+                || self
+                    .fleet
+                    .peers
+                    .iter()
+                    .any(|p| p.status.as_ref().is_some_and(HostUpdateView::updating));
+            self.fleet.next = now
+                + if run_wants_host || run_wants_peers {
+                    ACTIVE_POLL_SECS
+                } else if active_any || (on_page && self.fleet.host_read_error.is_some()) {
+                    4.
+                } else {
+                    30.
+                };
         }
-        let offline_long = self.fleet.disconnected_since.is_some_and(|t| now - t >= 90.);
+
+        let offline_long = self
+            .fleet
+            .disconnected_since
+            .is_some_and(|t| now - t >= 90.);
         changed |= self.fleet.offline_long != offline_long;
         self.fleet.offline_long = offline_long;
         changed
     }
 }
 
+// ---------------------------------------------------------------------------
+// In-place sidebar fleet update popover UI
+// ---------------------------------------------------------------------------
+
+pub(crate) fn sidebar_update_card<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    open_settings: fn(&mut S),
+    c: &ThemeColors,
+    narrow: bool,
+) -> El {
+    let width = if narrow { 300. } else { 360. };
+    let close_btn = row()
+        .key("sidebar-update-close")
+        .size(26., 26.)
+        .items_center()
+        .justify_center()
+        .radius(6.)
+        .continuous_corners()
+        .hover_fill(c.hover)
+        .focus_fill(c.hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label("Close")
+        .focusable(true)
+        .on_press(move |root: &mut S| {
+            write(root).close_sidebar_update_popover();
+        })
+        .child(txt("×", LABEL, c.secondary));
+
+    if let Some(run) = &s.fleet.run {
+        return sidebar_run_card(s, run, write, open_settings, c, width, close_btn);
+    }
+
+    sidebar_offer_card(s, write, open_settings, c, width, close_btn)
+}
+
+fn sidebar_offer_card<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    open_settings: fn(&mut S),
+    c: &ThemeColors,
+    width: f32,
+    close_btn: El,
+) -> El {
+    let plan = s.update_plan();
+    let count = plan.count();
+    let checking = s.update_check_pending();
+    let local_hosted = s.coordinates_local_host();
+
+    let title = if count > 1 {
+        format!("Update {count} devices?")
+    } else if count == 1 {
+        if plan.desktop.is_some() && local_hosted {
+            "Update this desktop & host?".to_owned()
+        } else if plan.desktop.is_some() {
+            "Update this desktop?".to_owned()
+        } else {
+            format!(
+                "Update {}?",
+                plan.hosts
+                    .first()
+                    .map_or("host", |h| h.name.as_str())
+            )
+        }
+    } else {
+        "Updates available".to_owned()
+    };
+
+    let mut card = col()
+        .key("sidebar-update-popover")
+        .role("dialog")
+        .label(&title)
+        .w(width)
+        .padding(12.)
+        .gap(10.)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(txt(&title, LABEL, c.text).grow(1.))
+                .child(close_btn),
+        );
+
+    if let Some(msg) = &s.fleet.feedback {
+        card = card.child(banner(msg, true, c));
+    }
+    if let ClientUpdatePhase::Error {
+        context: ErrorContext::Download | ErrorContext::Install,
+        message,
+        ..
+    } = &s.client_update_phase
+    {
+        card = card.child(banner(message, true, c));
+    }
+
+    // Updatable devices in exact execution order.
+    let mut rows = col()
+        .w_full()
+        .max_h(220.)
+        .min_h(0.)
+        .shrink()
+        .gap(6.)
+        .padding(8.)
+        .scroll(ScrollSpec { stick_bottom: false });
+    let mut row_count = 0usize;
+
+    let has_peers = plan.hosts.iter().any(|h| h.peer.is_some());
+    let has_connected_host = plan.hosts.iter().any(|h| h.peer.is_none());
+
+    if local_hosted && let Some(dver) = &plan.desktop {
+        row_count += 1;
+        let note = if has_peers {
+            "Updates first · restarts app & host; linked hosts follow"
+        } else {
+            "Restarts this app & local host"
+        };
+        rows = rows.child(plan_row(
+            "This desktop & host",
+            Some(s.client_update_env.app_version.as_str()),
+            dver,
+            note,
+            c,
+        ));
+    }
+
+    if let Some((in_prog, _)) = &plan.in_progress_host {
+        row_count += 1;
+        rows = rows.child(plan_row(
+            &in_prog.name,
+            in_prog.from_version.as_deref(),
+            &in_prog.version,
+            "Already updating · waiting for recovery first",
+            c,
+        ));
+    }
+
+    for target in &plan.hosts {
+        row_count += 1;
+        let is_connected = target.peer.is_none();
+        let note = if is_connected && (has_peers || plan.desktop.is_some()) {
+            "Updates first · restarts host"
+        } else if is_connected {
+            "Restarts host"
+        } else if has_connected_host
+            || plan.in_progress_host.is_some()
+            || (local_hosted && plan.desktop.is_some())
+        {
+            "Updates after host recovers · restarts"
+        } else {
+            "Restarts linked host"
+        };
+        rows = rows.child(plan_row(
+            &target.name,
+            target.from_version.as_deref(),
+            &target.version,
+            note,
+            c,
+        ));
+    }
+
+    if !local_hosted && let Some(dver) = &plan.desktop {
+        row_count += 1;
+        let note = if !plan.hosts.is_empty() || plan.in_progress_host.is_some() {
+            "Restarts last"
+        } else {
+            "Restarts this app"
+        };
+        rows = rows.child(plan_row(
+            "This desktop",
+            Some(s.client_update_env.app_version.as_str()),
+            dver,
+            note,
+            c,
+        ));
+    }
+
+    if row_count > 0 {
+        card = card.child(well_box(rows, c, 8.));
+    }
+
+    // Clear restart confirmation copy.
+    if count > 0 {
+        let resumes_threads = s
+            .updates_data
+            .as_ref()
+            .and_then(|d| d.policy.as_ref())
+            .is_some_and(|p| p.enabled);
+        let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
+        let restart_copy = if restarts_any_host && plan.desktop.is_some() {
+            if resumes_threads {
+                "Each selected host restarts before the next phase, and this desktop reopens automatically. Active threads on the hosting computer can resume after restart."
+            } else {
+                "Each selected host restarts before the next phase (interrupting active runs), and this desktop reopens automatically."
+            }
+        } else if restarts_any_host {
+            if resumes_threads {
+                "Each selected host restarts to apply its update. Active threads on the hosting computer can resume after restart."
+            } else {
+                "Each selected host restarts to apply its update and interrupts active runs."
+            }
+        } else {
+            "Tot will download, verify, and reopen automatically to finish updating."
+        };
+        card = card.child(txt(restart_copy, META, c.secondary).w_full().wrap());
+    }
+
+    // Honest skipped machines list.
+    if !plan.skipped.is_empty() {
+        let mut skipped_box = col().w_full().gap(4.).padding(8.).child(txt(
+            "Not updated here",
+            META_ON,
+            c.secondary,
+        ));
+        for item in &plan.skipped {
+            let label_text = match &item.version {
+                Some(v) => format!("{} (v{v}): {}", item.name, item.reason),
+                None => format!("{}: {}", item.name, item.reason),
+            };
+            skipped_box = skipped_box.child(txt(&label_text, META, c.muted).w_full().wrap());
+        }
+        if let ClientUpdatePhase::Available { offer, .. } = &s.client_update_phase
+            && s.client_update_env.manual_reason.is_some()
+        {
+            skipped_box = skipped_box.child(external_url_button(
+                "sidebar-update-open-release".into(),
+                "Open release",
+                &offer.release_url,
+                c,
+                move |root: &mut S, res| write(root).record_settings_url_open(res),
+            ));
+        }
+        card = card.child(card_box(skipped_box, c, 8.));
+    }
+
+    // Honest note about other paired clients that have no remote update controller.
+    card = card.child(
+        txt(NO_REMOTE_CLIENT_CONTROLLER_NOTE, BADGE, c.muted)
+            .w_full()
+            .wrap()
+            .key("sidebar-update-no-remote-clients-note"),
+    );
+
+    let mut footer = row()
+        .w_full()
+        .gap(8.)
+        .items_center()
+        .child(secondary_button(
+            "sidebar-update-open-settings".into(),
+            "Settings",
+            false,
+            false,
+            c,
+            open_settings,
+        ))
+        .child(el().grow(1.))
+        .child(secondary_button(
+            "sidebar-update-cancel".into(),
+            "Cancel",
+            false,
+            false,
+            c,
+            move |root: &mut S| {
+                write(root).close_sidebar_update_popover();
+            },
+        ));
+
+    if count > 0 {
+        footer = footer.child(primary_button(
+            "sidebar-update-confirm",
+            "Update & restart",
+            checking || s.fleet_busy(),
+            c,
+            move |root: &mut S| {
+                write(root).confirm_sidebar_fleet_update();
+            },
+        ));
+    }
+
+    card.child(footer)
+}
+
+fn sidebar_run_card<S: 'static>(
+    s: &DesktopSurfacesState,
+    run: &FleetRun,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    open_settings: fn(&mut S),
+    c: &ThemeColors,
+    width: f32,
+    close_btn: El,
+) -> El {
+    let title = if run.all_done() {
+        "Update complete"
+    } else if run.is_active() {
+        "Updating fleet"
+    } else if run.has_failures() {
+        "Update failed"
+    } else {
+        "Fleet update"
+    };
+
+    let mut card = col()
+        .key("sidebar-update-popover")
+        .role("dialog")
+        .label(title)
+        .w(width)
+        .padding(12.)
+        .gap(10.)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(txt(title, LABEL, c.text).grow(1.))
+                .child(close_btn),
+        );
+
+    let mut rows = col()
+        .w_full()
+        .max_h(240.)
+        .min_h(0.)
+        .shrink()
+        .gap(8.)
+        .padding(8.)
+        .scroll(ScrollSpec { stick_bottom: false });
+
+    let local_combined = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
+
+    if local_combined && let Some(desktop) = &run.desktop {
+        let status_view = if desktop.status.is_done() {
+            match &run.connected_host {
+                Some(h) => &h.status,
+                None => &desktop.status,
+            }
+        } else {
+            &desktop.status
+        };
+        rows = rows.child(run_step_row(
+            "This desktop & host",
+            &desktop.version,
+            status_view,
+            None,
+            c,
+        ));
+    } else if let Some(host) = &run.connected_host {
+        rows = rows.child(run_step_row(
+            &host.target.name,
+            &host.target.version,
+            &host.status,
+            None,
+            c,
+        ));
+    }
+
+    let host_failed = run.connected_host_blocked() || run.local_host_install_failed();
+    for peer in &run.peers {
+        let waiting_hint = if host_failed && matches!(peer.status, StepStatus::Waiting) {
+            Some("Blocked — hosting computer failed")
+        } else if matches!(peer.status, StepStatus::Waiting) {
+            Some("Waiting for hosting computer")
+        } else {
+            None
+        };
+        rows = rows.child(run_step_row(
+            &peer.target.name,
+            &peer.target.version,
+            &peer.status,
+            waiting_hint,
+            c,
+        ));
+    }
+
+    if !local_combined && let Some(desktop) = &run.desktop {
+        let waiting_hint = if (host_failed || run.peers_have_failure())
+            && matches!(desktop.status, StepStatus::Waiting)
+        {
+            Some("Paused — another device failed")
+        } else if matches!(desktop.status, StepStatus::Waiting) {
+            if matches!(
+                &s.client_update_phase,
+                ClientUpdatePhase::Ready { staged, .. } if staged.version == desktop.version
+            ) {
+                Some("Ready · restarts last")
+            } else {
+                Some("Waiting · restarts last")
+            }
+        } else {
+            None
+        };
+        rows = rows.child(run_step_row(
+            "This desktop",
+            &desktop.version,
+            &desktop.status,
+            waiting_hint,
+            c,
+        ));
+    }
+
+    card = card.child(well_box(rows, c, 8.));
+
+    if !run.skipped.is_empty() {
+        let mut skipped_box = col().w_full().gap(3.).padding(8.).child(txt(
+            "Skipped",
+            META_ON,
+            c.secondary,
+        ));
+        for item in &run.skipped {
+            skipped_box = skipped_box.child(
+                txt(&format!("{}: {}", item.name, item.reason), BADGE, c.muted)
+                    .w_full()
+                    .wrap(),
+            );
+        }
+        card = card.child(card_box(skipped_box, c, 8.));
+    }
+
+    let can_manual_restart_desktop = !run.is_active()
+        && run.has_failures()
+        && run.desktop.as_ref().is_some_and(|d| {
+            !d.install_dispatched
+                && !d.status.is_done()
+                && matches!(
+                    &s.client_update_phase,
+                    ClientUpdatePhase::Ready { staged, .. } if staged.version == d.version
+                )
+        });
+
+    if can_manual_restart_desktop {
+        card = card.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .items_center()
+                .child(
+                    txt("This desktop update is staged and ready.", META, c.secondary)
+                        .grow(1.)
+                        .min_w(0.)
+                        .wrap(),
+                )
+                .child(secondary_button(
+                    "sidebar-update-restart-desktop".into(),
+                    "Restart desktop",
+                    false,
+                    false,
+                    c,
+                    move |root: &mut S| write(root).restart_ready_desktop_from_fleet(),
+                )),
+        );
+    }
+
+    let mut footer = row()
+        .w_full()
+        .gap(6.)
+        .items_center()
+        .child(secondary_button(
+            "sidebar-update-open-settings".into(),
+            "Settings",
+            false,
+            false,
+            c,
+            open_settings,
+        ))
+        .child(el().grow(1.));
+
+    if !run.is_active() && run.has_failures() && s.can_retry_fleet_run(run) {
+        footer = footer.child(primary_button(
+            "sidebar-update-retry",
+            "Retry failed",
+            false,
+            c,
+            move |root: &mut S| write(root).retry_failed_fleet_updates(),
+        ));
+    }
+
+    if !run.is_active() {
+        footer = footer.child(secondary_button(
+            "sidebar-update-dismiss".into(),
+            if run.all_done() { "Done" } else { "Dismiss" },
+            false,
+            false,
+            c,
+            move |root: &mut S| write(root).dismiss_fleet_run(),
+        ));
+    }
+
+    card.child(footer)
+}
+
+fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColors) -> El {
+    let version = match from {
+        Some(prev) if !prev.is_empty() && prev != to => format!("v{prev} → v{to}"),
+        _ => format!("v{to}"),
+    };
+    col()
+        .w_full()
+        .gap(2.)
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .items_center()
+                .child(txt(name, LABEL, c.text).grow(1.).min_w(0.))
+                .child(badge_pill(&version, c.pill, c.secondary)),
+        )
+        .child(txt(note, BADGE, c.muted).w_full().wrap())
+}
+
+fn run_step_row(
+    name: &str,
+    version: &str,
+    status: &StepStatus,
+    waiting_hint: Option<&str>,
+    c: &ThemeColors,
+) -> El {
+    let (status_label, status_bg, status_fg) = match status {
+        StepStatus::Waiting => (
+            waiting_hint.unwrap_or("Waiting").to_owned(),
+            c.pill,
+            c.muted,
+        ),
+        StepStatus::Starting => ("Starting…".to_owned(), c.pill, c.secondary),
+        StepStatus::Running {
+            detail, progress, ..
+        } => {
+            let label = match progress {
+                Some(pct) if !detail.contains('%') => format!("{detail} · {pct}%"),
+                _ => detail.clone(),
+            };
+            (label, c.pill, c.text)
+        }
+        StepStatus::Done => ("Updated".to_owned(), c.working_bg, c.working),
+        StepStatus::Failed(_) => ("Failed".to_owned(), c.waiting_bg, c.error),
+    };
+
+    let mut item = col().w_full().gap(3.).child(
+        row()
+            .w_full()
+            .gap(8.)
+            .items_center()
+            .child(txt(&format!("{name} · v{version}"), LABEL, c.text).grow(1.).min_w(0.))
+            .child(badge_pill(&status_label, status_bg, status_fg)),
+    );
+    if let Some(err) = status.error_message() {
+        item = item.child(txt(err, META, c.error).w_full().wrap());
+    }
+    item
+}
+
 impl DesktopClient {
-    pub(super) fn peer_updates(&self) -> Result<Vec<Peer>, String> { self.get_json("/api/linked-host-updates") }
-    pub(super) fn update_status(&self) -> Result<HostUpdateView, String> { self.get_json("/api/host-app-update") }
-    fn start_peer_update(&self, id: &str, instance: &str, version: &str) -> Result<HostUpdateView, String> {
-        self.post_json("/api/linked-host-updates", &serde_json::json!({"id": id, "instanceId": instance, "version":version}))
+    pub(super) fn peer_updates(&self) -> Result<Vec<Peer>, String> {
+        self.get_json("/api/linked-host-updates")
+    }
+    pub(super) fn update_status(&self) -> Result<HostUpdateView, String> {
+        self.get_json("/api/host-app-update")
+    }
+    fn start_peer_update(
+        &self,
+        id: &str,
+        instance: &str,
+        version: &str,
+    ) -> Result<HostUpdateView, String> {
+        self.post_json(
+            "/api/linked-host-updates",
+            &serde_json::json!({"id": id, "instanceId": instance, "version": version}),
+        )
     }
 }

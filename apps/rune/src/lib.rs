@@ -848,6 +848,7 @@ impl State {
         if self.message_actions.take().is_some() { return true; }
         if self.stash.open { self.stash.open = false; return true; }
         if self.surfaces.composer_model_open { self.surfaces.close_composer_model_picker(); return true; }
+        if self.surfaces.close_sidebar_update_popover() { return true; }
         if self.terminals_menu.open {
             self.terminals_menu.open = false;
         } else if self.changes_menu.open {

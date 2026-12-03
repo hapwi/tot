@@ -264,23 +264,30 @@ impl DesktopSurfacesState {
             } else {
                 AppearanceTarget::Host
             };
-        let (client_update_phase, client_update_last_notice) =
-            match self_update::consume_last_update_result(&client_update_env.work_dir) {
-                Some(self_update::LastUpdateOutcome::Succeeded(ver)) => (
-                    self_update::ClientUpdatePhase::Idle,
-                    Some(format!("Updated to Tot desktop v{ver}.")),
-                ),
-                Some(self_update::LastUpdateOutcome::Failed(msg)) => (
-                    self_update::ClientUpdatePhase::Error {
-                        context: self_update::ErrorContext::Install,
-                        message: msg,
-                        retained_offer: None,
-                        retained_staged: None,
-                    },
-                    None,
-                ),
-                None => (self_update::ClientUpdatePhase::Idle, None),
-            };
+        let last_outcome = self_update::consume_last_update_result(&client_update_env.work_dir);
+        let (restored_run, restored_notice) = fleet::restore_saved_run(
+            &client_update_env.work_dir,
+            &client,
+            &client_update_env.app_version,
+            last_outcome.as_ref(),
+        );
+        let (client_update_phase, client_update_last_notice) = match last_outcome {
+            Some(self_update::LastUpdateOutcome::Succeeded(ver)) => (
+                self_update::ClientUpdatePhase::Idle,
+                Some(restored_notice.unwrap_or_else(|| format!("Updated to Tot desktop v{ver}."))),
+            ),
+            Some(self_update::LastUpdateOutcome::Failed(msg)) => (
+                self_update::ClientUpdatePhase::Error {
+                    context: self_update::ErrorContext::Install,
+                    message: msg,
+                    retained_offer: None,
+                    retained_staged: None,
+                },
+                None,
+            ),
+            None => (self_update::ClientUpdatePhase::Idle, restored_notice),
+        };
+        let fleet = fleet::Fleet::with_restored(restored_run);
         Self {
             client,
             appearance,
@@ -389,7 +396,7 @@ impl DesktopSurfacesState {
             network_hostname_dirty: false,
             network_port_edit: TextEdit::new("8443"),
             network_port_dirty: false,
-            fleet: Default::default(),
+            fleet,
             updates_data: None,
             updates_confirm_install: false,
             client_update_env,
@@ -2772,7 +2779,19 @@ impl DesktopSurfacesState {
         self.client_update_phase = self_update::ClientUpdatePhase::Installing {
             version: version.clone(),
         };
-        if hosting::coordinates_local_host() {
+        if self.coordinates_local_host() {
+            #[cfg(test)]
+            if let Some(hook) = self.fleet.local_install_override.clone() {
+                self.client_update_install.request((), move |_| {
+                    hook(&staged).map_err(|message| self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Install,
+                        message,
+                        retained_offer: Some(offer),
+                        retained_staged: Some(staged),
+                    })
+                });
+                return;
+            }
             self.client_update_install.request((), move |_| {
                 hosting::install_local(staged.clone()).map_err(|message| self_update::ClientUpdatePhase::Error {
                     context: self_update::ErrorContext::Install,
@@ -2781,6 +2800,23 @@ impl DesktopSurfacesState {
                     retained_staged: Some(staged),
                 })
             });
+            return;
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.fleet.desktop_install_override.clone() {
+            match hook(&staged) {
+                Ok(()) => {
+                    self.pending_quit = true;
+                }
+                Err(message) => {
+                    self.client_update_phase = self_update::ClientUpdatePhase::Error {
+                        context: self_update::ErrorContext::Install,
+                        message,
+                        retained_offer: Some(offer),
+                        retained_staged: Some(staged),
+                    };
+                }
+            }
             return;
         }
         match self_update::start_update_helper(

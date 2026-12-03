@@ -909,6 +909,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
 }
 
 fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
+    use crate::desktop_surfaces::fleet::SidebarUpdateTone;
+
     let hit = if narrow { 44. } else { 32. };
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
@@ -922,30 +924,103 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
     if usage {
         usage_row = rail_selected(usage_row, c);
     }
-    let update = s.surfaces.update_available().then(|| {
-        utility("sidebar-update", "Updates available", c)
-            .help("Updates available")
+    let capsule = s.surfaces.sidebar_update_capsule();
+    let popover_open = s.surfaces.sidebar_update_open();
+    let update_color = match capsule.as_ref().map(|cap| cap.tone) {
+        Some(SidebarUpdateTone::Error) => c.error,
+        Some(SidebarUpdateTone::Warning) => c.waiting,
+        _ => c.action,
+    };
+    let update = s.surfaces.sidebar_update_visible().then(|| {
+        let tooltip = s.surfaces.sidebar_update_tooltip();
+        let mut btn = utility("sidebar-update", &tooltip, c)
+            .help(tooltip)
             .size(hit, hit)
             .px(0.)
             .justify_center()
             .cursor(Cursor::Pointer)
             .transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
             .on_press(|s: &mut State| {
-                s.leave_for_surface();
-                s.surfaces.open_updates();
+                s.surfaces.toggle_sidebar_update_popover();
             })
-            .child(glyph(&icons::UPDATE, 16., c.action))
+            .child(glyph(&icons::UPDATE, 16., update_color));
+        if popover_open {
+            btn = rail_selected(btn.radius(9.), c);
+        }
+        btn
+    });
+    let status_capsule = capsule.map(|cap| {
+        let (fg, border_color, bg) = match cap.tone {
+            SidebarUpdateTone::Error => (c.error, c.error.alpha(0.45), c.waiting_bg),
+            SidebarUpdateTone::Warning => (c.waiting, c.waiting.alpha(0.45), c.waiting_bg),
+            SidebarUpdateTone::Default => (c.text, c.edge, c.card),
+        };
+        let mut pill = row()
+            .key("sidebar-update-status")
+            .w_full()
+            .min_h(30.)
+            .px(4.)
+            .py(3.)
+            .gap(4.)
+            .items_center()
+            .radius(8.)
+            .continuous_corners()
+            .fill(bg)
+            .border(1., border_color)
+            .child(
+                row()
+                    .key("sidebar-update-status-open")
+                    .grow(1.)
+                    .min_w(0.)
+                    .min_h(24.)
+                    .px(4.)
+                    .gap(6.)
+                    .items_center()
+                    .radius(6.)
+                    .continuous_corners()
+                    .hover_fill(c.hover)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label(&cap.label)
+                    .focusable(true)
+                    .on_press(|s: &mut State| {
+                        s.surfaces.toggle_sidebar_update_popover();
+                    })
+                    .child(glyph(&icons::UPDATE, 13., update_color))
+                    .child(label(&cap.label, META, fg).grow(1.).min_w(0.).max_lines(1)),
+            );
+        if let Some(action) = cap.action {
+            let act_label = action.label();
+            pill = pill.child(
+                row()
+                    .key("sidebar-update-capsule-action")
+                    .h(22.)
+                    .px(7.)
+                    .items_center()
+                    .justify_center()
+                    .radius(6.)
+                    .continuous_corners()
+                    .fill(c.pill)
+                    .hover_fill(c.active)
+                    .cursor(Cursor::Pointer)
+                    .role("button")
+                    .label(act_label)
+                    .focusable(true)
+                    .on_press(|s: &mut State| {
+                        s.surfaces.run_sidebar_capsule_action();
+                    })
+                    .child(label(act_label, META, c.text)),
+            );
+        }
+        pill
     });
     let gear = utility("settings", "Settings", c)
         .on_press(|s: &mut State| s.open_surface(DesktopSurface::Settings));
     let gear = if settings { rail_selected(gear.radius(9.), c) } else { well(gear, c, 9.).hover_fill(c.well_hover) };
-    row()
-        .key("sidebar-footer")
+    let footer_bar = row()
         .w_full()
         .items_center()
         .gap(6.)
-        .mt(8.)
-        .mb(4.)
         .child(usage_row)
         .children(update)
         .child(
@@ -954,7 +1029,47 @@ fn sidebar_footer(s: &State, c: &Colors, narrow: bool) -> El {
                 .justify_center()
                 .help(if cfg!(target_os = "macos") { "Settings (⌘,)" } else { "Settings (Ctrl+,)" })
                 .child(glyph(&icons::SETTINGS, 16., if settings { c.text } else { c.secondary })),
+        );
+    let mut footer = col()
+        .key("sidebar-footer")
+        .w_full()
+        .gap(6.)
+        .mt(8.)
+        .mb(4.);
+    if let Some(pill) = status_capsule {
+        footer = footer.child(pill);
+    }
+    footer.child(footer_bar)
+}
+
+fn sidebar_update_overlay(s: &State, c: &Colors, narrow: bool) -> El {
+    let card = crate::desktop_surfaces::fleet::sidebar_update_card(
+        &s.surfaces,
+        |state: &mut State| &mut state.surfaces,
+        |state: &mut State| {
+            state.leave_for_surface();
+            state.surfaces.open_updates();
+        },
+        c,
+        narrow,
+    );
+    let card = surface(card, c, 11.)
+        .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Start, 8.)
+        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _: &mut rune::Tx| {
+            if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+                s.surfaces.close_sidebar_update_popover();
+                return true;
+            }
+            false
+        });
+    el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .child(
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .on_background_press(|s: &mut State| {
+                    s.surfaces.close_sidebar_update_popover();
+                }),
         )
+        .child(card)
 }
 
 fn utility(route_name: &'static str, name: &str, c: &Colors) -> El {
@@ -1560,6 +1675,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.add_project.open {
             window = window.child(add_project::overlay(s, &c, narrow));
         }
+        if s.surfaces.sidebar_update_open() {
+            window = window.child(sidebar_update_overlay(s, &c, narrow));
+        }
         window = window.children(composer_model::overlays(s, &c, window_size));
         window = window.children(composer_files::viewer(s, &c, window_size));
         if s.surfaces.active() == Some(DesktopSurface::Settings) {
@@ -1653,6 +1771,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 &c,
                 narrow,
                 work_tabs_in_band,
+                &s.marks,
                 |s| &s.work_area_state,
                 |s| &mut s.work_area_state,
                 |s| &s.browser,

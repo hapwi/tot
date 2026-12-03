@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Candidate: 0.84.1
+
+- The composer’s model picker has a recessed search field, matches model names with spaces or hyphens, and lifts the selected Access setting.
+- The Work area launcher shows project icons and keeps search visible above a compact, scrollable project list.
+- Tot opens on Linux using Wayland if it can’t connect to XWayland.
+- A scheduled notification with an unconfirmed receipt no longer traps the host on an old version. The updater shows the specific reason if it has to wait.
+- Start fleet updates from the sidebar and follow progress there. Tot waits for the hosting computer to come back before updating linked hosts, then restarts the paired desktop.
+
 ## 0.84.0 - 2026-12-03
 
 GitHub published release `467287750` as Latest stable from `b95884b7e685015b1a25e33ff826b1f96bcab8a0` with twelve verified assets. [Tot 0.84.0](https://github.com/hapwi/tot/releases/tag/v0.84.0)

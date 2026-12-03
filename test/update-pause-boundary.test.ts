@@ -65,7 +65,9 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
     async shellSnapshot() {
       return { threads: [{ id: "thread", activeRunId: "run" }], archivedThreads: [] };
     }
-    async request() {
+    async request(method: string, input: { threadId: string }) {
+      assert.equal(method, "orchestration.getThreadProjection");
+      assert.equal(input.threadId, "thread");
       reads++;
       return projection;
     }
@@ -86,7 +88,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
       if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
         if (specifier.endsWith("/host-service.ts"))
           return next(
-            "data:text/javascript,export const {serviceStatus,serviceStop,serviceStoppedAfterInterrupt}=globalThis.__totControlledUpdate.services; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''",
+            "data:text/javascript,export const {serviceStatus,serviceStop,serviceStoppedAfterInterrupt}=globalThis.__totControlledUpdate.services; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''; export const supervisorDirectory=()=>null; export const supervisorSpecText=()=>'';",
             context,
           );
         if (specifier === "./t3-client.ts")
@@ -151,4 +153,26 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
     } as never),
     /exact Tot Chat source/,
   );
+
+  store.set("chat-update-pause", null);
+  store.set("chat-session:main", { ...session, state: "unverified", activeRunId: null, activeInputId: "routine" } as never);
+  const routine = {
+    id: "routine", workId: "routine-work", sessionId: "main", kind: "tool-result", phase: "uncertain",
+    routineScope: { timeZone: "UTC", scheduledFor: "2026-12-03T00:00:00Z" },
+    commandId: "routine-command", messageId: "routine",
+    command: { type: "message.dispatch", threadId: "thread", commandId: "routine-command",
+      messageId: "routine", dispatchMode: { type: "queue_after_active" } },
+  };
+  nativeState = "active";
+  projection.runs.length = 0;
+  store.set("provider-input:routine", { ...routine, messageId: "wrong-message" } as never);
+  await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /confirm delivery/);
+  store.set("provider-input:routine", routine as never);
+  projection.runtimeRequests.push({ status: "pending", kind: "approval", responseCapability: { type: "response" } });
+  await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /pending provider decision/);
+  projection.runtimeRequests = [];
+  const scheduledReceipt = await runtime.updateBoundary(saved, { pauseActive: true });
+  assert.equal(scheduledReceipt?.phase, "paused");
+  assert.equal(stops, 3);
+  assert.deepEqual(store.get("provider-input:routine"), routine);
 });

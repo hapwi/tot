@@ -575,6 +575,7 @@ fn narrow_and_desktop_layouts_render_all_work_area_surfaces() {
                 &c,
                 h.narrow,
                 false,
+                &Default::default(),
                 |h| &h.wa,
                 |h| &mut h.wa,
                 |h| &h.browser,
@@ -638,6 +639,7 @@ fn narrow_and_desktop_layouts_render_all_work_area_surfaces() {
                 &c,
                 h.narrow,
                 false,
+                &Default::default(),
                 |h| &h.wa,
                 |h| &mut h.wa,
                 |h| &h.browser,
@@ -717,7 +719,7 @@ fn harness_runtime(h: Harness, size: (f32, f32)) -> Runtime<Harness> {
         h,
         |h: &Harness, _cx| {
             let c = ThemeColors::new(true);
-            work_area_view(h, &c, h.narrow, false, |h| &h.wa, |h| &mut h.wa, |h| &h.browser, |h| &mut h.browser)
+            work_area_view(h, &c, h.narrow, false, &Default::default(), |h| &h.wa, |h| &mut h.wa, |h| &h.browser, |h| &mut h.browser)
         },
         size,
         Env::new(true, 1.),

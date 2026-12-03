@@ -273,16 +273,19 @@ pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
         .stderr(log)
         .output()
         .map_err(|_| "Tot could not start its host setup.")?;
-    let reported = String::from_utf8_lossy(&output.stdout)
+    let result = String::from_utf8_lossy(&output.stdout)
         .lines()
         .last()
-        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .and_then(|result| result["origin"].as_str().and_then(loopback_origin));
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    let reported = result.as_ref().and_then(|result| result["origin"].as_str().and_then(loopback_origin));
     if !output.status.success() || reported.is_none() {
         return Err(format!(
             "Tot could not set up this computer's host. Its existing files were preserved. Details are in {}.",
             diagnostic.display()
         ));
+    }
+    if let Some(reason) = result.as_ref().and_then(|result| result["deferred"]["reason"].as_str()) {
+        return Err(reason.into());
     }
     match receipt()? {
         Some(receipt) if Some(&receipt.origin) == reported.as_ref() => Ok(()),
@@ -303,7 +306,7 @@ pub fn install_update(bundle: &Path, version: &str, instance: &str) -> Result<()
     let installed: serde_json::Value = std::fs::read(current.base.join("installation.json")).ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("Could not verify the updated host receipt.")?;
     if installed["version"] != version || installed["instanceId"] != instance || installed["origin"] != current.origin {
-        return Err("The host did not activate this release. Check for a pending turn or decision and retry.".into());
+        return Err("The host restarted without the requested version and identity.".into());
     }
     Ok(())
 }

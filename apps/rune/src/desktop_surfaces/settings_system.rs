@@ -1377,12 +1377,111 @@ pub fn settings_updates_body<S: 'static>(
     }
     body = body.child(actions);
     if let Some(pending) = &s.fleet.confirm {
-        let targets = pending.desktop.iter().map(|v| format!("This desktop · {v}"))
-            .chain(pending.hosts.iter().map(|t| format!("{} · {}", t.name, t.version)))
-            .collect::<Vec<_>>().join("\n");
-        body = body.child(confirm_bar("updates-install", &format!("Update and restart these devices?\n{targets}"),
+        let local_hosted = s.coordinates_local_host();
+        let mut lines = Vec::new();
+        if local_hosted && let Some(v) = &pending.desktop {
+            lines.push(format!("This desktop & host · v{v} (restarts first)"));
+        }
+        for target in &pending.hosts {
+            let suffix = if target.peer.is_none() && (pending.hosts.len() > 1 || pending.desktop.is_some()) {
+                " (updates first)"
+            } else if target.peer.is_some() && (pending.hosts.iter().any(|h| h.peer.is_none()) || (local_hosted && pending.desktop.is_some())) {
+                " (after host recovers)"
+            } else {
+                ""
+            };
+            lines.push(format!("{} · v{}{suffix}", target.name, target.version));
+        }
+        if !local_hosted && let Some(v) = &pending.desktop {
+            let suffix = if !pending.hosts.is_empty() { " (restarts last)" } else { "" };
+            lines.push(format!("This desktop · v{v}{suffix}"));
+        }
+        let targets = lines.join("\n");
+        let prompt = format!(
+            "Update and restart these devices?\n{targets}\n{}",
+            super::fleet::NO_REMOTE_CLIENT_CONTROLLER_NOTE
+        );
+        body = body.child(confirm_bar("updates-install", &prompt,
             "Update and restart", "Cancel", false, working, c,
             move |root: &mut S| write(root).fleet.confirm = None, move |root: &mut S| write(root).confirm_plan()));
+    }
+    if let Some(run) = &s.fleet.run {
+        let mut run_box = col().key("updates-fleet-run").w_full().padding(12.).gap(8.);
+        let heading = if run.all_done() {
+            "Fleet update complete"
+        } else if run.is_active() {
+            "Fleet update in progress"
+        } else if run.has_failures() {
+            "Fleet update needs attention"
+        } else {
+            "Fleet update"
+        };
+        run_box = run_box.child(txt(heading, LABEL, c.text));
+        if let Some(host) = &run.connected_host {
+            let line = match &host.status {
+                super::fleet::StepStatus::Waiting => format!("{} · Waiting", host.target.name),
+                super::fleet::StepStatus::Starting => format!("{} · Starting…", host.target.name),
+                super::fleet::StepStatus::Running { detail, .. } => format!("{} · {detail}", host.target.name),
+                super::fleet::StepStatus::Done => format!("{} · Updated to v{}", host.target.name, host.target.version),
+                super::fleet::StepStatus::Failed(err) => format!("{} · Failed: {err}", host.target.name),
+            };
+            run_box = run_box.child(
+                txt(&line, META, if host.status.is_failed() { c.error } else { c.secondary })
+                    .w_full()
+                    .wrap(),
+            );
+        }
+        for peer in &run.peers {
+            let line = match &peer.status {
+                super::fleet::StepStatus::Waiting => format!("{} · Waiting for hosting computer", peer.target.name),
+                super::fleet::StepStatus::Starting => format!("{} · Starting…", peer.target.name),
+                super::fleet::StepStatus::Running { detail, .. } => format!("{} · {detail}", peer.target.name),
+                super::fleet::StepStatus::Done => format!("{} · Updated to v{}", peer.target.name, peer.target.version),
+                super::fleet::StepStatus::Failed(err) => format!("{} · Failed: {err}", peer.target.name),
+            };
+            run_box = run_box.child(
+                txt(&line, META, if peer.status.is_failed() { c.error } else { c.secondary })
+                    .w_full()
+                    .wrap(),
+            );
+        }
+        if let Some(desktop) = &run.desktop {
+            let name = if desktop.coordinates_local_host { "This desktop & host" } else { "This desktop" };
+            let line = match &desktop.status {
+                super::fleet::StepStatus::Waiting => format!("{name} · Waiting"),
+                super::fleet::StepStatus::Starting => format!("{name} · Starting…"),
+                super::fleet::StepStatus::Running { detail, .. } => format!("{name} · {detail}"),
+                super::fleet::StepStatus::Done => format!("{name} · Updated to v{}", desktop.version),
+                super::fleet::StepStatus::Failed(err) => format!("{name} · Failed: {err}"),
+            };
+            run_box = run_box.child(
+                txt(&line, META, if desktop.status.is_failed() { c.error } else { c.secondary })
+                    .w_full()
+                    .wrap(),
+            );
+        }
+        if !run.is_active() {
+            let mut run_actions = row().w_full().gap(8.).justify_end();
+            if run.has_failures() {
+                run_actions = run_actions.child(primary_button(
+                    "updates-fleet-retry",
+                    "Retry failed",
+                    false,
+                    c,
+                    move |root: &mut S| write(root).retry_failed_fleet_updates(),
+                ));
+            }
+            run_actions = run_actions.child(secondary_button(
+                "updates-fleet-dismiss".into(),
+                if run.all_done() { "Done" } else { "Dismiss" },
+                false,
+                false,
+                c,
+                move |root: &mut S| write(root).dismiss_fleet_run(),
+            ));
+            run_box = run_box.child(run_actions);
+        }
+        body = body.child(card_box(run_box, c, 10.));
     }
     if let Some(msg) = &s.fleet.feedback { body = body.child(banner(msg, true, c)); }
     body = body.child(client_self_update_section(s, write, c));
@@ -1401,7 +1500,13 @@ pub fn settings_updates_body<S: 'static>(
                 r.error.clone().unwrap_or_else(|| "Update failed. Try again.".into())
             } else if let Some(v) = next.filter(|v| *v != view.backend_version) {
                 if read_only { format!("Version {v} available · Read-only access") }
-                else if !view.available { format!("Open Tot on this computer to install version {v}.") }
+                else if !view.available {
+                    if key == "updates-start-host" {
+                        format!("No remote update controller running. Open Tot on the hosting computer to install version {v}.")
+                    } else {
+                        format!("No remote update controller running. Open Tot on {name} to install version {v}.")
+                    }
+                }
                 else { format!("Version {v} is available.") }
             } else if key == "updates-start-host" && s.updates_data.as_ref().is_none_or(|d| d.release_check.is_none()) {
                 "Couldn’t check for a newer version.".into()
@@ -1410,7 +1515,7 @@ pub fn settings_updates_body<S: 'static>(
         let mut card = row().w_full().padding(12.).gap(10.).items_center()
             .child(col().grow(1.).min_w(0.).gap(3.).child(txt(&heading, LABEL, c.text)).child(txt(&message, META, c.secondary).w_full().wrap()));
         if let Some(t) = target && !confirming {
-            let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()] };
+            let one = super::fleet::Plan { desktop: None, hosts: vec![t.clone()], ..Default::default() };
             card = card.child(primary_button(key, "Update", working || checking, c,
                 move |root: &mut S| { let s = write(root); if !s.update_check_pending() { s.fleet.confirm = Some(one.clone()); } }));
         }

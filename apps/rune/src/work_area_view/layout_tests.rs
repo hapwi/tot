@@ -51,7 +51,7 @@ fn with_changes(mut wa: WorkAreaState) -> WorkAreaState {
 fn view(s: &Fixture, _: &mut Cx<Fixture>) -> El {
     let c = ThemeColors::new(true);
     col().w_full().h_full().fill(c.panel).child(crate::work_area_view::view(
-        s, &c, s.narrow, false, |s| &s.wa, |s| &mut s.wa, |s| &s.browser, |s| &mut s.browser,
+        s, &c, s.narrow, false, &Default::default(), |s| &s.wa, |s| &mut s.wa, |s| &s.browser, |s| &mut s.browser,
     ))
 }
 
