@@ -80,6 +80,43 @@ test("host accepts startup follow-ups and dispatches them as steering when the r
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "steer");
 });
 
+for (const state of ["child snapshot", "unconfirmed input"] as const) {
+  test(`a new message survives reconciliation of ${state} and keeps its own receipt`, async (t) => {
+    const { chat, session, store } = fixture(t);
+    const first = "previous-message-id";
+    const next = "message-during-reconciliation";
+    store.set(`provider-input:${first}`, {
+      id: first, workId: first, sessionId: session.id, backend: "tot-t3",
+      kind: "user", phase: "uncertain", createdAt: session.createdAt,
+    });
+    chat.saveSession({
+      ...session, activeInputId: first, activeRunId: "run",
+      state: state === "child snapshot" ? "running" : "unverified",
+      nativeChildGate: state === "child snapshot",
+    });
+    const command = t.mock.method(chat, "command", async () => ({ sequence: 4 }));
+    const reconcile = t.mock.method(chat, "reconcile", async () => {});
+    await chat.submit("Keep this correction", next);
+    await chat.submit("Keep this correction", next);
+    assert.equal(command.mock.callCount(), 0);
+    assert.equal(reconcile.mock.callCount(), 1);
+    assert.equal(store.get(`chat-intake:${next}`)?.delivery, "pending");
+    assert.equal(store.get(`chat-intake:${next}`)?.afterWorkId, first);
+
+    chat.subscription = chat.catalogSubscription = true;
+    chat.budgeting = Promise.resolve();
+    chat.saveSession({ ...session, state: "running", activeInputId: first, activeRunId: "run" });
+    T3ChatCoordinator.prototype.recover.call(chat);
+    T3ChatCoordinator.prototype.recover.call(chat);
+    assert.equal(command.mock.callCount(), 1);
+    const sent = command.mock.calls[0]!.arguments[0];
+    assert.ok(sent.type === "message.dispatch");
+    assert.equal(sent.messageId, next);
+    assert.deepEqual(sent.dispatchMode, { type: "steer_active", targetRunId: "run" });
+    assert.equal(store.get(`provider-input:${first}`)?.phase, "uncertain");
+  });
+}
+
 test("running steering returns the saved receipt before provider acknowledgement", async (t) => {
   const { store, chat, session } = fixture(t);
   store.set("provider-input:first", {
@@ -174,4 +211,50 @@ test("a reconnecting host saves new user input and dispatches it only after sync
   T3ChatCoordinator.prototype.recover.call(chat);
   assert.equal(dispatch.mock.callCount(), 1);
   assert.equal(dispatch.mock.calls[0]!.arguments[1]?.id, id);
+});
+
+test("a lost user acknowledgement does not replay the first command or hold the next message", async (t) => {
+  const { chat, session, store } = fixture(t);
+  t.mock.method(chat, "dispatch", async () => {});
+  const id = "lost-user-acknowledgement";
+  await chat.submit("Original message", id);
+  const previous = {
+    id, workId: id, messageId: id, commandId: `tot-chat:${id}`, sessionId: session.id,
+    backend: "tot-t3", kind: "user", phase: "uncertain", createdAt: session.createdAt,
+  } as const;
+  store.set(`provider-input:${id}`, previous);
+  chat.saveSession({ ...session, state: "unverified", activeInputId: id });
+  const command = t.mock.method(chat, "command", async () => ({ sequence: 5 }));
+  const next = "new-user-message-after-lost-ack";
+  await chat.submit("A separate request", next);
+  await chat.submit("A separate request", next);
+  assert.equal(command.mock.callCount(), 1);
+  const sent = command.mock.calls[0]!.arguments[0];
+  assert.ok(sent.type === "message.dispatch");
+  assert.equal(sent.messageId, next);
+  assert.deepEqual(sent.dispatchMode, { type: "queue_after_active" });
+  assert.deepEqual(store.get(`provider-input:${id}`), previous);
+});
+
+test("a waiting worker turn accepts a queued message and still honors pending decisions and stops", async (t) => {
+  const { chat, session, store } = fixture(t);
+  store.set("provider-input:worker-turn", {
+    id: "worker-turn", workId: "worker-turn", sessionId: session.id,
+    backend: "tot-t3", kind: "user", phase: "accepted", createdAt: session.createdAt,
+  });
+  chat.saveSession({ ...session, activeInputId: "worker-turn", activeRunId: "worker-run", state: "waiting" });
+  const command = t.mock.method(chat, "command", async () => ({ sequence: 6 }));
+  const id = "followup-in-waiting-turn";
+  await chat.submit("Also consider this", id);
+  await chat.submit("Also consider this", id);
+  const sent = command.mock.calls[0]!.arguments[0];
+  assert.ok(sent.type === "message.dispatch");
+  assert.deepEqual(sent.dispatchMode, { type: "queue_after_active" });
+
+  const decision = t.mock.method(chat, "blockingPending", () => [{ blocking: true }] as never);
+  await assert.rejects(chat.submit("Another correction", "blocked-for-decision"), /pending question/);
+  decision.mock.restore();
+  store.set("stopped-run:worker-run", true);
+  await assert.rejects(chat.submit("Another correction", "blocked-for-stopped-run"), /turn is stopped/);
+  assert.equal(command.mock.callCount(), 1);
 });

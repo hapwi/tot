@@ -345,29 +345,53 @@ fn pinned_scopes(paired: &[String], granted: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Why a saved pairing couldn't be confirmed at launch.
+#[derive(Debug)]
+enum Unverified {
+    /// The host didn't answer (offline, restarting, updating, or behind a proxy that has nothing
+    /// to forward to yet). The window opens on the saved access and reconnects on its own.
+    Unreachable,
+    /// The host answered and refused this pairing. Only pairing again fixes it.
+    Refused(String),
+}
+
+impl From<String> for Unverified {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+impl From<&str> for Unverified {
+    fn from(message: &str) -> Self {
+        Self::Refused(message.into())
+    }
+}
+
 fn verify_paired(
     endpoint: &str,
     instance_id: &str,
     device_id: &str,
     access_token: &str,
     scopes: &[String],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Unverified> {
     const CHANGED: &str = "The paired host or device changed. Pair this computer again.";
     if https_origin(endpoint).as_deref() != Some(endpoint)
         || instance_id.is_empty()
+        || device_id.is_empty()
         || !token_shaped(access_token)
     {
         return Err(CHANGED.into());
     }
     let response = client()?
         .get(format!("{endpoint}/api/machines"))
+        .timeout(Duration::from_secs(2))
         .header("origin", endpoint)
         .header("x-tot-instance", instance_id)
         .bearer_auth(access_token)
         .send()
-        .map_err(
-            |_| "Could not reach the paired Tot host. Check that both computers are on Tailscale.",
-        )?;
+        .map_err(|_| Unverified::Unreachable)?;
+    if response.status().is_server_error() {
+        return Err(Unverified::Unreachable);
+    }
     if response.status().as_u16() == 401 {
         return Err(
             "This computer's access to the host expired or was revoked. Pair it again.".into(),
@@ -420,7 +444,7 @@ pub fn start(saved: Saved) -> Result<Session, String> {
             let running = local_host::ensure_running(&instance_id)?;
             Ok(Session {
                 // A host-on-this-computer selection has no device token or scope list: it is the host.
-                record: json!({ "endpoint": running.origin(), "desktopNavigation": false }),
+                record: json!({ "endpoint": running.origin(), "localInstanceId": instance_id, "desktopNavigation": false }),
                 host: Some(running),
             })
         }
@@ -431,8 +455,14 @@ pub fn start(saved: Saved) -> Result<Session, String> {
             access_token,
             scopes,
         } => {
-            let scopes =
-                verify_paired(&endpoint, &instance_id, &device_id, &access_token, &scopes)?;
+            // Like T3 Code's remote environments: a host that is briefly away (restarting,
+            // updating, network changing) never sends this computer back to setup. The host
+            // still checks this token on every request once it answers.
+            let scopes = match verify_paired(&endpoint, &instance_id, &device_id, &access_token, &scopes) {
+                Ok(scopes) => scopes,
+                Err(Unverified::Unreachable) => scopes,
+                Err(Unverified::Refused(message)) => return Err(message),
+            };
             if !scopes.iter().any(|s| s == "read") {
                 return Err("Read access is required. Pair this computer again.".into());
             }
@@ -502,6 +532,25 @@ mod tests {
             .is_err()
         );
         assert!(read_link("https://host.example.ts.net/").is_err());
+    }
+
+    #[test]
+    fn an_offline_host_preserves_the_saved_pairing_and_read_requirement() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("https://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let saved = |scopes| Saved::Paired {
+            endpoint: endpoint.clone(),
+            instance_id: "test-host".into(),
+            device_id: "test-device".into(),
+            access_token: "t".repeat(43),
+            scopes,
+        };
+        let session = start(saved(vec!["read".into()])).expect("open the offline workspace");
+        assert_eq!(session.record["endpoint"], endpoint);
+        assert_eq!(session.record["instanceId"], "test-host");
+        assert_eq!(session.record["scopes"], json!(["read"]));
+        assert!(start(saved(vec![])).is_err());
     }
 
     #[test]

@@ -48,8 +48,8 @@ fn spawn_scripted_server(
     let handle = thread::spawn(move || {
         let mut recorded = Vec::new();
         for (expected_method, expected_path, status, body) in responses {
+          loop {
             let (mut stream, _) = listener.accept().unwrap();
-            hits_clone.fetch_add(1, Ordering::SeqCst);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut request_line = String::new();
             reader.read_line(&mut request_line).unwrap();
@@ -77,7 +77,13 @@ fn spawn_scripted_server(
                 reader.read_exact(&mut req_body).unwrap();
             }
             let req_body = String::from_utf8(req_body).unwrap_or_default();
-            assert_eq!(method, expected_method, "unexpected HTTP method");
+            // Background reads this test doesn't script (update checks, artwork) get a 404.
+            if method == "GET" && path != expected_path {
+                let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(method, expected_method, "unexpected HTTP method for {path}");
             assert_eq!(path, expected_path, "unexpected HTTP path");
             if method == "POST" {
                 assert!(has_tot_header, "POST must send x-tot-request: 1");
@@ -89,6 +95,8 @@ fn spawn_scripted_server(
                 body.len()
             )
             .unwrap();
+            break;
+          }
         }
         recorded
     });
@@ -126,6 +134,7 @@ fn secondary_click_and_keyboard_open_menu_without_selecting_or_changing_recency(
     );
     let mut rt = Runtime::new(state, view, (960., 680.), Env::new(true, 1.0));
     rt.frame(0.0);
+    let visits = rt.state.visits.clone();
 
     // Secondary-click Alpha row
     let (x, y) = rt.find("project/alpha").expect("alpha project row");
@@ -136,7 +145,7 @@ fn secondary_click_and_keyboard_open_menu_without_selecting_or_changing_recency(
     assert!(rt.find("project-context-menu").is_some(), "context menu opens on right-click");
     assert!(rt.find("project-menu-pin").is_some(), "pin action is shown");
     assert_eq!(rt.state.page, Page::Main, "menu open must not select project");
-    assert!(rt.state.visits.is_empty(), "menu open must not change project recency");
+    assert_eq!(rt.state.visits, visits, "menu open must not change project recency");
 
     // Escape closes the menu without leaving Main
     rt.update(|s, _| {
@@ -160,7 +169,7 @@ fn secondary_click_and_keyboard_open_menu_without_selecting_or_changing_recency(
         Some("beta")
     );
     assert_eq!(rt.state.page, Page::Main, "keyboard menu must not select project");
-    assert!(rt.state.visits.is_empty(), "keyboard menu must not change recency");
+    assert_eq!(rt.state.visits, visits, "keyboard menu must not change recency");
 }
 
 #[test]
@@ -176,6 +185,11 @@ fn iphone_touch_long_press_opens_menu_without_selecting() {
     );
     let mut rt = Runtime::new(state, view, (390., 844.), Env::new(true, 1.0));
     rt.frame(0.0);
+    // A phone-width window opens with the project sidebar closed; open it as the user would.
+    rt.state.sidebar = true;
+    rt.invalidate();
+    rt.frame(0.0);
+    let visits = rt.state.visits.clone();
 
     let (x, y) = rt.find("project/alpha").expect("alpha row on iPhone");
     rt.touch(1, TouchPhase::Started, x, y, 0.0);
@@ -186,7 +200,7 @@ fn iphone_touch_long_press_opens_menu_without_selecting() {
     assert!(rt.find("project-context-menu").is_some(), "touch long press opens menu");
     assert!(rt.find("project-menu-pin").is_some());
     assert_eq!(rt.state.page, Page::Main, "long press release must not tap-select");
-    assert!(rt.state.visits.is_empty(), "long press must not record a project visit");
+    assert_eq!(rt.state.visits, visits, "long press must not record a project visit");
 }
 
 #[test]
@@ -228,6 +242,7 @@ fn pin_sorts_first_preserves_recency_search_and_quiet_icon_with_attention() {
     );
     let mut rt = Runtime::new(state, view, (960., 680.), Env::new(true, 1.0));
     rt.frame(0.0);
+    let visits = rt.state.visits.clone();
 
     // Initial order: pinned first (gamma), then unpinned by recency (beta, delta, alpha)
     fn ids(s: &State) -> Vec<&str> {
@@ -254,7 +269,7 @@ fn pin_sorts_first_preserves_recency_search_and_quiet_icon_with_attention() {
     // Optimistically pinned and sorted by recency within pinned group (alpha 100 > gamma 50)
     assert_eq!(ids(&rt.state), vec!["alpha", "gamma", "beta", "delta"]);
     assert_eq!(rt.state.page, Page::Main, "pinning must not select the project");
-    assert!(rt.state.visits.is_empty(), "pinning must not record a visit");
+    assert_eq!(rt.state.visits, visits, "pinning must not record a visit");
 
     // Quiet pin icon stays visible alongside attention indicator
     assert!(rt.find("sidebar-pin/alpha").is_some(), "pin icon renders on pinned row");

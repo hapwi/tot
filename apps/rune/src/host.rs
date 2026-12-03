@@ -10,6 +10,7 @@ use reqwest::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::time::Duration;
 
 #[derive(Deserialize)]
@@ -26,11 +27,12 @@ pub struct Host {
     window: std::sync::Arc<work_window::WindowBinding>,
     origin: Url,
     request_origin: String,
+    pub(crate) cache_identity: String,
     client: Client,
     instance: String,
     token: String,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
     pub id: String,
@@ -44,13 +46,18 @@ pub struct Channel {
     #[serde(default)]
     pub self_source: bool,
     #[serde(default)]
+    #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
     #[serde(default)]
+    #[serde(skip_serializing)]
     pub working: bool,
     #[serde(default)]
+    #[serde(skip_serializing)]
     pub queued: bool,
+    #[serde(skip_serializing)]
     pub attention: Option<String>,
     #[serde(default)]
+    #[serde(skip_serializing)]
     teams: Vec<Team>,
 }
 
@@ -292,16 +299,17 @@ impl Channel {
         }
     }
 }
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     #[serde(default)]
+    #[serde(skip_serializing)]
     pub server_time_ms: u64,
     pub project_bots: Vec<Channel>,
     #[serde(default)]
     pub personas: Vec<Persona>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Persona {
     pub id: String,
@@ -524,7 +532,12 @@ impl Host {
             .timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.to_string())?;
+        // Keep cached sidebar data local to the endpoint and pairing that supplied it.
+        let cache_identity = format!("{}\n{}\n{}", origin.origin().ascii_serialization(),
+            connection.instance_id, sha2::Sha256::digest(connection.access_token.as_bytes()).iter()
+                .map(|byte| format!("{byte:02x}")).collect::<String>());
         Ok(Self {
+            cache_identity,
             window: Default::default(),
             origin,
             request_origin,
@@ -533,7 +546,7 @@ impl Host {
             token: connection.access_token,
         })
     }
-    fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
+    fn send_request(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
         let mut request = request.header("origin", &self.request_origin);
         if !self.token.is_empty() {
             request = request.bearer_auth(&self.token);
@@ -541,9 +554,12 @@ impl Host {
         if !self.instance.is_empty() {
             request = request.header("x-tot-instance", &self.instance);
         }
-        let response = request
-            .send()
-            .map_err(|_| "Could not reach the Tot host.")?;
+        request.send().map_err(|_| "Could not reach the Tot host.".into())
+    }
+    fn response(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
+        self.validate_response(self.send_request(request)?)
+    }
+    fn validate_response(&self, response: reqwest::blocking::Response) -> Result<reqwest::blocking::Response, String> {
         if !response.status().is_success() {
             let status = response.status();
             let detail = response
@@ -600,42 +616,28 @@ impl Host {
         }
         Ok(bytes)
     }
-    pub fn project_mark(&self, project: &str) -> Option<rune::Image> {
-        self.artwork("/api/project-icon", "projectId", project)
-    }
-    pub fn persona_mark(&self, id: &str) -> Option<rune::Image> {
-        self.artwork("/api/act-as/picture", "id", id)
-    }
-    fn artwork(&self, path: &str, key: &str, id: &str) -> Option<rune::Image> {
-        use std::{io::Read, sync::Arc};
-        let response = self
-            .response(
-                self.client
-                    .get(self.origin.join(path).ok()?)
-                    .query(&[(key, id)]),
-            )
-            .ok()?;
-        let mime = response
-            .headers()
-            .get("content-type")?
-            .to_str()
-            .ok()?
-            .split(';')
-            .next()?
-            .to_owned();
-        if !mime.starts_with("image/") {
-            return None;
+    /// A missing icon removes the cached one. A failed request leaves it available offline.
+    pub fn artwork(&self, persona: bool, id: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+        use std::io::Read;
+        let (path, key) = if persona { ("/api/act-as/picture", "id") } else { ("/api/project-icon", "projectId") };
+        let request = self.client.get(self.origin.join(path).unwrap()).query(&[(key, id)]);
+        let response = self.send_request(request)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND &&
+            (self.instance.is_empty() || response.headers().get("x-tot-instance").and_then(|h| h.to_str().ok()) == Some(&self.instance))
+        {
+            return Ok(None);
         }
-        let mut data = Vec::new();
+        let response = self.validate_response(response)?;
+        let mime = response.headers().get("content-type").and_then(|h| h.to_str().ok())
+            .and_then(|s| s.split(';').next()).filter(|s| s.starts_with("image/"))
+            .ok_or("The host returned an invalid icon.")?.to_owned();
         const LIMIT: u64 = 4 * 1024 * 1024;
-        response.take(LIMIT + 1).read_to_end(&mut data).ok()?;
-        if data.len() > LIMIT as usize {
-            return None;
+        let mut data = Vec::new();
+        response.take(LIMIT + 1).read_to_end(&mut data).map_err(|_| "The icon could not be read.")?;
+        if data.is_empty() || data.len() > LIMIT as usize {
+            return Err("The host returned an invalid icon.".into());
         }
-        let cache = rune::ImageCache::new(Arc::new(|| {}));
-        let image = cache.load_mime(data, &mime, 40., 2.);
-        image.wait().ok()?;
-        Some(image)
+        Ok(Some((data, mime)))
     }
     pub(crate) fn project_visit_identity(&self) -> String {
         if self.instance.is_empty() {
@@ -670,14 +672,23 @@ impl Host {
         Err("The host did not confirm the pin change.".into())
     }
     pub fn catalog(&self) -> Result<Catalog, String> {
-        self.execute::<Catalog>(self.client.get(self.origin.join("/api/act-as").unwrap()))
-            .map(|mut catalog| {
-                for channel in &mut catalog.project_bots {
-                    channel.merge_team_runs();
-                }
-                catalog
-            })
+        let mut catalog: Catalog = self.execute(self.client.get(self.origin.join("/api/act-as").unwrap()))?;
+        for channel in &mut catalog.project_bots {
+            channel.merge_team_runs();
+        }
+        Ok(catalog)
     }
+}
+
+/// A project or persona icon decoded at the size the sidebar draws it.
+pub fn decode_mark(data: Vec<u8>, mime: &str) -> Option<rune::Image> {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let image = cache.load_mime(data, mime, 40., 2.);
+    image.wait().ok()?;
+    Some(image)
+}
+
+impl Host {
     pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
         self.history_page(thread, project, None).map(|page| page.messages)
     }

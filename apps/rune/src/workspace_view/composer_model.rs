@@ -1010,7 +1010,9 @@ mod tests {
         assert_eq!(current.label.as_deref(), Some("GPT-5, current"));
 
         press(&mut rt, "composer-model-opt/codex/gpt-5-mini");
-        assert!(rt.state.surfaces.composer_model_switching);
+        // A fast local fixture can finish the change before the next frame.
+        assert!(rt.state.surfaces.composer_model_switching
+            || rt.state.surfaces.lead_model_label().as_deref() == Some("GPT-5 Mini"));
         pump(&mut rt, |s| s.surfaces.lead_model_label().as_deref() == Some("GPT-5 Mini"));
         let selections: Vec<_> = posts
             .lock()

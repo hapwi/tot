@@ -311,6 +311,25 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out:
         })
 }
 
+/// The panel colour behind the browser, as 0xRRGGBB. A new web view paints it until its first
+/// page commits, so opening a tab never flashes WebKit's default white over a dark theme.
+#[cfg(target_os = "linux")]
+static PAGE_BACKDROP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xffffff);
+
+#[cfg(target_os = "linux")]
+pub(crate) fn set_page_backdrop(rgb: [f32; 3]) {
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
+    let value = (byte(rgb[0]) << 16) | (byte(rgb[1]) << 8) | byte(rgb[2]);
+    PAGE_BACKDROP.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+fn page_backdrop() -> gtk::gdk::RGBA {
+    let v = PAGE_BACKDROP.load(std::sync::atomic::Ordering::Relaxed);
+    let channel = |shift: u32| ((v >> shift) & 0xff) as f64 / 255.;
+    gtk::gdk::RGBA::new(channel(16), channel(8), channel(0), 1.)
+}
+
 /// Outside any window: X11 clips a child there, so it stays mapped and keeps rendering state.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const PARKED: [i32; 4] = [-20000, -20000, 800, 600];
@@ -626,11 +645,17 @@ mod imp {
             }
             history(id, v, &observer);
         });
+        // The theme's panel until the first page commits, then WebKit's own white so pages
+        // that rely on the default background still read correctly.
+        view.set_background_color(&super::page_backdrop());
         let observer = out.clone();
         view.connect_load_changed(move |v, kind| {
             history(id, v, &observer);
             if kind == webkit2gtk::LoadEvent::Started {
                 observer.post(Event::Loading { id, loading: true });
+            }
+            if kind == webkit2gtk::LoadEvent::Committed && v.uri().is_some_and(|uri| uri != "about:blank") {
+                v.set_background_color(&gtk::gdk::RGBA::WHITE);
             }
         });
         let observer = out.clone();
