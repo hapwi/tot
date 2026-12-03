@@ -68,7 +68,6 @@ const CHROME_RAIL_INSET: f32 = 8.;
 const SIDEBAR_TOGGLE_W: f32 = 32.;
 const SIDEBAR_TOGGLE_H: f32 = 24.;
 const SIDEBAR_GLYPH: f32 = 17.;
-const SIDEBAR_SPINE_W: f32 = SIDEBAR_TOGGLE_W + 4.;
 const SIDEBAR_HOME_H: f32 = 32.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
@@ -1187,7 +1186,7 @@ pub(crate) fn entry_key(message: &crate::transcript::Message, index: usize) -> S
 }
 
 /// Keep a single keyed control across sidebar transitions so it moves with the rail and
-/// retains focus. Wide windows put it beside Tot chat, below the native titlebar.
+/// retains focus as it docks above the workspace or moves beside Tot chat.
 fn sidebar_toggle(s: &State, c: &Colors, narrow: bool) -> El {
     let open = if narrow { s.sidebar } else { !s.rail_hidden };
     let action = if open { "Hide sidebar" } else { "Show sidebar" };
@@ -1792,11 +1791,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let rail_width = (width * 0.205).clamp(232., 256.);
     let inset = if narrow { PHONE_INSET } else { INSET };
     let rail = !narrow && !s.rail_hidden;
-    let spine = if !narrow && !rail { SIDEBAR_SPINE_W } else { 0. };
-    let toggle_x = if narrow {
-        left + (lights + CHROME_LIGHTS_GAP).max(INSET)
-    } else if rail {
+    let toggle_x = if rail {
         left + rail_width - CHROME_RAIL_INSET - SIDEBAR_TOGGLE_W
+    } else if narrow || lights > 0. {
+        left + lights + CHROME_LIGHTS_GAP
     } else {
         left + inset
     };
@@ -1805,17 +1803,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.)
         .min_h(0.)
         .gap(inset)
-        .pl(left + if rail { 0. } else { inset + spine })
+        .pl(left + if rail { 0. } else { inset })
         .pr(right + inset);
     // The full width an inset panel may take after the rail and outer gaps.
     let content_width = width
         - left
         - right
-        - if rail {
-            rail_width + 2. * inset
-        } else {
-            2. * inset + spine
-        };
+        - 2. * inset
+        - if rail { rail_width } else { 0. };
     let bench = &s.work_area_state.bench;
     let bench_row = content_width - inset;
     bench.wide.set(!narrow && width >= crate::work_area::Bench::SPLIT_MIN_WINDOW && bench_row >= 720.);
@@ -1845,11 +1840,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
     let chrome_end = width - chrome_right - inset;
     let action_y = chrome_y + (CHROME_BAND_H - CHROME_BUTTON_H) / 2.;
-    let chrome_start = if narrow {
-        toggle_x + SIDEBAR_TOGGLE_W + CHROME_LIGHTS_GAP
-    } else {
-        left + (lights + CHROME_LIGHTS_GAP).max(inset)
-    };
+    // The actions may cross the sidebar toggle's height while it docks. Their
+    // shared spring keeps this gap intact when either the rail or Work area moves.
+    let chrome_start = toggle_x + SIDEBAR_TOGGLE_W + CHROME_LIGHTS_GAP;
     let pane_width = if bench.split() { bench_width } else { content_width };
     const GROUP_GAP: f32 = 8.;
     let tabs_x = (width - right - inset - pane_width + 4.)
@@ -1896,10 +1889,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
         }
         if window_band {
-            let toggle_y = if narrow {
-                chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.
-            } else {
+            let toggle_y = if rail {
                 content_y + (SIDEBAR_HOME_H - SIDEBAR_TOGGLE_H) / 2.
+            } else {
+                chrome_y + (CHROME_BAND_H - SIDEBAR_TOGGLE_H) / 2.
             };
             window = window.child(el().key("chrome-band")
                 .pin(Some(0.), Some(0.), Some(0.), None).h(content_y).window_drag())
