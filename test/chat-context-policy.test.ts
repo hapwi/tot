@@ -87,12 +87,15 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   );
 });
 
-test("Codex applies native execution policy using both the thread and its workspace", async () => {
+test("Codex uses the coordinator thread policy and retired workspaces are checked before open and attach", async () => {
   const relative = "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts";
   assert.match(
     await readFile(join("backend", relative), "utf8"),
-    /\.\.\.totChatCoordinatorConfig\(mcpSession\?\.threadId,\s*input\.runtimePolicy\?\.cwd\)/,
+    /\.\.\.totChatCoordinatorConfig\(mcpSession\?\.threadId\)/,
   );
+  const sessions = await readFile("backend/apps/server/src/orchestration-v2/ProviderSessionManager.ts", "utf8");
+  assert.match(sessions, /if \(retiredProjectSession\(input\.threadId, input\.runtimePolicy\?\.cwd\)\) \{\s*return yield\* new ProviderSessionActivityError/);
+  assert.match(sessions, /const cwd = input\.runtimePolicy\.cwd;\s*if \(retiredProjectSession\(input\.threadId, cwd\)\) \{\s*return yield\* new ProviderSessionOpenError/);
 });
 
 test("workspace refresh preserves user notes and migrates legacy hints without duplicates", async (t) => {
