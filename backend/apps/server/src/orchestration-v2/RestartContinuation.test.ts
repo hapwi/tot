@@ -157,6 +157,12 @@ it("recovers an admitted continuation after another crash before provider start"
     providerTurns: [],
   };
   assert.equal(restartContinuationRun(starting, now)?.id, runId);
+  // An update can restart the host again after the run starts but before its provider accepts the turn.
+  const running = { ...starting.runs[0]!, status: "running" as const };
+  assert.equal(restartContinuationRun({ ...starting, runs: [running] }, now)?.id, runId);
+  assert.isUndefined(restartContinuationRun({
+    ...starting, runs: [{ ...running, restartContinuationOfRunId: undefined }],
+  }, now));
 });
 
 it("does not continue settled root runs with restart-cancelled background work", () => {

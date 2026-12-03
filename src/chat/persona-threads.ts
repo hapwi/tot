@@ -11,7 +11,7 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 import { T3ChatClient } from "./t3-client.ts";
-import { projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
+import { activeSubagentCounts, projectActivity, projectBotBinding, projectBotOriginRun, projectBotOutcomeRun, projectBotRuns, projectWorkerDetailContext, registeredProjectBotThreads, workspaceWorkerState, workerTiming, type WorkspaceWorker } from "./project-bots.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import { prWatchNotice } from "./pr-watch-notice.ts";
 
@@ -107,6 +107,7 @@ type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
 type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing"> & {
   threadId: string;
   parentThreadId: string;
+  activeSubagentCount?: number;
   title: string;
   model?: string;
   status: string;
@@ -340,11 +341,13 @@ export class PersonaThreads {
         ? ("question" as const)
         : undefined;
     const rootIds = new Set(threads.map((thread) => thread.threadId));
+    const activeChildren = activeSubagentCounts(this.workspaceWorkers);
     const workers = this.liveProjectWorkers
       ? [...this.liveProjectWorkers.values()]
           .filter((worker) => rootIds.has(worker.parentThreadId))
           .map(({ parentThreadId, ...worker }) => ({
             ...worker, title: this.workerTitle(worker.threadId, worker.title, parentThreadId),
+            ...(activeChildren.has(worker.threadId) ? { activeSubagentCount: activeChildren.get(worker.threadId) } : {}),
           }))
       : [
           ...new Map(
@@ -879,7 +882,7 @@ export class PersonaThreads {
         ? "Your registered checkout is the source for Tot itself (hapwi/tot). New development starts from the local project files. For a release comparison use its verified tag and commit. Existing workers, registered checkout edits, the installed desktop host, and the iPhone build each have their own version. Tot manages live routines and account usage in the main conversation."
         : "";
       const assignment = persona.projectBot
-        ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward the development target and holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
+        ? "For an approved feature, fix or PR, dispatch the full requested outcome to its project worker now. Steer an existing owner for related changes. If the user names a specialist for part of an active assignment, steer the owner to delegate that part to a subagent on the requested model. For independent deliverables, start separate project workers with distinct responsibilities. Dispatch unblocked work before asking the user about the remaining decision. When they answer, use t3_thread_send on that same worker with the decision. Carry forward the development target and holds such as keep the PR open. After acceptance, identify the worker and the work underway. Answer status questions from existing evidence."
         : "";
       const projectContext = [assignment, workflowNote, checkoutNote, workerControlEvidence, peers, workerContext]
         .map(part => part.trim()).filter(Boolean).join("\n\n");

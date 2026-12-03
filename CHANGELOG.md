@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 1.3.0
+
+- An update that restarts a worker twice can pick it up again even while its provider is still accepting the resumed turn.
+- Project bots can steer an existing worker to assign a specialist subtask on the requested model. Team and In flight show a small count while its subagents work.
+- The Providers page groups enabled and disabled providers and distinguishes the lead model from worker use and sign-in status. Worker routine tools now declare their app reference format for providers such as Neon.
+
 ## 1.2.0 - 2026-12-03
 
 GitHub published release `467673079` as Latest stable from `bfe0e51c6b373149e8e2c8727bd7f054d86aacde` with twelve verified assets. [Tot 1.2.0](https://github.com/hapwi/tot/releases/tag/v1.2.0)

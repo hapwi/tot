@@ -110,6 +110,19 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
 
 export type WorkspaceWorker = NonNullable<ReturnType<typeof workspaceWorkerState>>;
 
+export function activeSubagentCounts(workers: ReadonlyMap<string, WorkspaceWorker> | null) {
+  const counts = new Map<string, number>();
+  for (const child of workers?.values() ?? []) {
+    const { status, paused, heldQueueCount } = child.run;
+    if (workers?.get(child.parent)?.projectId === child.projectId &&
+        ["preparing", "queued", "starting", "running", "waiting"].includes(status) &&
+        !paused && !(status === "queued" && heldQueueCount))
+      counts.set(child.parent, (counts.get(child.parent) ?? 0) + 1);
+  }
+  return counts;
+}
+
+
 export function registeredProjectBotThreads(
   store: Pick<Store, "get">, actAs: Pick<ActAs, "threadIdsOf">, botId: string, projectId: string,
 ) {
@@ -145,6 +158,7 @@ export function projectActivity(
   const workers = [...byId.entries()].filter(([, row]) =>
     row.projectId === thread.projectId && roots.has(row.parent) && active(row.run),
   );
+  const counts = activeSubagentCounts(byId);
   const limit = 12;
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const dismissedRows = store.db
@@ -180,7 +194,7 @@ export function projectActivity(
         "User deleted this worker thread because it is no longer needed. Forget it and do not follow up on it.",
     }));
   return {
-    workers: workers.slice(0, limit).map(([threadId, row]) => ({ threadId, ...row.run })),
+    workers: workers.slice(0, limit).map(([threadId, row]) => ({ threadId, ...row.run, ...(counts.has(threadId) ? { activeSubagentCount: counts.get(threadId) } : {}) })),
     omittedWorkers: Math.max(0, workers.length - limit),
     ...(dismissedByUser.length ? { dismissedByUser } : {}),
   };

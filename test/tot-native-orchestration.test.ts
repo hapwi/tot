@@ -1225,6 +1225,14 @@ test("a project bot delegates in its project and keeps authority when the native
     id: "prior-provider", providerInstanceId: "fixture-provider", providerSessionId: "prior-session",
   } as ChatProjection["providerThreads"][number]);
   const workerClaims = { threadId: "prior-thread", runtimeProviderSessionId: "prior-session" };
+  const specialist = {
+    task: "Implement the call UI on the current assignment.",
+    target: { providerInstanceId: "antigravity", model: "gemini-4-neon" },
+    clientRequestId: "call-ui-helper",
+  };
+  const nested = await f.invoke("delegate_task", specialist, workerClaims);
+  assert.ok(!nested.result.isError, JSON.stringify(nested));
+  assert.deepEqual(f.nativeCalls.at(-1)?.arguments, specialist);
   const reportArgs = { threadId, message: "The guide does not specify the timezone." };
   const initial = await f.invoke("t3_thread_send", reportArgs, workerClaims);
   assert.equal(Boolean(initial.result.isError), false, JSON.stringify(initial.result));
