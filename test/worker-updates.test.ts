@@ -1295,7 +1295,7 @@ test("a visible report reads as a short reply to the original request and keeps 
   );
 });
 
-test("verified budget failure schedules a durable same-owner wake while manual holds never arm one", async (t) => {
+test("a passed budget reset keeps work stopped across restarts and preserves manual holds", async (t) => {
   const f = fixture(t);
   const resetAt = new Date(Date.now() - 1000).toISOString();
   t.mock.method(f.stream, "threadControls", limitControls(resetAt));
@@ -1306,13 +1306,7 @@ test("verified budget failure schedules a durable same-owner wake while manual h
   await f.receive("failed", 1);
   assert.equal(f.store.get("task-budget-wait:owner")!.at, resetAt);
   await f.stream.wake();
-  const wake = f.deliveries.find((delivery) => delivery.events[0].wakeKey);
-  assert.ok(wake);
-  assert.deepEqual(
-    [wake.events[0].workId, wake.events[0].threadId, wake.events[0].runId],
-    ["owner", "worker", "run1"],
-  );
-  assert.equal(wake.events[0].update.wakeKind, "usage-reset");
+  assert.equal(f.deliveries.some(delivery => delivery.events[0].wakeKey), false);
   assert.equal(f.chat.work("owner").run_id, "original-tot-run");
   assert.equal(
     f.calls.some((call) => call.name === "t3_thread_launch"),
@@ -1338,7 +1332,7 @@ test("verified budget failure schedules a durable same-owner wake while manual h
   await f.receive("failed", 2);
   assert.equal(
     f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'task-wake:*'").get()!.n,
-    1,
+    0,
   );
   assert.equal(f.store.get("ordered-work")!.items[0].gate, "deferred");
 });
