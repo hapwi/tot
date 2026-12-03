@@ -114,7 +114,7 @@ it.each(["tot-chat:main", "tot-project-bot:manager", "worker"])(
     const mode = CommandPolicy.resolveMessageDispatchIntent(
       { ...projection, thread: { ...projection.thread, id: ThreadId.make(id) } }, { type: "start_immediately" }, "auto",
     );
-    assert.deepEqual(mode, id === "worker" ? { type: "steer_active", targetRunId: activeRunId } : { type: "queue_after_active" });
+    assert.deepEqual(mode, { type: "queue_after_active" });
   },
 );
 

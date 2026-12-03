@@ -200,9 +200,11 @@ function fixture(t: test.TestContext) {
               }
             : {}),
           ...(input as { arguments: object }).arguments,
-          // The native send contract returns the exact run it started or steered.
+          // The native send contract returns the accepted run and delivery.
           ...((input as { name: string }).name === "t3_thread_send"
-            ? { runId: "child-send-run", messageId: "child-send-message", status: "running", delivery: "started" }
+            ? { runId: "child-send-run", messageId: "child-send-message",
+                ...((input as { arguments: { mode?: string } }).arguments.mode === "queue"
+                  ? { status: "queued", delivery: "queued" } : { status: "running", delivery: "started" }) }
             : {}),
         },
       };
@@ -1204,7 +1206,7 @@ test("a project bot delegates in its project and keeps authority when the native
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "steer_or_start");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
   assert.match((f.nativeCalls.at(-1)?.arguments as { message: string }).message, /Hapstack is ON.*hap-mode\/SKILL\.md/);
   const decision = "Keep the PR open and apply the agreed credit rule.";
   const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
@@ -1363,6 +1365,37 @@ function signedWorkerFixture(t: test.TestContext) {
   return { ...f, botId, call };
 }
 
+test("a later project chat message can queue a next step on its existing worker", async (t) => {
+  const f = signedWorkerFixture(t);
+  const threadId = "neon-worker";
+  const run = nativeRun("neon-run", threadId, "running");
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [run],
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, projectId: "project",
+    originId: "original-ui-assignment", route: "child", dispatch: "start-neon",
+  });
+  const next = { threadId, message: "Refresh the Mac dev app after the UI work.", afterCurrent: true };
+  const send = () => f.call("t3_thread_send", next);
+  const response = await send();
+  assert.equal(response.result.structuredContent.delivery, "queued");
+  const args = f.nativeCalls.at(-1)?.arguments as { mode: string; clientRequestId: string };
+  assert.equal(args.mode, "queue");
+  assert.ok(args.clientRequestId);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: response.result.structuredContent.runId })?.originId, "input");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId })?.originId, "original-ui-assignment");
+
+  f.store.set(`persona-request-kind:${f.botId}:bot-original`, "routine");
+  assert.match((await send()).result.content[0].text, /own assignment/);
+  f.store.set(`persona-request-kind:${f.botId}:bot-original`, "user");
+  f.store.set("stop:original-ui-assignment", true);
+  assert.match((await send()).result.content[0].text, /stopped/);
+});
+
 test("signed project bot send distinguishes queued work, native refusal and verified acceptance", async (t) => {
   const f = signedWorkerFixture(t);
   const threadId = "delivery-fixture";
@@ -1440,7 +1473,7 @@ test("signed project bot send distinguishes queued work, native refusal and veri
   assert.equal(rejected.result.isError, true);
   assert.match(rejected.result.content[0].text, /Nothing was queued/);
   assert.deepEqual(calls, ["refusal"]);
-  assert.deepEqual(mode(), { mode: "steer_or_start", id: "title-fix" });
+  assert.deepEqual(mode(), { mode: "auto", id: "title-fix" });
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
 
   run.status = "completed";
@@ -1451,7 +1484,7 @@ test("signed project bot send distinguishes queued work, native refusal and veri
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
   response = "accepted";
   assert.equal((await send("idle-title-fix")).result.structuredContent.delivery, "started");
-  assert.deepEqual(mode(), { mode: "steer_or_start", id: "idle-title-fix" });
+  assert.deepEqual(mode(), { mode: "auto", id: "idle-title-fix" });
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" })?.taskId, "accepted-native-task");
 
   const beforeRejections = calls.length;
@@ -2089,7 +2122,7 @@ test("a second request continues an existing private child and owns only that ch
     mode: "queue",
   });
   assert.notEqual(sent.result.isError, true, sent.result.content?.[0]?.text);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "steer_or_start");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "auto");
   const { actingFor } = await import("../src/acting-for.ts");
   // No refocus was needed: the new run acts for the second request; the original delegation keeps its own.
   assert.equal(

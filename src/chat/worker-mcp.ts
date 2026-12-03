@@ -982,7 +982,7 @@ export class WorkerMcp {
     }
     if (send) {
       args.clientRequestId ??= `tot-send-${hash([environmentId, requestWorkId, input]).slice(0, 40)}`;
-      if (worker.connection()?.owner === "tot") args.mode = "steer_or_start";
+      if (worker.connection()?.owner === "tot") args.mode = "auto";
       else args.mode ??= "auto";
     }
     if (launch) {

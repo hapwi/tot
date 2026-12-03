@@ -921,7 +921,7 @@ for (const status of ["running", "completed"] as const) {
     assert.equal(f.calls.length, 2);
     const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
     assert.equal(sent.threadId, "worker-A");
-    assert.equal(sent.mode, "steer_or_start");
+    assert.equal(sent.mode, "auto");
     assert.ok(typeof sent.message === "string");
     assert.equal(sent.message, args.message);
     assert.equal(ownerRequestId(f.store, "B"), "A");

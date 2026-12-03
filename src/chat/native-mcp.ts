@@ -240,9 +240,9 @@ export class NativeMcp {
             ...send,
             ...(schema ? { inputSchema: { ...schema, properties: {
               ...properties,
-              afterCurrent: { type: "boolean", description: "Queue additional work on this request's existing worker. Omit for an immediate correction." },
+              afterCurrent: { type: "boolean", description: "Run this step after the existing worker finishes its current turn." },
             } } } : {}),
-            description: "Send only the changed instruction to the exact existing worker. By default steer or start immediately. Set afterCurrent for additional steps that should run after the current turn. Never resume a stopped worker.",
+            description: "Send only the changed instruction to the exact existing worker. Steer now when supported, otherwise queue on that worker. Set afterCurrent for an ordered next step. Report the delivery from the receipt. Never resume a stopped worker.",
           };
         }),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
@@ -1057,16 +1057,26 @@ export class NativeMcp {
         const queued = runs.filter((run) => run.status === "queued");
         if (queued.some((run) => run.queueHeld) || (queued.length && (!latest || terminalRunStatuses.has(latest.status))))
           throw new Error("The worker has held or queued work. No follow-up was sent.");
+        const { store } = this.chat;
+        const env = this.chat.requireSession().environmentId;
+        const target = { environmentId: env, threadId: thread.id };
+        const binding = (latest && actingFor(store, { ...target, runId: latest.id })) ?? actingFor(store, target);
+        if (binding && (binding.stopped || binding.projectId !== thread.projectId ||
+            continuationGate(store, binding.originId)))
+          throw new Error("The worker's assignment is stopped, held or unavailable.");
         if (afterCurrent) {
-          const { store } = this.chat;
-          const env = this.chat.requireSession().environmentId;
-          const binding = actingFor(store, { environmentId: env, threadId: thread.id });
           const request = bot?.sourceWorkId;
-          if (!request || !thread.projectId || !binding || binding.stopped ||
-              binding.projectId !== thread.projectId ||
-              continuationGate(store, binding.originId) ||
-              ownerRequestId(store, request) !== ownerRequestId(store, binding.originId))
-            throw new Error("This worker cannot queue work for the current request. Check the deliverable in the project roster. For a new assignment, use delegate_task with the requested model and effort. Only steer this worker immediately if the user is correcting its own unfinished task.");
+          if (!binding || !bot || !request || continuationGate(store, request))
+            throw new Error("The project request or worker assignment is unavailable or held.");
+          if (ownerRequestId(store, request) !== ownerRequestId(store, binding.originId)) {
+            const sender = projectBotBinding(store, env, projection, bot.run.id);
+            const input = sender?.messageId;
+            const currentUserInput = input && (input === bot.run.userMessageId ||
+              projection.messages.some(message => message.id === input && message.runId === bot.run.id)) &&
+              store.get(`persona-request-kind:${projection.thread.id}:${input}`) === "user";
+            if (!currentUserInput)
+              throw new Error("A background handoff can queue work only on its own assignment.");
+          }
         }
       }
       let isolation = args.isolation;
@@ -1123,7 +1133,7 @@ export class NativeMcp {
             : name === "t3_thread_send"
               ? {
                   ...(followup ? asyncArgs : args),
-                  mode: afterCurrent ? "queue" : "steer_or_start",
+                  mode: afterCurrent ? "queue" : "auto",
                   ...(afterCurrent && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
                         .update(JSON.stringify([bot.sourceWorkId, args.threadId, args.message])).digest("hex").slice(0, 40) }
@@ -1942,7 +1952,7 @@ export class NativeMcp {
     if (name === "delegate_task" && typeof forwarded.task === "string")
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
     if (name === "t3_thread_send" && typeof forwarded.message === "string") {
-      forwarded.mode = "steer_or_start";
+      forwarded.mode = "auto";
       forwarded.message += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
     }
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);

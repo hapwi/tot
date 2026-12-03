@@ -56,7 +56,7 @@ export function discardWorkerCandidates(
 export const projectWorkerControlTool: McpTool = {
   name: "tot_worker_control",
   description:
-    "Read the exact worker thread and run before changing it. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers the active worker without queueing. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
+    "Read the exact worker thread and run before changing it. When a worker hits a usage limit, tell the user which worker stopped and ask whether to resume at the verified reset or continue now on a different available model. Wait for their choice. Use wait-for-reset only when they choose it. For a different model use set-model on the same limited worker and run to continue its assignment with thread history. For provider, model, pause or other changes, pass the user's exact words as evidence. For handoffs use the verified original user excerpt, not the rewritten brief. An ordinary follow-up steers when supported or queues on the same worker. An explicit model change hands off the same worker only when necessary. Include the message, stable clientRequestId and modelSelection {instanceId, model, options?} when applicable. Check the receipt.",
   inputSchema: {
     type: "object",
     properties: {
@@ -575,7 +575,10 @@ export async function controlProjectWorker(
   if (handoff && (!requestedModel || (!active && !replay)))
     throw new Error("Choose a new model or effort for the exact active worker run.");
   const resumeWorker = action === "resume" || effortHandoff || limitedSwitch;
-  const mode = handoff ? "restart" : resumeWorker ? "auto" : photoIds !== undefined ? "steer" : "steer_or_start";
+  let mode: "auto" | "steer" | "steer_or_start" | "restart" = "auto";
+  if (handoff) mode = "restart";
+  else if (photoIds !== undefined) mode = "steer";
+  else if (!resumeWorker && deliveryMode === "steer") mode = "steer_or_start";
   const attachments: NonNullable<ChatMessage["attachments"]> = [];
   if (photoIds !== undefined) {
     if (!active && !replay) throw new Error("That worker run finished. No attachments were sent.");
