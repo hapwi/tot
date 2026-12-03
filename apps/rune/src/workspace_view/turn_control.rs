@@ -4,6 +4,7 @@ use crate::{Page, State, host::Host};
 use rune::{Cursor, El, Latest, col, el, row};
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -14,6 +15,7 @@ pub(crate) enum Target {
         thread: String,
         run: String,
     },
+    Project { bot: String, thread: String, run: String },
     Worker {
         thread: String,
         run: String,
@@ -113,19 +115,21 @@ impl Target {
                     run: run.active_run_id.as_ref().or(run.run_id.as_ref())?.clone(),
                 })
             }
-            Page::Project(_) => None,
+            Page::Project(id) => {
+                let channel = s.catalog.project_bots.iter().find(|c| &c.id == id)?;
+                Some(Self::Project { bot: id.clone(), thread: channel.thread_id.clone()?, run: channel.active_run_id.clone()? })
+            }
         }
     }
     fn composer(s: &State) -> Option<Self> {
         if !s.can_operate { return None; }
-        if let Some(target @ Self::Submitted { .. }) = &s.turn_control.sending
-            && target.visible_in(&s.page) { return Some(target.clone()); }
-        if let Some((message, _)) = s.send_started.get(&s.page)
-            && (s.thread_starting() || matches!(&s.page, Page::Project(id) if s.catalog.project_bots.iter().any(|p| &p.id == id && p.working))) {
+        if let Some(current) = Self::current(s) { return Some(current); }
+        if let Some(send) = s.send_started.get(&s.page)
+            && s.thread_starting() {
             let project = match &s.page { Page::Main => None, Page::Project(id) => Some(id.clone()), _ => return None };
-            return Some(Self::Submitted { message: message.clone(), project });
+            return Some(Self::Submitted { message: send.id.clone(), project });
         }
-        Self::current(s)
+        None
     }
     pub(crate) fn request(&self) -> (&'static str, serde_json::Value) {
         match self {
@@ -142,6 +146,10 @@ impl Target {
             } => (
                 "/api/chat/interrupt",
                 json!({"sessionId":session,"epoch":epoch,"threadId":thread,"runId":run}),
+            ),
+            Self::Project { bot, thread, run } => (
+                "/api/chat/interrupt",
+                json!({"projectBotId":bot,"threadId":thread,"runId":run}),
             ),
             Self::Worker { thread, run } => (
                 "/api/agent/stop",
@@ -168,7 +176,7 @@ impl Target {
     fn thread(&self) -> Option<&str> {
         match self {
             Self::Main { .. } | Self::Submitted { .. } => None,
-            Self::Worker { thread, .. }
+            Self::Project { thread, .. } | Self::Worker { thread, .. }
             | Self::Paused { thread, .. }
             | Self::Queued { thread, .. } => Some(thread),
         }
@@ -177,6 +185,7 @@ impl Target {
         if let Self::Submitted { project, .. } = self {
             return match page { Page::Main => project.is_none(), Page::Project(id) => project.as_ref() == Some(id), _ => false };
         }
+        if let Self::Project { bot, .. } = self { return matches!(page, Page::Project(id) if id == bot); }
         match page {
             Page::Main => self.thread().is_none(),
             Page::Worker { thread, .. } => self.thread() == Some(thread),
@@ -187,10 +196,9 @@ impl Target {
 
 #[derive(Default)]
 pub(crate) struct Control {
-    sending: Option<Target>,
+    sending: Vec<(Target, Receiver<Result<bool, String>>)>,
     cooling: Option<(Target, f64)>,
     error: Option<(Target, String)>,
-    delivery: Latest<Result<bool, String>>,
     worker_thread: Option<String>,
     detail: Option<WorkerDetail>,
     read: Latest<(String, Result<WorkerDetail, String>)>,
@@ -205,10 +213,17 @@ impl Control {
         .then_some(detail)
     }
     fn busy(&self, target: &Target) -> bool {
-        self.sending.is_some() || self.pending_on(target)
+        self.pending_on(target)
     }
     fn pending_on(&self, target: &Target) -> bool {
-        self.sending.as_ref() == Some(target)
+        self.sending.iter().any(|(sent, _)| {
+            if sent == target { return true; }
+            match (sent, target) {
+                (Target::Submitted { project: None, .. }, Target::Main { .. }) => true,
+                (Target::Submitted { project: Some(id), .. }, Target::Project { bot, .. }) => id == bot,
+                _ => false,
+            }
+        })
             || self
                 .cooling
                 .as_ref()
@@ -218,13 +233,20 @@ impl Control {
         if self.busy(&target) {
             return;
         }
-        if let Some(waker) = wake {
-            self.delivery.set_waker(waker.clone());
+        let (answer, delivery) = mpsc::channel();
+        let wake = wake.cloned();
+        let requested = target.clone();
+        let started = std::thread::Builder::new().name("tot-interrupt".into()).spawn(move || {
+            let _ = answer.send(host.interrupt_turn(&requested));
+            if let Some(wake) = wake { wake(); }
+        });
+        match started {
+            Ok(_) => {
+                self.error = None;
+                self.sending.push((target, delivery));
+            }
+            Err(error) => self.error = Some((target, error.to_string())),
         }
-        self.sending = Some(target.clone());
-        self.error = None;
-        self.delivery
-            .request((), move |_| host.interrupt_turn(&target));
     }
     fn load_detail(&mut self, thread: String, host: Host, wake: Option<&rune::Waker>) {
         if let Some(waker) = wake {
@@ -274,9 +296,15 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
         }
         changed = true;
     }
-    if let Some(result) = state.delivery.take()
-        && let Some(target) = state.sending.take()
-    {
+    let completed = state.sending.iter_mut().enumerate().find_map(|(index, (_, delivery))| {
+        match delivery.try_recv() {
+            Ok(result) => Some((index, result)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some((index, Err("The stop request was interrupted.".into()))),
+        }
+    });
+    if let Some((index, result)) = completed {
+        let (target, _) = state.sending.swap_remove(index);
         match result {
             Ok(true) => {
                 if let Some(detail) = state.detail.as_mut()
@@ -505,6 +533,23 @@ pub(super) fn error(s: &State) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_stop_follows_the_displayed_run_and_pending_requests_stay_local() {
+        let mut s = crate::tests::state("http://127.0.0.1:1", false);
+        s.can_operate = true;
+        s.page = Page::Project("project".into());
+        let channel = &mut s.catalog.project_bots[0];
+        channel.active_run_id = Some("successor".into());
+        s.send_started.insert(s.page.clone(), crate::RecentSend {
+            id: "old".into(), at: std::time::Instant::now(), run_seen: false,
+        });
+        let current = Target::composer(&s).unwrap();
+        assert_eq!(current.request().1, json!({"projectBotId":"project","threadId":"bot-thread","runId":"successor"}));
+        let (_sender, pending) = mpsc::channel();
+        s.turn_control.sending.push((Target::Submitted { project: None, message: "main".into() }, pending));
+        assert!(!s.turn_control.busy(&current));
+    }
 
     #[test]
     fn turn_control_uses_exact_worker_queue_and_pause_bindings() {

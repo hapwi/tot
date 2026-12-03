@@ -2304,6 +2304,9 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
     s.away_from_latest = true;
     assert!(!s.mark_visible_reply_read());
     s.away_from_latest = false;
+    s.messages[0].streaming = true;
+    assert!(!s.mark_visible_reply_read());
+    s.messages[0].streaming = false;
     assert!(s.mark_visible_reply_read());
     assert_eq!(s.read_receipts["main"], "reply");
     s.catalog.latest_reply_id = Some("another".into());

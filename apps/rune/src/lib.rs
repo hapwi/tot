@@ -71,6 +71,12 @@ enum Artwork {
     Persona(String, Option<String>),
 }
 
+struct RecentSend {
+    id: String,
+    at: std::time::Instant,
+    run_seen: bool,
+}
+
 struct State {
     host: Host,
     page: Page,
@@ -102,7 +108,7 @@ struct State {
     history_loaded: bool,
     scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
     restore_scroll: Option<Option<f32>>,
-    send_started: HashMap<Page, (String, std::time::Instant)>,
+    send_started: HashMap<Page, RecentSend>,
     worker_title: String,
     editor: TextEdit,
     #[cfg(target_os = "macos")]
@@ -356,7 +362,7 @@ impl State {
             !workspace_view::conversation_shown(self) || !self.history_loaded || (self.narrow.get() && self.sidebar) { return false; }
         let Some((key, last)) = self.sidebar_reply() else { return false; };
         if self.read_receipts.get(key).is_some_and(|r| r == last) { return false; }
-        if !self.messages.iter().rev().any(|m| m.role == "assistant" && (m.id.as_deref() == Some(last) || m.delivery_id.as_deref() == Some(last))) { return false; }
+        if !self.messages.iter().rev().any(|m| m.role == "assistant" && !m.streaming && (m.id.as_deref() == Some(last) || m.delivery_id.as_deref() == Some(last))) { return false; }
         self.read_receipts.insert(key.to_owned(), last.to_owned());
         if let Some(cache) = &self.startup_cache { cache.write_receipts(&self.read_receipts); }
         true
@@ -786,7 +792,8 @@ impl State {
             self.wake.as_ref(),
         );
         if direct {
-            self.send_started.insert(self.page.clone(), (id, std::time::Instant::now()));
+            self.next_history_read = 0.;
+            self.send_started.insert(self.page.clone(), RecentSend { id, at: std::time::Instant::now(), run_seen: false });
         }
         self.attachment_note = None;
         true
@@ -805,8 +812,10 @@ impl State {
             .reconcile(&self.page, self.older_messages.iter().chain(&self.messages));
     }
     fn thread_starting(&self) -> bool {
-        let Some((id, at)) = self.send_started.get(&self.page) else { return false };
-        if at.elapsed().as_secs() >= 15 && !self.outbox.is_sending(&self.page) { return false; }
+        let Some(send) = self.send_started.get(&self.page) else { return false };
+        if send.run_seen { return false; }
+        let id = &send.id;
+        if send.at.elapsed().as_secs() >= 15 && !self.outbox.is_sending(&self.page) { return false; }
         let entries = self.outbox.entries(&self.page);
         if entries.iter().any(|entry| entry.is_sending() && matches!(entry.target, outbox::DeliveryTarget::Main | outbox::DeliveryTarget::Project(_))) {
             return true;
@@ -1066,8 +1075,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    s.send_started.retain(|page, (_, at)| at.elapsed().as_secs() < 15 || s.outbox.is_sending(page) ||
-        matches!(page, Page::Project(id) if s.catalog.project_bots.iter().any(|p| &p.id == id && p.working)));
+    s.send_started.retain(|page, send| send.at.elapsed().as_secs() < 15 || s.outbox.is_sending(page));
     if s.thread_starting() && s.activity.startup_page() != Some(&s.page) {
         s.activity.watch_startup(s.page.clone(), now);
     }
@@ -1275,9 +1283,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         activity::active_thread_working(page, &s.catalog, &s.decisions, s.activity.coordinator_session())
     });
     if startup_working && let Some(page @ Page::Main) = s.activity.startup_page()
+        && let Some(send) = s.send_started.get_mut(page)
         && s.activity.coordinator_session().is_some_and(|session| session.active_run_id.is_some() &&
-            session.active_work_id.as_ref().is_some_and(|work| s.send_started.get(page).is_some_and(|(id, _)| id == work))) {
-        s.send_started.remove(page);
+            session.active_work_id.as_ref() == Some(&send.id)) {
+        send.run_seen = true;
     }
     if let Some(page) = s.activity.startup_read_due(now, startup_working) {
         match page {
@@ -1301,11 +1310,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.activity.refresh_coordinator_if_idle(&s.host);
         s.next_read = now + 5.0;
     }
-    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s) && (s.thread_starting() ||
-        activity::active_thread_working(&s.page, &s.catalog, &s.decisions, s.activity.coordinator_session()));
+    let recent = s.send_started.get(&s.page);
+    let waiting_for_reply = s.thread_starting() || recent.is_some_and(|send| send.run_seen &&
+        s.messages.last().is_some_and(|m| m.role == "user" && m.id.as_ref() == Some(&send.id)));
+    let watch_reply = s.window_actions.visible && workspace_view::conversation_shown(s) && waiting_for_reply;
+    let reply_interval = if recent.is_some_and(|send| send.at.elapsed().as_secs() < 4) { 0.65 } else { 2.0 };
     if watch_reply && now >= s.next_history_read && !s.history.is_pending() {
         s.load();
-        s.next_history_read = now + 0.65;
+        s.next_history_read = now + reply_interval;
     }
     changed |= s.mark_visible_reply_read();
     s.warm_recent_project();
@@ -1338,7 +1350,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .orb
         .poll(now, &evidence, s.surfaces.motion_enabled(), tx.scale());
     let mut next_wake = Duration::from_secs(if ticking { 1 } else { 5 });
-    if watch_reply { next_wake = next_wake.min(Duration::from_millis(650)); }
+    if watch_reply { next_wake = next_wake.min(Duration::from_secs_f64(reply_interval)); }
     if s.surfaces.is_client_update_downloading() {
         next_wake = next_wake.min(Duration::from_millis(150));
     }

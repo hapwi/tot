@@ -433,7 +433,7 @@ impl Browser {
             return self.new_tab(&url);
         }
         if self.tabs[self.active].artifact.is_some() { return; }
-        if !self.user_input(self.active) { return; }
+        if !self.can_navigate() { return; }
         let tab = &mut self.tabs[self.active];
         tab.url = url.clone();
         tab.title.clear();
@@ -450,16 +450,23 @@ impl Browser {
         }
     }
     pub fn back(&mut self) {
-        if !self.user_input(self.active) { return; }
+        if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Back { id });
     }
     pub fn forward(&mut self) {
-        if !self.user_input(self.active) { return; }
+        if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Forward { id });
     }
     pub fn reload(&mut self) {
-        if !self.user_input(self.active) { return; }
+        if !self.can_navigate() { return; }
         self.on_active(|id| Cmd::Reload { id, hard: false });
+    }
+    fn can_navigate(&mut self) -> bool {
+        if self.tab().is_some_and(|tab| tab.bot_controlled()) {
+            self.notice = Some("Take control to navigate this tab.".into());
+            return false;
+        }
+        self.user_input(self.active)
     }
     /// Rune UI over the page in window points, or `None` when nothing floats over it.
     pub fn occlude(&self, rect: Option<[f32; 4]>) {

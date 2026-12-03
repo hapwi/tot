@@ -35,6 +35,8 @@ pub struct Host {
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Channel {
+    #[serde(skip_serializing)]
+    pub active_run_id: Option<String>,
     pub latest_reply_id: Option<String>,
     pub id: String,
     pub name: String,
@@ -834,7 +836,7 @@ impl Host {
             let result: Value = self.execute(self.client.post(self.origin.join(path).unwrap())
                 .header("x-tot-request", "1").json(&body))?;
             if result["status"] != "starting" { break result; }
-            if started.elapsed() >= Duration::from_secs(45) {
+            if started.elapsed() >= Duration::from_secs(12) {
                 return Err("The host has not confirmed which run received this message. Try Stop again.".into());
             }
             std::thread::sleep(Duration::from_millis(400));

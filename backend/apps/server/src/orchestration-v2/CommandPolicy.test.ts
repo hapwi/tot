@@ -106,6 +106,18 @@ it("resolves automatic message delivery from authoritative provider capabilities
   );
 });
 
+it.each(["tot-chat:main", "tot-project-bot:manager", "worker"])(
+  "preserves in-flight tools when resolving automatic delivery in %s", (id) => {
+    const projection = dispatchProjection(capabilities(current => ({
+      ...current, turns: { ...current.turns, activeSteeringInterruptsTools: true },
+    })));
+    const mode = CommandPolicy.resolveMessageDispatchIntent(
+      { ...projection, thread: { ...projection.thread, id: ThreadId.make(id) } }, { type: "start_immediately" }, "auto",
+    );
+    assert.deepEqual(mode, id === "worker" ? { type: "steer_active", targetRunId: activeRunId } : { type: "queue_after_active" });
+  },
+);
+
 it.each(["preparing", "starting", "waiting"] as const)(
   "queues an automatic message while the handoff run is %s",
   (status) => {

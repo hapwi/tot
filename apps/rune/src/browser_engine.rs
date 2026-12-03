@@ -704,8 +704,7 @@ mod imp {
         });
         let observer = out.clone();
         view.connect_scroll_event(move |_, _| {
-            if super::bot_input(id) { return gtk::glib::Propagation::Stop; }
-            observer.post(Event::HumanInput { id });
+            if !super::bot_input(id) { observer.post(Event::HumanInput { id }); }
             gtk::glib::Propagation::Proceed
         });
         let observer = out.clone();
@@ -1015,7 +1014,12 @@ mod imp {
                         out.post(Event::Shortcut(Shortcut::MiniChat));
                         return std::ptr::null_mut();
                     }
-                    if super::bot_input(id) { return std::ptr::null_mut(); }
+                    if super::bot_input(id) {
+                        let app_shortcut = key && mods.contains(Mods::Command) &&
+                            input.charactersIgnoringModifiers().is_some_and(|s| matches!(s.to_string().to_ascii_lowercase().as_str(), "w" | "t" | "l" | "q" | ","));
+                        if app_shortcut || input.r#type() == NSEventType::ScrollWheel { return event.as_ptr(); }
+                        return std::ptr::null_mut();
+                    }
                     out.post(Event::HumanInput { id });
                     break;
                 }

@@ -225,6 +225,7 @@ pub struct DesktopSurfacesState {
     // Async slots
     pub(crate) settings_load: Latest<Result<HostSettingsSnapshot, String>>,
     prefs_writing: bool,
+    prefs_save_error: Option<String>,
     prefs_queue: std::collections::VecDeque<(PreferencesPatch, HostPreferences)>,
     pub(crate) prefs_save: Latest<Result<(HostPreferences, bool), String>>,
     pub(crate) owner_save: Latest<Result<Option<String>, String>>,
@@ -417,6 +418,7 @@ impl DesktopSurfacesState {
             usage_notice: None,
             settings_load: Latest::default(),
             prefs_writing: false,
+            prefs_save_error: None,
             prefs_queue: Default::default(),
             prefs_save: Latest::default(),
             owner_save: Latest::default(),
@@ -599,7 +601,7 @@ impl DesktopSurfacesState {
             match result {
                 Ok(snapshot) => {
                     self.apply_host_snapshot(snapshot);
-                    self.settings_error = None;
+                    self.settings_error = self.prefs_save_error.clone();
                 }
                 Err(error) => {
                     if self.active == Some(DesktopSurface::Settings) {
@@ -612,9 +614,13 @@ impl DesktopSurfacesState {
 
         if let Some(result) = self.prefs_save.take() {
             self.prefs_writing = false;
+            if let Err(error) = &result { self.prefs_save_error.get_or_insert_with(|| error.clone()); }
             if let Some((patch, expected)) = self.prefs_queue.pop_front() {
                 self.start_prefs_save(patch, expected);
-                if let Err(error) = result { self.settings_error = Some(error); }
+                self.settings_error = self.prefs_save_error.clone();
+            } else if let Some(error) = &self.prefs_save_error {
+                self.settings_error = Some(error.clone());
+                self.settings_notice = None;
             } else {
                 match result {
                     Ok((saved, synced_appearance)) => {
@@ -1082,7 +1088,7 @@ impl DesktopSurfacesState {
             {
                 self.request_usage_load();
             }
-            self.next_sync = now + 5.0;
+            self.next_sync = now + if self.active == Some(DesktopSurface::Settings) { 5.0 } else { 20.0 };
         }
 
         changed | self.poll_fleet(now)
@@ -1449,7 +1455,8 @@ impl DesktopSurfacesState {
     }
 
     fn dispatch_prefs_save(&mut self, patch: PreferencesPatch, expected: HostPreferences) {
-        self.settings_error = None;
+        if !self.prefs_writing { self.prefs_save_error = None; }
+        self.settings_error = self.prefs_save_error.clone();
         let synced_appearance = patch.theme.is_some() || patch.motion.is_some();
         self.appearance_toast_until = None;
         self.settings_notice = (!synced_appearance).then(|| "Saving…".into());

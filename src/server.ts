@@ -2195,8 +2195,12 @@ const server = createServer(async (req, res) => {
         const { messageId } = strings(input, ["messageId"]);
         if (!/^[a-zA-Z0-9-]{16,80}$/.test(messageId)) throw new Error("Choose an exact sent message.");
         return json(res, 200, "projectBotId" in input
-          ? await personaThreads.interruptProjectMessage(strings(input, ["projectBotId"]).projectBotId, messageId)
+          ? await personaThreads.interruptProjectTurn(strings(input, ["projectBotId"]).projectBotId, { messageId })
           : await chatProvider.interruptMessage(messageId));
+      }
+      if (url.pathname === "/api/chat/interrupt" && "projectBotId" in input) {
+        const { projectBotId, threadId, runId } = strings(input, ["projectBotId", "threadId", "runId"]);
+        return json(res, 200, await personaThreads.interruptProjectTurn(projectBotId, { threadId, runId }));
       }
       if (url.pathname === "/api/chat/interrupt")
         return json(res, 200, await chatProvider.interruptTurn(strings(input, ["sessionId", "epoch", "threadId", "runId"])));
@@ -3087,7 +3091,7 @@ const server = createServer(async (req, res) => {
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       return json(res, 200, {
         serverTimeMs: Date.now(),
-        latestReplyId: store.db.prepare("SELECT id FROM messages WHERE role='assistant' ORDER BY created_at DESC, rowid DESC LIMIT 1").get()?.id ?? null,
+        latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);
           return {
@@ -3095,7 +3099,7 @@ const server = createServer(async (req, res) => {
             pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId,
-            latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`) : null,
+            latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
             ...personaThreads.activity(bot.id),
           };
         }),
