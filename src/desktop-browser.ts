@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3 } from "./t3.ts";
@@ -10,7 +11,9 @@ import { isRecord } from "./shared/json.ts";
 import { desktopBrowserKey, type DesktopBrowserKey } from "./shared/browser-transport.ts";
 import { BrowserSockets, socketSink, type BrowserSink } from "./browser-sockets.ts";
 import type { WebSocket } from "ws";
-import type { BrowserTabRequest } from "./shared/browser-tab-management.ts";
+import type { BrowserTabRequest, NativeBrowserAction } from "./shared/browser-tab-management.ts";
+import { DEVICE_PRESETS, validViewport } from "../desktop/browser-viewport.ts";
+import { browserScreenshotDirectory } from "./artifacts.ts";
 
 class BrowserTabRejected extends Error {}
 export class BrowserHeldByUser extends Error {}
@@ -35,7 +38,35 @@ type Tab = DesktopBrowserKey & {
   observationRequired?: boolean;
 };
 type BrowserDiscovery = { scopeId: string; assertCurrent: () => void; workerProject?: string };
-type Client = { id: string; device: string; response?: BrowserSink; label: string };
+type Client = { id: string; device: string; response?: BrowserSink; label: string; engine?: "rune-webkit" };
+const NATIVE_ACTIONS: Readonly<Record<string, NativeBrowserAction | undefined>> = Object.freeze({
+  preview_status: "status", preview_navigate: "navigate", preview_snapshot: "snapshot",
+  preview_wait_for: "wait_for", preview_click: "click", preview_type: "type",
+  preview_scroll: "scroll", preview_select: "select",
+});
+function nativeViewport(args: Record<string, unknown>) {
+  const { mode, preset, orientation, width, height } = args;
+  if (Object.keys(args).some((key) => !["mode", "preset", "orientation", "width", "height", "timeoutMs"].includes(key)))
+    throw new Error("Unsupported viewport field.");
+  if (mode === "fill" && preset === undefined && orientation === undefined && width === undefined && height === undefined)
+    return { _tag: "fill" } as const;
+  if (mode === "freeform" && preset === undefined && orientation === undefined &&
+      typeof width === "number" && typeof height === "number" && validViewport(width, height))
+    return { _tag: "freeform", width, height } as const;
+  if (mode === "preset" && width === undefined && height === undefined &&
+      (orientation === undefined || orientation === "portrait" || orientation === "landscape")) {
+    const selected = DEVICE_PRESETS.find((item) => item.id === preset);
+    if (selected) {
+      const swap = orientation === "landscape" ? selected.height > selected.width :
+        orientation === "portrait" && selected.width > selected.height;
+      return {
+        _tag: "preset", presetId: selected.id,
+        width: swap ? selected.height : selected.width, height: swap ? selected.width : selected.height,
+      } as const;
+    }
+  }
+  throw new Error("Invalid browser viewport.");
+}
 const DEVICE_TAB_LIMIT = 128;
 const WORKER_TAB_HANDOFF_MS = 12000;
 /** Application-level liveness, so a device notices a path the host already dropped. */
@@ -295,12 +326,16 @@ export class DesktopBrowsers {
       .update(`${device(access)}:${input.instanceId}`)
       .digest("hex");
     let client = this.clients.get(id);
+    const engine = input.engine === "rune-webkit" ? "rune-webkit" : undefined;
+    if (client && client.engine !== engine)
+      throw new Error("The desktop browser registration changed engines.");
     if (!client) {
       if (this.clients.size >= 64) throw new Error("Too many browser clients.");
       client = {
         id,
         device: device(access),
         label: typeof input.label === "string" ? input.label.slice(0, 80) : "This computer",
+        engine,
       };
       this.clients.set(id, client);
     }
@@ -444,6 +479,8 @@ export class DesktopBrowsers {
     response.once("close", () => clearInterval(heartbeat));
   }
   attachClient(id: unknown, access: WorkClientAccess, response: ServerResponse) {
+    if (this.client(id, access).engine === "rune-webkit")
+      throw new Error("Rune browser registration requires its ticketed socket.");
     this.stream(response);
     this.connectClient(id, access, response);
   }
@@ -454,7 +491,8 @@ export class DesktopBrowsers {
     for (const tab of this.tabs.values())
       if (tab.clientId === client.id && tab.attached) {
         tab.attached = false;
-        this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
+        if (!client.engine)
+          this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
       }
     if (previous && previous !== response) this.failWaits((tab) => tab.clientId === client.id);
     previous?.destroy();
@@ -466,7 +504,8 @@ export class DesktopBrowsers {
       for (const tab of this.tabs.values())
         if (tab.clientId === client.id && tab.attached) {
           tab.attached = false;
-          this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
+          if (!client.engine)
+            this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
         }
       this.failWaits((tab) => tab.clientId === client.id);
     });
@@ -502,7 +541,7 @@ export class DesktopBrowsers {
           if (client.response !== sink || sink.destroyed) return;
           if (binary) return socket.terminate();
           try {
-            void this.event(client.id, access, JSON.parse(data.toString())).catch(() =>
+            void this.event(client.id, access, JSON.parse(data.toString()), sink).catch(() =>
               socket.terminate(),
             );
           } catch {
@@ -557,6 +596,7 @@ export class DesktopBrowsers {
     this.runtime = response;
     // A new pipe generation must establish fresh CDP sessions, never replay prior commands.
     for (const tab of this.tabs.values()) {
+      if (this.clients.get(tab.clientId)?.engine === "rune-webkit") continue;
       tab.attached = false;
       this.write(this.clients.get(tab.clientId)?.response, {
         type: "release",
@@ -570,6 +610,7 @@ export class DesktopBrowsers {
       if (this.runtime === response) {
         this.runtime = undefined;
         for (const tab of this.tabs.values()) {
+          if (this.clients.get(tab.clientId)?.engine === "rune-webkit") continue;
           tab.attached = false;
           this.write(this.clients.get(tab.clientId)?.response, {
             type: "release",
@@ -585,6 +626,7 @@ export class DesktopBrowsers {
     if (!isRecord(value) || !identity(value.threadId) || !identity(value.tabId))
       throw new Error("Invalid browser command.");
     const tab = this.tabs.get(desktopBrowserKey({ threadId: value.threadId, tabId: value.tabId }));
+    if (tab && this.clients.get(tab.clientId)?.engine === "rune-webkit") return;
     const response = tab && this.clients.get(tab.clientId)?.response;
     if (!tab?.attached || !response || response.destroyed) {
       this.write(this.runtime, { type: "detached", threadId: value.threadId, tabId: value.tabId });
@@ -592,8 +634,11 @@ export class DesktopBrowsers {
     }
     this.write(response, value);
   }
-  async event(clientId: unknown, access: WorkClientAccess, value: unknown) {
+  async event(clientId: unknown, access: WorkClientAccess, value: unknown, source?: BrowserSink) {
     const client = this.client(clientId, access);
+    const native = client.engine === "rune-webkit";
+    if (native && (!source || source !== client.response || source.destroyed))
+      throw new Error("The native browser event does not belong to the active device socket.");
     if (isRecord(value) && value.type === "managed-tabs" && identity(value.requestId)) {
       const pending = this.managementRequests.get(value.requestId);
       if (!pending) return;
@@ -636,7 +681,7 @@ export class DesktopBrowsers {
         tab.localTabId = value.localTabId;
       }
       tab.attached = false;
-      this.write(this.runtime, { type: "detached", ...key });
+      if (!native) this.write(this.runtime, { type: "detached", ...key });
       this.waiting.get(id)?.reject(new Error(value.message));
       if (!tab.localTabId) {
         // A confirmed failure before a local page existed must not leave a permanent reservation.
@@ -657,14 +702,15 @@ export class DesktopBrowsers {
       tab.attached = true;
       delete tab.claimPending;
       const confirmation = this.confirmBinding(tab);
-      this.write(this.runtime, { type: "attached", ...key });
+      if (!native) this.write(this.runtime, { type: "attached", ...key });
       this.waiting.get(id)?.resolve();
       await confirmation;
     } else if (value.type === "detached") {
       tab.attached = false;
-      this.write(this.runtime, { type: "detached", ...key });
+      if (!native) this.write(this.runtime, { type: "detached", ...key });
     } else if (
       value.type === "cdp" &&
+      !native &&
       typeof value.message === "string" &&
       value.message.length <= 32 * 1024 * 1024
     ) {
@@ -777,7 +823,7 @@ export class DesktopBrowsers {
             "The desktop did not confirm the tab request within 5 seconds. The tab operation may be uncertain. List again before acting; older desktops need an update for this capability.",
           ),
         );
-      }, 5000);
+      }, command.operation === "action" && command.action === "navigate" ? 32000 : 5000);
       this.managementRequests.set(requestId, {
         clientId,
         channel,
@@ -805,6 +851,8 @@ export class DesktopBrowsers {
           "The page prevented closing, possibly due to unsaved changes. Close it manually on the requesting computer.",
         failed: "The desktop could not confirm the operation. List again before acting.",
         "resize-failed": "The desktop could not apply the requested viewport.",
+        unsupported: "This browser action or option is unavailable in Rune. No script or debugger command was run.",
+        unavailable: "The native page is not ready. Check this tab's status before continuing.",
       };
       const message = errors[reply.error] ?? "The desktop rejected this tab request.";
       throw ["changed", "busy", "protected"].includes(reply.error)
@@ -1006,9 +1054,18 @@ export class DesktopBrowsers {
           "That tab reference is stale or belongs to another conversation or computer. List again.",
         );
       this.tabReferences.delete(args.tabRef);
-      const old = [...this.tabs.values()].find(
+      let existing = [...this.tabs.values()].find(
         (tab) => tab.clientId === clientId && tab.localTabId === ref.localTabId && !tab.closed,
       );
+      // Rune does not bind manually opened pages before the user explicitly shares them.
+      // The claim below still verifies the exact URL and live local ID.
+      if (!existing && client.engine === "rune-webkit" && args.userAuthorized === true) {
+        current();
+        existing = await this.open(clientId, threadId, { localTabId: ref.localTabId });
+        await this.ensureAttached(existing, true);
+        current();
+      }
+      const old = existing;
       if (!old)
         throw new Error(
           "The local tab is not attached yet. List again once its browser connection is ready.",
@@ -1378,12 +1435,17 @@ export class DesktopBrowsers {
       });
       if (shown.status !== "revealed") throw new Error("The desktop could not show the preview tab.");
     }
+    if (reused && initialClient.engine && typeof args.url === "string") {
+      // The backend's reservation is not a WebKit navigation record.
+      const status = await this.runDeviceOperation(tab, "preview_status", { tabId: tab.tabId }, invoke, discovery?.assertCurrent);
+      keepPage = isRecord(status.structuredContent) && Boolean(alreadyOnPage(status.structuredContent, args.url));
+    }
     if (reused && !keepPage && typeof args.url === "string") {
       const navigated = await this.runDeviceOperation(tab, "preview_navigate", {
         tabId: tab.tabId,
         url: args.url,
         readiness: "domContentLoaded",
-      }, invoke);
+      }, invoke, discovery?.assertCurrent);
       return this.filtered(navigated, owned, label);
     }
     let value = await this.runDeviceOperation(
@@ -1391,6 +1453,7 @@ export class DesktopBrowsers {
       name === "preview_open" ? "preview_status" : name,
       name === "preview_open" ? { tabId: tab.tabId } : { ...args, tabId: tab.tabId },
       invoke,
+      discovery?.assertCurrent,
     );
     if ((name === "preview_open" || name === "preview_status") && unavailable(value)) {
       // Device attachment precedes the backend's async CDP initialization. Only
@@ -1413,7 +1476,7 @@ export class DesktopBrowsers {
         assertCurrent();
       }
     }
-    if (name === "preview_resize" && !value.isError) {
+    if (name === "preview_resize" && !initialClient.engine && !value.isError) {
       const current = () => {
         discovery?.assertCurrent();
         if (
@@ -1426,7 +1489,7 @@ export class DesktopBrowsers {
       };
       value = await this.confirmDesktopViewport(tab, channel, current, value);
     }
-    if (name === "preview_close") {
+    if (name === "preview_close" && !initialClient.engine) {
       tab.closed = true;
       this.write(this.client(clientId).response, { type: "close", threadId, tabId: tab.tabId });
     }
@@ -1437,6 +1500,7 @@ export class DesktopBrowsers {
     name: string,
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
+    verify?: () => void,
   ) {
     if (!tab.claimed || tab.pendingRelease || tab.claimPending || tab.closed)
       throw new Error("This request no longer owns that browser tab. Open your own tab to continue.");
@@ -1451,10 +1515,133 @@ export class DesktopBrowsers {
       if (state.controlNote) throw new Error(state.controlNote);
     }
     const revision = tab.controlRevision;
-    const value = await invoke(name, args);
+    const value = this.client(tab.clientId).engine === "rune-webkit"
+      ? await this.runNativeOperation(tab, name, args, verify)
+      : await invoke(name, args);
     if (name === "preview_snapshot" && !savedScreenshot && !value.isError && !unavailable(value) &&
         tab.controlRevision === revision) tab.observationRequired = false;
     return value;
+  }
+  private async runNativeOperation(
+    tab: Tab,
+    name: string,
+    args: Record<string, unknown>,
+    verify?: () => void,
+  ): Promise<NativeResult> {
+    const channel = this.connected(tab.clientId).response!;
+    const runtime = this.runtime;
+    const current = () => {
+      verify?.();
+      if (this.connected(tab.clientId).response !== channel || this.runtime !== runtime)
+        throw this.connectionChanged();
+      // A successful close removes the binding before its acknowledgement.
+      if (name !== "preview_close" && (this.tabs.get(desktopBrowserKey(tab)) !== tab ||
+          !tab.attached || !tab.claimed || !tab.localTabId || tab.pendingRelease || tab.claimPending || tab.closed))
+        throw this.connectionChanged();
+    };
+    const binding = { threadId: tab.threadId, tabId: tab.tabId };
+    const localTabId = tab.localTabId;
+    if (!localTabId) throw this.connectionChanged();
+    const request = (command: BrowserTabRequest) => this.requestTab(tab.clientId, channel, current, command);
+    const { tabId: _target, ...input } = args;
+    if (name === "preview_resize") {
+      const setting = nativeViewport(input);
+      const reply = await request({
+        operation: "resize", localTabId, binding,
+        viewport: setting._tag === "fill" ? null : setting,
+      });
+      if (reply.status !== "resized" || !isRecord(reply.viewport))
+        throw new Error("The desktop viewport could not be confirmed.");
+      return result({ tabId: tab.tabId, setting, viewport: reply.viewport });
+    }
+    if (name === "preview_close") {
+      if (!tab.agentCreated || Object.keys(input).length)
+        throw new Error("Only a tab created and still owned by this request can be closed without a user-authorized tabRef.");
+      const reply = await request({ operation: "close", localTabId, expectedOwner: binding, expectedUrl: "" });
+      if (reply.status !== "closed" && reply.status !== "already-closed")
+        throw new Error("The native tab close could not be confirmed.");
+      this.forgetDevicePage(tab.clientId, localTabId);
+      return result({ tabId: tab.tabId, status: reply.status });
+    }
+    const action = Object.hasOwn(NATIVE_ACTIONS, name) ? NATIVE_ACTIONS[name] : undefined;
+    if (!action)
+      throw new Error("This Rune browser action is unavailable. Use navigation, a text snapshot, click, type, select, scroll, resize or a semantic wait.");
+    const save = action === "snapshot" && input.save === true;
+    const inlineImage = action === "snapshot" && input.includeImage === true;
+    const captureRevision = tab.controlRevision;
+    if (action === "snapshot") {
+      if (input.save !== undefined && typeof input.save !== "boolean") throw new Error("Invalid snapshot save option.");
+      if (save) input.includeImage = true;
+      delete input.save;
+    }
+    if (action === "navigate") {
+      if (input.readiness !== undefined && !["none", "load", "domContentLoaded"].includes(String(input.readiness)))
+        throw new Error("Invalid navigation readiness.");
+      if (input.target !== undefined) {
+        const target = input.target;
+        if (!isRecord(target) || input.url !== undefined || input.reload !== undefined)
+          throw new Error("Provide exactly one URL, target, or reload request.");
+        if (target.kind === "url" && typeof target.url === "string" &&
+            Object.keys(target).every((key) => key === "kind" || key === "url")) {
+          input.url = target.url;
+        } else if (target.kind === "environment-port" && typeof target.port === "number" &&
+            Number.isInteger(target.port) && target.port > 0 && target.port < 65536 &&
+            (target.protocol === undefined || target.protocol === "http" || target.protocol === "https") &&
+            (target.path === undefined || typeof target.path === "string") &&
+            Object.keys(target).every((key) => ["kind", "port", "protocol", "path"].includes(key))) {
+          const path = typeof target.path === "string" ? target.path : "";
+          input.url = `${target.protocol ?? "http"}://localhost:${target.port}/${path.replace(/^\//, "")}`;
+        } else {
+          throw new Error("Invalid device browser navigation target.");
+        }
+        delete input.target;
+      }
+    }
+    if (input.timeoutMs !== undefined && (typeof input.timeoutMs !== "number" ||
+        !Number.isInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 30000))
+      throw new Error("Browser action timeout must be between 1 and 30000 ms.");
+    if (Buffer.byteLength(JSON.stringify(input)) > 32 * 1024)
+      throw new Error("The native browser action exceeds its input limit.");
+    const deadline = Date.now() + (typeof input.timeoutMs === "number" ? input.timeoutMs : 5000);
+    do {
+      const reply = await request({ operation: "action", action, localTabId, binding, input });
+      if (reply.status !== "acted" || !isRecord(reply.data) || reply.data.tabId !== tab.tabId)
+        throw new Error("The native browser action could not be confirmed.");
+      if (action === "snapshot") {
+        const { image, ...data } = reply.data;
+        const bytes = typeof image === "string" && image.length <= 2_796_204 && /^[\w+/]+={0,2}$/.test(image)
+          ? Buffer.from(image, "base64") : null;
+        const png = tab.controlledBy === "tot" && tab.controlRevision === captureRevision &&
+          bytes && bytes.length <= 2 * 1024 * 1024 &&
+          bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? bytes : null;
+        if (save) {
+          if (!png) throw new Error("Rune could not capture a current image to save.");
+          const directory = browserScreenshotDirectory(this.store.directory);
+          const filename = `browser-screenshot-rune-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.png`;
+          const screenshotPath = join(directory, filename);
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+          if (await realpath(directory) !== directory)
+            throw new Error("The managed browser artifact directory is unavailable.");
+          current();
+          if (tab.controlledBy !== "tot" || tab.controlRevision !== captureRevision)
+            throw new Error("Control of the browser tab changed before saving the image.");
+          await writeFile(screenshotPath, png, { flag: "wx", mode: 0o600 });
+          current();
+          data.screenshotPath = screenshotPath;
+        }
+        if (input.includeImage === true && !png && !data.omitted)
+          data.omitted = "Rune could not capture a current image of this tab.";
+        const value = result(data);
+        return png && inlineImage ? {
+          ...value,
+          content: [...value.content, { type: "image", data: png.toString("base64"), mimeType: "image/png" }],
+        } : value;
+      }
+      if (action !== "wait_for" || reply.data.matched === true) return result(reply.data);
+      if (Date.now() >= deadline) break;
+      await delay(Math.min(150, deadline - Date.now()));
+    } while (Date.now() < deadline);
+    throw new Error("The native browser page did not match the wait condition before it timed out.");
   }
   private async confirmDesktopViewport(
     tab: Tab,
@@ -1784,9 +1971,9 @@ export class DesktopBrowsers {
           throw new Error("Open and close tabs separately.");
         const input = { ...args, tabId: tab.tabId };
         let value = clientId
-          ? await this.runDeviceOperation(tab as Tab, operation, input, invoke)
+          ? await this.runDeviceOperation(tab as Tab, operation, input, invoke, assertCurrent)
           : await invoke(operation, input);
-        if (operation === "preview_resize" && clientId && !value.isError)
+        if (operation === "preview_resize" && clientId && !client?.engine && !value.isError)
           value = await this.confirmDesktopViewport(tab as Tab, channel, assertCurrent, value);
         if (operation === "preview_snapshot" || operation === "preview_wait_for") assertCurrent();
         return this.filtered(value, owned, client?.label);

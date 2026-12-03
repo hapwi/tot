@@ -11,6 +11,9 @@ pub struct Message {
     /// The host's message id; a sent message keeps the id the client chose for it.
     #[serde(default)]
     pub id: Option<String>,
+    /// Delivery identity of a threaded message, separate from its transcript item key.
+    #[serde(default)]
+    pub delivery_id: Option<String>,
     /// Files and photos the host recorded with this message (Tot chat history's `photos`).
     #[serde(default)]
     pub photos: Vec<Attachment>,
@@ -30,6 +33,8 @@ pub struct Attachment {
     pub size_bytes: u64,
     #[serde(default, rename = "type")]
     pub kind: String,
+    pub thread_id: Option<String>,
+    pub item_id: Option<String>,
 }
 
 impl Attachment {
@@ -57,6 +62,10 @@ pub struct ThreadItem {
     #[serde(rename = "type")]
     kind: Option<String>,
     item_id: Option<Value>,
+    message_id: Option<String>,
+    client_request_id: Option<String>,
+    #[serde(default)]
+    photos: Vec<Attachment>,
     text: Option<String>,
     created_by: Option<String>,
     creation_source: Option<String>,
@@ -68,7 +77,7 @@ pub struct ThreadItem {
 
 impl ThreadItem {
     pub fn present(self, project: bool) -> Option<Message> {
-        let raw = self.text?;
+        let raw = self.text.unwrap_or_default();
         let mut text = raw.trim();
         let mut sender = self.sender_thread_id;
         let mut role = match self.kind.as_deref()? {
@@ -107,11 +116,12 @@ impl ThreadItem {
             sender.get_or_insert_with(|| id.into());
             text = body.trim_start();
         }
-        (!text.is_empty()).then(|| Message {
+        (!text.is_empty() || !self.photos.is_empty()).then(|| Message {
             role: role.into(),
             text: text.into(),
             sender_thread_id: sender,
-            photos: Vec::new(),
+            photos: self.photos,
+            delivery_id: self.client_request_id.or(self.message_id),
             // A thread item's itemId is its stable identity across refreshes and earlier pages.
             id: [&self.item_id, &self.id]
                 .into_iter()

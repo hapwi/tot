@@ -42,6 +42,7 @@ export async function uploadPhoto(
   name: string,
   bytes: Buffer<ArrayBuffer>,
   providerSessionId: string | null = null,
+  uploadedByDeviceId: string | null = null,
 ) {
   const type = mimeType?.startsWith("image/") ? "image" : "file";
   mimeType ||= "application/octet-stream";
@@ -126,6 +127,7 @@ export async function uploadPhoto(
     mimeType,
     sizeBytes: bytes.length,
     uploadedAt: Date.now(),
+    uploadedByDeviceId,
     ...owner,
   };
   store.set(`photo:${id}`, photo);
@@ -135,7 +137,7 @@ export async function uploadPhoto(
 export function pendingPhotos(
   store: Store,
   ids: unknown,
-  t3: T3,
+  t3: T3 | null,
   providerSessionId: string | null = null,
 ) {
   if (
@@ -149,7 +151,7 @@ export function pendingPhotos(
     const photo = store.get(`photo:${id}`);
     const owned = photo?.providerSessionId
       ? photo.providerSessionId === providerSessionId
-      : Boolean(photo?.credentialId && photo.credentialId === t3.connection()?.credentialId);
+      : Boolean(photo?.credentialId && photo.credentialId === t3?.connection()?.credentialId);
     if (!photo || photo.claimed || !owned || Date.now() - photo.uploadedAt > 23 * 3600000)
       throw new Error("This photo upload expired or was already sent. Attach it again.");
     return photo;

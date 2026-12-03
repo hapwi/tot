@@ -9,7 +9,10 @@
 //! custom protocol or shared storage; only http(s) and about:blank navigate.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, atomic::AtomicBool};
 
+#[path = "browser_engine/safe_action.rs"]
+pub(crate) mod safe_action;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "browser_engine/filter.rs"]
 mod filter;
@@ -66,6 +69,7 @@ fn site_matches(host: &str, record: &str) -> bool {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Cmd {
     Open { id: TabId, url: String },
+    OpenArtifact { id: TabId, html: String },
     Close { id: TabId },
     Load { id: TabId, url: String },
     Back { id: TabId },
@@ -87,6 +91,9 @@ pub(crate) enum Cmd {
     ClearFloatVideo { id: TabId },
     /// Physical bounds and cutouts (Mini Chat and menu) relative to the child.
     Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 2] },
+    ParkSize { id: TabId, size: [i32; 2] },
+    DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, live: Arc<AtomicBool> },
+    DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
     Focus { id: TabId },
     /// Return keyboard focus from web content to the Rune window.
     FocusParent,
@@ -128,6 +135,8 @@ pub(crate) enum Event {
     AnnotationImage { request: u64, bytes: Result<Vec<u8>, String> },
     FloatVideoReady { id: TabId },
     Shortcut(Shortcut),
+    HumanInput { id: TabId },
+    DeviceAction { request: u64, result: Option<serde_json::Value> },
     Failed { id: TabId, error: String },
     Notice(String),
     /// The engine can't run; the browser shows why.
@@ -291,6 +300,14 @@ fn builder<'a>(base: wry::WebViewBuilder<'a>, id: TabId, url: Option<&str>, out:
 const PARKED: [i32; 4] = [-20000, -20000, 800, 600];
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn artifact_builder(html: String) -> wry::WebViewBuilder<'static> {
+    wry::WebViewBuilder::new().with_html(html).with_incognito(true)
+        .with_navigation_handler(|url| matches!(url.as_str(), "about:blank" | "about:srcdoc"))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_bounds(bounds(PARKED)).with_visible(false).with_focused(false)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const VIEWPORT_RADIUS: i32 = 11; // 12pt panel corner, inside its 1pt border.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -352,6 +369,8 @@ mod imp {
         popups: Rc<SharedViews>,
         blocking: filter::Preferences<linux_filter::Rule>,
         floating: Option<Floating>,
+        parked_sizes: HashMap<TabId, [i32; 2]>,
+        shown: Option<TabId>,
     }
     struct Floating { id: TabId, window: gtk::Window, home: gtk::Container }
     impl Drop for Thread {
@@ -451,6 +470,7 @@ mod imp {
                             parent: XParent(window), out, views: HashMap::new(), popups: Default::default(),
                             blocking: Default::default(),
                             floating: None,
+                            parked_sizes: HashMap::new(), shown: None,
                         });
                     }
                     Msg::Run(Cmd::Shutdown) => g.current = None,
@@ -494,8 +514,6 @@ mod imp {
             _ if primary && v == k::Tab => Shortcut::NextTab,
             _ if primary && v == k::bracketleft => Shortcut::Back,
             _ if primary && v == k::bracketright => Shortcut::Forward,
-            _ if alt && v == k::Left => Shortcut::Back,
-            _ if alt && v == k::Right => Shortcut::Forward,
             _ => return None,
         })
     }
@@ -571,6 +589,15 @@ mod imp {
     }
 
     fn bind_view(id: TabId, view: &webkit2gtk::WebView, out: &Outbox) {
+        use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime};
+        // Keep the isolated world alive between snapshot and click. Without a
+        // registered script WebKitGTK discards its element references after evaluation.
+        if let Some(manager) = view.user_content_manager() {
+            manager.add_script(&UserScript::for_world(
+                "void 0", UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start,
+                "TotWebActions", &[], &[],
+            ));
+        }
         let observer = out.clone();
         view.connect_uri_notify(move |v| {
             if let Some(uri) = v.uri() {
@@ -597,7 +624,10 @@ mod imp {
         });
         let observer = out.clone();
         view.connect_key_press_event(move |view, key| {
-            let Some(shortcut) = shortcut(key) else { return gtk::glib::Propagation::Proceed };
+            let Some(shortcut) = shortcut(key) else {
+                observer.post(Event::HumanInput { id });
+                return gtk::glib::Propagation::Proceed;
+            };
             if view.toplevel().is_some_and(|window| window.widget_name() == "tot-floating-browser") {
                 // A standalone window must not close or navigate whichever tab happens to
                 // be selected in the separate Rune window.
@@ -607,6 +637,16 @@ mod imp {
                 observer.post(Event::Shortcut(shortcut));
             }
             gtk::glib::Propagation::Stop
+        });
+        let observer = out.clone();
+        view.connect_button_press_event(move |_, _| {
+            observer.post(Event::HumanInput { id });
+            gtk::glib::Propagation::Proceed
+        });
+        let observer = out.clone();
+        view.connect_scroll_event(move |_, _| {
+            observer.post(Event::HumanInput { id });
+            gtk::glib::Propagation::Proceed
         });
         let observer = out.clone();
         view.connect_destroy(move |_| observer.post(Event::CloseTab { id }));
@@ -703,6 +743,17 @@ mod imp {
             Cmd::Close { id } => {
                 if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
                 t.views.remove(&id);
+                t.parked_sizes.remove(&id);
+            }
+            Cmd::OpenArtifact { id, html } => {
+                match super::artifact_builder(html).with_visible(true).build_as_child(&t.parent) {
+                    Ok(view) => {
+                        bind_view(id, &view.webview(), &t.out);
+                        t.views.insert(id, view);
+                        t.out.post(Event::Loading { id, loading: false });
+                    }
+                    Err(e) => t.out.post(Event::Failed { id, error: e.to_string() }),
+                }
             }
             Cmd::Load { id, url } => {
                 if let Some(v) = gtk_view(t, id) {
@@ -774,16 +825,48 @@ mod imp {
                 else if t.floating.as_ref().is_some_and(|float| float.id == id) { dock(t); }
             }
             Cmd::Show { id, rect, cuts } => {
+                t.shown = id;
                 // WebKitGTK views in X11 children don't reliably repaint after wry's
                 // hide/show, so inactive ones stay mapped and move outside the window.
                 for (tab, v) in &t.views {
                     if t.floating.as_ref().is_some_and(|float| float.id == *tab) { continue; }
-                    let place = if Some(*tab) == id { rect } else { PARKED };
+                    let [w, h] = t.parked_sizes.get(tab).copied().unwrap_or([PARKED[2], PARKED[3]]);
+                    let place = if Some(*tab) == id { rect } else { [PARKED[0], PARKED[1], w, h] };
                     let _ = v.set_bounds(bounds(place));
                     if Some(*tab) == id {
                         clip_viewport(&v.webview(), rect, cuts);
                     }
                 }
+            }
+            Cmd::ParkSize { id, size: [w, h] } => {
+                t.parked_sizes.insert(id, [w, h]);
+                if t.shown != Some(id) && !t.floating.as_ref().is_some_and(|window| window.id == id)
+                    && let Some(view) = t.views.get(&id) {
+                    let _ = view.set_bounds(bounds([PARKED[0], PARKED[1], w, h]));
+                }
+            }
+            Cmd::DeviceNavigate { id, url, live } => {
+                if let Some(view) = gtk_view(t, id) {
+                    configure_filter(&t.blocking, &t.out, &view, move |v| {
+                        if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                        if let Some(url) = url { v.load_uri(&url); } else { v.reload(); }
+                    });
+                }
+            }
+            Cmd::DeviceAction { id, request, action, url, live } => {
+                if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                let Some(view) = gtk_view(t, id) else { return t.out.post(Event::DeviceAction { request, result: None }); };
+                let out = t.out.clone();
+                // Use a separate JavaScript world so page scripts cannot replace DOM helpers
+                // or access the action's reference map. Only the fixed result schema returns.
+                #[allow(deprecated)]
+                view.run_javascript_in_world(&action.script(&url, request), "TotWebActions", None::<&gtk::gio::Cancellable>, move |value| {
+                    // The fixed script returns JSON as a string in both WebKit ports.
+                    use javascriptcore::ValueExt;
+                    let result = value.ok().and_then(|v| v.js_value())
+                        .and_then(|value| super::safe_action::PageAction::result(&value.to_str()));
+                    out.post(Event::DeviceAction { request, result });
+                });
             }
             Cmd::Focus { id } => {
                 if let Some(v) = t.views.get(&id) {
@@ -815,7 +898,7 @@ mod mac_actions;
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::{Cmd, Event, Outbox, TabId, bounds, builder, clear_float_video, filter, mac_actions as actions, mac_filter, mac_overlay, next_tab_id, prepare_float_video, video_pip};
+    use super::{Cmd, Event, Outbox, Shortcut, TabId, bounds, builder, clear_float_video, filter, mac_actions as actions, mac_filter, mac_overlay, next_tab_id, prepare_float_video, video_pip};
     use std::{cell::RefCell, collections::HashMap, rc::{Rc, Weak}};
     use wry::{WebViewBuilderExtMacos, WebViewExtMacOS};
     use objc2_foundation::{NSURL, NSURLRequest};
@@ -825,11 +908,63 @@ mod imp {
     pub(super) struct Engine {
         parent: rune::WindowHandle,
         out: Outbox,
-        views: SharedViews,
+        views: Rc<SharedViews>,
         popups: Rc<SharedViews>,
         blocking: filter::Preferences<mac_filter::Rule>,
         floating: RefCell<Option<actions::Floating>>,
         overlay: RefCell<mac_overlay::Overlay>,
+        parked_sizes: RefCell<HashMap<TabId, [i32; 2]>>,
+        shown: std::cell::Cell<Option<TabId>>,
+        action_world: std::cell::OnceCell<objc2::rc::Retained<objc2_web_kit::WKContentWorld>>,
+        _input: InputMonitor,
+    }
+
+    struct InputMonitor(Option<objc2::rc::Retained<objc2::runtime::AnyObject>>);
+    impl Drop for InputMonitor {
+        fn drop(&mut self) {
+            if let Some(monitor) = self.0.take() { unsafe { objc2_app_kit::NSEvent::removeMonitor(&monitor); } }
+        }
+    }
+    impl InputMonitor {
+        fn new(views: Weak<SharedViews>, out: Outbox) -> Self {
+            use objc2_app_kit::{NSEvent, NSEventMask as Mask, NSEventModifierFlags as Mods, NSEventType, NSView};
+            let callback = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
+                let input = unsafe { event.as_ref() };
+                let Some(mtm) = objc2::MainThreadMarker::new() else { return event.as_ptr(); };
+                let (Some(window), Some(views)) = (input.window(mtm), views.upgrade()) else { return event.as_ptr(); };
+                let Ok(views) = views.try_borrow() else { return event.as_ptr(); };
+                let key = input.r#type() == NSEventType::KeyDown;
+                for (&id, view) in views.iter() {
+                    let web = view.webview();
+                    if web.isHiddenOrHasHiddenAncestor() || web.window().is_none_or(|owner| {
+                        objc2::rc::Retained::as_ptr(&owner) != objc2::rc::Retained::as_ptr(&window)
+                    }) { continue; }
+                    let inside = if key {
+                        window.firstResponder().and_then(|r| r.downcast::<NSView>().ok())
+                            .is_some_and(|view| view.isDescendantOf(&web))
+                    } else {
+                        window.contentView().and_then(|content| content.hitTest(input.locationInWindow()))
+                            .is_some_and(|view| view.isDescendantOf(&web))
+                    };
+                    if !inside { continue; }
+                    let mods = input.modifierFlags();
+                    if key && mods.contains(Mods::Command) && !mods.intersects(Mods::Option | Mods::Control)
+                        && input.charactersIgnoringModifiers().is_some_and(|s| s.to_string().eq_ignore_ascii_case("m"))
+                        && !mods.contains(Mods::Shift)
+                    {
+                        out.post(Event::Shortcut(Shortcut::MiniChat));
+                        return std::ptr::null_mut();
+                    }
+                    out.post(Event::HumanInput { id });
+                    break;
+                }
+                event.as_ptr()
+            });
+            Self(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                Mask::KeyDown | Mask::LeftMouseDown | Mask::RightMouseDown | Mask::OtherMouseDown | Mask::ScrollWheel,
+                &callback,
+            ) })
+        }
     }
 
     fn clip_viewport(view: &wry::WebView) {
@@ -882,9 +1017,12 @@ mod imp {
     impl Engine {
         pub(super) fn start(parent: &rune::WindowHandle, out: Outbox) -> Result<Self, String> {
             parent.with_raw_handle(|_| ())?;
+            let views = Rc::new(RefCell::new(HashMap::new()));
+            let monitor = InputMonitor::new(Rc::downgrade(&views), out.clone());
             Ok(Self {
-                parent: parent.clone(), out, views: Default::default(), popups: Default::default(),
+                parent: parent.clone(), out, views, popups: Default::default(),
                 blocking: Default::default(), floating: Default::default(), overlay: Default::default(),
+                parked_sizes: Default::default(), shown: Default::default(), action_world: Default::default(), _input: monitor,
             })
         }
         fn dock(&self, views: &HashMap<TabId, wry::WebView>) {
@@ -930,6 +1068,19 @@ mod imp {
                 Cmd::Close { id } => {
                     if self.floating.borrow().as_ref().is_some_and(|window| window.id == id) { self.dock(&views); }
                     views.remove(&id);
+                    self.parked_sizes.borrow_mut().remove(&id);
+                }
+                Cmd::OpenArtifact { id, html } => {
+                    let built = self.parent.with_raw_handle(|raw| super::artifact_builder(html).build_as_child(&raw));
+                    match built {
+                        Ok(Ok(view)) => {
+                            clip_viewport(&view);
+                            views.insert(id, view);
+                            self.out.post(Event::Loading { id, loading: false });
+                        }
+                        Ok(Err(e)) => self.out.post(Event::Failed { id, error: e.to_string() }),
+                        Err(error) => self.out.post(Event::Failed { id, error }),
+                    }
                 }
                 Cmd::Load { id, url } => {
                     if let Some(v) = views.get(&id) {
@@ -1019,6 +1170,7 @@ mod imp {
                     }
                 }
                 Cmd::Show { id, rect, cuts } => {
+                    self.shown.set(id);
                     let floating = self.floating.borrow().as_ref().map(|window| window.id);
                     let mut overlay = self.overlay.borrow_mut();
                     overlay.clear();
@@ -1030,7 +1182,49 @@ mod imp {
                             let _ = v.set_visible(true);
                         } else {
                             let _ = v.set_visible(false);
+                            let [w, h] = self.parked_sizes.borrow().get(tab).copied().unwrap_or([super::PARKED[2], super::PARKED[3]]);
+                            let _ = v.set_bounds(bounds([super::PARKED[0], super::PARKED[1], w, h]));
                         }
+                    }
+                }
+                Cmd::ParkSize { id, size: [w, h] } => {
+                    self.parked_sizes.borrow_mut().insert(id, [w, h]);
+                    if self.shown.get() != Some(id) && !self.floating.borrow().as_ref().is_some_and(|window| window.id == id)
+                        && let Some(view) = views.get(&id) {
+                        let _ = view.set_bounds(bounds([super::PARKED[0], super::PARKED[1], w, h]));
+                    }
+                }
+                Cmd::DeviceNavigate { id, url, live } => {
+                    if let Some(view) = views.get(&id) {
+                        configure_filter(&self.blocking, &self.out, &view.webview(), move |v| {
+                            if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                            if let Some(url) = url {
+                                if let Some(url) = NSURL::URLWithString(&objc2_foundation::NSString::from_str(&url)) {
+                                    unsafe { v.loadRequest(&NSURLRequest::requestWithURL(&url)); }
+                                }
+                            } else { unsafe { v.reload(); } }
+                        });
+                    }
+                }
+                Cmd::DeviceAction { id, request, action, url, live } => {
+                    if !live.load(std::sync::atomic::Ordering::Acquire) { return; }
+                    use objc2::runtime::AnyObject;
+                    use objc2_foundation::{NSError, NSString};
+                    use objc2_web_kit::WKContentWorld;
+                    let (Some(view), Some(mtm)) = (views.get(&id), objc2::MainThreadMarker::new()) else {
+                        return self.out.post(Event::DeviceAction { request, result: None });
+                    };
+                    let out = self.out.clone();
+                    let callback = block2::RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+                        let result = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>())
+                            .and_then(|v| super::safe_action::PageAction::result(&v.to_string()));
+                        out.post(Event::DeviceAction { request, result });
+                    });
+                    unsafe {
+                        let world = self.action_world.get_or_init(|| WKContentWorld::worldWithName(&NSString::from_str("TotWebActions"), mtm));
+                        view.webview().evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                            &NSString::from_str(&action.script(&url, request)), None, world, Some(&callback),
+                        );
                     }
                 }
                 Cmd::Focus { id } => {

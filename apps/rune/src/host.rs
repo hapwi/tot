@@ -1,4 +1,5 @@
 mod history;
+pub(crate) mod work_window;
 pub(crate) mod stash;
 pub use history::{HistoryCursor, HistoryPage};
 use crate::transcript::{Attachment, Message, ThreadItem};
@@ -22,6 +23,7 @@ pub struct Connection {
 }
 #[derive(Clone)]
 pub struct Host {
+    window: std::sync::Arc<work_window::WindowBinding>,
     origin: Url,
     request_origin: String,
     client: Client,
@@ -525,6 +527,7 @@ impl Host {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            window: Default::default(),
             origin,
             request_origin,
             client,
@@ -584,8 +587,14 @@ impl Host {
         use std::io::Read;
         let limit = if item.is_image() { 10 } else { 50 } * 1024 * 1024;
         if item.size_bytes > limit { return Err("The attachment exceeds the download limit.".into()); }
-        let response = self.response(self.client.get(self.origin.join("/api/photo").unwrap())
-            .query(&[("id", &item.id)]))?;
+        let request = match (&item.thread_id, &item.item_id) {
+            (Some(thread), Some(message)) => self.client.get(self.origin.join("/api/agent").unwrap())
+                .query(&[("threadId", thread), ("itemId", message), ("attachmentId", &item.id)]),
+            (None, None) => self.client.get(self.origin.join("/api/photo").unwrap())
+                .query(&[("id", &item.id)]),
+            _ => return Err("The attachment’s conversation is unavailable.".into()),
+        };
+        let response = self.response(request)?;
         let mut bytes = Vec::new();
         response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| "The attachment download was interrupted.")?;
         if bytes.is_empty() || bytes.len() as u64 > limit || (item.size_bytes != 0 && bytes.len() as u64 != item.size_bytes) {
@@ -674,13 +683,17 @@ impl Host {
     pub fn history(&self, thread: Option<&str>, project: bool) -> Result<Vec<Message>, String> {
         self.history_page(thread, project, None).map(|page| page.messages)
     }
-    pub fn steer(&self, thread: &str, run: &str, message: &str, id: &str) -> Result<(), String> {
-        let receipt: Value = self.execute(
-            self.client.post(self.origin.join("/api/agent/native-control").unwrap())
-                .header("x-tot-request", "1")
-                .json(&json!({"action":"follow-up","mode":"steer","threadId":thread,"runId":run,"message":message,"clientRequestId":id})),
-        )?;
-        if receipt["threadId"].as_str() != Some(thread) || receipt["messageId"].as_str().is_none() {
+    pub fn steer(&self, thread: &str, run: &str, message: &str, id: &str, photos: &[String]) -> Result<(), String> {
+        let mut body = json!({"action":"follow-up","mode":"steer","threadId":thread,"runId":run,"message":message,"clientRequestId":id});
+        let mut request = self.client.post(self.origin.join("/api/agent/native-control").unwrap())
+            .header("x-tot-request", "1");
+        if !photos.is_empty() {
+            body["photos"] = json!(photos);
+            request = request.timeout(Duration::from_secs(300));
+        }
+        let receipt: Value = self.execute(request.json(&body))?;
+        if receipt["threadId"].as_str() != Some(thread) || receipt["messageId"].as_str().is_none() ||
+            (!photos.is_empty() && (receipt["runId"].as_str() != Some(run) || receipt["delivery"] != "steered")) {
             return Err("The host did not confirm delivery to this worker.".into());
         }
         Ok(())
@@ -703,19 +716,19 @@ impl Host {
         let (path, body) = match channel {
             Some(id) if !photos.is_empty() => (
                 "/api/project-chat/photo-message",
-                json!({"id":id,"messageId":message_id,"text":text,"photos":photos,"clientBrowser":"none"}),
+                json!({"id":id,"messageId":message_id,"text":text,"photos":photos}),
             ),
             Some(id) => (
                 "/api/project-chat/message",
-                json!({"id":id,"messageId":message_id,"text":text,"clientBrowser":"none"}),
+                json!({"id":id,"messageId":message_id,"text":text}),
             ),
             None if !photos.is_empty() => (
                 "/api/message",
-                json!({"id":message_id,"text":text,"photos":photos,"clientBrowser":"none"}),
+                json!({"id":message_id,"text":text,"photos":photos}),
             ),
             None => (
                 "/api/message",
-                json!({"id":message_id,"text":text,"clientBrowser":"none"}),
+                json!({"id":message_id,"text":text}),
             ),
         };
         self.deliver_message(path, body, photos, reply, channel.is_some())
@@ -725,7 +738,7 @@ impl Host {
     pub fn send_addressed(
         &self, id: &str, text: &str, message_id: &str, photos: &[String], reply: Option<&str>,
     ) -> Result<(), String> {
-        let mut body = json!({"id":id,"messageId":message_id,"text":text,"clientBrowser":"none"});
+        let mut body = json!({"id":id,"messageId":message_id,"text":text});
         let path = if photos.is_empty() {
             "/api/act-as/message"
         } else {
@@ -737,6 +750,8 @@ impl Host {
     fn deliver_message(
         &self, path: &str, mut body: Value, photos: &[String], reply: Option<&str>, confirm: bool,
     ) -> Result<(), String> {
+        if let Some(token) = self.window_token()? { body["clientToken"] = json!(token); }
+        else { body["clientBrowser"] = json!("none"); }
         if let Some(reply) = reply { body["replyTo"] = json!(reply); }
         let mut request = self
             .client
@@ -995,8 +1010,9 @@ mod tests {
                 (
                     "GET",
                     "/api/agent?threadId=golf&beforePosition=3",
-                    r#"{"items":[{"type":"user_message","text":"First"}],"historyBefore":null}"#,
+                    r#"{"items":[{"type":"user_message","text":"First","itemId":"project-item","messageId":"project-message","photos":[{"id":"notes","type":"file","name":"Notes.txt","mimeType":"text/plain","sizeBytes":3,"threadId":"golf","itemId":"project-item"}]}],"historyBefore":null}"#,
                 ),
+                ("GET", "/api/agent?threadId=golf&itemId=project-item&attachmentId=notes", "abc"),
                 ("POST", "/api/project-chat/message", r#"{"delivered":true}"#),
                 ("POST", "/api/act-as/message", r#"{"delivered":true}"#),
                 ("POST", "/api/act-as/photo-message", r#"{"delivered":true}"#),
@@ -1077,6 +1093,8 @@ mod tests {
         assert_eq!(recent.messages[0].text, "Ready");
         let earlier = host.history_page(thread, true, recent.older.as_ref()).unwrap();
         assert_eq!(earlier.messages[0].text, "First");
+        assert_eq!(earlier.messages[0].delivery_id.as_deref(), Some("project-message"));
+        assert_eq!(host.attachment_bytes(&earlier.messages[0].photos[0]).unwrap(), b"abc");
         assert!(earlier.older.is_none());
         host.send(
             Some(&channels[0].id),

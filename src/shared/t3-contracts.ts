@@ -661,6 +661,13 @@ export interface T3Tools {
         creationSource: "web" | "mobile" | "mcp" | "provider" | "server" | null;
         itemId: string;
         messageId: string | null;
+        attachments?: Array<{
+          id: string;
+          name: string;
+          mimeType: string;
+          sizeBytes: number;
+          type: "image" | "file";
+        }>;
         nextTextOffset?: number | null | null;
         position: number;
         runId: string | null;

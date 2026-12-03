@@ -35,11 +35,18 @@ impl Host {
         project: bool,
         before: Option<&HistoryCursor>,
     ) -> Result<HistoryPage, String> {
+        self.history_in_environment(thread, project, before, None)
+    }
+
+    pub(crate) fn history_in_environment(
+        &self, thread: Option<&str>, project: bool, before: Option<&HistoryCursor>, environment: Option<&str>,
+    ) -> Result<HistoryPage, String> {
         let page = if let Some(id) = thread {
             let request = self
                 .client
                 .get(self.origin.join("/api/agent").unwrap())
                 .query(&[("threadId", id)]);
+            let request = if let Some(env) = environment { request.query(&[("environmentId", env)]) } else { request };
             let window: ThreadWindow = self.execute(match before {
                 None => request.query(&[("window", "recent")]),
                 Some(HistoryCursor::Thread(position)) => {

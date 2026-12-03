@@ -1,0 +1,104 @@
+//! Closed WebKit operation vocabulary. Arguments are JSON data in an isolated
+//! script world, never remote source, CDP commands, or credentials.
+use serde_json::{Map, Value, json};
+
+pub(crate) struct PageAction { kind: &'static str, input: Value, scope: Option<uuid::Uuid> }
+impl PageAction {
+    pub(crate) fn decode(kind: &str, input: &Map<String, Value>) -> Option<Self> {
+        let (kind, fields): (&'static str, &[&str]) = match kind {
+            "snapshot" => ("snapshot", &["includeImage", "confirm"]),
+            "wait_for" => ("wait_for", &["locator", "selector", "text", "urlIncludes", "timeoutMs"]),
+            "click" => ("click", &["locator", "selector", "x", "y", "button", "clickCount"]),
+            "type" => ("type", &["locator", "selector", "text", "clear", "timeoutMs"]),
+            "scroll" => ("scroll", &["locator", "selector", "x", "y", "deltaX", "deltaY"]),
+            "select" => ("select", &["locator", "selector", "values", "timeoutMs"]),
+            _ => return None,
+        };
+        if input.keys().any(|key| !fields.contains(&key.as_str())) { return None; }
+        let optional_string = |key, limit| input.get(key).is_none_or(|v| {
+            v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= limit)
+        });
+        let optional_number = |key, min, max| input.get(key).is_none_or(|v| {
+            v.as_f64().is_some_and(|n| n >= min && n <= max)
+        });
+        let locator = input.get("locator").or_else(|| input.get("selector"));
+        if input.contains_key("locator") && input.contains_key("selector") { return None; }
+        if let Some(locator) = locator {
+            let locator = locator.as_str()?.strip_prefix("css=").unwrap_or(locator.as_str()?);
+            // Disallow attribute probes, pseudo-selectors, paths into embedded private frames,
+            // and general Playwright selector engines. Use the latest aria-ref or simple CSS.
+            let valid = if let Some(id) = locator.strip_prefix("aria-ref=") {
+                !id.is_empty() && id.len() <= 32 && id.bytes().all(|c| c.is_ascii_alphanumeric())
+            } else {
+                !locator.is_empty() && locator.len() <= 256 && locator.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-#. >".contains(&c))
+            };
+            if !valid { return None; }
+        }
+        let point = input.contains_key("x") && input.contains_key("y");
+        if input.contains_key("x") != input.contains_key("y") || (point && locator.is_some())
+            || !optional_number("x", 0., 3840.) || !optional_number("y", 0., 3840.) {
+            return None;
+        }
+        let valid = match kind {
+            "snapshot" => input.get("includeImage").is_none_or(Value::is_boolean),
+            "wait_for" => (locator.is_some() || input.contains_key("text") || input.contains_key("urlIncludes"))
+                && optional_string("text", 1024) && optional_string("urlIncludes", 1024),
+            "click" => (point || locator.is_some())
+                && input.get("button").is_none_or(|v| v == "left")
+                && input.get("clickCount").is_none_or(|v| v == 1),
+            "type" => input.contains_key("text") && optional_string("text", 8192)
+                && input.get("clear").is_none_or(Value::is_boolean),
+            "scroll" => (input.contains_key("deltaX") || input.contains_key("deltaY"))
+                && optional_number("deltaX", -10_000., 10_000.) && optional_number("deltaY", -10_000., 10_000.),
+            "select" => locator.is_some() && input.get("values").and_then(Value::as_array)
+                .is_some_and(|v| v.len() <= 100 && v.iter().all(|item| item.as_str().is_some_and(|s| s.len() <= 256))),
+            _ => false,
+        };
+        if !valid { return None; }
+        if let Some(confirm) = input.get("confirm") {
+            if !confirm.as_array().is_some_and(|v| v.len() <= 16
+                && v.iter().all(|s| s.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256))) { return None; }
+        }
+        Some(Self { kind, input: Value::Object(input.clone()), scope: None })
+    }
+
+    pub(crate) fn in_scope(mut self, scope: uuid::Uuid) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    pub(super) fn script(&self, url: &str, request: u64) -> String {
+        // The script itself is compiled in. Serialize data once at the call boundary.
+        let data = json!({ "kind": self.kind, "input": self.input, "url": url,
+            "scope": self.scope.map(|scope| scope.to_string()), "refPrefix": format!("r{request}x") });
+        format!("({})({data})", include_str!("safe_action.js"))
+    }
+
+    pub(super) fn result(text: &str) -> Option<Value> {
+        if text.len() > 48 * 1024 { return None; }
+        match serde_json::from_str(text).ok()? {
+            value @ Value::Object(_) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cannot_request_cdp_or_evaluate_or_smuggle_an_expression() {
+        for (kind, input) in [
+            ("evaluate", json!({"expression":"document.cookie"})),
+            ("click", json!({"selector":"input[value^=secret]"})),
+            ("click", json!({"locator":"aria-ref=r1x2", "script":"document.cookie"})),
+            ("snapshot", json!({"save":true, "path":"/tmp/a.png"})),
+        ] {
+            assert!(PageAction::decode(kind, input.as_object().unwrap()).is_none());
+        }
+        let input = json!({"locator":"aria-ref=r2x4", "text":"\\\"), evil() //"});
+        assert!(PageAction::decode("type", input.as_object().unwrap()).is_some());
+    }
+}

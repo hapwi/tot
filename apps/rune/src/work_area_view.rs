@@ -9,10 +9,10 @@ use crate::{
         WorkAreaState, WorkTabKind,
     },
     work_area_client::{SimulatorAction, SimulatorSource},
-    work_area_project::view as project_tools,
+    work_area_project::{code, document::{self, ProjectDocument}, view as project_tools},
 };
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text, text_input,
+    Color, Cursor, El, Icon, Key, ScrollSpec, TextStyle, col, el, icon, row, text, text_input,
 };
 
 mod chrome;
@@ -28,8 +28,6 @@ const LABEL: TextStyle = TextStyle::new(13., 500.).lh(18.);
 const BODY: TextStyle = TextStyle::new(13., 400.).lh(19.);
 const META: TextStyle = TextStyle::new(11.5, 400.).lh(16.);
 const BADGE: TextStyle = TextStyle::new(11., 500.).lh(14.);
-const CODE: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
-const CODE_NUM: TextStyle = TextStyle::new(11., 400.).lh(18.).mono();
 
 const ICON_FOLDER: Icon = Icon {
     name: "wa-folder",
@@ -190,6 +188,7 @@ pub fn view<S: 'static>(
                 WorkTabKind::Project(project) => {
                     project_view(wa, tab.id, project, c, narrow, get_mut)
                 }
+                WorkTabKind::Record(record) => record_view(tab.id, record, wa, c, get_mut),
                 WorkTabKind::File(file) => file_viewer_pane(tab.id, file, c, false, true, get_mut),
                 WorkTabKind::Agent(agent) => agent_view(tab.id, agent, c, narrow, get_mut),
                 WorkTabKind::Simulator(sim) => simulator_view(tab.id, sim, c, narrow, get_mut),
@@ -404,7 +403,7 @@ fn top_tab_bar<S: 'static>(
                 let tab = &wa.tabs[i];
                 let glyph = match &tab.kind {
                     WorkTabKind::Project(_) => &ICON_FOLDER,
-                    WorkTabKind::File(_) => &ICON_FILE,
+                    WorkTabKind::File(_) | WorkTabKind::Record(_) => &ICON_FILE,
                     WorkTabKind::Agent(_) => &icons::IN_FLIGHT,
                     WorkTabKind::Simulator(_) => &ICON_PHONE,
                     WorkTabKind::Browser => continue,
@@ -898,12 +897,10 @@ fn files_list_pane<S: 'static>(
             get_mut(s).load_files(tab_id, "");
         }));
 
-    if !p.path.is_empty() {
-        let parent = p
-            .path
-            .rsplit_once('/')
-            .map(|(head, _)| head.to_owned())
-            .unwrap_or_default();
+    let parent = (!p.path.is_empty()).then(|| {
+        p.path.rsplit_once('/').map_or("", |(head, _)| head).to_owned()
+    });
+    if let Some(parent) = parent.clone() {
         crumbs = crumbs.child(chip_button("crumb-up", "Up", false, c, move |s: &mut S| {
             get_mut(s).load_files(tab_id, &parent);
         }));
@@ -940,6 +937,22 @@ fn files_list_pane<S: 'static>(
         .px(6.)
         .py(6.)
         .gap(2.)
+        .role("list")
+        .label("Project files")
+        .focus_group()
+        .on_key(move |s: &mut S, event, tx| {
+            let go_up = matches!(event.key, Key::Backspace) && !event.mods.alt
+                || matches!(event.key, Key::Up) && event.mods.alt;
+            if !go_up || event.mods.cmd || event.mods.ctrl || event.mods.shift {
+                return false;
+            }
+            let Some(parent) = parent.as_deref() else { return false };
+            if !tx.key_repeat() {
+                get_mut(s).load_files(tab_id, parent);
+                tx.focus_when_shown("files-refresh", true);
+            }
+            true
+        })
         .scroll(ScrollSpec::default());
 
     if p.files_loading && p.entries.is_empty() {
@@ -965,6 +978,8 @@ fn files_list_pane<S: 'static>(
                 .label(&entry.name)
                 .cursor(Cursor::Pointer)
                 .focusable(true)
+                .focus_selected(selected)
+                .focus_ring(1., 0., c.secondary)
                 .on_press(move |s: &mut S| {
                     let wa = get_mut(s);
                     if is_dir {
@@ -983,6 +998,23 @@ fn files_list_pane<S: 'static>(
                         .grow(1.)
                         .min_w(0.),
                 );
+            if !is_dir {
+                let key_path = entry.path.clone();
+                let mouse_path = key_path.clone();
+                item = item
+                    .on_key(move |s: &mut S, event, tx| {
+                        if event.key != Key::Enter || !(event.mods.cmd || event.mods.ctrl) {
+                            return false;
+                        }
+                        if !tx.key_repeat() {
+                            get_mut(s).open_file_tab(tab_id, &key_path);
+                        }
+                        true
+                    })
+                    .on_middle_press(move |s: &mut S, _| {
+                        get_mut(s).open_file_tab(tab_id, &mouse_path);
+                    });
+            }
             item = if selected {
                 item.fill(c.active)
             } else {
@@ -1026,7 +1058,8 @@ fn file_viewer_pane<S: 'static>(
             .child(txt("Select a file to inspect its contents.", BODY, c.muted));
     };
 
-    let is_md = selected_path.ends_with(".md") || selected_path.ends_with(".markdown");
+    let is_md = document::is_markdown(selected_path);
+    let render_markdown = is_md && p.render_markdown;
     let mut header = row()
         .key("file-viewer-header")
         .w_full()
@@ -1062,7 +1095,8 @@ fn file_viewer_pane<S: 'static>(
             c,
             move |s: &mut S| get_mut(s).toggle_markdown(tab_id),
         ));
-    } else {
+    }
+    if !render_markdown {
         header = header.child(chip_button(
             "file-toggle-wrap",
             if p.wrap_lines { "Wrap: On" } else { "Wrap: Off" },
@@ -1087,17 +1121,21 @@ fn file_viewer_pane<S: 'static>(
         header = header.child(project_tools::copy_button::<S>("file-copy", "Copy file", content, c));
     }
 
-    let mut body = col()
+    let body = col()
         .key("file-viewer-body")
         .w_full()
         .grow(1.)
         .min_w(0.)
         .min_h(0.)
         .padding(12.)
-        .gap(6.)
-        .scroll(ScrollSpec::default());
+        .gap(6.);
+    let mut body = if render_markdown || p.wrap_lines {
+        body.scroll(ScrollSpec::default())
+    } else {
+        body.scroll_xy()
+    };
 
-    if p.file_loading {
+    if p.file_loading && p.file_content.is_none() {
         body = body.child(txt("Loading file…", BODY, c.muted));
     } else if let Some(err) = &p.file_error {
         body = body.child(txt(err, BODY, c.status("Failed")));
@@ -1112,35 +1150,31 @@ fn file_viewer_pane<S: 'static>(
         match file.kind.as_str() {
             "text" => {
                 let text_body = file.text.as_deref().unwrap_or("");
-                if is_md && p.render_markdown {
+                if render_markdown {
                     let style = rune_kit::MarkdownStyle::neutral(c.dark);
+                    let images = p.extra.document.images.clone();
+                    let image_file = selected_path.clone();
+                    let link_file = selected_path.clone();
                     body = body.child(
-                        rune_kit::Markdown::new(text_body)
+                        rune_kit::Markdown::new(p.extra.document.markdown.as_deref().unwrap_or(text_body))
                             .autolink(true)
                             .selectable(true)
+                            .images(move |src| ProjectDocument::image(&images, &image_file, src))
+                            .on_link(move |s: &mut S, href| {
+                                let wa = get_mut(s);
+                                if let Some((path, line)) = document::file_link(&link_file, href) {
+                                    wa.open_project_file_link(tab_id, &path, line);
+                                } else if crate::browser_engine::allowed(href) {
+                                    wa.request_open_url_in_browser(href.to_owned());
+                                }
+                            })
                             .render(&style)
                             .w_full(),
                     );
                 } else {
-                    let mut lines = col().w_full().gap(1.);
-                    for (idx, line) in text_body.lines().take(2000).enumerate() {
-                        let line_el = txt(line, CODE, c.text).grow(1.).min_w(0.);
-                        lines = lines.child(
-                            row()
-                                .w_full()
-                                .gap(10.)
-                                .child(
-                                    el().min_w(36.)
-                                        .child(txt(format!("{:>4}", idx + 1), CODE_NUM, c.muted)),
-                                )
-                                .child(if p.wrap_lines {
-                                    line_el
-                                } else {
-                                    line_el.single_line()
-                                }),
-                        );
-                    }
-                    body = body.child(lines);
+                    body = body.child(code::source::<S>(
+                        selected_path, text_body, p.wrap_lines, p.extra.document.line, c,
+                    ));
                 }
             }
             "image" => {
@@ -1398,18 +1432,26 @@ fn diff_viewer_pane<S: 'static>(
         ) } else { el() })
         .child(project_tools::reference_button("diff-reference", path, &p.project_title, c, get_mut));
     if let Some(diff) = &p.change_diff {
-        header = header.child(project_tools::copy_button::<S>("diff-copy", "Copy diff", diff.clone(), c));
+        header = header
+            .child(chip_button(
+                "diff-toggle-wrap",
+                if p.wrap_lines { "Wrap: On" } else { "Wrap: Off" },
+                p.wrap_lines,
+                c,
+                move |s: &mut S| get_mut(s).toggle_wrap(tab_id),
+            ))
+            .child(project_tools::copy_button::<S>("diff-copy", "Copy diff", diff.clone(), c));
     }
 
-    let mut body = col()
+    let body = col()
         .key("diff-viewer-body")
         .w_full()
         .grow(1.)
         .min_w(0.)
         .min_h(0.)
         .padding(10.)
-        .gap(1.)
-        .scroll(ScrollSpec::default());
+        .gap(1.);
+    let mut body = if p.wrap_lines { body.scroll(ScrollSpec::default()) } else { body.scroll_xy() };
 
     if p.diff_loading {
         body = body.child(txt("Loading diff…", BODY, c.muted));
@@ -1421,22 +1463,7 @@ fn diff_viewer_pane<S: 'static>(
         if diff.trim().is_empty() {
             body = body.child(txt("No textual diff for this file.", BODY, c.muted));
         } else {
-            for line in diff.lines().take(3000) {
-                let (fg, bg) = if line.starts_with('+') && !line.starts_with("+++") {
-                    (c.status("Finished"), Some(c.status("Finished").alpha(0.10)))
-                } else if line.starts_with('-') && !line.starts_with("---") {
-                    (c.status("Failed"), Some(c.status("Failed").alpha(0.10)))
-                } else if line.starts_with("@@") {
-                    (c.action, Some(c.search))
-                } else {
-                    (c.text, None)
-                };
-                let mut row_el = el().w_full().px(6.).child(txt(line, CODE, fg));
-                if let Some(fill) = bg {
-                    row_el = row_el.fill(fill);
-                }
-                body = body.child(row_el);
-            }
+            body = body.child(code::diff(path, diff, p.wrap_lines, "change-diff-lines", c));
         }
     }
 
@@ -1545,6 +1572,138 @@ fn changelog_view<S: 'static>(
         .child(body)
 }
 
+fn record_view<S: 'static>(
+    id: u64,
+    record: &crate::work_area_record::RecordTab,
+    wa: &WorkAreaState,
+    c: &ThemeColors,
+    get: fn(&mut S) -> &mut WorkAreaState,
+) -> El {
+    use crate::work_area_record::Read;
+    let data = &record.data;
+    let ready = !record.busy();
+    let mut actions = row().items_center().gap(6.).flex_wrap();
+    if let Some(work) = data.key.strip_prefix("assignment:") {
+        let work = work.to_owned();
+        actions = actions.child(action_button(
+            "record-activity",
+            "Tot activity",
+            true,
+            false,
+            c,
+            move |s| get(s).record_activity(&work),
+        ));
+    }
+    if let Some(project) = data
+        .project_id
+        .as_ref()
+        .filter(|p| p.as_str() != "__workspace__")
+    {
+        let thread = data
+            .workers
+            .iter()
+            .find(|w| w.project_id.as_ref() == Some(project) && w.environment_id.is_none())
+            .map(|w| w.thread_id.clone());
+        let project = project.clone();
+        actions = actions.child(action_button(
+            "record-changes",
+            "Changes",
+            true,
+            false,
+            c,
+            move |s| get(s).record_changes(&project, thread.as_deref()),
+        ));
+    }
+    if data.verify && wa.can_reconcile_work {
+        actions = actions.child(action_button(
+            "record-reconcile",
+            "Reconcile",
+            ready,
+            false,
+            c,
+            move |s| get(s).read_record(id, Read::Reconcile),
+        ));
+    }
+    if data.stop_run.is_some() && wa.can_stop_work {
+        actions = actions.child(action_button(
+            "record-stop",
+            "Stop",
+            ready,
+            false,
+            c,
+            move |s| get(s).read_record(id, Read::Stop),
+        ));
+    }
+    actions = actions.child(action_button(
+        "record-refresh",
+        "Refresh",
+        ready,
+        false,
+        c,
+        move |s| get(s).read_record(id, Read::Recent),
+    ));
+    let mut body = col()
+        .key(format!("work-record-{id}"))
+        .w_full()
+        .h_full()
+        .padding(16.)
+        .gap(10.)
+        .scroll(ScrollSpec::default())
+        .child(txt(&data.title, TITLE, c.text))
+        .child(txt(&data.status, META, c.muted))
+        .child(actions);
+    if let Some(err) = &record.error {
+        body = body.child(txt(err, BODY, c.status("Failed")));
+    }
+    let style = rune_kit::MarkdownStyle::neutral(c.dark);
+    for line in &data.rows {
+        body = body.child(
+            rune_kit::Markdown::new(line)
+                .selectable(true)
+                .render(&style)
+                .w_full(),
+        );
+    }
+    for (index, worker) in data.workers.iter().enumerate() {
+        let worker = worker.clone();
+        body = body.child(action_button(
+            &format!("record-worker-{index}"),
+            &format!("{} · {}", worker.title, worker.status),
+            true,
+            false,
+            c,
+            move |s| get(s).record_worker(worker.clone()),
+        ));
+    }
+    if data.before.is_some() {
+        body = body.child(action_button(
+            "record-older",
+            "Load earlier activity",
+            ready,
+            false,
+            c,
+            move |s| get(s).read_record(id, Read::Older),
+        ));
+    }
+    for event in &data.events {
+        body = body.child(
+            col()
+                .gap(2.)
+                .child(txt(&event.title, BODY, c.text))
+                .child(txt(
+                    &[event.status.as_deref(), event.created_at.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    META,
+                    c.muted,
+                )),
+        );
+    }
+    body
+}
+
 fn agent_view<S: 'static>(
     tab_id: u64,
     agent: &AgentTab,
@@ -1583,14 +1742,14 @@ fn agent_view<S: 'static>(
             c,
             move |s: &mut S| get_mut(s).load_agent_history(tab_id),
         ))
-        .child(action_button(
+        .children((!pid.is_empty() && agent.environment.is_none()).then(|| action_button(
             "agent-tab-open-chat",
             if narrow { "Chat" } else { "Open in chat" },
             true,
             true,
             c,
             move |s: &mut S| get_mut(s).request_open_in_chat(pid.clone(), tid.clone()),
-        ));
+        )));
 
     let mut body = col()
         .key("agent-tab-transcript")

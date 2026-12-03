@@ -181,6 +181,8 @@ pub struct Person {
     pub name: Option<String>,
     #[serde(default)]
     pub bot: bool,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]

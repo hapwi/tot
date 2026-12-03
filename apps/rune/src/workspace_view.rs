@@ -1392,6 +1392,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool) -
 }
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.window_actions.frame.set(s.window_actions.frame.get().wrapping_add(1));
     s.orb.begin_view(cx.system_reduced_motion());
     s.activity
         .begin_view(cx.is_reduced_motion() || cx.system_reduced_motion());
@@ -2178,6 +2179,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .color(c.text)
                         .placeholder(format!("Message {composer_title}"), c.muted)
                         .on_edit(|s: &mut State| &mut s.editor)
+                        .on_input_paste(composer_files::paste_image)
                         .on_input_key(|s: &mut State, ev, tx| {
                             if composer_commands::on_input_key(s, ev, tx) { return true; }
                             if ev.is_command('s') && !s.embedded && !ev.mods.shift && !ev.mods.alt {

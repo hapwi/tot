@@ -1,0 +1,215 @@
+use super::*;
+use serde_json::json;
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+
+pub(crate) struct Fixture {
+    pub endpoint: String,
+    stop: mpsc::Sender<()>,
+    worker: Option<thread::JoinHandle<()>>,
+    updated: Arc<AtomicBool>,
+}
+
+impl Fixture {
+    pub fn start() -> Self {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.local_addr().unwrap());
+        server.set_nonblocking(true).unwrap();
+        let (stop, signal) = mpsc::channel();
+        let updated = Arc::new(AtomicBool::new(false));
+        let updated_for_server = updated.clone();
+        let worker = thread::spawn(move || {
+            loop {
+                if let Ok((stream, _)) = server.accept() {
+                    respond(stream, updated_for_server.load(Ordering::Relaxed));
+                }
+                if signal.recv_timeout(Duration::from_millis(2)).is_ok() {
+                    break;
+                }
+            }
+        });
+        Self {
+            endpoint,
+            stop,
+            worker: Some(worker),
+            updated,
+        }
+    }
+
+    pub fn update_file(&self) {
+        self.updated.store(true, Ordering::Relaxed);
+    }
+
+    pub fn client(&self) -> WorkAreaClient {
+        // Use loopback transport for the test only. Exercise paired request/response
+        // headers exactly as production does over its required HTTPS transport.
+        let mut client = WorkAreaClient::new(&self.endpoint, "", "", None).unwrap();
+        client.request_origin = "https://paired.example".into();
+        client.instance = "test-instance".into();
+        client.token = "test-token".into();
+        client
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+fn respond(mut stream: TcpStream, updated: bool) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let mut input = BufReader::new(&mut stream);
+    let mut request = String::new();
+    if input.read_line(&mut request).is_err() {
+        return;
+    }
+    let Some(target) = request.split_whitespace().nth(1) else {
+        return;
+    };
+    let mut headers = String::new();
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+            break;
+        }
+        headers.push_str(&line);
+    }
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    if input.read_exact(&mut body).is_err() {
+        return;
+    }
+    let paired = [
+        "origin: https://paired.example",
+        "authorization: Bearer test-token",
+        "x-tot-instance: test-instance",
+    ]
+    .iter()
+    .all(|header| headers.contains(header));
+    let detail = json!({
+        "number":17, "title":"Local fixture PR", "status":"open", "canWrite":true,
+        "headSha":"fixture-head", "changedFiles":1,
+        "files":[{"path":"src/first.rs","additions":1}],
+    });
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut status = "200 OK";
+    let mut mime = "application/json";
+    let mut instance = "test-instance";
+    let mut extra = "";
+    let result = match path {
+        "/api/workbench/brief" if paired => json!({
+            "title":"Demo", "outputs":[{"id":"visual&id","title":"Demo report"}]
+        }).to_string(),
+        "/api/artifact" if paired && query == "id=visual%26id" => {
+            mime = "text/html; charset=utf-8";
+            "<h1>Private report</h1>".into()
+        }
+        "/api/artifact" if paired && query == "id=wrong-instance" => {
+            mime = "text/html; charset=utf-8";
+            instance = "other-instance";
+            "<h1>Other host</h1>".into()
+        }
+        "/api/artifact" if paired && query == "id=redirect" => {
+            status = "302 Found";
+            extra = "Location: /api/artifact?id=visual%26id\r\n";
+            String::new()
+        }
+        "/api/workbench/github/pull-requests" => json!({"pullRequests":[detail]}).to_string(),
+        "/api/workbench/github/pull-request" => detail.to_string(),
+        "/api/workbench/github/pull-request/action" if paired && serde_json::from_slice::<Value>(&body)
+            .is_ok_and(|body| body == json!({"action":"comment","body":"Verified\nlocally","projectId":"demo","number":17}))
+            => detail.to_string(),
+        "/api/workbench/files" if query.contains("path=src") => json!({"entries":[
+            {"name":"first.rs","path":"src/first.rs","kind":"file"},
+            {"name":"second.rs","path":"src/second.rs","kind":"file"},
+            {"name":"guide.md","path":"src/guide.md","kind":"file"},
+        ]}).to_string(),
+        "/api/workbench/files" => json!({"entries":[{"name":"src","path":"src","kind":"directory"}]}).to_string(),
+        "/api/workbench/file" if query.contains("guide.md") => json!({
+            "kind":"text", "text":"[Inspect line](first.rs#L70)\n\n<img src=\"diagram.svg\" alt=\"Diagram\">"
+        }).to_string(),
+        "/api/workbench/file" => {
+            let mut text = "pub fn fixture() {}\n".repeat(100);
+            if updated { text.push_str("// live refresh update"); }
+            json!({"kind":"text","text":text}).to_string()
+        }
+        "/api/workbench/content" if paired && query.contains("src%2Fdiagram.svg") => {
+            mime = "image/svg+xml";
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>"#.into()
+        }
+        "/api/workbench/live-pages" => "[]".into(),
+        "/api/workbench/github/pull-request/diff" => json!({"patch":
+            "diff --git a/src/first.rs b/src/first.rs\n--- a/src/first.rs\n+++ b/src/first.rs\n@@ -0,0 +1 @@\n+added\n"
+        }).to_string(),
+        "/api/artifact" | "/api/workbench/github/pull-request/action" => {
+            status = "403 Forbidden";
+            json!({"error":"This fixture requires the expected pairing and request."}).to_string()
+        }
+        _ => "{}".into(),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nx-tot-instance: {instance}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{result}",
+        result.len()
+    );
+}
+
+#[test]
+fn project_parity_artifact_rejects_unauthorized_identity_mismatch_and_redirect() {
+    let fixture = Fixture::start();
+    let client = fixture.client();
+    assert!(client.artifact_document("visual&id").is_ok());
+    assert_eq!(
+        client.artifact_document("wrong-instance").unwrap_err(),
+        "The host identity changed. Reconnect to Tot."
+    );
+    assert!(
+        client
+            .artifact_document("redirect")
+            .unwrap_err()
+            .contains("302")
+    );
+    let unpaired = WorkAreaClient::new(&fixture.endpoint, "", "", None).unwrap();
+    assert!(unpaired.artifact_document("visual&id").is_err());
+}
+
+#[test]
+fn project_parity_avatar_urls_allow_only_github_https_avatar_hosts() {
+    for safe in [
+        "https://avatars.githubusercontent.com/u/1?v=4",
+        "https://github.com/octocat.png?size=64",
+        "https://github.com/identicons/octocat.png",
+    ] {
+        assert!(github_avatar_url(safe).is_some());
+    }
+    for unsafe_url in [
+        "http://github.com/octocat.png",
+        "https://evil.example/octocat.png",
+        "https://github.com:8443/octocat.png",
+        "https://token@github.com/octocat.png",
+        "https://github.com/octocat",
+        "https://avatars.githubusercontent.com.evil.example/a",
+    ] {
+        assert!(github_avatar_url(unsafe_url).is_none(), "{unsafe_url}");
+    }
+}

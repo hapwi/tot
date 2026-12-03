@@ -10,6 +10,8 @@ use rune::{Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx,
 use std::cell::{Cell, RefCell};
 
 mod controls;
+mod device;
+mod device_channel;
 mod library;
 use controls::{Panel, Viewport};
 use library::{Library, Page};
@@ -141,6 +143,10 @@ pub(crate) struct Tab {
     floating: bool,
     zoom: usize,
     viewport: Viewport,
+    artifact: Option<(String, String)>,
+    local_id: uuid::Uuid,
+    binding: Option<device::Binding>,
+    human_at: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
     appearance: PageAppearance,
     error: Option<String>,
@@ -149,7 +155,7 @@ pub(crate) struct Tab {
 impl Tab {
     /// Whether this page shows Tot's start page instead of a website.
     pub(crate) fn blank(&self) -> bool {
-        self.url == HOME || self.url.is_empty()
+        self.artifact.is_none() && (self.url == HOME || self.url.is_empty())
     }
     /// The strip label: the page's own title, else its host, else "New tab".
     pub(crate) fn label(&self) -> String {
@@ -194,6 +200,7 @@ pub struct Browser {
     engine: Option<Engine>,
     generation: u64,
     rect: Option<[f32; 4]>,
+    panel_rect: Option<[f32; 4]>,
     scale: f32,
     shown: Option<(TabId, [i32; 4], [Option<[i32; 4]>; 2])>,
     opened: Vec<TabId>,
@@ -216,6 +223,7 @@ pub struct Browser {
     notice: Option<String>,
     /// Window-point rect of Rune UI floating over the page (Mini Chat).
     occluder: Cell<Option<[f32; 4]>>,
+    device: device::Device,
 }
 
 impl Default for Browser {
@@ -298,6 +306,7 @@ impl Browser {
             engine: None,
             generation: 0,
             rect: None,
+            panel_rect: None,
             scale: 1.,
             shown: None,
             opened: vec![],
@@ -319,6 +328,7 @@ impl Browser {
             viewport_height: TextEdit::new(""),
             notice: None,
             occluder: Cell::new(None),
+            device: device::Device::default(),
         }
     }
     fn tab(&self) -> Option<&Tab> {
@@ -345,16 +355,26 @@ impl Browser {
         self.insert_tab(next_tab_id(), resolve(url));
     }
     fn insert_tab(&mut self, id: TabId, url: String) {
-        EMPTIED.with(|e| e.set(false));
         self.dismiss_panel();
+        self.add_tab(id, url);
+        self.active = self.tabs.len() - 1;
+        self.sync_address();
+    }
+    fn add_tab(&mut self, id: TabId, url: String) {
+        EMPTIED.with(|e| e.set(false));
         self.tabs.push(Tab {
             id, url, title: String::new(), loading: true, back: false, forward: false,
             zoom: controls::DEFAULT_ZOOM, viewport: Viewport::Fit, error: None, floating: false,
+            artifact: None, local_id: uuid::Uuid::new_v4(), binding: None, human_at: None,
             #[cfg(target_os = "macos")]
             appearance: PageAppearance::System,
         });
-        self.active = self.tabs.len() - 1;
-        self.sync_address();
+    }
+    pub fn open_project_artifact(&mut self, title: String, html: String) {
+        self.insert_tab(next_tab_id(), HOME.into());
+        let tab = &mut self.tabs[self.active];
+        tab.title = title.clone();
+        tab.artifact = Some((title, html));
     }
     pub fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
@@ -364,6 +384,7 @@ impl Browser {
             self.dismiss_panel();
         }
         let tab = self.tabs.remove(index);
+        self.device.tab_closed(&tab);
         self.opened.retain(|id| *id != tab.id);
         self.send(Cmd::Close { id: tab.id });
         if self.active > index || self.active >= self.tabs.len() {
@@ -403,6 +424,8 @@ impl Browser {
         if self.tabs.is_empty() {
             return self.new_tab(&url);
         }
+        if self.tabs[self.active].artifact.is_some() { return; }
+        self.human_control(self.active);
         let tab = &mut self.tabs[self.active];
         tab.url = url.clone();
         tab.title.clear();
@@ -418,13 +441,16 @@ impl Browser {
             self.send(cmd(t.id));
         }
     }
-    pub fn back(&self) {
+    pub fn back(&mut self) {
+        self.human_control(self.active);
         self.on_active(|id| Cmd::Back { id });
     }
-    pub fn forward(&self) {
+    pub fn forward(&mut self) {
+        self.human_control(self.active);
         self.on_active(|id| Cmd::Forward { id });
     }
-    pub fn reload(&self) {
+    pub fn reload(&mut self) {
+        self.human_control(self.active);
         self.on_active(|id| Cmd::Reload { id, hard: false });
     }
     /// Rune UI over the page in window points, or `None` when nothing floats over it.
@@ -433,6 +459,14 @@ impl Browser {
     }
     pub(crate) fn occluder(&self) -> Option<[f32; 4]> {
         self.occluder.get()
+    }
+    /// A work-area receipt confirms the mounted native page after layout.
+    pub(crate) fn preview_presented(&self, id: TabId) -> Result<bool, String> {
+        if let Some(reason) = self.error.as_ref().or_else(|| self.tabs.iter()
+            .find(|t| t.id == id).and_then(|t| t.error.as_ref())) {
+            return Err(reason.clone());
+        }
+        Ok(self.shown.as_ref().is_some_and(|(shown, _, _)| *shown == id))
     }
     /// Ctrl+Tab from inside web content, for the Work area to cycle its whole strip.
     pub fn take_cycle(&mut self) -> Option<bool> {
@@ -464,7 +498,8 @@ impl Browser {
             self.new_tab(HOME);
             changed = true;
         }
-        if visible && self.engine.is_none() && !self.tabs.is_empty() {
+        let background = self.tabs.iter().any(|tab| tab.binding.is_some());
+        if (visible || background) && self.engine.is_none() && !self.tabs.is_empty() {
             match (capability(), &window, wake) {
                 (Capability::Unsupported(reason), ..) => {
                     changed |= self.error.as_ref() != Some(&reason);
@@ -491,7 +526,15 @@ impl Browser {
         }
         for tab in &self.tabs {
             if !self.opened.contains(&tab.id) {
-                self.send(Cmd::Open { id: tab.id, url: tab.url.clone() });
+                if let Some((_, html)) = &tab.artifact {
+                    self.send(Cmd::OpenArtifact { id: tab.id, html: html.clone() });
+                } else {
+                    self.send(Cmd::Open { id: tab.id, url: tab.url.clone() });
+                }
+                if tab.binding.is_some() {
+                    let (w, h) = tab.viewport.dimensions().unwrap_or((800., 600.));
+                    self.send(Cmd::ParkSize { id: tab.id, size: self.physical_viewport(w as u16, h as u16) });
+                }
                 if tab.zoom != controls::DEFAULT_ZOOM {
                     self.send(Cmd::Zoom { id: tab.id, factor: controls::ZOOM[tab.zoom] });
                 }
@@ -544,12 +587,16 @@ impl Browser {
         }
         match event {
             Event::Url { id, url } => {
+                if find(&mut self.tabs, id).is_some_and(|t| t.artifact.is_some()) { return; }
                 if active == Some(id) && self.panel == Some(Panel::Annotate)
                     && self.tab().is_some_and(|tab| tab.url != url)
                 {
                     self.dismiss_panel();
                 }
                 if let Some(t) = find(&mut self.tabs, id) {
+                    if t.url != url && let Some(binding) = &mut t.binding {
+                        binding.invalidate_observation();
+                    }
                     t.url = url;
                 }
                 self.error = None;
@@ -559,6 +606,7 @@ impl Browser {
             }
             Event::Title { id, title } => {
                 if let Some(t) = find(&mut self.tabs, id) {
+                    if t.artifact.is_some() { return; }
                     t.title = title;
                     if !t.title.trim().is_empty()
                         && let Some(page) = Page::new(&t.url, &t.title)
@@ -575,9 +623,10 @@ impl Browser {
                         t.error = None;
                     }
                 }
+                self.device_navigation_event(id, Some(loading));
             }
             Event::Visited { id } => {
-                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none()) {
+                if let Some(tab) = find(&mut self.tabs, id).filter(|t| t.error.is_none() && t.artifact.is_none()) {
                     if let Some(page) = Page::new(&tab.url, &tab.title) {
                         if self.library.remember(page) {
                             self.save_library();
@@ -605,6 +654,10 @@ impl Browser {
             }
             Event::ReturnFloat { id } => self.send(Cmd::Float { id, active: false }),
             Event::AnnotationImage { request, bytes } => {
+                if request & device::DEVICE_CAPTURE != 0 {
+                    self.finish_device_capture(request & !device::DEVICE_CAPTURE, bytes);
+                    return;
+                }
                 if self.annotation_pending.as_ref().is_some_and(|pending| pending.request == request) {
                     let pending = self.annotation_pending.take().unwrap();
                     match bytes {
@@ -622,11 +675,18 @@ impl Browser {
                 else { self.send(Cmd::ClearFloatVideo { id }); }
             }
             Event::Shortcut(s) => self.pending_shortcuts.push_back(s),
+            Event::HumanInput { id } => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    self.human_control(index);
+                }
+            }
+            Event::DeviceAction { request, result } => self.finish_device_action(request, result),
             Event::Failed { id, error } => {
                 if let Some(t) = find(&mut self.tabs, id) {
                     t.error = Some(error);
                     t.loading = false;
                 }
+                self.device_navigation_event(id, None);
             }
             Event::Notice(message) => self.notice = Some(message),
             Event::Stopped(error) => self.error = Some(error),
@@ -635,6 +695,10 @@ impl Browser {
 
     /// Applies a shortcut; `tx` focuses the address field.
     pub(crate) fn shortcut(&mut self, s: Shortcut, tx: &mut Tx) {
+        if self.tab().is_some_and(|t| t.artifact.is_some())
+            && !matches!(s, Shortcut::NewTab | Shortcut::CloseTab | Shortcut::MiniChat | Shortcut::ExpandWorkArea | Shortcut::NextTab | Shortcut::PreviousTab) {
+            return;
+        }
         match s {
             Shortcut::Address => {
                 self.send(Cmd::FocusParent);
@@ -647,7 +711,10 @@ impl Browser {
             }
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Reload => self.reload(),
-            Shortcut::HardReload => self.on_active(|id| Cmd::Reload { id, hard: true }),
+            Shortcut::HardReload => {
+                self.human_control(self.active);
+                self.on_active(|id| Cmd::Reload { id, hard: true });
+            }
             Shortcut::ZoomIn => self.adjust_zoom(1),
             Shortcut::ZoomOut => self.adjust_zoom(-1),
             Shortcut::ResetZoom => self.set_zoom(controls::DEFAULT_ZOOM),
@@ -697,8 +764,6 @@ impl Browser {
             _ if key.is_command('0') => Shortcut::ResetZoom,
             _ if key.is_command('[') => Shortcut::Back,
             _ if key.is_command(']') => Shortcut::Forward,
-            Key::Left if m.alt && !m.cmd => Shortcut::Back,
-            Key::Right if m.alt && !m.cmd => Shortcut::Forward,
             Key::Tab if m.ctrl && m.shift => Shortcut::PreviousTab,
             Key::Tab if m.ctrl => Shortcut::NextTab,
             _ => return false,
@@ -898,6 +963,7 @@ fn start_page<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[
 /// in the Work area's single strip; `live` lists detected dev servers for the start page.
 pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[LivePage], c: &ThemeColors) -> El {
     let active = b.tab();
+    let artifact = active.and_then(|tab| tab.artifact.as_ref());
     let loading = active.is_some_and(|t| t.loading && !t.blank());
     let has = active.is_some();
     let history = row()
@@ -928,6 +994,7 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
             move |s: &mut S| {
                 let browser = get(s);
                 if loading {
+                    browser.human_control(browser.active);
                     browser.on_active(|id| Cmd::Stop { id });
                 } else {
                     browser.reload();
@@ -937,6 +1004,12 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
         .child(address(b, get, c, false))
         .children(controls::page_actions(b, get, c))
         .child(tool("browser-more", "More browser controls", &controls::MORE, has, c, move |s: &mut S| get(s).toggle_menu()));
+    let toolbar = if let Some((title, _)) = artifact {
+        row().w_full().min_h(44.).px(12.).items_center().border_sides([0., 0., 1., 0.], c.edge_soft)
+            .child(text(title).font(HEADING).color(c.text).single_line())
+    } else if let Some(label) = b.device_control_label() {
+        toolbar.child(controls::button("browser-device-control", label, true, c, move |s: &mut S, _| get(s).toggle_device_control()))
+    } else { toolbar };
 
     let body = if active.is_none_or(Tab::blank) {
         start_page(b, get, live, c)
@@ -964,11 +1037,12 @@ pub fn view<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, live: &[Li
                     .child(controls::button("browser-retry", "Try again", true, c, move |s: &mut S, _| get(s).retry())),
             );
         }
-        match (width, height) {
+        let body = match (width, height) {
             (Some(width), Some(height)) => col().w_full().grow(1.).min_h(0.).center().fill(c.well).padding(10.)
                 .child(col().w_full().max_w(width).grow(1.).max_h(height).min_h(0.).child(viewport)),
             _ => viewport,
-        }
+        };
+        col().w_full().grow(1.).min_h(0.).on_layout(move |s: &mut S, rect| get(s).panel_rect = Some(rect)).child(body)
     };
 
     let mut shell = col().key("browser").w_full().h_full().min_h(0.).child(toolbar);

@@ -1,0 +1,613 @@
+use super::{Browser, Capability, HOME, Tab, Viewport, capability, device_channel::{Channel, Incoming, Session}};
+use crate::{browser_engine::{Cmd, TabId, next_tab_id, safe_action::PageAction}, host::Host};
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+const TAB_LIMIT: usize = 128;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Key {
+    thread_id: String,
+    tab_id: String,
+}
+
+impl Key {
+    fn from_json(value: &Value) -> Option<Self> {
+        let key: Self = serde_json::from_value(value.clone()).ok()?;
+        (identifier(&key.thread_id) && identifier(&key.tab_id)).then_some(key)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Control { Idle, Tot, You }
+impl Control {
+    fn wire(self) -> Value {
+        match self { Self::Idle => Value::Null, Self::Tot => json!("tot"), Self::You => json!("you") }
+    }
+}
+
+pub(super) struct Binding {
+    key: Key,
+    control: Control,
+    revision: u64,
+    returned: bool,
+    release: Option<String>,
+    active_at: Option<Instant>,
+    observation_scope: uuid::Uuid,
+}
+
+impl Binding {
+    pub(super) fn invalidate_observation(&mut self) {
+        self.observation_scope = uuid::Uuid::new_v4();
+    }
+
+    fn new(key: Key, reserve: bool) -> Self {
+        Self {
+            key, control: if reserve { Control::Tot } else { Control::Idle },
+            revision: 0, returned: false, release: None, active_at: None, observation_scope: uuid::Uuid::new_v4(),
+        }
+    }
+    fn report(&self, kind: &str, local_id: uuid::Uuid) -> Value {
+        json!({
+            "type": kind, "threadId": self.key.thread_id, "tabId": self.key.tab_id,
+            "localTabId": local_id.to_string(), "controlledBy": self.control.wire(),
+            "controlRevision": self.revision, "returnedToTot": self.returned,
+        })
+    }
+    fn change_control(&mut self, control: Control) {
+        if self.control != control {
+            self.returned = self.control == Control::You && control == Control::Tot;
+            self.revision += 1;
+            self.control = control;
+            self.invalidate_observation();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Device {
+    channel: Option<Channel>,
+    client_id: Option<String>,
+    session: Option<Session>,
+    reveal: bool,
+    request: u64,
+    pending: Vec<Pending>,
+}
+struct Pending {
+    request: u64,
+    request_id: String,
+    id: TabId,
+    key: Key,
+    revision: u64,
+    session: Session,
+    deadline: Instant,
+    navigation: Option<bool>,
+    capture: Option<String>,
+    observation: Option<(String, Value)>,
+}
+pub(super) const DEVICE_CAPTURE: u64 = 1 << 63;
+
+fn identifier(value: &str) -> bool { !value.is_empty() && value.len() < 500 }
+fn safe_url(url: &str) -> Option<String> {
+    if url == HOME { return Some(HOME.into()); }
+    if url.len() > 16_384 || url.trim() != url || url.contains(char::is_control) { return None; }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    (matches!(parsed.scheme(), "http" | "https") && parsed.has_host()
+        && parsed.username().is_empty() && parsed.password().is_none()).then(|| parsed.to_string())
+}
+fn page_url(tab: &Tab) -> String { safe_url(&tab.url).unwrap_or_else(|| HOME.into()) }
+fn local_id(value: &Value) -> Option<uuid::Uuid> {
+    value.as_str().and_then(|s| uuid::Uuid::parse_str(s).ok())
+}
+fn reply(session: &Session, id: &str, result: Value) {
+    session.send(json!({ "type": "managed-tabs", "requestId": id, "result": result }));
+}
+fn fail(code: &str) -> Value { json!({ "error": code }) }
+
+impl Device {
+    pub(super) fn tab_closed(&mut self, tab: &Tab) {
+        if let (Some(session), Some(binding)) = (&self.session, &tab.binding) {
+            session.send(binding.report("closed", tab.local_id));
+        }
+    }
+}
+
+impl Browser {
+    pub fn start_device_browser(&mut self, host: Host, hosting_here: bool, wake: Option<rune::Waker>) {
+        if self.device.channel.is_none() && capability() == Capability::Embedded && !rune::is_headless() {
+            self.device.channel = Channel::start(host, hosting_here, wake);
+        }
+    }
+    pub fn browser_client_id(&self) -> Option<String> { self.device.client_id.clone() }
+    pub fn take_device_reveal(&mut self) -> bool { std::mem::take(&mut self.device.reveal) }
+
+    pub fn poll_device_browser(&mut self, window_visible: bool) -> bool {
+        let mut changed = false;
+        let now = Instant::now();
+        self.device.pending.retain(|pending| {
+            if !pending.session.live() { return false; }
+            if now >= pending.deadline {
+                reply(&pending.session, &pending.request_id, fail("failed"));
+                return false;
+            }
+            true
+        });
+        let mut drained = false;
+        for _ in 0..192 {
+            let Some(event) = self.device.channel.as_ref().and_then(|c| c.incoming.try_recv().ok()) else { break; };
+            match event {
+                Incoming::Registered(id) => {
+                    changed |= self.device.client_id.as_ref() != Some(&id);
+                    self.device.client_id = Some(id);
+                }
+                Incoming::Command(session, value) if session.live() => {
+                    // Apply already-queued human takeover events before accepting an
+                    // action, including when the native view owns keyboard focus.
+                    if !drained {
+                        let events = self.engine.as_ref().map(super::Engine::drain).unwrap_or_default();
+                        changed |= !events.is_empty();
+                        for event in events { self.apply(event); }
+                        drained = true;
+                    }
+                    self.device.session = Some(session.clone());
+                    changed |= self.device_command(&session, &value, window_visible);
+                }
+                Incoming::Command(..) => {}
+            }
+        }
+        changed
+    }
+
+    fn device_command(&mut self, session: &Session, message: &Value, window_visible: bool) -> bool {
+        match message["type"].as_str() {
+            Some("inventory") => {
+                for tab in &mut self.tabs {
+                    if let Some(binding) = &mut tab.binding {
+                        binding.invalidate_observation();
+                        session.send(binding.report("attached", tab.local_id));
+                    }
+                }
+                return false;
+            }
+            Some("manage-tabs") => {
+                let Some(request) = message["requestId"].as_str().filter(|s| identifier(s)) else { return false; };
+                if message["operation"] == "action" {
+                    self.device_action(session, request, message);
+                    return true;
+                }
+                let (status, changed) = self.manage_device_tabs(session, message, window_visible);
+                reply(session, request, status);
+                return changed;
+            }
+            Some("open" | "release-control" | "close") => {}
+            // This WebKit transport never consumes CDP, injected JS, or Chromium pointer frames.
+            _ => return false,
+        }
+        let Some(key) = Key::from_json(message) else { return false; };
+        let bound = self.tabs.iter().position(|tab| tab.binding.as_ref().is_some_and(|b| b.key == key));
+        if message["type"] == "open" {
+            return self.open_device_tab(session, message, key, bound);
+        }
+        let Some(index) = bound else { return false; };
+        let tab = &mut self.tabs[index];
+        let binding = tab.binding.as_mut().unwrap();
+        if message["type"] == "release-control" {
+            let Some(release) = message["releaseId"].as_str().filter(|s| identifier(s)) else { return false; };
+            if binding.release.as_deref() != Some(release) {
+                binding.release = Some(release.into());
+                if binding.control == Control::Tot { binding.change_control(Control::Idle); }
+                session.send(binding.report("control-changed", tab.local_id));
+            }
+            session.send(json!({ "type": "control-released", "threadId": key.thread_id, "tabId": key.tab_id, "releaseId": release }));
+            return true;
+        }
+        if binding.control != Control::You && !tab.floating && !self.device.pending.iter().any(|p| p.id == tab.id) {
+            self.close_tab(index);
+            return true;
+        }
+        false
+    }
+
+    fn open_device_tab(&mut self, session: &Session, message: &Value, key: Key, bound: Option<usize>) -> bool {
+        let error = |reason| session.send(json!({
+            "type": "error", "threadId": key.thread_id, "tabId": key.tab_id, "message": reason,
+        }));
+        let index = if !message["localTabId"].is_null() {
+            let index = local_id(&message["localTabId"]).and_then(|id| self.tabs.iter()
+                .position(|tab| tab.local_id == id && tab.artifact.is_none()));
+            let Some(index) = index else {
+                session.send(json!({ "type": "closed", "threadId": key.thread_id, "tabId": key.tab_id }));
+                return false;
+            };
+            if bound.is_some_and(|bound| bound != index) || self.tabs[index].binding.as_ref().is_some_and(|b| b.key != key) {
+                error("The browser tab binding changed.");
+                return false;
+            }
+            index
+        } else if let Some(index) = bound {
+            index
+        } else {
+            let url = if message["url"].is_null() { Some(HOME.into()) } else { message["url"].as_str().and_then(safe_url) };
+            let Some(url) = url else {
+                error("This browser can only open HTTP and HTTPS web addresses.");
+                return false;
+            };
+            if self.tabs.len() >= TAB_LIMIT {
+                error("Close an unused browser tab before opening a new one.");
+                return false;
+            }
+            self.add_tab(next_tab_id(), url);
+            self.tabs.len() - 1
+        };
+        let tab = &mut self.tabs[index];
+        let binding = tab.binding.get_or_insert_with(|| Binding::new(key, message["localTabId"].is_null()));
+        session.send(binding.report("attached", tab.local_id));
+        true
+    }
+
+    fn manage_device_tabs(&mut self, session: &Session, message: &Value, window_visible: bool) -> (Value, bool) {
+        let op = message["operation"].as_str().unwrap_or_default();
+        if op == "list" {
+            if self.tabs.len() > TAB_LIMIT { return (fail("failed"), false); }
+            let tabs: Vec<_> = self.tabs.iter().enumerate().filter(|(_, tab)| tab.artifact.is_none())
+                .map(|(i, tab)| json!({
+                    "localTabId": tab.local_id.to_string(), "url": page_url(tab),
+                    "selected": self.active == i, "binding": tab.binding.as_ref().map(|b| &b.key),
+                })).collect();
+            return (json!({ "tabs": tabs, "ownedTabCleanup": true }), false);
+        }
+        let Some(id) = local_id(&message["localTabId"]) else { return (fail("failed"), false); };
+        let Some(index) = self.tabs.iter().position(|tab| tab.local_id == id && tab.artifact.is_none()) else {
+            return (if op == "close" { json!({ "status": "already-closed" }) } else { fail("changed") }, false);
+        };
+        let tab = &self.tabs[index];
+        let binding = tab.binding.as_ref();
+        let pending = self.device.pending.iter().any(|p| p.id == tab.id);
+        let busy = pending || tab.floating || binding.is_some_and(|b| b.control == Control::You);
+        match op {
+            "close" => {
+                let expected_owner = &message["expectedOwner"];
+                if !expected_owner.is_null() {
+                    if binding.is_none_or(|b| Some(&b.key) != Key::from_json(expected_owner).as_ref()) {
+                        return (fail("changed"), false);
+                    }
+                } else if message["expectedUrl"].as_str() != Some(page_url(tab).as_str()) {
+                    return (fail("changed"), false);
+                }
+                if busy || binding.is_none() {
+                    return (fail("protected"), false);
+                }
+                self.close_tab(index);
+                (json!({ "status": "closed" }), true)
+            }
+            "reveal" | "resize" => {
+                if binding.is_none_or(|b| Some(&b.key) != Key::from_json(&message["binding"]).as_ref()) {
+                    return (fail("changed"), false);
+                }
+                if op == "reveal" {
+                    if !window_visible { return (fail("busy"), false); }
+                    let id = tab.id;
+                    if tab.floating { self.send(Cmd::Float { id, active: false }); }
+                    self.select(index);
+                    self.device.reveal = true;
+                    return (json!({ "status": "revealed" }), true);
+                }
+                if busy || binding.is_none_or(|b| b.control != Control::Tot) { return (fail("busy"), false); }
+                let viewport = &message["viewport"];
+                let size = if viewport.is_null() { Some(Viewport::Fit) } else {
+                    let dimensions = viewport["width"].as_u64().zip(viewport["height"].as_u64());
+                    dimensions.filter(|(w, h)| (240..=3840).contains(w) && (240..=3840).contains(h)
+                        && w * h <= 8_294_400).map(|(w,h)| Viewport::Custom(w as u16, h as u16))
+                };
+                let Some(viewport) = size else { return (fail("resize-failed"), false); };
+                let (width, height) = self.device_viewport(index, viewport);
+                let id = tab.id;
+                self.tabs[index].viewport = viewport;
+                self.send(Cmd::ParkSize { id, size: self.physical_viewport(width, height) });
+                (json!({ "status": "resized", "viewport": { "width": width, "height": height } }), true)
+            }
+            "claim" => {
+                let recent = |at: Instant| at.elapsed() < Duration::from_millis(1500);
+                if busy || tab.human_at.is_some_and(recent) || binding.is_some_and(|b| b.active_at.is_some_and(recent)) {
+                    return (fail("busy"), false);
+                }
+                let (Some(previous), Some(target)) = (Key::from_json(&message["previous"]), Key::from_json(&message["target"])) else {
+                    return (fail("changed"), false);
+                };
+                let Some(binding) = binding.filter(|b| b.key == previous) else { return (fail("changed"), false); };
+                if message["expectedUrl"].as_str() != Some(page_url(tab).as_str())
+                    || self.tabs.iter().enumerate().any(|(i, t)| i != index && t.binding.as_ref().is_some_and(|b| b.key == target)) {
+                    return (fail("changed"), false);
+                }
+                if previous == target {
+                    let binding = self.tabs[index].binding.as_mut().unwrap();
+                    binding.change_control(Control::Tot);
+                    session.send(binding.report("control-changed", id));
+                } else {
+                    session.send(binding.report("detached", id));
+                    let binding = Binding::new(target, true);
+                    session.send(binding.report("attached", id));
+                    self.tabs[index].binding = Some(binding);
+                }
+                (json!({ "status": "claimed" }), true)
+            }
+            _ => (fail("failed"), false),
+        }
+    }
+
+    pub(super) fn device_viewport(&self, index: usize, viewport: Viewport) -> (u16, u16) {
+        let fit = self.shown.filter(|(id, ..)| *id == self.tabs[index].id)
+            .and(self.panel_rect.map(|[_, _, w, h]| (w, h)));
+        let size = match (viewport.dimensions(), fit) {
+            (Some((w, h)), Some((fw, fh))) => (w.min(fw - 20.), h.min(fh - 20.)),
+            (Some(size), None) | (None, Some(size)) => size,
+            (None, None) => (800., 600.),
+        };
+        (size.0.round().clamp(1., 3840.) as u16, size.1.round().clamp(1., 3840.) as u16)
+    }
+    pub(super) fn physical_viewport(&self, width: u16, height: u16) -> [i32; 2] {
+        [(f32::from(width) * self.scale).round() as i32, (f32::from(height) * self.scale).round() as i32]
+    }
+
+    fn device_action(&mut self, session: &Session, request: &str, message: &Value) {
+        let Some(index) = local_id(&message["localTabId"]).and_then(|id| self.tabs.iter()
+            .position(|t| t.local_id == id && t.artifact.is_none())) else {
+            return reply(session, request, fail("changed"));
+        };
+        let tab = &self.tabs[index];
+        let Some(binding) = tab.binding.as_ref().filter(|b| Some(&b.key) == Key::from_json(&message["binding"]).as_ref()) else {
+            return reply(session, request, fail("changed"));
+        };
+        let op = message["action"].as_str().unwrap_or_default();
+        let Some(args) = message["input"].as_object() else { return reply(session, request, fail("failed")); };
+        let readonly = matches!(op, "status" | "snapshot" | "wait_for");
+        if !readonly && (binding.control != Control::Tot || tab.floating) {
+            return reply(session, request, fail("busy"));
+        }
+        if op == "status" {
+            return reply(session, request, json!({ "status": "acted", "data": self.device_status(index) }));
+        }
+        if self.device.pending.iter().any(|p| p.id == tab.id) || self.device.pending.len() >= 16 {
+            return reply(session, request, fail("busy"));
+        }
+        let id = tab.id;
+        if op == "navigate" {
+            if args.keys().any(|k| !matches!(k.as_str(), "url" | "reload" | "readiness" | "timeoutMs")) {
+                return reply(session, request, fail("unsupported"));
+            }
+            match (args.get("url").and_then(Value::as_str).and_then(safe_url), args.get("reload")) {
+                (Some(url), None) => {
+                    let tab = &mut self.tabs[index];
+                    tab.url = url.clone();
+                    tab.loading = true;
+                    tab.title.clear();
+                    tab.error = None;
+                    if self.active == index { self.sync_address(); }
+                    self.send(Cmd::DeviceNavigate { id, url: Some(url), live: session.guard() });
+                }
+                (None, Some(Value::Bool(true))) if !args.contains_key("url") => {
+                    if !self.opened.contains(&id) { return reply(session, request, fail("unavailable")); }
+                    self.tabs[index].loading = true;
+                    self.send(Cmd::DeviceNavigate { id, url: None, live: session.guard() });
+                }
+                _ => return reply(session, request, fail("failed")),
+            }
+            self.tabs[index].binding.as_mut().unwrap().active_at = Some(Instant::now());
+            // 'none' reports a dispatched navigation, never a completed load.
+            if args.get("readiness").and_then(Value::as_str) == Some("none") {
+                return reply(session, request, json!({ "status": "acted", "data": self.device_status(index) }));
+            }
+            self.queue_device_action(session, request, index, args.get("timeoutMs"), true);
+            return;
+        }
+        let Some(action) = PageAction::decode(op, args) else { return reply(session, request, fail("unsupported")); };
+        if tab.blank() && readonly {
+            let mut status = self.device_status(index);
+            status["visibleText"] = json!("");
+            status["accessibilityTree"] = json!("");
+            status["interactiveElements"] = json!([]);
+            if args.get("includeImage") == Some(&Value::Bool(true)) {
+                status["omitted"] = json!("Rune cannot capture its blank start page.");
+            }
+            status["matched"] = json!(op == "wait_for" && args.len() <= 2
+                && args.get("urlIncludes").and_then(Value::as_str).is_some_and(|needle| HOME.contains(needle))
+                && !args.contains_key("locator") && !args.contains_key("selector") && !args.contains_key("text"));
+            return reply(session, request, json!({ "status": "acted", "data": status }));
+        }
+        if !self.opened.contains(&id) || self.engine.is_none() || self.tabs[index].error.is_some() {
+            return reply(session, request, fail("unavailable"));
+        }
+        let url = page_url(tab);
+        let action = action.in_scope(binding.observation_scope);
+        let request = self.queue_device_action(session, request, index, args.get("timeoutMs"), false);
+        if op == "snapshot" && args.get("includeImage") == Some(&Value::Bool(true)) {
+            let pending = self.device.pending.last_mut().unwrap();
+            pending.capture = Some(url.clone());
+        }
+        if !readonly { self.tabs[index].binding.as_mut().unwrap().active_at = Some(Instant::now()); }
+        self.send(Cmd::DeviceAction { id, request, action, url, live: session.guard() });
+    }
+
+    fn queue_device_action(&mut self, session: &Session, request: &str, index: usize, timeout: Option<&Value>, navigation: bool) -> u64 {
+        let tab = &self.tabs[index];
+        let binding = tab.binding.as_ref().unwrap();
+        self.device.request += 1;
+        let request_key = self.device.request;
+        self.device.pending.push(Pending {
+            request: request_key, request_id: request.into(), id: tab.id, key: binding.key.clone(),
+            revision: binding.revision, session: session.clone(), deadline: Instant::now()
+                + Duration::from_millis(timeout.and_then(Value::as_u64).unwrap_or(if navigation { 15000 } else { 4000 }).clamp(1, 30000)),
+            navigation: navigation.then_some(false),
+            capture: None, observation: None,
+        });
+        request_key
+    }
+
+    pub(super) fn device_navigation_event(&mut self, id: TabId, event: Option<bool>) {
+        let Some(pending) = self.device.pending.iter_mut().find(|p| p.id == id && p.navigation.is_some())
+            else { return; };
+        match event {
+            Some(true) => pending.navigation = Some(true),
+            Some(false) if pending.navigation != Some(true) => {}
+            _ => {
+                let request = pending.request;
+                self.finish_device_action(request, event.map(|_| json!({})));
+            }
+        }
+    }
+
+    pub(super) fn finish_device_capture(&mut self, request: u64, bytes: Result<Vec<u8>, String>) {
+        let Some(pending) = self.device.pending.iter_mut().find(|p| p.request == request) else { return; };
+        let Some((url, mut observation)) = pending.observation.take() else { return; };
+        let current = self.tabs.iter().find(|t| t.id == pending.id).is_some_and(|t| page_url(t) == url);
+        if let Ok(bytes) = bytes && current && bytes.len() <= 2 * 1024 * 1024 {
+            observation["image"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+        } else {
+            observation["omitted"] = json!("Rune could not capture a current, size-bounded image of this tab.");
+        }
+        self.finish_device_action(request, Some(observation));
+    }
+
+    pub(super) fn finish_device_action(&mut self, request: u64, observation: Option<Value>) {
+        let Some(position) = self.device.pending.iter().position(|p| p.request == request) else { return; };
+        let mut pending = self.device.pending.swap_remove(position);
+        if !pending.session.live() || Instant::now() >= pending.deadline { return; }
+        let Some(index) = self.tabs.iter().position(|t| t.id == pending.id && t.binding.as_ref()
+            .is_some_and(|b| b.key == pending.key && b.revision == pending.revision)) else {
+            return reply(&pending.session, &pending.request_id, fail("changed"));
+        };
+        let Some(Value::Object(mut observed)) = observation else { return reply(&pending.session, &pending.request_id, fail("failed")); };
+        if let Some(url) = pending.capture.take() {
+            let tab = &self.tabs[index];
+            if tab.binding.as_ref().is_some_and(|b| b.control == Control::Tot) && !tab.floating && url == page_url(tab) {
+                let id = tab.id;
+                pending.observation = Some((url.clone(), Value::Object(observed)));
+                self.device.pending.push(pending);
+                self.send(Cmd::AttachAnnotation { id, url, request: request | DEVICE_CAPTURE });
+                return;
+            }
+            observed.insert("omitted".into(), json!("The tab changed or the user is controlling the page. No image was captured."));
+        }
+        if observed.contains_key("image") && self.tabs[index].binding.as_ref().is_none_or(|b| b.control != Control::Tot) {
+            return reply(&pending.session, &pending.request_id, fail("changed"));
+        }
+        let Value::Object(mut data) = self.device_status(index) else { unreachable!() };
+        data.extend(observed);
+        reply(&pending.session, &pending.request_id, json!({ "status": "acted", "data": data }));
+    }
+
+    fn device_status(&self, index: usize) -> Value {
+        let tab = &self.tabs[index];
+        let key = &tab.binding.as_ref().unwrap().key;
+        let url = page_url(tab);
+        let title = tab.title.chars().take(400).collect::<String>();
+        json!({
+            "available": true, "tabId": key.tab_id, "url": url,
+            "title": title, "loading": tab.loading,
+            "navStatus": { "_tag": if tab.error.is_some() { "LoadFailed" } else if tab.loading { "Loading" } else { "Success" }, "url": url, "title": title },
+            "tabs": [{ "tabId": key.tab_id, "url": url, "title": title }],
+            "profiles": [],
+        })
+    }
+
+    pub(super) fn human_control(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index) { tab.human_at = Some(Instant::now()); }
+        self.set_device_control(index, Control::You);
+    }
+    fn set_device_control(&mut self, index: usize, control: Control) {
+        let Some(tab) = self.tabs.get_mut(index) else { return; };
+        let Some(binding) = &mut tab.binding else { return; };
+        if binding.control == control { return; }
+        binding.change_control(control);
+        if let Some(session) = &self.device.session {
+            session.send(binding.report("control-changed", tab.local_id));
+        }
+    }
+    pub(super) fn device_control_label(&self) -> Option<&'static str> {
+        self.tab()?.binding.as_ref().and_then(|binding| match binding.control {
+            Control::Tot => Some("Take control"),
+            Control::You => Some("Hand back"),
+            Control::Idle => None,
+        })
+    }
+    pub(super) fn toggle_device_control(&mut self) {
+        match self.tab().and_then(|t| t.binding.as_ref()).map(|b| b.control) {
+            Some(Control::Tot) => self.human_control(self.active),
+            Some(Control::You) => self.set_device_control(self.active, Control::Tot),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_navigation_cannot_use_file_javascript_or_url_credentials() {
+        for input in ["file:///tmp/private", "javascript:alert(1)", "data:text/html,x",
+            "https://username:password@example.com", " https://example.com", "//example.com"] {
+            assert!(safe_url(input).is_none(), "{input}");
+        }
+        assert_eq!(safe_url("https://example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(safe_url(HOME).as_deref(), Some(HOME));
+    }
+
+    #[test]
+    fn device_tab_commands_preserve_local_identity_focus_and_ownership() {
+        let (session, outgoing) = Session::fixture();
+        let mut browser = Browser::new();
+        browser.new_tab("https://local.example/");
+        browser.open_project_artifact("Private brief".into(), "<p>Protected</p>".into());
+        browser.select(0);
+        let foreground = browser.tabs[0].id;
+        let open = json!({"type":"open", "threadId":"thread", "tabId":"agent", "url":"https://page.example/"});
+        assert!(browser.device_command(&session, &open, true));
+        let first: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(first["type"], "attached");
+        assert_eq!(browser.tab().unwrap().id, foreground);
+        let id = &first["localTabId"];
+        let key = json!({"threadId":"thread", "tabId":"agent"});
+
+        // Reconnecting an existing binding does not reload or duplicate the page.
+        assert!(browser.device_command(&session, &open, true));
+        let reattached: Value = serde_json::from_str(&outgoing.try_recv().unwrap()).unwrap();
+        assert_eq!(reattached["localTabId"], *id);
+        assert_eq!(browser.tabs.len(), 3);
+        let (list, _) = browser.manage_device_tabs(&session, &json!({"operation":"list"}), true);
+        assert_eq!(list["tabs"].as_array().unwrap().len(), 2);
+
+        let reveal = json!({"operation":"reveal", "localTabId":id, "binding":key});
+        assert_eq!(browser.manage_device_tabs(&session, &reveal, false).0["error"], "busy");
+        assert_eq!(browser.tab().unwrap().id, foreground);
+        assert_eq!(browser.manage_device_tabs(&session, &reveal, true).0["status"], "revealed");
+        assert!(browser.take_device_reveal());
+        assert_eq!(browser.tab().unwrap().local_id.to_string(), id.as_str().unwrap());
+        let resize = json!({"operation":"resize", "localTabId":id, "binding":key, "viewport":{"width":375,"height":667}});
+        assert_eq!(browser.manage_device_tabs(&session, &resize, true).0["viewport"]["width"], 375);
+        browser.human_control(browser.active);
+        assert_eq!(browser.manage_device_tabs(&session, &resize, true).0["error"], "busy");
+        assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
+            "expectedOwner":{"threadId":"other","tabId":"agent"}, "expectedUrl":"https://page.example/"}), true).0["error"], "changed");
+        assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
+            "expectedOwner":key, "expectedUrl":"https://page.example/"}), true).0["error"], "protected");
+        assert_eq!(browser.tabs.len(), 3);
+
+        browser.toggle_device_control();
+        // Model an idle page after the user's last input, without sleeping the test.
+        browser.tabs[browser.active].human_at = None;
+        let target = json!({"threadId":"next-thread", "tabId":"claimed"});
+        let mut claim = json!({"operation":"claim", "localTabId":id, "previous":key, "target":target,
+            "expectedUrl":"https://previous.example/"});
+        assert_eq!(browser.manage_device_tabs(&session, &claim, true).0["error"], "changed");
+        claim["expectedUrl"] = json!("https://page.example/");
+        assert_eq!(browser.manage_device_tabs(&session, &claim, true).0["status"], "claimed");
+        assert_eq!(browser.manage_device_tabs(&session, &reveal, true).0["error"], "changed");
+        assert_eq!(browser.manage_device_tabs(&session, &json!({"operation":"close", "localTabId":id,
+            "expectedOwner":target, "expectedUrl":"https://page.example/"}), true).0["status"], "closed");
+        assert_eq!(browser.tabs.len(), 2);
+    }
+}

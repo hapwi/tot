@@ -20,10 +20,9 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 export const sendProjectMessage = Effect.fn("ThreadMessageIntake.sendProjectMessage")(function* (
   input: OrchestrationV2ThreadSendInput,
 ) {
-  const threads = yield* ThreadManagement.ThreadManagementService;
-  const { run, delivery } = yield* threads.sendToThread({
+  const { run, delivery } = yield* sendToThread({
     ...input,
-    attachments: [],
+    attachments: input.attachments ?? [],
     createdBy: input.senderThreadId === undefined ? "user" : "agent",
     creationSource: input.senderThreadId === undefined ? "server" : "mcp",
   });

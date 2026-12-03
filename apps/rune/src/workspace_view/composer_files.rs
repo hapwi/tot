@@ -47,8 +47,17 @@ pub(crate) fn send_ready(s: &State) -> bool {
     (!text.is_empty() || files) && text.chars().count() <= 20000
 }
 
-/// The composer's Attach control, which opens the system picker for several files at once.
-/// Routes without host support for attachments (worker follow-ups) get none.
+/// Stage the image separately and let Rune insert the plain text with native caret and undo.
+pub(crate) fn paste_image(s: &mut State, content: &rune::ClipboardContent, _: &mut rune::Tx) -> bool {
+    if s.accepts_attachments() && let Some(image) = content.image() {
+        let page = s.page.clone();
+        s.attachment_note = s.attachments.add_png(page.clone(), "Pasted image.png", image.png().to_vec(), &s.host, s.wake.as_ref())
+            .map(|note| (page, note));
+    }
+    false
+}
+
+/// The composer's Attach control opens the system picker for several files at once.
 pub(crate) fn attach_button(s: &State, c: &Colors) -> Option<El> {
     if !s.accepts_attachments() {
         return None;

@@ -1844,6 +1844,57 @@ test("native worker controls pause, save Sol and resume the same thread without 
   ]);
 });
 
+test("worker attachment follow-ups bind ordered file-only input to the exact device and run across retry", async (t) => {
+  const f = fixture(t);
+  const threadId = "attachment-worker";
+  const first = nativeRun("file-run", threadId, "running");
+  const worker = nativeProjection({ thread: nativeThread(threadId, { projectId: "project" }), runs: [first] });
+  f.projections.set(threadId, worker);
+  bindActingFor(f.store, { environmentId: "native", threadId, runId: first.id, projectId: "project", originId: "input", route: "worker", dispatch: "accepted" });
+  for (const id of ["z", "a", "foreign"]) f.store.set(`photo:${id}`, {
+    id, name: `${id}.txt`, path: `${id}.bin`, type: "file", mimeType: "text/plain", sizeBytes: 3,
+    providerSessionId: "session", uploadedByDeviceId: id === "foreign" ? "another" : "device",
+    uploadedAt: Date.now(),
+  });
+  const input = { action: "follow-up", mode: "steer", clientRequestId: "request-files", threadId, runId: first.id, message: "", photos: ["z", "a"] };
+  const send = (value: unknown = input, deviceId = "device") =>
+    controlProjectWorker(f.chat, value, undefined, undefined, undefined, { deviceId });
+  const uploads: string[] = [];
+  t.mock.method(f.chat.rpc, "upload", async (photo: { id: string }, sessionId: string) => {
+    assert.equal(sessionId, "session");
+    uploads.push(photo.id);
+    if (uploads.length === 2) throw new Error("second upload interrupted");
+    return { id: `pending-${photo.id}`, type: "file", name: `${photo.id}.txt`, mimeType: "text/plain", sizeBytes: 3 };
+  });
+  const request = f.chat.rpc.request.bind(f.chat.rpc);
+  const commandIds: string[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, body: any) => {
+    if (method !== "orchestration.sendToThread") return request(method as never, body as never);
+    assert.equal(body.threadId, threadId);
+    assert.equal(body.projectId, "project");
+    assert.equal(body.targetRunId, first.id);
+    assert.equal(body.mode, "steer");
+    assert.equal(body.text, "");
+    assert.deepEqual(body.attachments.map((item: { id: string }) => item.id), ["pending-z", "pending-a"]);
+    commandIds.push(body.commandId);
+    return { threadId, messageId: body.messageId, runId: first.id, status: "running", delivery: "steered" };
+  });
+  await assert.rejects(controlProjectWorker(f.chat, input), /only go to the exact worker run/);
+  await assert.rejects(send({ ...input, runId: "stale" }), /moved to another run/);
+  await assert.rejects(send({ ...input, photos: ["z", "foreign"] }), /another device/);
+  await assert.rejects(send({ ...input, photos: ["z", "z"] }), /Attach at most/);
+  await assert.rejects(send(), /second upload interrupted/);
+  assert.deepEqual(commandIds, []);
+  await assert.rejects(send(input, "another"), /different message or attachment list/);
+  await assert.rejects(send({ ...input, photos: ["a", "z"] }), /different message or attachment list/);
+  await assert.rejects(send({ ...input, clientRequestId: "fresh" }), /already sent/);
+  const accepted = await send();
+  assert.deepEqual(await send(), accepted);
+  assert.deepEqual(uploads, ["z", "a", "z", "a"]);
+  assert.equal(commandIds.length, 1);
+  assert.equal(f.store.get(`worker-attachment-intake:${commandIds[0]}`)?.clientRequestId, "request-files");
+});
+
 test("an effort change confirms the pause before saving and resuming the same worker", async (t) => {
   const f = fixture(t);
   const threadId = "effort-worker";

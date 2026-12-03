@@ -1295,6 +1295,7 @@ const server = createServer(async (req, res) => {
             decodeURIComponent(String(req.headers["x-tot-file-name"] ?? "photo")),
             Buffer.concat(buffers),
             provider.active() ? provider.session()?.id : null,
+            access.device?.deviceId ?? null,
           ),
         );
       }
@@ -2625,7 +2626,9 @@ const server = createServer(async (req, res) => {
         return json(res, 200, result);
       }
       if (url.pathname === "/api/agent/native-control") {
-        const result = await controlProjectWorker(chatProvider, input);
+        const result = await controlProjectWorker(chatProvider, input, undefined, undefined, undefined, {
+          deviceId: access.device?.deviceId ?? null,
+        });
         if (input.action !== "read" && input.action !== "list") agentsCache = null;
         if (input.action === "stop" && result.status === "confirmed" &&
           "threadId" in result && typeof result.threadId === "string" &&
@@ -3145,6 +3148,10 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/agent") {
       const threadId = url.searchParams.get("threadId");
       const environmentId = url.searchParams.get("environmentId");
+      const itemId = url.searchParams.get("itemId");
+      const attachmentId = url.searchParams.get("attachmentId");
+      if (url.searchParams.has("attachmentId") && (!attachmentId || !itemId || itemId.length > 1000 || attachmentId.length > 256))
+        throw new Error("Select the exact conversation attachment.");
       const client = environmentId ? connections.workerEnvironmentClient(environmentId) : t3;
       if (!client) throw new Error("This worker computer is no longer connected.");
       if (
@@ -3163,7 +3170,7 @@ const server = createServer(async (req, res) => {
         threadId,
         url.searchParams.has("itemId")
           ? {
-              itemId: url.searchParams.get("itemId") ?? undefined,
+              itemId: itemId ?? undefined,
               textOffset: nonnegative("textOffset"),
             }
           : url.searchParams.get("window") === "recent"
@@ -3177,15 +3184,44 @@ const server = createServer(async (req, res) => {
       const projectVisible = client.catalog()?.projects.some((p) => p.id === data.thread.projectId);
       // Persona roots live in the host's private chat project, outside the project picker.
       const connection = client.connection();
+      const nativeEnvironment = client === t3 && connection?.owner === "tot" &&
+        connection.environmentId === store.get("chat-t3-runtime")?.environmentId
+        ? connection.environmentId : undefined;
       const personaVisible =
         !projectVisible &&
-        client === t3 &&
-        connection?.owner === "tot" &&
-        connection.environmentId === store.get("chat-t3-runtime")?.environmentId &&
+        nativeEnvironment !== undefined &&
         data.thread.projectId === chatProvider.session()?.projectId &&
         actAs.ownsThread(threadId);
-      if (!projectVisible && !personaVisible)
+      if (data.thread.threadId !== threadId || (!projectVisible && !personaVisible))
         throw new Error("This thread is no longer available in Tot’s connected projects.");
+      if (attachmentId) {
+        const attachment = data.items.find((item) => item.itemId === itemId)?.attachments
+          ?.find((file) => file.id === attachmentId);
+        if (!nativeEnvironment || !attachment)
+          return json(res, 404, { error: "This attachment is not in the selected conversation message." });
+        const { bytes, mimeType } = await chatProvider.rpc.readThreadAttachment(attachment, nativeEnvironment);
+        res.setHeader("content-type", mimeType);
+        res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+        res.setHeader("x-content-type-options", "nosniff");
+        if (attachment.type === "file") res.setHeader(
+          "content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(attachment.name)}`,
+        );
+        return res.end(bytes);
+      }
+      if (nativeEnvironment) {
+        data.items = data.items.map((item) => {
+          const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
+          return {
+            ...item,
+            ...(item.attachments?.length ? {
+              photos: item.attachments.map((file) => ({ ...file, threadId, itemId: item.itemId })),
+            } : {}),
+            ...(intake?.environmentId === nativeEnvironment && intake.threadId === threadId ? {
+              clientRequestId: intake.clientRequestId,
+            } : {}),
+          };
+        });
+      }
       if (client === t3) {
         for (const item of data.items)
           if (item.type === "assistant_message")

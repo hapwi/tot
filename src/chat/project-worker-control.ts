@@ -8,6 +8,7 @@ import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { rememberStoppedAgent, recordAgentResume } from "../job-control.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
+import { pendingPhotos } from "../photos.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { coordinatorEvent, nativeModelSelection, rootProviderFailure, type ChatProjection, type ChatRun, type ChatThread } from "./contracts.ts";
 import { recordedEffort } from "../shared/reasoning-effort.ts";
@@ -144,9 +145,15 @@ export async function controlProjectWorker(
   assertCurrent = () => {},
   botThreadId?: string,
   pauseOriginId?: string,
+  attachmentAccess?: { deviceId: string | null },
 ) {
   if (!isRecord(input)) throw new Error("Choose a supported worker action.");
   const { action, threadId, runId } = input;
+  const photoIds = input.photos;
+  if (photoIds !== undefined && (
+    !attachmentAccess || action !== "follow-up" || input.mode !== "steer" ||
+    input.modelSelection !== undefined || !Array.isArray(photoIds) || !photoIds.length
+  )) throw new Error("Attachments can only go to the exact worker run you are following up with.");
   const exactControl = action === "cancel-queued" || action === "stop";
   if (exactControl ? botThreadId !== undefined :
     !["list", "read", "wait-for-reset", "pause", "set-model", "resume", "follow-up"].includes(String(action)))
@@ -157,7 +164,7 @@ export async function controlProjectWorker(
   const current = () => {
     assertCurrent();
     if (
-      chat.session()?.epoch !== session.epoch ||
+      chat.session()?.id !== session.id || chat.session()?.epoch !== session.epoch ||
       rpc.runtime().environmentId !== environmentId ||
       ((exactControl || input.environmentId != null) && input.environmentId !== environmentId)
     )
@@ -326,10 +333,18 @@ export async function controlProjectWorker(
     deliveryMode !== "restart"
   )
     throw new Error("Choose auto, steer or restart for this follow-up.");
-  const request = JSON.stringify([input.message, input.modelSelection, deliveryMode]);
+  const request = JSON.stringify([
+    input.message, input.modelSelection, deliveryMode,
+    ...(photoIds === undefined ? [] : [session.id, session.epoch, attachmentAccess!.deviceId, photoIds]),
+  ]);
+  const followupCommand = `tot-worker-follow-up:${commandKey}`;
+  const intakeKey = `worker-attachment-intake:${followupCommand}` as const;
+  const intake = store.get(intakeKey);
+  if (intake && intake.identity !== request)
+    throw new Error("This follow-up ID already belongs to a different message or attachment list.");
   const followup = action === "follow-up" || action === "set-model" ? store.get(followupKey) : null;
   if (followup) {
-    if (followup.input !== request && (deliveryMode !== "auto" || followup.input !== JSON.stringify([input.message, input.modelSelection])))
+    if (followup.input !== request && (photoIds !== undefined || deliveryMode !== "auto" || followup.input !== JSON.stringify([input.message, input.modelSelection])))
       throw new Error("This follow-up ID already belongs to another message.");
     return followup.accepted;
   }
@@ -342,7 +357,6 @@ export async function controlProjectWorker(
     (run.id === runId || run.id === resumed.accepted.runId)
   )
     return resumed.accepted;
-  const followupCommand = `tot-worker-follow-up:${commandKey}`;
   const replay =
     (action === "follow-up" || action === "set-model") &&
     projection.messages.some((message) => message.id === followupCommand);
@@ -467,9 +481,10 @@ export async function controlProjectWorker(
     : typeof input.message === "string" ? input.message.trim() : "";
   if (
     action === "follow-up" &&
-    (!message || typeof input.clientRequestId !== "string" || !input.clientRequestId.trim())
+    ((!message && photoIds === undefined) || typeof input.clientRequestId !== "string" ||
+      !input.clientRequestId.trim() || (photoIds !== undefined && input.clientRequestId.length > 256))
   )
-    throw new Error("A follow-up needs its message and a stable clientRequestId.");
+    throw new Error("A follow-up needs text or attachments and a stable clientRequestId.");
   if (
     store
       .get("ordered-work")
@@ -555,7 +570,35 @@ export async function controlProjectWorker(
   if (handoff && (!requestedModel || (!active && !replay)))
     throw new Error("Choose a new model or effort for the exact active worker run.");
   const resumeWorker = action === "resume" || effortHandoff;
-  const mode = handoff ? "restart" : resumeWorker ? "auto" : "steer_or_start";
+  const mode = handoff ? "restart" : resumeWorker ? "auto" : photoIds !== undefined ? "steer" : "steer_or_start";
+  const attachments: NonNullable<ChatMessage["attachments"]> = [];
+  if (photoIds !== undefined) {
+    if (!active && !replay) throw new Error("That worker run finished. No attachments were sent.");
+    current();
+    const photos = store.transaction(() => {
+      const saved = store.get(intakeKey);
+      if (saved) {
+        if (saved.identity !== request) throw new Error("This follow-up's attachment list changed.");
+        return (photoIds as string[]).map((id) => {
+          const photo = store.get(`photo:${id}`);
+          if (!photo || photo.claimed !== commandId) throw new Error("The saved attachment binding changed.");
+          return photo;
+        });
+      }
+      const picked = pendingPhotos(store, photoIds, null, session.id);
+      if (picked.some((photo) => photo.uploadedByDeviceId !== attachmentAccess!.deviceId))
+        throw new Error("These files were uploaded by another device.");
+      store.set(intakeKey, { identity: request, threadId, environmentId, clientRequestId: input.clientRequestId as string });
+      for (const photo of picked)
+        store.set(`photo:${photo.id}`, { ...photo, claimed: commandId });
+      return picked;
+    });
+    for (const photo of photos) {
+      current();
+      attachments.push(await rpc.upload(photo, session.id, current));
+    }
+  }
+  current();
   const accepted = await rpc.request(
     "orchestration.sendToThread",
     {
@@ -573,9 +616,10 @@ export async function controlProjectWorker(
               .join("\n\n")
           : message,
       mode,
-      ...(handoff ? { targetRunId: runId } : {}),
+      ...(handoff || photoIds !== undefined ? { targetRunId: runId } : {}),
+      ...(attachments.length ? { attachments } : {}),
       ...(requestedModel ? { modelSelection: requestedModel } : {}),
-      ...(thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
+      ...(!attachmentAccess && thread.lineage.parentThreadId ? { senderThreadId: thread.lineage.parentThreadId } : {}),
       ...(resumeWorker
         ? {
             resumeRunId: runId,
@@ -587,7 +631,8 @@ export async function controlProjectWorker(
     },
     { mutation: true },
   );
-  if (accepted.threadId !== threadId || accepted.messageId !== commandId)
+  if (accepted.threadId !== threadId || accepted.messageId !== commandId ||
+    (photoIds !== undefined && (accepted.runId !== runId || accepted.delivery !== "steered")))
     throw new Error("The worker continuation could not be verified.");
   store.transaction(() => {
     if (action === "resume") {

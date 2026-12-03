@@ -31,6 +31,8 @@ pub struct AccessScopes {
     pub can_operate: bool,
     pub can_t3_connect: bool,
     pub can_manage_limits: bool,
+    pub can_control_browser: bool,
+    pub can_manage_work: bool,
     pub can_host_control: bool,
 }
 
@@ -44,6 +46,8 @@ impl AccessScopes {
                 can_operate: !has_token,
                 can_t3_connect: !has_token,
                 can_manage_limits: !has_token,
+                can_control_browser: !has_token,
+                can_manage_work: !has_token,
                 can_host_control: !has_token,
             },
             Some(list) => {
@@ -56,6 +60,8 @@ impl AccessScopes {
                     can_operate: has("agents:operate"),
                     can_t3_connect: has("t3:connect"),
                     can_manage_limits: full_control,
+                    can_control_browser: full_control,
+                    can_manage_work: has("work:manage"),
                     can_host_control: !has_token,
                 }
             }

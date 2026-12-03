@@ -2,8 +2,9 @@
 //! (list and in-app detail with the user's actions), and dev
 //! links. Each view stacks into one column in a narrow window.
 
+use super::avatars::{PullAvatars, login_source, person_source};
 use super::models::{
-    self, Brief, PullRequestAction, PullRequestDetail, PullRequestFilter, PullRequestSummary,
+    self, Brief, Person, PullRequestAction, PullRequestDetail, PullRequestFilter, PullRequestSummary,
     TimelineEntry, checks_status, checks_text, merge_blocked, merge_method_label, merge_rows,
     note_label, relative_time, review_label, sorted_checks, split_path, stage_label, status_label,
 };
@@ -14,7 +15,7 @@ use crate::{
     appearance::ThemeColors,
     work_area::{ProjectTab, WorkAreaState},
 };
-use rune::{Color, Cursor, El, Icon, ScrollSpec, TextStyle, col, el, icon, row, text, text_input};
+use rune::{Color, Cursor, El, Icon, Image, Key, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text, text_input};
 
 const TITLE: TextStyle = TextStyle::new(16., 600.).lh(22.);
 const SECTION: TextStyle = TextStyle::new(11., 600.).lh(15.);
@@ -235,13 +236,18 @@ fn initials(login: &str) -> El {
     )
 }
 
-fn avatar(login: Option<&str>, size: f32, c: &ThemeColors) -> El {
-    el().size(size, size)
+fn avatar(login: Option<&str>, image: Option<&Image>, size: f32, c: &ThemeColors) -> El {
+    let badge = el().size(size, size)
+        .min_w(size)
         .center()
         .radius(size / 2.)
         .fill(c.pill)
-        .border(1., c.edge_soft)
-        .child(initials(login.unwrap_or("?")).color(c.secondary))
+        .border(1., c.edge_soft);
+    if let Some(image) = image {
+        badge.clip_rounded(size / 2.).pixels_fit(image.pixels(), SurfaceFit::Fill)
+    } else {
+        badge.child(initials(login.unwrap_or("?")).color(c.secondary))
+    }
 }
 
 fn status_color(status: &str, c: &ThemeColors) -> Color {
@@ -410,15 +416,18 @@ pub fn brief_view<S: 'static>(
                 })),
         );
     }
-    body = brief_sections(body, tab_id, brief, &title, c, narrow, get_mut);
+    body = brief_sections(body, tab_id, brief, &title, extra.artifact_loading.as_deref(),
+        extra.artifact_error.as_deref(), c, narrow, get_mut);
     scroll(body)
 }
 
 fn brief_sections<S: 'static>(
     mut body: El,
-    _tab_id: u64,
+    tab_id: u64,
     brief: &Brief,
     title: &str,
+    artifact_loading: Option<&str>,
+    artifact_error: Option<&str>,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -605,6 +614,7 @@ fn brief_sections<S: 'static>(
         let mut list = col().w_full().gap(6.);
         for output in &brief.outputs {
             let id = output.id.clone();
+            let loading = artifact_loading == Some(id.as_str());
             list = list.child(
                 row()
                     .key(format!("brief-output-{}", output.id))
@@ -621,7 +631,7 @@ fn brief_sections<S: 'static>(
                     .focusable(true)
                     .role("button")
                     .label(format!("Open {}", output.title))
-                    .on_press(move |s: &mut S| get_mut(s).open_project_artifact(&id))
+                    .on_press(move |s: &mut S| get_mut(s).open_project_artifact(tab_id, &id))
                     .child(
                         txt(&output.title, BODY, c.text)
                             .single_line()
@@ -629,9 +639,13 @@ fn brief_sections<S: 'static>(
                             .min_w(0.),
                     )
                     .child(
-                        txt(relative_time(&output.created_at, now), META, c.muted).single_line(),
+                        txt(if loading { "Opening…".into() } else { relative_time(&output.created_at, now) },
+                            META, c.muted).single_line(),
                     ),
             );
+        }
+        if let Some(error) = artifact_error {
+            list = list.child(para(error, META, c.error).role("alert"));
         }
         body = body.child(
             col()
@@ -712,7 +726,7 @@ pub fn pull_requests_view<S: 'static>(
         );
     }
     match &p.extra.pull {
-        Some(pull) => pull_request_detail(tab_id, pull, c, narrow, get_mut),
+        Some(pull) => pull_request_detail(tab_id, pull, &p.extra.avatars, c, narrow, get_mut),
         None => pull_request_list(tab_id, p, c, narrow, get_mut),
     }
 }
@@ -820,7 +834,7 @@ fn pull_request_list<S: 'static>(
         } else {
             let now = models::now_secs();
             for pr in &found.pull_requests {
-                list = list.child(pull_request_row(tab_id, pr, now, c, narrow, get_mut));
+                list = list.child(pull_request_row(tab_id, pr, &p.extra.avatars, now, c, narrow, get_mut));
             }
             if found.has_more && pulls.limit < 100 {
                 list = list.child(el().w_full().px(6.).py(8.).child(button(
@@ -864,6 +878,7 @@ fn pull_request_list<S: 'static>(
 fn pull_request_row<S: 'static>(
     tab_id: u64,
     pr: &PullRequestSummary,
+    avatars: &PullAvatars,
     now: i64,
     c: &ThemeColors,
     narrow: bool,
@@ -886,7 +901,7 @@ fn pull_request_row<S: 'static>(
         .w_full()
         .gap(6.)
         .items_center()
-        .child(avatar(author, 16., c))
+        .child(avatar(author, avatars.get(person_source(pr.author.as_ref(), false)), 16., c))
         .child(
             txt(
                 format!(
@@ -948,6 +963,7 @@ fn pull_request_row<S: 'static>(
 fn pull_request_detail<S: 'static>(
     tab_id: u64,
     pull: &PullRequestState,
+    avatars: &PullAvatars,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -998,7 +1014,7 @@ fn pull_request_detail<S: 'static>(
             c,
             get_mut,
         ),
-        (Some(pr), _) => pull_request_overview(tab_id, pull, pr, c, narrow, get_mut),
+        (Some(pr), _) => pull_request_overview(tab_id, pull, pr, avatars, c, narrow, get_mut),
         (None, Some(error)) => error_state("pull-error", error, c, move |s: &mut S| {
             get_mut(s).load_pull_request(tab_id)
         }),
@@ -1022,6 +1038,7 @@ fn pull_request_overview<S: 'static>(
     tab_id: u64,
     pull: &PullRequestState,
     pr: &PullRequestDetail,
+    avatars: &PullAvatars,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
@@ -1046,7 +1063,7 @@ fn pull_request_overview<S: 'static>(
                 .child(status_icon(&summary.status, 13., c))
                 .child(txt(status_label(&summary.status), BADGE, status_fg)),
         )
-        .child(avatar(author, 18., c))
+        .child(avatar(author, avatars.get(person_source(summary.author.as_ref(), true)), 18., c))
         .child(txt(author.unwrap_or("Someone"), LABEL, c.text))
         .child(txt(
             format!(
@@ -1141,10 +1158,10 @@ fn pull_request_overview<S: 'static>(
         ));
     }
     let content = match pull.tab {
-        PullRequestTab::Conversation => conversation(tab_id, pull, pr, c, narrow, get_mut),
+        PullRequestTab::Conversation => conversation(tab_id, pull, pr, avatars, c, narrow, get_mut),
         PullRequestTab::Files => files(tab_id, pr, c, narrow, get_mut),
         PullRequestTab::Checks => checks(pr, c, get_mut),
-        PullRequestTab::Commits => commit_list(pr, c),
+        PullRequestTab::Commits => commit_list(pr, avatars, c),
     };
     scroll(
         scroll_body("pull-body", 820., narrow)
@@ -1157,7 +1174,8 @@ fn pull_request_overview<S: 'static>(
 
 fn comment_card(
     key: String,
-    login: Option<&str>,
+    person: Option<&Person>,
+    avatars: &PullAvatars,
     verb: &str,
     at: &str,
     body: &str,
@@ -1165,6 +1183,7 @@ fn comment_card(
     c: &ThemeColors,
     narrow: bool,
 ) -> El {
+    let login = person.map(|person| person.login.as_str());
     let now = models::now_secs();
     let text_body = if body.trim().is_empty() {
         txt("No description provided.", BODY, c.muted)
@@ -1193,7 +1212,7 @@ fn comment_card(
         .child(el().w_full().px(12.).py(9.).child(text_body));
     let mut line = row().key(key).w_full().gap(10.).items_start();
     if !narrow {
-        line = line.child(avatar(login, 28., c));
+        line = line.child(avatar(login, avatars.get(person_source(person, true)), 28., c));
     }
     line.child(inner)
 }
@@ -1213,20 +1232,21 @@ fn conversation<S: 'static>(
     tab_id: u64,
     pull: &PullRequestState,
     pr: &PullRequestDetail,
+    avatars: &PullAvatars,
     c: &ThemeColors,
     narrow: bool,
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let now = models::now_secs();
     let summary = &pr.summary;
-    let author = summary.author.as_ref().map(|a| a.login.as_str());
     let mut list = col()
         .key("pull-conversation")
         .w_full()
         .gap(14.)
         .child(comment_card(
             "pull-opened".into(),
-            author,
+            summary.author.as_ref(),
+            avatars,
             "opened this",
             &summary.created_at,
             &pr.body,
@@ -1265,7 +1285,8 @@ fn conversation<S: 'static>(
                 at,
             } => comment_card(
                 format!("timeline-comment-{id}"),
-                author.as_ref().map(|a| a.login.as_str()),
+                author.as_ref(),
+                avatars,
                 "commented",
                 at,
                 body,
@@ -1315,7 +1336,8 @@ fn conversation<S: 'static>(
                 } else {
                     comment_card(
                         format!("timeline-review-{id}"),
-                        login,
+                        author.as_ref(),
+                        avatars,
                         verb,
                         at,
                         body,
@@ -1482,10 +1504,7 @@ fn comment_form<S: 'static>(
         idle && has_text,
         true,
         c,
-        move |s: &mut S| {
-            let body = get_mut(s).pull_comment_edit(tab_id).text.clone();
-            get_mut(s).act_on_pull_request(tab_id, PullRequestAction::Comment(body))
-        },
+        move |s: &mut S| get_mut(s).post_pull_comment(tab_id),
     ));
     card(c)
         .key("pull-comment-form")
@@ -1501,7 +1520,16 @@ fn comment_form<S: 'static>(
                 .label("Comment")
                 .placeholder("Leave a comment", c.muted)
                 .on_edit(move |s: &mut S| get_mut(s).pull_comment_edit(tab_id))
-                // Return starts a new line, as in GitHub's comment box; the buttons send it.
+                .on_input_key(move |s: &mut S, event, tx| {
+                    if event.key != Key::Enter || !(event.mods.cmd || event.mods.ctrl) {
+                        return false;
+                    }
+                    if !tx.key_repeat() {
+                        get_mut(s).post_pull_comment(tab_id);
+                    }
+                    true
+                })
+                // Plain Return starts a new line.
                 .on_submit(move |s: &mut S, _| get_mut(s).pull_comment_edit(tab_id).insert("\n")),
         )
         .child(actions)
@@ -1812,29 +1840,14 @@ fn pull_request_file<S: 'static>(
             state.open_pull_request_file(tab_id, open)
         })
     } else if let Some(patch) = pull.patch_for(path) {
-        let mut lines = col().key("pull-file-diff").w_full().padding(10.).gap(1.);
-        for line in patch.lines().take(3000) {
-            let (fg, bg) = if line.starts_with('+') && !line.starts_with("+++") {
-                (success(c), Some(success(c).alpha(0.10)))
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                (c.error, Some(c.error.alpha(0.10)))
-            } else if line.starts_with("@@") {
-                (c.action, Some(c.search))
-            } else {
-                (c.text, None)
-            };
-            let mut line_el = el().w_full().px(6.).child(txt(line, CODE, fg));
-            if let Some(fill) = bg {
-                line_el = line_el.fill(fill);
-            }
-            lines = lines.child(line_el);
-        }
-        col()
-            .w_full()
-            .grow(1.)
-            .min_h(0.)
-            .scroll(ScrollSpec::default())
-            .child(lines)
+        let view = col().w_full().grow(1.).min_h(0.).min_w(0.);
+        let view = if pull.wrap_diff { view.scroll(ScrollSpec::default()) } else { view.scroll_xy() };
+        col().w_full().grow(1.).min_h(0.).min_w(0.)
+            .child(row().w_full().px(10.).py(4.).gap(6.)
+                .child(chip("pull-file-wrap", if pull.wrap_diff { "Wrap: On" } else { "Wrap: Off" },
+                    pull.wrap_diff, c, move |s: &mut S| get_mut(s).toggle_pull_diff_wrap(tab_id)))
+                .child(copy_button::<S>("pull-file-copy", "Copy diff", patch.to_owned(), c)))
+            .child(view.child(super::code::diff(path, patch, pull.wrap_diff, "pull-file-diff", c)))
     } else if pull.patch_loading || pull.patches.is_none() {
         state_message("pull-file-loading", "Loading changes…", c.muted)
     } else {
@@ -1901,7 +1914,7 @@ fn checks<S: 'static>(
     list
 }
 
-fn commit_list(pr: &PullRequestDetail, c: &ThemeColors) -> El {
+fn commit_list(pr: &PullRequestDetail, avatars: &PullAvatars, c: &ThemeColors) -> El {
     if pr.commits.is_empty() {
         return state_message("pull-commits-empty", "No commits", c.muted);
     }
@@ -1920,7 +1933,7 @@ fn commit_list(pr: &PullRequestDetail, c: &ThemeColors) -> El {
             .py(8.)
             .gap(10.)
             .items_center()
-            .child(avatar(commit.author.as_deref(), 20., c))
+            .child(avatar(commit.author.as_deref(), avatars.get(commit.author.as_deref().and_then(login_source)), 20., c))
             .child(
                 col()
                     .grow(1.)
