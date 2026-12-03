@@ -132,6 +132,8 @@ const writes: Record<string, string> = {
   "/api/act-as": "settings:write",
   "/api/act-as/photo-message": "chat:write",
   "/api/act-as/message": "chat:write",
+  "/api/persona-chat/message": "chat:write",
+  "/api/persona-chat/photo-message": "chat:write",
   "/api/project-chat/message": "chat:write",
   "/api/project-chat/photo-message": "chat:write",
   "/api/projects/opened": "chat:write",

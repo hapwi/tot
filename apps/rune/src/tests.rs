@@ -222,6 +222,39 @@ fn paired_scope_and_approved_origin_are_validated() {
 }
 
 #[test]
+fn persona_channels_open_from_the_sidebar_and_in_flight_on_desktop_and_phone() {
+    for (size, embedded) in [((1180., 760.), false), ((390., 844.), true)] {
+        let mut s = state("http://127.0.0.1:1", embedded);
+        s.catalog.personas.push(serde_json::from_value(json!({
+            "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true,
+            "threads": [{"threadId": "persona-routine", "title": "Scheduled review", "working": true}]
+        })).unwrap());
+        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
+        settle(&mut rt);
+        if embedded {
+            press(&mut rt, "open-channels");
+            settle(&mut rt);
+        }
+        press(&mut rt, "persona/reviewer");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
+        assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-thread"));
+        assert!(find(&rt, "message").is_some());
+        if embedded {
+            press(&mut rt, "open-channels");
+            settle(&mut rt);
+        }
+        press(&mut rt, "open-flight");
+        settle(&mut rt);
+        press(&mut rt, "flight-persona/persona-routine");
+        settle(&mut rt);
+        assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: Some("persona-routine".into()) });
+        assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-routine"));
+        assert!(!rt.state.in_flight);
+    }
+}
+
+#[test]
 fn narrow_layout_opens_worker_and_returns_to_its_project() {
     let mut rt = Runtime::new(
         state("http://127.0.0.1:1", true),

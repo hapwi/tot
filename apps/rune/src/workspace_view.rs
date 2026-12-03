@@ -6,7 +6,7 @@ use crate::{
     activity,
     decisions::{self, DecisionTarget, DrawerScope},
     desktop_surfaces::{self, DesktopSurface},
-    host::{Channel, Worker},
+    host::{Channel, Persona, PersonaThread, Worker},
     icons, outbox, project_pin, provider_icons,
     work_area_view::{self, CHROME_BUTTON_H, CHROME_BUTTON_W, CHROME_TAB_H, ChromeButton, ICON_CHANGES, chrome_button},
 };
@@ -191,6 +191,38 @@ fn recipient_mark(s: &State, to: &composer_commands::Recipient, size: f32, c: &C
     });
     let icon = persona.and_then(|p| p.icon.as_deref()?.strip_prefix("hi:")).and_then(persona_icons::by_key);
     identity_mark(&to.name, image, icon, size, c)
+}
+
+fn persona_mark(s: &State, p: &Persona, size: f32, c: &Colors) -> El {
+    recipient_mark(s, &composer_commands::Recipient {
+        id: p.id.clone(), name: p.name.clone(), project: false,
+    }, size, c)
+}
+
+fn persona_row(
+    s: &State, p: &Persona, c: &Colors, height: f32, in_flight: bool, run: Option<&PersonaThread>,
+) -> El {
+    let side = run.filter(|t| Some(t.thread_id.as_str()) != p.thread_id.as_deref());
+    let page = Page::Persona { id: p.id.clone(), thread: side.map(|t| t.thread_id.clone()) };
+    let mut identity = col().grow(1.).min_w(0.)
+        .child(label(&p.name, NAV, c.text).max_lines(1));
+    if let Some(title) = side.and_then(|t| t.title.as_deref()) {
+        identity = identity.child(label(title, META, c.muted).max_lines(1));
+    }
+    let selected = conversation_shown(s) && s.page == page;
+    let mut row = button(page, s, c, format!("Open {}", p.name))
+        .key(format!("{}/{}", if in_flight { "flight-persona" } else { "persona" },
+            side.map_or(p.id.as_str(), |t| t.thread_id.as_str())))
+        .min_h(height).pl(RAIL_ROW_PAD).py(4.)
+        .child(rail_mark(persona_mark(s, p, 22., c)))
+        .child(identity);
+    if let Some(status) = run.and_then(PersonaThread::status).or_else(|| p.status()) {
+        row = row.child(if in_flight { status_pill(s, status, c) }
+            else { activity::status_slot(&s.activity, status, 13., 16., c).label(status) });
+    } else {
+        row = row.children(unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c));
+    }
+    if selected || in_flight { rail_selected(row, c) } else { row }
 }
 
 pub(crate) fn identity_mark(name: &str, image: Option<&rune::Image>, icon: Option<&'static rune::Icon>, size: f32, colors: &Colors) -> El {
@@ -383,6 +415,7 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
     let key = match &page {
         Page::Main => "main".to_owned(),
         Page::Project(id) => format!("project/{id}"),
+        Page::Persona { id, .. } => format!("persona/{id}"),
         Page::Worker { thread, .. } => format!("worker/{thread}"),
     };
     let selected = conversation_shown(s) && page == s.page;
@@ -701,6 +734,12 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         }
     }
 
+    for status in s.catalog.personas.iter().filter_map(Persona::status) {
+        task_count += 1;
+        any_attention |= Colors::needs_attention(status);
+        any_working |= status == "Working";
+    }
+
     let flight_icon_color = if any_attention {
         c.waiting
     } else if any_working {
@@ -778,6 +817,15 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         primary = primary.child(work);
     }
     nav = nav.child(primary);
+
+    if !s.catalog.personas.is_empty() {
+        nav = nav.child(label("Personas", SECTION, c.muted).px(8.).pt(14.).pb(6.));
+        let list = list_well(col().key("persona-group"), c, 11.)
+            .w_full().max_h(row_h * 3.5).shrink().min_h(0.)
+            .gap(2.).padding(RAIL_WELL_PAD).clip_rounded(11.)
+            .scroll(ScrollSpec { stick_bottom: false });
+        nav = nav.child(list.children(s.catalog.personas.iter().map(|p| persona_row(s, p, c, row_h, false, None))));
+    }
 
     let total_projects = s.catalog.project_bots.len();
     let mut projects_header = row()
@@ -1241,6 +1289,9 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             }
         }
     }
+    for status in s.catalog.personas.iter().filter_map(Persona::status) {
+        if Colors::needs_attention(status) { needs_you += 1; } else { working += 1; }
+    }
     let total = needs_you + working + paused + queued;
 
     // Quiet summary text; the single attention marker lives on the worker that needs you.
@@ -1323,6 +1374,15 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         list = list.child(section);
     }
     let mut groups = 0;
+    for p in s.catalog.personas.iter().filter(|p| p.status().is_some()) {
+        let mut rows = p.threads.iter().filter(|t| t.status().is_some()).peekable();
+        let targets = if rows.peek().is_none() { Vec::from([None]) } else { rows.map(Some).collect() };
+        for thread in targets {
+            list = list.child(well(col(), c, 12.).w_full().max_w(720.).padding(4.)
+                .child(persona_row(s, p, c, if s.embedded { 44. } else { 36. }, true, thread)));
+            groups += 1;
+        }
+    }
     for p in &s.catalog.project_bots {
         let active: Vec<_> = p
             .workers
@@ -1939,8 +1999,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return finish(panels, None);
     }
 
+    let (persona, persona_thread) = if let Page::Persona { id, thread } = &s.page {
+        (s.persona(id), thread.as_deref())
+    } else { (None, None) };
     let project = match &s.page {
-        Page::Main => None,
+        Page::Main | Page::Persona { .. } => None,
         Page::Project(id) | Page::Worker { project: id, .. } => {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
@@ -1977,6 +2040,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_title = worker.map(Worker::task_title);
     let title = match &s.page {
         Page::Main => "Tot",
+        Page::Persona { .. } => persona.map_or("Persona", |p| p.name.as_str()),
         Page::Project(_) => project.map(|p| p.name.as_str()).unwrap_or("Project"),
         Page::Worker { .. } => worker_title.as_deref().unwrap_or(&s.worker_title),
     };
@@ -2042,6 +2106,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         heading = heading.child(
             activity::status_slot(&s.activity, st, 16., 24., &c).label(st.to_owned()),
         );
+    } else if let Some(p) = persona {
+        heading = heading.child(persona_mark(s, p, 24., &c));
     } else {
         heading = heading.child(mark(s, project, 24., &c));
     }
@@ -2053,13 +2119,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         worker_role.as_deref()
     } else if project.is_some() {
         Some("Project bot")
+    } else if persona.is_some() {
+        Some("Persona")
     } else {
         None
     };
     let live_status = if in_worker {
         worker.and_then(|w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run))
     } else {
-        project.and_then(|p| s.decisions.reconcile_channel_activity(p))
+        persona.and_then(|p| p.thread_status(persona_thread)).or_else(|| project.and_then(|p| s.decisions.reconcile_channel_activity(p)))
     };
     let paused_workers = if !in_worker {
         project
@@ -2548,6 +2616,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let scope = match &s.page {
         Page::Main => Some(DrawerScope::MainChat),
         Page::Worker { thread, .. } => Some(DrawerScope::Thread(thread.clone())),
+        Page::Persona { .. } => persona_thread.map(str::to_owned)
+            .or_else(|| persona.and_then(|p| p.thread_id.clone())).map(DrawerScope::Thread),
         Page::Project(_) => project.map(|p| DrawerScope::Project {
             project_id: p.project_id.clone().unwrap_or_else(|| p.id.clone()),
             thread_ids: p
@@ -2572,7 +2642,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
     }
 
-    if !in_worker && (s.page == Page::Main || project.is_some()) || s.steer_target().is_some() {
+    if !in_worker && (s.page == Page::Main || project.is_some() || persona.is_some()) || s.steer_target().is_some() {
         if s.can_chat || s.steer_target().is_some() {
             let sending = s.outbox.is_sending(&s.page);
             let ready = composer_files::send_ready(s) && !composer_commands::is_picking(s);

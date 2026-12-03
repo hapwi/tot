@@ -1241,6 +1241,25 @@ test("interactive persona messages let the host preserve the active model at dis
   assert.deepEqual(f.messages[1]?.modelSelection, f.messages[0]?.modelSelection);
 });
 
+test("a private persona chat reuses the saved thread and never posts its reply to Tot chat", async (t) => {
+  const f = fixture(t);
+  const first = await f.threads.send("reviewer", "Review this privately", "direct-input", "direct-input", [], {
+    projectConversation: true,
+  });
+  const retry = await f.threads.send("reviewer", "Review this privately", "direct-input", "direct-input", [], {
+    projectConversation: true,
+  });
+  assert.equal(retry.messageId, first.messageId);
+  assert.equal(f.messages.length, 1);
+  assert.equal(f.threads.projectClientRequestId("host", first.threadId!, first.messageId!), "direct-input");
+  f.projection.runs.push({ id: "private-run", userMessageId: first.messageId!, status: "completed" });
+  f.projection.messages.push({ id: first.messageId, role: "user", runId: "private-run" });
+  f.projection.turnItems.push({ id: "private-result", type: "assistant_message", runId: "private-run", text: "Done." });
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  assert.equal(f.store.get(`act-as-outcome:${first.messageId}`), "completed");
+  assert.equal(f.replies.size, 0);
+});
+
 test("steered persona inputs settle with their shared run", async (t) => {
   const f = fixture(t);
   const first = await f.threads.send("reviewer", "Review this", "original");
