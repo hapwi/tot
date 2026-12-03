@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.3.1
+## 1.3.1 - 2026-12-03
+
+GitHub published release `467757941` as Latest stable from `7ca87c6fdc0b9923edd824c4dd9b6c2d979799c5` with twelve verified assets. [Tot 1.3.1](https://github.com/hapwi/tot/releases/tag/v1.3.1)
 
 - Worker follow-ups steer immediately when the provider can accept them, or queue on the same thread. You can give a project bot an ordered next step for its worker in a later chat message.
 
