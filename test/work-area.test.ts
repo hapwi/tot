@@ -142,6 +142,22 @@ test("desktop requests retain their own instance even when an old client asks fo
   }
 });
 
+test("a cold chat send and a heartbeat bind the same window within its paired device", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-inline-window-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const area = new WorkArea(store, new Connections(store).worker, "http://127.0.0.1:4317");
+  const phone = { device: { deviceId: "phone" } };
+  const window = { windowKey: "12345678-1234-4234-8234-123456789abc", nativePreview: true };
+  const registered = area.register(window, phone);
+  area.bind("inline-chat-window-request", registered.clientToken, phone);
+  const heartbeat = area.register(window, phone);
+  assert.deepEqual(heartbeat, registered);
+  assert.equal(area.clientFor("inline-chat-window-request")?.clientId, heartbeat.clientId);
+  assert.notEqual(area.register(window, { device: { deviceId: "desktop" } }).clientId, registered.clientId);
+  assert.throws(() => area.register({ windowKey: "bad" }, phone), /Invalid Tot window/);
+});
+
 test("browserless native requests bind to the host's background browser without overriding an explicit window", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-browserless-request-"));
   const store = new Store(directory);

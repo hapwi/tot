@@ -174,6 +174,10 @@ test("isolated HTTP actions reject malformed input and conversation creation wit
   } finally { await reader.cancel(); }
   for (const [path, input] of [
     ["/api/message", []],
+    ["/api/message", { id: "invalid-chat-window-id", text: "hello", chatWindow: { windowKey: "unusable" } }],
+    ["/api/message", { id: "wrong-browser-message", text: "hello", chatWindow: {
+      windowKey: "12345678-1234-4234-8234-123456789abc", browserClientId: "unknown-browser",
+    } }],
     ["/api/message", { id: "ordered-test-message", text: "hello", orderedDelivery: true, afterMessageId: "ordered-test-message" }],
     ["/api/pending-input/answer", { key: 42 }],
     ["/api/work/route", { ...route, intent: "create-unbound" }],

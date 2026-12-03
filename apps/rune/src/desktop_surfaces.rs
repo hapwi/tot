@@ -46,7 +46,7 @@ pub(crate) enum MutationOutcome {
         url: Option<String>,
     },
     Providers(ProvidersSnapshot, String),
-    LeadModelSelected(String),
+    LeadModelSelected(String, Option<LeadModelSelection>),
     ModelPreferencesUpdated,
     PairingCreated(ActivePairingCode),
     PairingCancelled,
@@ -159,6 +159,9 @@ pub struct DesktopSurfacesState {
     pub(crate) composer_model_search: TextEdit,
     pub(crate) composer_model_error: Option<String>,
     pub(crate) composer_model_switching: bool,
+    pub(crate) pending_model: Option<(String, String)>,
+    favorite_save: Latest<Result<(), String>>,
+    pub(crate) saving_favorites: Option<Vec<FavoriteModel>>,
     pub(crate) composer_provider_filter: Option<String>,
     pub(crate) provider_editing_id: Option<String>,
     pub(crate) provider_edit_name: TextEdit,
@@ -364,6 +367,9 @@ impl DesktopSurfacesState {
             composer_model_search: TextEdit::new(""),
             composer_model_error: None,
             composer_model_switching: false,
+            pending_model: None,
+            favorite_save: Latest::default(),
+            saving_favorites: None,
             composer_provider_filter: None,
             provider_editing_id: None,
             provider_edit_name: TextEdit::new(""),
@@ -454,6 +460,7 @@ impl DesktopSurfacesState {
         self.personas_load.set_waker(waker.clone());
         self.routines_load.set_waker(waker.clone());
         self.providers_load.set_waker(waker.clone());
+        self.favorite_save.set_waker(waker.clone());
         self.lead_model_load.set_waker(waker.clone());
         self.plugins_load.set_waker(waker.clone());
         self.apps_load.set_waker(waker.clone());
@@ -771,15 +778,32 @@ impl DesktopSurfacesState {
 
         if let Some(result) = self.lead_model_load.take() {
             match result {
-                Ok(data) => {
+                Ok(mut data) => {
+                    if self.saving_favorites.is_some() && let Some(local) = &self.lead_model_data {
+                        data.favorite_models.clone_from(&local.favorite_models);
+                    }
                     self.lead_model_data = Some(data);
-
                 }
                 Err(error) => {
                     if self.settings_tab == SettingsTab::Providers && self.providers_data.is_some() {
                         self.settings_error = Some(error);
                     }
                 }
+            }
+            changed = true;
+        }
+
+        if let Some(result) = self.favorite_save.take() {
+            let submitted = self.saving_favorites.take();
+            let desired = self.lead_model_data.as_ref().map(|lm| lm.favorite_models.clone());
+            if desired != submitted && let Some(favorites) = desired {
+                self.save_favorites(favorites);
+            } else {
+                if let Err(error) = result {
+                    self.composer_model_error = Some(error);
+                }
+                // Supersede any snapshot started before the last favorite was saved.
+                self.request_lead_model_load();
             }
             changed = true;
         }
@@ -1010,7 +1034,7 @@ impl DesktopSurfacesState {
                     self.composer_model_error = None;
                     self.request_lead_model_load();
                 }
-                Ok(MutationOutcome::LeadModelSelected(msg)) => {
+                Ok(MutationOutcome::LeadModelSelected(msg, selection)) => {
                     self.lead_model_picker_open = false;
                     self.lead_model_search = TextEdit::new("");
                     self.composer_model_open = false;
@@ -1019,7 +1043,13 @@ impl DesktopSurfacesState {
                     self.composer_model_error = None;
                     self.settings_notice = Some(msg);
                     self.settings_error = None;
-                    self.request_lead_model_load();
+                    self.pending_model = None;
+                    if let (Some(selection), Some(lm)) = (selection, self.lead_model_data.as_mut()) {
+                        self.lead_model_load.cancel();
+                        lm.selection = Some(selection);
+                    } else {
+                        self.request_lead_model_load();
+                    }
                 }
                 Ok(MutationOutcome::PairingCreated(code)) => {
                     self.active_pairing = Some(code);
@@ -1067,6 +1097,7 @@ impl DesktopSurfacesState {
                     self.settings_error = None;
                 }
                 Err(error) => {
+                    self.pending_model = None;
                     if self.composer_model_switching {
                         self.composer_model_switching = false;
                         self.composer_model_error = Some(error.clone());
@@ -2053,6 +2084,7 @@ impl DesktopSurfacesState {
     /// What the lead model reads as wherever it is shown: Settings › Providers and the main
     /// conversation's composer. `None` until the host's state has been read.
     pub(crate) fn lead_model_label(&self) -> Option<String> {
+        if let Some((_, label)) = &self.pending_model { return Some(label.clone()); }
         let lm = self.lead_model_data.as_ref()?;
         let ready = lm.ready_providers();
         Some(if lm.is_coordinator_managed() {
@@ -2096,8 +2128,7 @@ impl DesktopSurfacesState {
         }
     }
 
-    /// Opens or closes the composer's model list. Opening re-reads the host's state (and, on
-    /// Tot T3, its model catalog) so the list and its lock reflect the moment it opens.
+    /// Show cached choices immediately and refresh the host state in the background.
     pub(crate) fn toggle_composer_model_picker(&mut self) {
         if self.composer_model_open {
             self.composer_model_open = false;
@@ -2106,11 +2137,13 @@ impl DesktopSurfacesState {
         self.composer_model_error = None;
         self.composer_model_open = true;
         self.composer_model_search = TextEdit::new("");
-        if self.lead_model_load.is_pending() {
-            return;
-        }
+        self.refresh_model_picker();
+    }
+
+    fn refresh_model_picker(&mut self) {
+        if self.lead_model_load.is_pending() { return; }
         let refresh_catalog = self.client.scopes().can_write_settings
-            && self.lead_model_data.as_ref().is_some_and(LeadModelSnapshot::is_tot_t3);
+            && self.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && lm.ready_providers().is_empty());
         let client = self.client.clone();
         self.lead_model_load.request((), move |_| {
             if refresh_catalog {
@@ -2123,15 +2156,11 @@ impl DesktopSurfacesState {
     /// Chooses a lead model from the composer, through the same checks and request as Settings.
     pub(crate) fn choose_composer_model(&mut self, provider_id: String, model_id: String, label: String) {
         self.composer_model_error = None;
-        let was_pending = self.mutation.is_pending();
-        let before = self.settings_error.clone();
+        if self.mutation.is_pending() || self.composer_model_switching { return; }
         self.choose_lead_model(provider_id, model_id, label);
-        if !was_pending && self.mutation.is_pending() {
-            self.composer_model_switching = true;
-        } else if self.settings_error != before {
-            self.composer_model_error = self.settings_error.clone();
+        if let Some(error) = &self.settings_error {
+            self.composer_model_error = Some(error.clone());
         } else {
-            // The current model again: nothing to change.
             self.composer_model_open = false;
         }
     }
@@ -2156,9 +2185,9 @@ impl DesktopSurfacesState {
         self.composer_model_error = None;
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            client.write_lead_selection(&selection.provider_id, &selection.model_id, use_tot_t3,
+            let updated = client.write_lead_selection(&selection.provider_id, &selection.model_id, use_tot_t3,
                 Some(options), selection.runtime_mode.as_deref())?;
-            Ok(MutationOutcome::LeadModelSelected(format!("{label} updated.")))
+            Ok(MutationOutcome::LeadModelSelected(format!("{label} updated."), updated))
         });
     }
 
@@ -2179,17 +2208,26 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn favorite_model(&mut self, provider_id: String, model_id: String) {
-        if self.mutation.is_pending() || !self.scopes().can_write_settings { return; }
-        let Some(lm) = &self.lead_model_data else { return };
-        let mut favorites = lm.favorite_models.clone();
+        if !self.scopes().can_write_settings { return; }
+        let Some(lm) = &mut self.lead_model_data else { return };
         let selected = FavoriteModel { provider_id, model_id };
-        if favorites.contains(&selected) { favorites.retain(|m| *m != selected); }
-        else { favorites.push(selected); }
+        if lm.favorite_models.contains(&selected) {
+            lm.favorite_models.retain(|model| model != &selected);
+        } else {
+            lm.favorite_models.push(selected);
+        }
+        if self.saving_favorites.is_none() {
+            let favorites = lm.favorite_models.clone();
+            self.save_favorites(favorites);
+        }
+    }
+
+    fn save_favorites(&mut self, favorites: Vec<FavoriteModel>) {
+        self.saving_favorites = Some(favorites.clone());
         let client = self.client.clone();
-        self.composer_model_switching = true;
-        self.mutation.request((), move |_| {
+        self.favorite_save.request((), move |_| {
             let _: serde_json::Value = client.post_json("/api/preferences", &serde_json::json!({"favoriteModels": favorites}))?;
-            Ok(MutationOutcome::ModelPreferencesUpdated)
+            Ok(())
         });
     }
 
@@ -2218,22 +2256,13 @@ impl DesktopSurfacesState {
         self.lead_model_picker_open = !self.lead_model_picker_open;
         if self.lead_model_picker_open {
             self.lead_model_search = TextEdit::new("");
-            if self.client.scopes().can_write_settings
-                && self
-                    .lead_model_data
-                    .as_ref()
-                    .is_some_and(LeadModelSnapshot::is_tot_t3)
-            {
-                let client = self.client.clone();
-                self.lead_model_load.request((), move |_| {
-                    let _ = client.refresh_chat_catalog();
-                    client.fetch_lead_model_state()
-                });
-            }
+            self.refresh_model_picker();
         }
     }
 
     pub(crate) fn choose_lead_model(&mut self, provider_id: String, model_id: String, label: String) {
+        if self.mutation.is_pending() || self.composer_model_switching { return; }
+        self.settings_error = None;
         if !self.client.scopes().can_write_settings {
             self.settings_error =
                 Some("Changing the lead model requires settings:write access.".into());
@@ -2262,13 +2291,14 @@ impl DesktopSurfacesState {
         }
         let use_tot_t3 = lm.is_tot_t3();
         self.settings_error = None;
+        self.pending_model = Some((provider_id.clone(), label.clone()));
+        self.composer_model_switching = true;
+        self.lead_model_picker_open = false;
         self.settings_notice = Some(format!("Switching lead model to {label}…"));
         let client = self.client.clone();
         self.mutation.request((), move |_| {
-            client.select_lead_model(&provider_id, &model_id, use_tot_t3)?;
-            Ok(MutationOutcome::LeadModelSelected(format!(
-                "Lead model set to {label}."
-            )))
+            let selection = client.select_lead_model(&provider_id, &model_id, use_tot_t3)?;
+            Ok(MutationOutcome::LeadModelSelected(format!("Lead model set to {label}."), selection))
         });
     }
 

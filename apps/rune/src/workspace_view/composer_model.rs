@@ -107,8 +107,9 @@ fn model_strip(s: &State, c: &Colors) -> El {
     let full_label = surfaces.lead_model_label().unwrap_or_default();
     let label = super::short_model_label(&full_label);
     let driver = surfaces.lead_model_data.as_ref().and_then(|lm| {
-        let selection = lm.selection.as_ref()?;
-        lm.providers.iter().find(|p| p.provider_instance_id == selection.provider_id).map(|p| p.driver_kind.as_str()).or(Some(selection.provider_id.as_str()))
+        let provider = surfaces.pending_model.as_ref().map(|(id, _)| id.as_str())
+            .or_else(|| lm.selection.as_ref().map(|sel| sel.provider_id.as_str()))?;
+        lm.providers.iter().find(|p| p.provider_instance_id == provider).map(|p| p.driver_kind.as_str()).or(Some(provider))
     });
     let managed = surfaces
         .lead_model_data
@@ -515,7 +516,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                 model.display_label().to_owned(),
             );
             let favorite = lm.favorite(&pid, &mid);
-            let star_off = surfaces.composer_model_switching || !surfaces.scopes().can_write_settings;
+            let star_off = !surfaces.scopes().can_write_settings;
             let (fav_id, fav_model) = (pid.clone(), mid.clone());
             let prev_key = if option_idx == 0 {
                 Some("composer-model-search".to_owned())
@@ -542,7 +543,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                 .on_press(move |s: &mut State| s.surfaces.favorite_model(fav_id.clone(), fav_model.clone()));
             let mut option = row()
                 .key(format!("composer-model-opt/{pid}/{mid}"))
-                .w_full()
+                .grow(1.).shrink().min_w(0.)
                 .min_h(32.)
                 .pl(8.)
                 .pr(2.)
@@ -572,7 +573,6 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                 option = selected_fill(option.child(icon(&icons::CHECK, 13.).color(c.text)), c);
             }
             option = option
-                .child(star)
                 .on_key(move |_: &mut State, ev, tx| {
                     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift {
                         return false;
@@ -602,7 +602,7 @@ fn model_list(s: &State, c: &Colors, window: (f32, f32)) -> El {
                         s.surfaces.choose_composer_model(pid.clone(), mid.clone(), name.clone());
                     }
                 });
-            list = list.child(option);
+            list = list.child(row().w_full().items_center().child(option).child(star));
         }
     }
     if !any {
@@ -808,11 +808,18 @@ mod tests {
                 let mut body = vec![0; len];
                 let _ = reader.read_exact(&mut body);
                 let body = String::from_utf8_lossy(&body).into_owned();
-                let reply = if method == "GET" && path == "/api/state" {
+                let reply = if method == "GET" && path.starts_with("/api/state?") {
                     state.lock().unwrap().clone()
                 } else {
                     if method == "POST" && path.starts_with("/api/") {
                         posts.lock().unwrap().push((path.clone(), body.clone()));
+                    }
+                    if path == "/api/preferences" {
+                        let patch: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        let mut stored = state.lock().unwrap();
+                        let mut current: serde_json::Value = serde_json::from_str(&stored).unwrap();
+                        current["preferences"]["favoriteModels"] = patch["favoriteModels"].clone();
+                        *stored = current.to_string();
                     }
                     if path == "/api/chat/selection" {
                         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1009,6 +1016,7 @@ mod tests {
         assert_eq!(current.label.as_deref(), Some("GPT-5, current"));
 
         press(&mut rt, "composer-model-opt/codex/gpt-5-mini");
+        assert!(!rt.state.surfaces.composer_model_open);
         // A fast local fixture can finish the change before the next frame.
         assert!(rt.state.surfaces.composer_model_switching
             || rt.state.surfaces.lead_model_label().as_deref() == Some("GPT-5 Mini"));
@@ -1028,6 +1036,31 @@ mod tests {
         assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Model: GPT-5 Mini"));
         // Settings › Providers reads the same choice.
         assert_eq!(rt.state.surfaces.lead_model_label().as_deref(), Some("GPT-5 Mini"));
+    }
+
+    #[test]
+    fn stars_save_without_selecting_a_model_and_survive_reopening() {
+        let state = Arc::new(Mutex::new(host_state("tot-t3", "gpt-5", "[]")));
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let origin = fixture(state, posts.clone());
+        let mut rt = runtime(&origin, Page::Main, false);
+        press(&mut rt, "composer-model");
+        for id in ["gpt-5", "gpt-5-mini", "gpt-5"] {
+            press(&mut rt, &format!("model-star/codex/{id}"));
+        }
+        assert!(rt.state.surfaces.composer_model_open);
+        let mini = "model-star/codex/gpt-5-mini";
+        assert!(element(&rt, mini).unwrap().label.unwrap().starts_with("Unfavorite"));
+        pump(&mut rt, |s| s.surfaces.saving_favorites.is_none() && !s.surfaces.lead_model_load.is_pending());
+        press(&mut rt, "composer-model");
+        press(&mut rt, "composer-model");
+        press(&mut rt, "models-section/Favorites");
+        assert_eq!(visible_model_keys(&rt), ["composer-model-opt/codex/gpt-5-mini"]);
+        let calls = posts.lock().unwrap();
+        assert!(!calls.iter().any(|(p, _)| p == "/api/chat/selection" || p == "/api/chat/catalog"));
+        let last = calls.iter().rev().find(|(p, _)| p == "/api/preferences").unwrap();
+        let body: serde_json::Value = serde_json::from_str(&last.1).unwrap();
+        assert_eq!(body["favoriteModels"], serde_json::json!([{"providerId":"codex","modelId":"gpt-5-mini"}]));
     }
 
     #[test]

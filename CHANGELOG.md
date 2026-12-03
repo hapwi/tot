@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 1.2.0
+
+- The model picker shows your choice immediately. Stars have their own buttons, and you can add or remove several favorites while they save.
+
+- Main chat, direct project chats and addressed Rune messages now identify their sending window in the message request. A cold or renewing desktop window can send without a separate registration round trip on compatible hosts.
+
 - Keep Working visible as a sent message enters host history and reuse the open host connection for project lookups. Tot and its workers start implementation and tests locally and carry development targets and PR holds through follow-ups.
 
 - Send consecutive text messages to Tot and project bots without waiting for each HTTP response. Compatible hosts accept them in order and notify Rune when replies change. The composer keeps keyboard focus after Enter or Send.
