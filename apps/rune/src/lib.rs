@@ -176,6 +176,7 @@ struct State {
     voice: Option<workspace_view::voice_strip::Call>,
     /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
     voice_notice: Option<String>,
+    voice_overlay: workspace_view::voice_strip::OverlayPosition,
 }
 impl State {
     fn target(&self) -> History {
@@ -1565,6 +1566,7 @@ impl State {
             window_actions: Default::default(),
             voice: None,
             voice_notice: None,
+            voice_overlay: Default::default(),
         }
     }
 }

@@ -192,7 +192,7 @@ struct PendingAnnotation {
     context: String,
 }
 
-type Presentation = (TabId, [i32; 4], [Option<[i32; 4]>; 3]);
+type Presentation = (TabId, [i32; 4], [Option<[i32; 4]>; 4]);
 
 pub struct Browser {
     pub(crate) tabs: Vec<Tab>,
@@ -231,6 +231,7 @@ pub struct Browser {
     occluder: Cell<Option<[f32; 4]>>,
     /// Window-point rect of a floating composer popover (model picker or saved prompts).
     popover_rect: Cell<Option<[f32; 4]>>,
+    voice_rect: Cell<Option<[f32; 4]>>,
     device: device::Device,
 }
 
@@ -338,6 +339,7 @@ impl Browser {
             notice: None,
             occluder: Cell::new(None),
             popover_rect: Cell::new(None),
+            voice_rect: Cell::new(None),
             device: device::Device::default(),
         }
     }
@@ -476,6 +478,9 @@ impl Browser {
     pub fn popover(&self, rect: Option<[f32; 4]>) {
         self.popover_rect.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
     }
+    pub fn voice_overlay(&self, rect: Option<[f32; 4]>) {
+        self.voice_rect.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
+    }
     pub(crate) fn occluder(&self) -> Option<[f32; 4]> {
         self.occluder.get()
     }
@@ -587,9 +592,10 @@ impl Browser {
                         cutout(rect, self.occluder.get(), s),
                         cutout(rect, menu, s),
                         cutout(rect, self.popover_rect.get(), s),
+                        cutout(rect, self.voice_rect.get(), s),
                     ])
                 } else {
-                    (uncovered(rect, self.occluder.get()), [None; 3])
+                    (uncovered(rect, self.occluder.get()), [None; 4])
                 };
                 let [x, y, w, h] = rect;
                 (w >= 1. && h >= 1.).then(|| {
@@ -614,7 +620,7 @@ impl Browser {
         self.shown = target;
         Some(match target {
             Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts },
-            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 3] },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4] },
         })
     }
 
@@ -1131,7 +1137,7 @@ mod tests {
         browser.new_tab(HOME);
         browser.new_tab("https://example.com");
         let web = browser.tab().unwrap().id;
-        let visible = Some((web, [2, 8, 640, 480], [None; 3]));
+        let visible = Some((web, [2, 8, 640, 480], [None; 4]));
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());

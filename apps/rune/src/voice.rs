@@ -14,7 +14,7 @@ use std::{
     net::{TcpStream, ToSocketAddrs},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     time::{Duration, Instant},
@@ -27,6 +27,8 @@ const RATE: u32 = 24_000;
 const FRAME: usize = 960;
 /// Hold the microphone this long after Tot's audio stops, so its tail is not heard back.
 const ECHO_TAIL_MS: u64 = 300;
+const METER_INTERVAL: Duration = Duration::from_millis(65);
+pub const METER_BARS: usize = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -74,8 +76,56 @@ pub struct Snapshot {
     pub caption: Option<(bool, String)>,
     pub notice: Option<String>,
     pub muted: bool,
+    connected_at: Option<Instant>,
+    pub elapsed_seconds: Option<u64>,
+    pub mic: [u8; METER_BARS],
+    pub speaker: [u8; METER_BARS],
     /// Set once the call is over, with the reason when it ended on its own or failed.
     pub ended: Option<Option<String>>,
+}
+
+impl Snapshot {
+    fn connecting() -> Self {
+        Self {
+            phase: Phase::Connecting,
+            caption: None,
+            notice: None,
+            muted: false,
+            connected_at: None,
+            elapsed_seconds: None,
+            mic: [0; METER_BARS],
+            speaker: [0; METER_BARS],
+            ended: None,
+        }
+    }
+
+    fn sample(&mut self, now: Instant, mic: u8, speaker: u8) -> bool {
+        let Some(connected_at) = self.connected_at else { return false };
+        if self.phase == Phase::Closing {
+            return false;
+        }
+        let seconds = Some(now.duration_since(connected_at).as_secs());
+        let mic = if self.muted { 0 } else { mic };
+        let changed = self.elapsed_seconds != seconds
+            || self.mic.iter().any(|&level| level != mic)
+            || self.speaker.iter().any(|&level| level != speaker);
+        self.elapsed_seconds = seconds;
+        self.mic.rotate_left(1);
+        self.mic[METER_BARS - 1] = mic;
+        self.speaker.rotate_left(1);
+        self.speaker[METER_BARS - 1] = speaker;
+        changed
+    }
+}
+
+#[derive(Default)]
+struct AudioLevels {
+    mic: AtomicU8,
+    speaker: AtomicU8,
+}
+
+fn peak_level(peak: f32) -> u8 {
+    ((peak - 0.015).max(0.).sqrt() * 140.).min(100.) as u8
 }
 
 enum Command {
@@ -90,14 +140,22 @@ pub struct VoiceCall {
 }
 
 impl VoiceCall {
+    #[cfg(test)]
+    pub(crate) fn connected_fixture() -> Self {
+        let now = Instant::now();
+        let mut state = Snapshot::connecting();
+        state.connected_at = Some(now);
+        state.phase = Phase::Speaking;
+        state.speaker = [0, 12, 40, 61, 32, 12, 50, 15, 0];
+        state.elapsed_seconds = Some(0);
+        Self {
+            shared: Arc::new(Mutex::new(state)),
+            commands: channel().0,
+        }
+    }
+
     pub fn start(host: Host, wake: Option<rune::Waker>) -> Self {
-        let shared = Arc::new(Mutex::new(Snapshot {
-            phase: Phase::Connecting,
-            caption: None,
-            notice: None,
-            muted: false,
-            ended: None,
-        }));
+        let shared = Arc::new(Mutex::new(Snapshot::connecting()));
         let (commands, inbox) = channel();
         let state = shared.clone();
         std::thread::Builder::new()
@@ -121,16 +179,17 @@ impl VoiceCall {
     pub fn snapshot(&self) -> Snapshot {
         self.shared.lock().map(|s| s.clone()).unwrap_or(Snapshot {
             phase: Phase::Closing,
-            caption: None,
-            notice: None,
-            muted: false,
             ended: Some(Some("Voice stopped unexpectedly.".into())),
+            ..Snapshot::connecting()
         })
     }
 
     pub fn set_muted(&self, muted: bool) {
         if let Ok(mut snapshot) = self.shared.lock() {
             snapshot.muted = muted;
+            if muted {
+                snapshot.mic.fill(0);
+            }
         }
         let _ = self.commands.send(Command::Mute(muted));
     }
@@ -162,6 +221,7 @@ struct Audio {
     output_rate: u32,
     to_output: Resampler,
     muted: Arc<AtomicBool>,
+    levels: Arc<AudioLevels>,
     failed: Arc<Mutex<Option<String>>>,
 }
 
@@ -191,6 +251,7 @@ impl Audio {
         let clock = Instant::now();
         let last_played = Arc::new(AtomicU64::new(0));
         let playback = Arc::new(Mutex::new(VecDeque::new()));
+        let levels = Arc::new(AudioLevels::default());
         let (frames_tx, frames) = channel();
 
         let capture = Capture {
@@ -199,6 +260,7 @@ impl Audio {
             pending: Vec::with_capacity(FRAME * 2),
             frames: frames_tx,
             muted: muted.clone(),
+            levels: levels.clone(),
             last_played: last_played.clone(),
             clock,
         };
@@ -212,6 +274,7 @@ impl Audio {
         let play = Playback {
             channels: output_config.channels().max(1) as usize,
             queue: playback.clone(),
+            levels: levels.clone(),
             last_played,
             clock,
         };
@@ -232,6 +295,7 @@ impl Audio {
             output_rate: output_config.sample_rate(),
             to_output: Resampler::new(RATE, output_config.sample_rate()),
             muted,
+            levels,
             failed,
         })
     }
@@ -261,6 +325,7 @@ struct Capture {
     pending: Vec<i16>,
     frames: Sender<Vec<i16>>,
     muted: Arc<AtomicBool>,
+    levels: Arc<AudioLevels>,
     last_played: Arc<AtomicU64>,
     clock: Instant,
 }
@@ -272,6 +337,8 @@ impl Capture {
             self.pending.clear();
             return;
         }
+        let peak = mono.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        self.levels.mic.fetch_max(peak_level(peak), Ordering::Relaxed);
         let mut out = Vec::with_capacity(mono.len());
         self.resampler.process(mono, &mut out);
         self.pending.extend(out.into_iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
@@ -286,6 +353,7 @@ impl Capture {
 struct Playback {
     channels: usize,
     queue: Arc<Mutex<VecDeque<f32>>>,
+    levels: Arc<AudioLevels>,
     last_played: Arc<AtomicU64>,
     clock: Instant,
 }
@@ -313,14 +381,18 @@ where T: SizedSample + FromSample<f32> + Send + 'static {
     device.build_output_stream::<T, _, _>(config, move |data: &mut [T], _| {
         let mut queue = play.queue.lock().ok();
         let mut played = false;
+        let mut peak = 0.0_f32;
         for frame in data.chunks_mut(play.channels) {
             let value = queue.as_mut().and_then(|q| q.pop_front());
             played |= value.is_some();
-            let sample = T::from_sample_(value.unwrap_or(0.0));
+            let value = value.unwrap_or(0.0);
+            peak = peak.max(value.abs());
+            let sample = T::from_sample_(value);
             frame.iter_mut().for_each(|slot| *slot = sample);
         }
         if played {
             play.last_played.store(play.clock.elapsed().as_millis() as u64, Ordering::Relaxed);
+            play.levels.speaker.fetch_max(peak_level(peak), Ordering::Relaxed);
         }
     }, move |error| {
         if !matches!(error.kind(), cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied)
@@ -396,13 +468,19 @@ fn connect(url: &reqwest::Url, ticket: &str) -> Result<Socket, String> {
 }
 
 /// Applies one host state message. Returns the end reason once the host ends the call.
-fn apply(snapshot: &mut Snapshot, event: &Value) -> Option<Option<String>> {
+fn apply(snapshot: &mut Snapshot, event: &Value, now: Instant) -> Option<Option<String>> {
     match event["type"].as_str() {
         Some("state") => {
             if let Some(phase) = event["phase"].as_str().and_then(Phase::parse)
                 && snapshot.phase != Phase::Closing
             {
                 snapshot.phase = phase;
+                if !matches!(phase, Phase::Connecting | Phase::Closing)
+                    && snapshot.connected_at.is_none()
+                {
+                    snapshot.connected_at = Some(now);
+                    snapshot.elapsed_seconds = Some(0);
+                }
             }
             snapshot.caption = event["caption"]["text"].as_str()
                 .filter(|text| !text.trim().is_empty())
@@ -421,6 +499,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
     let (url, ticket) = host.voice_ticket()?;
     let mut socket = connect(&url, &ticket)?;
     let mut ending: Option<Instant> = None;
+    let mut next_meter = Instant::now();
     loop {
         loop {
             match commands.try_recv() {
@@ -445,6 +524,15 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
             let _ = socket.close(None);
             return Ok(());
         }
+        let now = Instant::now();
+        if now >= next_meter {
+            next_meter = now + METER_INTERVAL;
+            let mic = audio.levels.mic.swap(0, Ordering::Relaxed);
+            let speaker = audio.levels.speaker.swap(0, Ordering::Relaxed);
+            if state.lock().is_ok_and(|mut snapshot| snapshot.sample(now, mic, speaker)) {
+                notify();
+            }
+        }
         if let Some(reason) = audio.failed.lock().ok().and_then(|mut slot| slot.take()) {
             let _ = socket.send(Message::text(json!({"type": "end"}).to_string()));
             let _ = socket.close(None);
@@ -462,7 +550,7 @@ fn run(host: &Host, state: &Mutex<Snapshot>, commands: &Receiver<Command>, notif
                     audio.flush();
                     continue;
                 }
-                let ended = state.lock().ok().and_then(|mut snapshot| apply(&mut snapshot, &event));
+                let ended = state.lock().ok().and_then(|mut snapshot| apply(&mut snapshot, &event, Instant::now()));
                 notify();
                 if let Some(reason) = ended {
                     let _ = socket.close(None);
@@ -507,18 +595,46 @@ mod tests {
 
     #[test]
     fn host_state_updates_the_snapshot_and_ends_with_its_reason() {
-        let mut snapshot = Snapshot { phase: Phase::Connecting, caption: None, notice: None, muted: false, ended: None };
+        let mut snapshot = Snapshot::connecting();
+        let now = Instant::now();
         let state = json!({"type": "state", "phase": "speaking", "caption": {"speaker": "tot", "text": "The build passed."}, "notice": null});
-        assert_eq!(apply(&mut snapshot, &state), None);
+        assert_eq!(apply(&mut snapshot, &state, now), None);
         assert_eq!(snapshot.phase, Phase::Speaking);
         assert_eq!(snapshot.caption, Some((true, "The build passed.".into())));
-        assert_eq!(apply(&mut snapshot, &json!({"type": "state", "phase": "bogus", "caption": null, "notice": "I didn’t catch that."})), None);
+        assert_eq!(apply(&mut snapshot, &json!({"type": "state", "phase": "bogus", "caption": null, "notice": "I didn’t catch that."}), now), None);
         assert_eq!(snapshot.phase, Phase::Speaking);
         assert_eq!(snapshot.caption, None);
         assert_eq!(snapshot.notice.as_deref(), Some("I didn’t catch that."));
-        assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": "Voice ended after 2 minutes of quiet."})),
+        assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": "Voice ended after 2 minutes of quiet."}), now),
             Some(Some("Voice ended after 2 minutes of quiet.".into())));
-        assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": null})), Some(None));
+        assert_eq!(apply(&mut snapshot, &json!({"type": "ended", "reason": null}), now), Some(None));
+    }
+
+    #[test]
+    fn only_connected_time_counts_and_muting_does_not_hide_playback() {
+        let mut snapshot = Snapshot::connecting();
+        let start = Instant::now();
+        apply(&mut snapshot, &json!({"type": "state", "phase": "connecting"}), start);
+        assert!(!snapshot.sample(start + Duration::from_secs(8), 45, 12));
+        assert_eq!(snapshot.elapsed_seconds, None);
+
+        let connected = start + Duration::from_secs(9);
+        apply(&mut snapshot, &json!({"type": "state", "phase": "listening"}), connected);
+        assert_eq!(snapshot.elapsed_seconds, Some(0));
+        assert!(snapshot.sample(connected + Duration::from_millis(65), 45, 12));
+        assert_eq!(snapshot.mic[METER_BARS - 1], 45);
+        assert_eq!(snapshot.speaker[METER_BARS - 1], 12);
+
+        snapshot.muted = true;
+        apply(&mut snapshot, &json!({"type": "state", "phase": "speaking"}), connected + Duration::from_secs(2));
+        assert!(snapshot.sample(connected + Duration::from_secs(3), 76, 57));
+        assert_eq!(snapshot.elapsed_seconds, Some(3));
+        assert_eq!(snapshot.mic[METER_BARS - 1], 0);
+        assert_eq!(snapshot.speaker[METER_BARS - 1], 57);
+
+        snapshot.phase = Phase::Closing;
+        assert!(!snapshot.sample(connected + Duration::from_secs(8), 0, 0));
+        assert_eq!(snapshot.elapsed_seconds, Some(3));
     }
 
     #[test]

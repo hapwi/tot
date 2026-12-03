@@ -2315,7 +2315,7 @@ fn unread_reply_requires_the_visible_thread_and_the_exact_loaded_response() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn empty_main_composer_offers_voice_and_a_failed_call_explains_itself_in_the_column() {
+fn empty_main_composer_offers_voice_and_a_failed_call_keeps_recovery_in_view() {
     for width in [390., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Main;
@@ -2325,9 +2325,10 @@ fn empty_main_composer_offers_voice_and_a_failed_call_explains_itself_in_the_col
         let elements = rt.elements();
         let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
         assert_eq!(find("send-button").label.as_deref(), Some("Start voice"));
-        let [x, _, w, _] = find("composer").rect;
         let [sx, _, sw, _] = find("voice-strip").rect;
-        assert!((sx - x).abs() <= 1. && (sw - w).abs() <= 1., "{width}: strip {sx} {sw}, composer {x} {w}");
+        let surface = if width < 720. { "voice-overlay" } else { "voice-docked" };
+        let [x, _, w, _] = find(surface).rect;
+        assert!((sx - x).abs() <= 1. && (sw - w).abs() <= 1., "{width}: voice panel stays inside {surface}");
         for (key, label) in [("voice-retry", "Try again"), ("voice-dismiss", "Dismiss")] {
             let [bx, _, bw, _] = find(key).rect;
             assert_eq!(find(key).label.as_deref(), Some(label));
@@ -2343,4 +2344,42 @@ fn empty_main_composer_offers_voice_and_a_failed_call_explains_itself_in_the_col
     let send = elements.iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
     assert_eq!(send.label.as_deref(), Some("Send message"));
     assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-strip")));
+}
+
+#[test]
+fn connected_voice_moves_from_sidebar_to_draggable_overlay_and_keeps_its_controls() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Main;
+    let call = crate::voice::VoiceCall::connected_fixture();
+    let snapshot = call.snapshot();
+    s.voice = Some((call, snapshot));
+    let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.frame(0.);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
+    rt.key(chord('b'));
+    rt.frame(0.5);
+    let rect = |rt: &Runtime<State>, key: &str| {
+        find(rt, key).unwrap_or_else(|| panic!("{key} is missing from the call layout"))
+    };
+    let [x, y, w, h] = rect(&rt, "voice-header");
+    let [before_x, before_y, _, _] = rect(&rt, "voice-overlay");
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_move(x + w / 2. - 128., y + h / 2. + 150.);
+    rt.frame(0.6);
+    rt.pointer_up(x + w / 2. - 128., y + h / 2. + 150.);
+    rt.frame(0.8);
+    let [after_x, after_y, _, _] = rect(&rt, "voice-overlay");
+    assert!((before_x - after_x - 128.).abs() < 2. && (after_y - before_y - 150.).abs() < 2.);
+    let [x, y, w, h] = rect(&rt, "voice-mute");
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.9);
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute")));
+    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
+    rt.key(chord('b'));
+    rt.frame(1.2);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-docked")));
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("voice-overlay")));
 }

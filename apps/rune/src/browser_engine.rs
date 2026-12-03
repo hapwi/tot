@@ -108,8 +108,8 @@ pub(crate) enum Cmd {
     VideoPictureInPicture { id: TabId },
     PrepareFloatVideo { id: TabId },
     ClearFloatVideo { id: TabId },
-    /// Physical bounds and cutouts (Mini Chat, browser menu, and floating composer popovers) relative to the child.
-    Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 3] },
+    /// Physical bounds and cutouts for overlapping Rune controls, relative to the child.
+    Show { id: Option<TabId>, rect: [i32; 4], cuts: [Option<[i32; 4]>; 4] },
     ParkSize { id: TabId, size: [i32; 2] },
     DeviceAction { id: TabId, request: u64, action: safe_action::PageAction, url: String, live: Arc<AtomicBool> },
     DeviceNavigate { id: TabId, url: Option<String>, live: Arc<AtomicBool> },
@@ -566,7 +566,7 @@ mod imp {
 
     // The X11 child paints above the Rune panel. Shape its own window so the panel
     // is visible around the corners and pointer hits there fall through as well.
-    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: [Option<[i32; 4]>; 3]) {
+    fn clip_viewport(view: &webkit2gtk::WebView, rect: [i32; 4], cuts: [Option<[i32; 4]>; 4]) {
         use x11_dl::xfixes;
         let Some(window) = view.toplevel().and_then(|top| top.window()) else { return };
         let Ok(display) = window.display().downcast::<gdkx11::X11Display>() else { return };
@@ -586,7 +586,7 @@ mod imp {
         unsafe {
             let dpy = gdkx11::ffi::gdk_x11_display_get_xdisplay(display.as_ptr().cast()).cast();
             let mask = (fixes.XFixesCreateRegion)(dpy, rows.as_mut_ptr(), rows.len() as i32);
-            for (hole, radius) in cuts.into_iter().zip([16, 11, 12]) {
+            for (hole, radius) in cuts.into_iter().zip([16, 11, 12, 12]) {
                 if let Some(hole) = hole {
                     let mut inner = rounded_bands(hole, radius * scale);
                     let cut = (fixes.XFixesCreateRegion)(dpy, inner.as_mut_ptr(), inner.len() as i32);
@@ -1228,7 +1228,7 @@ mod imp {
                     } else if !already_floating {
                         self.dock(&views);
                         if let Some(view) = views.get(&id) {
-                            self.overlay.borrow_mut().update(view, [0; 4], [None; 3]);
+                            self.overlay.borrow_mut().update(view, [0; 4], [None; 4]);
                             match actions::Floating::start(id, view, self.out.clone()) {
                                 Ok(window) => {
                                     *self.floating.borrow_mut() = Some(window);

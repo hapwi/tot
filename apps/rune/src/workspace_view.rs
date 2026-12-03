@@ -28,10 +28,13 @@ pub(crate) mod voice_strip;
 pub(crate) mod voice_strip {
     use super::{Colors, State};
     pub(crate) type Call = std::convert::Infallible;
+    #[derive(Default)]
+    pub(crate) struct OverlayPosition;
     pub(super) fn can_start(_: &State) -> bool { false }
     pub(super) fn start_button(_: &Colors) -> rune::El { rune::el() }
     pub(crate) fn poll(_: &mut State) -> bool { false }
-    pub(super) fn view(_: &State, _: &Colors, _: f32) -> Option<rune::El> { None }
+    pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
+    pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
 }
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
@@ -958,6 +961,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     }
     nav = nav.child(el().grow(1.));
 
+    if narrow || !s.rail_hidden {
+        nav = nav.children(voice_strip::docked(s, c));
+    }
     if shows_sidebar_footer(s) {
         nav = nav.child(sidebar_footer(s, c, narrow));
     }
@@ -1797,6 +1803,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
+        let voice_overlay = if !(rail || narrow && s.sidebar) {
+            voice_strip::overlay(
+                s, &c, window_size, [content_y, right, bottom.max(keyboard), left],
+            )
+        } else {
+            None
+        };
+        if voice_overlay.is_none() {
+            s.browser.voice_overlay(None);
+        }
+        window = window.children(voice_overlay);
         if sync_work_area_chat {
             window = window.child(el().key("sync-work-area-chat").size(0., 0.).absolute(0., 0.)
                 .on_mount(|s: &mut State, _| s.sync_work_area_chat()));
@@ -2599,10 +2616,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         )
     }) {
         body = body.child(col().w_full().px(margin).pt(6.).items_center().child(drawer));
-    }
-
-    if !compact && let Some(strip) = voice_strip::view(s, &c, column) {
-        body = body.child(col().w_full().px(margin).pt(6.).items_center().child(strip));
     }
 
     if !in_worker && (s.page == Page::Main || project.is_some()) || s.steer_target().is_some() {
