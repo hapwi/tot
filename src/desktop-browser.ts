@@ -12,7 +12,7 @@ import { desktopBrowserKey, type DesktopBrowserKey } from "./shared/browser-tran
 import { BrowserSockets, socketSink, type BrowserSink } from "./browser-sockets.ts";
 import type { WebSocket } from "ws";
 import type { BrowserTabRequest, NativeBrowserAction } from "./shared/browser-tab-management.ts";
-import { DEVICE_PRESETS, validViewport } from "../desktop/browser-viewport.ts";
+import { DEVICE_PRESETS, validViewport } from "./shared/browser-viewport.ts";
 import { browserScreenshotDirectory } from "./artifacts.ts";
 
 class BrowserTabRejected extends Error {}
