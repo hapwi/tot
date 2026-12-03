@@ -222,8 +222,8 @@ fn paired_scope_and_approved_origin_are_validated() {
 }
 
 #[test]
-fn persona_channels_open_from_the_sidebar_and_in_flight_on_desktop_and_phone() {
-    for (size, embedded) in [((1180., 760.), false), ((390., 844.), true)] {
+fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
+    for (size, embedded) in [((1180., 500.), false), ((600., 480.), false), ((390., 844.), true)] {
         let mut s = state("http://127.0.0.1:1", embedded);
         s.catalog.personas.push(serde_json::from_value(json!({
             "id": "reviewer", "name": "Reviewer", "threadId": "persona-thread", "working": true,
@@ -235,13 +235,39 @@ fn persona_channels_open_from_the_sidebar_and_in_flight_on_desktop_and_phone() {
             press(&mut rt, "open-channels");
             settle(&mut rt);
         }
+        if find(&rt, "open-personas").is_none() {
+            press(&mut rt, "sidebar-toggle");
+            settle(&mut rt);
+        }
+        assert!(find(&rt, "persona/reviewer").is_none());
+        assert!(find(&rt, "persona/editor").is_none());
+        press(&mut rt, "open-personas");
+        settle(&mut rt);
+        let [px, py, pw, ph] = find(&rt, "persona-directory").unwrap();
+        assert!(px >= 0. && px + pw <= size.0 && py + ph <= size.1, "directory outside the window: {px}, {py}, {pw}, {ph}");
+        for key in ["persona/editor", "persona/reviewer"] {
+            let [x, y, w, h] = find(&rt, key).unwrap();
+            assert!(x >= px && x + w <= px + pw && y >= py && y + h <= py + ph && h >= 48.);
+        }
+        assert!(find(&rt, "message").is_none());
         press(&mut rt, "persona/reviewer");
         settle(&mut rt);
         assert_eq!(rt.state.page, Page::Persona { id: "reviewer".into(), thread: None });
         assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-thread"));
         assert!(find(&rt, "message").is_some());
+        if !embedded {
+            let [_, y, _, h] = find(&rt, "conversation-header").unwrap();
+            for key in ["conversation-persona-mark", "conversation-title", "conversation-meta"] {
+                let [_, child_y, _, child_h] = find(&rt, key).unwrap();
+                assert!((child_y + child_h / 2. - y - h / 2.).abs() <= 1., "{key} off center at {}", size.0);
+            }
+        }
         if embedded {
             press(&mut rt, "open-channels");
+            settle(&mut rt);
+        }
+        if find(&rt, "open-personas").is_none() {
+            press(&mut rt, "sidebar-toggle");
             settle(&mut rt);
         }
         press(&mut rt, "open-flight");
@@ -252,6 +278,34 @@ fn persona_channels_open_from_the_sidebar_and_in_flight_on_desktop_and_phone() {
         assert!(matches!(rt.state.target(), History::Thread(ref thread, true) if thread == "persona-routine"));
         assert!(!rt.state.in_flight);
     }
+}
+
+#[test]
+fn persona_directory_scrolls_without_displacing_the_split_work_area() {
+    let mut s = state("http://127.0.0.1:1", false);
+    for n in 0..14 {
+        s.catalog.personas.push(serde_json::from_value(json!({
+            "id": format!("persona-{n}"), "name": format!("Persona {n}")
+        })).unwrap());
+    }
+    let mut rt = Runtime::new(s, view, (1400., 480.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "work-area");
+    settle(&mut rt);
+    press(&mut rt, "open-personas");
+    settle(&mut rt);
+    let directory = find(&rt, "persona-directory").unwrap();
+    let work_area = find(&rt, "work-area-page").unwrap();
+    assert!(directory[0] + directory[2] <= work_area[0]);
+    let [x, y, w, h] = find(&rt, "persona-directory-scroll").unwrap();
+    assert!(!rt.scroll_at_bottom("persona-directory-scroll").unwrap());
+    rt.wheel(x + w / 2., y + h / 2., -1200.);
+    settle(&mut rt);
+    assert!(rt.scroll_at_bottom("persona-directory-scroll").unwrap());
+    let [_, last_y, _, last_h] = find(&rt, "persona/persona-13").unwrap();
+    assert!(last_y >= y && last_y + last_h <= y + h);
+    press(&mut rt, "persona/persona-13");
+    assert_eq!(rt.state.page, Page::Persona { id: "persona-13".into(), thread: None });
 }
 
 #[test]

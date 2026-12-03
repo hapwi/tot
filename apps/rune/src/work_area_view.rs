@@ -543,7 +543,7 @@ fn top_tab_bar<S: 'static>(
             height,
             c,
             move |s: &mut S, _| {
-                get_mut(s).bench.toggle_expanded();
+                get_mut(s).toggle_expanded();
             },
         ));
     }

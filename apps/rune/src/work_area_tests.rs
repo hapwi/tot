@@ -1104,10 +1104,12 @@ fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
         && (handle[0] + handle[2] - bench[0]).abs() <= 1.,
         "resizing stays in the gutter: {handle:?} between {conversation:?} and {bench:?}");
 
-    // ⌘⇧B expands: the Work area fills the panel and the same conversation floats over it.
+    // Expanding does not pop open the mini chat. It is available on request.
     rt.key(chord('b', true));
     settle_app(&mut rt);
-    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
+    assert!(rt.state.work_area_state.bench.expanded && !on(&rt, "mini-chat"));
+    assert_eq!(rt.state.browser.occluder(), None);
+    click_app(&mut rt, "work-area-mini-chat-toggle");
     assert!(on(&rt, "mini-chat-header") && on(&rt, "transcript") && on(&rt, "message"));
     assert_eq!(rt.state.editor.text, "half-written reply");
     let [x, y, w, h] = rt.state.browser.occluder().expect("the page makes room for the chat");
@@ -1158,6 +1160,8 @@ fn mini_chat_uses_the_main_thread_and_restores_the_project_draft() {
     assert_eq!(rt.state.page, project);
 
     click_app(&mut rt, "work-area-size-toggle");
+    assert!(!on(&rt, "mini-chat"));
+    click_app(&mut rt, "work-area-mini-chat-toggle");
     assert!(on(&rt, "mini-chat"));
     assert_eq!(rt.state.page, crate::Page::Main);
     assert_eq!(rt.state.editor.text, "main draft");
@@ -1205,11 +1209,11 @@ fn click_app(rt: &mut Runtime<crate::State>, key: &str) {
 
 #[test]
 fn narrower_windows_show_one_view_at_a_time() {
-    // Below the split width the Work area fills the panel with the mini chat; no expand control.
+    // Below the split width the Work area fills the panel; mini chat remains opt-in.
     let mut rt = app(900.);
     rt.key(chord('e', false));
     settle_app(&mut rt);
-    assert!(on(&rt, "work-area-page") && on(&rt, "mini-chat") && !on(&rt, "work-area-size-toggle"));
+    assert!(on(&rt, "work-area-page") && !on(&rt, "mini-chat") && !on(&rt, "work-area-size-toggle"));
     rt.key(chord('b', true));
     assert!(!rt.state.work_area_state.bench.expanded);
 

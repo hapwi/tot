@@ -138,6 +138,7 @@ struct State {
     show_team: bool,
     can_operate: bool,
     in_flight: bool,
+    show_personas: bool,
     desktop_navigation: bool,
     project_filter: TextEdit,
     visits: HashMap<String, u64>,
@@ -565,6 +566,7 @@ impl State {
         self.sidebar = false;
         self.show_team = false;
         self.in_flight = false;
+        self.show_personas = false;
         self.show_companion_pane();
         self.work_area_chat_return = None;
         self.changes_menu.open = false;
@@ -895,6 +897,9 @@ impl State {
         {
             return false;
         }
+        if self.show_personas {
+            return persona_working;
+        }
         if self.in_flight {
             return persona_working || self.catalog.project_bots.iter().any(|c| {
                 activity::channel_bot_is_working(c, &self.decisions)
@@ -969,11 +974,17 @@ impl State {
         }
     }
 
+    fn open_personas(&mut self) {
+        self.leave_for_surface();
+        self.surfaces.close();
+        self.show_personas = true;
+    }
     fn leave_for_surface(&mut self) {
         self.show_companion_pane();
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.in_flight = false;
+        self.show_personas = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
@@ -991,6 +1002,7 @@ impl State {
     fn open_work_area(&mut self) {
         self.surfaces.close();
         self.in_flight = false;
+        self.show_personas = false;
         self.show_team = false;
         self.pins.close_menu();
         self.sidebar = false;
@@ -1041,6 +1053,8 @@ impl State {
             if !self.work_area_state.on_escape() {
                 self.close_work_area();
             }
+        } else if self.show_personas {
+            self.show_personas = false;
         } else if self.in_flight {
             self.in_flight = false;
         } else if !self.project_filter.text.is_empty() {
@@ -1057,7 +1071,7 @@ impl State {
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.embedded && s.can_chat && ev.is_command('s') && !ev.mods.shift && !ev.mods.alt
-        && s.surfaces.active().is_none() && !s.in_flight && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
+        && s.surfaces.active().is_none() && !s.in_flight && !s.show_personas && (!s.work_area || s.work_area_state.bench.split() || s.work_area_state.mini_chat.open)
     {
         workspace_view::composer_stash::save(s);
         return true;
@@ -1617,6 +1631,7 @@ impl State {
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
             in_flight: false,
+            show_personas: false,
             desktop_navigation: false,
             project_filter: TextEdit::new(""),
             visits: HashMap::new(),

@@ -23,6 +23,13 @@ pub const IN_FLIGHT: Icon = Icon {
 <circle cx="8" cy="8" r="2.1" fill="currentColor"/>"#,
 };
 
+/// People icon for the Personas directory.
+pub const PERSONAS: Icon = Icon {
+    name: "personas",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0M17 5a3 3 0 0 1 0 6m0 3a5 5 0 0 1 4 5"/></g>"#,
+};
+
 /// Bar chart icon for Usage utility navigation.
 pub const USAGE: Icon = Icon {
     name: "usage",
