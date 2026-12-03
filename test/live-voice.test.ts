@@ -303,6 +303,20 @@ test("a needs-input pause is spoken once and replies with only cards are not rea
   assert.doesNotMatch(JSON.stringify(upstream.inbox.json()), /"type\\":\\"work/);
 });
 
+test("a request the chat keeps refusing is reported after three attempts with the same ID", async (t) => {
+  const h = await harness();
+  t.after(h.close);
+  const { inbox, upstream, send } = await h.open();
+  h.chat.failures = 3;
+  send({ type: "input_audio_buffer.committed", item_id: "a" });
+  send({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Ship it" });
+  const speech = await upstream.inbox.event("response.create");
+  assert.match(JSON.stringify(speech), /couldn’t take that request/);
+  await inbox.event("state", (event) => event.notice === "Tot Chat is reconnecting.");
+  assert.equal(h.chat.submits.length, 3);
+  assert.equal(new Set(h.chat.submits.map(([, id]) => id)).size, 1);
+});
+
 test("ending a call waits for a pending transcript, then closes both sockets", async (t) => {
   const h = await harness();
   t.after(h.close);

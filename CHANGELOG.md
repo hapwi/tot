@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Talk with Tot in Live Voice from the desktop or iPhone. Start it from the microphone in an empty main chat composer on the desktop, or the waveform button on iPhone. Each spoken request is sent to Tot chat in order, and Tot reads its reply aloud as it arrives, skipping code, cards and links. Approvals stay in the chat. The host needs an OpenAI project key in `TOT_OPENAI_VOICE_API_KEY`. On the desktop, the microphone pauses while Tot speaks; use Interrupt to stop it. On iPhone you can talk over Tot, and calls continue with the screen locked.
+
 ## 1.1.0 - 2026-12-03
 
 GitHub published release `467566463` as Latest stable from `e23c2639b35d31cdefa27c9ac7c08b9f7b355659` with twelve verified assets. [Tot 1.1.0](https://github.com/hapwi/tot/releases/tag/v1.1.0)

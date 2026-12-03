@@ -360,10 +360,12 @@ export class VoiceCall {
         turn.workId = (await this.chat.submit(turn.text, turn.id)).id;
         turn.delivery = "sent";
         break;
-      } catch {
+      } catch (error) {
         if (attempt >= 2) {
           turn.delivery = "failed";
-          if (this.phase !== "closed") this.notice = "Tot couldn’t take that request. Try again.";
+          // Chat intake errors are written for people, such as a pending approval to answer first.
+          const reason = error instanceof Error && error.message.length <= 200 ? error.message : "";
+          this.notice = reason || "Tot couldn’t take that request. Try again.";
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, this.timing.retryMs * 2 ** attempt));
@@ -390,7 +392,11 @@ export class VoiceCall {
     while (this.turns.length) {
       const turn = this.turns[0]!;
       if (turn.delivery === "sending") return;
-      if (turn.delivery === "failed" || turn.silenced || !turn.workId) {
+      if (turn.delivery === "failed") {
+        this.turns.shift();
+        return this.speak(null, "Tot couldn’t take that request. Check the chat.");
+      }
+      if (turn.silenced || !turn.workId) {
         this.turns.shift();
         continue;
       }
