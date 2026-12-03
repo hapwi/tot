@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 1.4.0
+
 - Open saved personas from Channels and follow active personas in In flight. Direct persona chats stay in their own conversation.
 - On iPhone, the fallback Channels drawer shows project icons and opens In flight. The native composer and Liquid Glass controls stay available.
 - A due Claude reset routine checks its previous unconfirmed send against the host before running the next occurrence.
