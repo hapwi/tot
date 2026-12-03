@@ -94,6 +94,10 @@ test("unfinished persona actions trigger follow-through even when accompanied by
   assert.ok(
     looksUnfinished("I submitted both claims, but I did not fix the conflict between them."),
   );
+  assert.equal(looksUnfinished("Nothing is unfinished."), false);
+  assert.equal(looksUnfinished("No part is incomplete. The tests passed."), false);
+  assert.equal(looksUnfinished("Nothing is still unfinished. The tests passed."), false);
+  assert.ok(looksUnfinished("The draft PR is open. Issuing refunds in the admin portal is still unfinished. The focused tests passed."));
   assert.ok(looksUnfinished("I said I was checking the issue, then left it unresolved."));
   assert.ok(looksUnfinished("I reviewed three of the five repositories. Two remain."));
   assert.ok(looksUnfinished("The list covers the posts. His own site still needs review."));

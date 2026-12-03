@@ -1295,7 +1295,7 @@ test("a visible report reads as a short reply to the original request and keeps 
   );
 });
 
-test("verified budget failure schedules a durable same-owner wake while manual holds never arm one", async (t) => {
+test("a passed budget reset keeps work stopped across restarts and preserves manual holds", async (t) => {
   const f = fixture(t);
   const resetAt = new Date(Date.now() - 1000).toISOString();
   t.mock.method(f.stream, "threadControls", limitControls(resetAt));
@@ -1306,13 +1306,7 @@ test("verified budget failure schedules a durable same-owner wake while manual h
   await f.receive("failed", 1);
   assert.equal(f.store.get("task-budget-wait:owner")!.at, resetAt);
   await f.stream.wake();
-  const wake = f.deliveries.find((delivery) => delivery.events[0].wakeKey);
-  assert.ok(wake);
-  assert.deepEqual(
-    [wake.events[0].workId, wake.events[0].threadId, wake.events[0].runId],
-    ["owner", "worker", "run1"],
-  );
-  assert.equal(wake.events[0].update.wakeKind, "usage-reset");
+  assert.equal(f.deliveries.some(delivery => delivery.events[0].wakeKey), false);
   assert.equal(f.chat.work("owner").run_id, "original-tot-run");
   assert.equal(
     f.calls.some((call) => call.name === "t3_thread_launch"),
@@ -1338,7 +1332,7 @@ test("verified budget failure schedules a durable same-owner wake while manual h
   await f.receive("failed", 2);
   assert.equal(
     f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'task-wake:*'").get()!.n,
-    1,
+    0,
   );
   assert.equal(f.store.get("ordered-work")!.items[0].gate, "deferred");
 });
@@ -1962,7 +1956,7 @@ test("a task-owned wake reaches the coordinator with no worker, reads nothing fr
   assert.equal(taskControlActivity(f.store, "owner"), false);
 });
 
-test("an owned limited worker snoozes and resumes once after restart and a later hold", async (t) => {
+test("an owned limited worker stays stopped across restart and reset until the user chooses", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const f = fixture(t);
   const connection = { ...f.store.get("connection")!, owner: "tot" as const };
@@ -1986,42 +1980,13 @@ test("an owned limited worker snoozes and resumes once after restart and a later
   });
   Object.assign(f.session, { state: "running" });
   await f.receive("failed", 1);
-  assert.equal(f.store.get(inspectionKey)?.nativeRecovery, "snoozed");
-  const summary = workSummary(f.store, []).items.find((item) => item.id === "owner");
-  assert.equal(summary?.state, "budget-wait");
-  assert.equal(summary?.nextWake?.at, resetAt);
-  assert.equal(f.store.get("task-budget-wait:owner")?.at, resetAt);
+  assert.equal(f.store.get(inspectionKey)?.nativeRecovery, "manual");
+  assert.equal(f.store.get("task-budget-wait:owner")?.phase, "held");
   assert.equal(wakeCount(f.store), 0);
-  assert.equal(f.facts.length, 0);
-  f.store.set("ordered-work", {
-    version: 1,
-    items: [{ workId: "owner", id: "hold", gate: "deferred", title: "Hold" }],
-  });
   t.mock.timers.tick(65_000);
   const reopened = workerStream(t, f.store, f.worker, f.chat, () => {});
   await reopened.observeNativeResumes();
-  assert.equal(commands.length, 1);
-  f.store.set("ordered-work", { version: 1, items: [] });
-  const wait = f.store.get("task-budget-wait:owner")!;
-  const slot = `native-mcp-pending:owner:${wait.projectId}`;
-  f.store.set(slot, "native-mcp:replacement");
-  f.store.set("native-mcp:replacement", {phase:"uncertain", replacesRunId:"run1"});
-  t.mock.timers.tick(35_000);
-  await reopened.observeNativeResumes();
-  assert.equal(commands.length, 1);
-  f.store.set("native-mcp:replacement", {phase:"rejected"});
-  t.mock.timers.tick(35_000);
-  await reopened.observeNativeResumes();
-  t.mock.timers.tick(35_000);
-  await reopened.observeNativeResumes();
-  assert.deepEqual(
-    commands.map(({ threadId, limitRecovery }) => [threadId, limitRecovery]),
-    [
-      ["worker", { runId: "run1", resetAt, snooze: true, autoResume: false }],
-      ["worker", { runId: "run1", resetAt, snooze: false, autoResume: true }],
-    ],
-  );
-  assert.equal(f.deliveries.length, 0);
+  assert.deepEqual(commands, []);
 });
 
 test("a failed budget read is kept and retried until the native state is actually read", async (t) => {
@@ -2043,11 +2008,11 @@ test("a failed budget read is kept and retried until the native state is actuall
   dueNow(f);
   await f.stream.wake();
   assert.equal(f.store.get(inspectionKey)!.phase, "armed");
-  assert.equal(wakeCount(f.store), 1);
+  assert.equal(wakeCount(f.store), 0);
   assert.equal(f.store.get("task-budget-wait:owner")!.kind, "usage-reset");
 });
 
-test("a usage limit without a reset time shows a waiting state, probes a bounded number of times, and arms the verified reset when it appears", async (t) => {
+test("a usage limit without a reset time shows a waiting state, probes a bounded number of times, and records the verified reset without scheduling work", async (t) => {
   const f = fixture(t);
   let resetAt: string | undefined;
   t.mock.method(f.stream, "threadControls", async () => limitControls(resetAt)());
@@ -2063,7 +2028,7 @@ test("a usage limit without a reset time shows a waiting state, probes a bounded
   await f.stream.wake();
   assert.equal(f.store.get(inspectionKey)!.phase, "armed");
   assert.equal(f.store.get("task-budget-wait:owner")!.at, resetAt);
-  assert.equal(wakeCount(f.store), 1);
+  assert.equal(wakeCount(f.store), 0);
 
   const g = fixture(t);
   t.mock.method(g.stream, "threadControls", async () => limitControls()());

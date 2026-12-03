@@ -921,15 +921,9 @@ for (const status of ["running", "completed"] as const) {
     assert.equal(f.calls.length, 2);
     const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
     assert.equal(sent.threadId, "worker-A");
-    assert.equal(sent.mode, "steer_or_start");
+    assert.equal(sent.mode, "auto");
     assert.ok(typeof sent.message === "string");
-    assert.ok(sent.message.startsWith(`${args.message}\n\n`));
-    assert.ok(
-      sent.message.includes(
-        `Hapstack remains ON at pinned commit ${f.store.get("work-hapstack:A")!.commit}`,
-      ),
-    );
-    assert.doesNotMatch(sent.message, /tot-workflow-context|Worker handoff/);
+    assert.equal(sent.message, args.message);
     assert.equal(ownerRequestId(f.store, "B"), "A");
     assert.equal(f.store.get("work-goal:B"), null, "no mapping row is written");
     // The follow-up's accepted run acts for the follow-up request, on the existing owner's task.

@@ -110,6 +110,7 @@ import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { pinnedProjects, rememberProjectActivity, savedProjectActivity, setProjectPinned, sortProjectChannels } from "./project-recency.ts";
+import { ChatIntakeOrder } from "./chat/intake-order.ts";
 import { Store } from "./store.ts";
 import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
@@ -269,6 +270,8 @@ const previewRequests = new PreviewRequests(workArea);
 const coordinatorSourceForAction = (record: CoordinatorBinding) =>
   coordinatorSource(store, t3, record).verify();
 const clients = new Set<ServerResponse>();
+const chatUpdateClients = new Set<ServerResponse>();
+const chatIntakeOrder = new ChatIntakeOrder();
 const userMessageClients = new Set<ServerResponse>();
 const nativeClients = new Set<ServerResponse>();
 const terminalClients = new Map<ServerResponse, boolean>();
@@ -503,6 +506,16 @@ const voiceChat: VoiceChat = {
         listener();
     }),
 };
+function bindChatWindow(id: string, input: Record<string, unknown>, access: Parameters<WorkArea["bindRequest"]>[2]) {
+  if (input.chatWindow === undefined) return workArea.bindRequest(id, input, access);
+  const window = input.chatWindow;
+  if (!isRecord(window) || typeof window.windowKey !== "string" || window.clientToken !== undefined ||
+      input.clientToken !== undefined || input.clientBrowser !== undefined)
+    throw new Error("Invalid sending window.");
+  if (window.browserClientId !== undefined) desktopBrowsers.client(window.browserClientId, access);
+  const { clientToken } = workArea.register(window, access);
+  workArea.bind(id, clientToken, access);
+}
 chatProvider.nativeMcp.browsers = desktopBrowsers;
 const appConnections = new AppConnections({
   store,
@@ -687,6 +700,14 @@ const projector = new StateProjector({
     },
 });
 stateFeed = new StateFeed(projector, (frame) => {
+  if (chatUpdateClients.size) {
+    const main = frame.topics.includes("messages");
+    const projects = frame.topics.includes("personas");
+    if (main || projects) {
+      const update = main && projects ? "both" : main ? "main" : "projects";
+      for (const client of chatUpdateClients) writeEvent(client, `data: ${update}\n\n`);
+    }
+  }
   const text = `event: change\ndata: ${JSON.stringify(frame)}\n\n`;
   for (const response of clients) writeEvent(response, text);
 });
@@ -785,6 +806,8 @@ const server = createServer(async (req, res) => {
     return;
   }
   const url = new URL(req.url ?? "/", origin);
+  let finishOrder: ((accepted: boolean) => void) | undefined;
+  let orderedAccepted = false;
   const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
   try {
     const routineHook = /^\/hooks\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
@@ -1400,6 +1423,34 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
+      if (input.orderedDelivery === true &&
+          (url.pathname === "/api/message" || url.pathname === "/api/project-chat/message")) {
+        const project = url.pathname === "/api/project-chat/message";
+        const id = project ? input.messageId : input.id;
+        const validId = (value: unknown): value is string =>
+          typeof value === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(value);
+        const after = input.afterMessageId;
+        if (!validId(id) || (after !== undefined && (!validId(after) || after === id)) ||
+            (project && (typeof input.id !== "string" || input.id.length > 256)))
+          return json(res, 400, { error: "Invalid ordered chat delivery." });
+        const session = chatProvider.session();
+        const scope = JSON.stringify([session?.id, session?.epoch]);
+        const key = (message: string) => JSON.stringify([access.device?.deviceId ?? null,
+          url.pathname, project ? input.id : null, message]);
+        const predecessor = typeof after === "string" ? key(after) : undefined;
+        finishOrder = chatIntakeOrder.start(key(id), scope, predecessor);
+        if (predecessor) {
+          await chatIntakeOrder.wait(predecessor, scope);
+          const current = chatProvider.session();
+          if (current?.id !== session?.id || current?.epoch !== session?.epoch)
+            return json(res, 409, { error: "The conversation changed. Retry in the current conversation." });
+          if (access.device) {
+            const device = pairing.devices().find((item) => item.deviceId === access.device!.deviceId);
+            if (!pairing.active(device) || !device?.scopes.includes("chat:write"))
+              return json(res, 403, { error: "Chat access changed." });
+          }
+        }
+      }
       if (url.pathname === "/api/prompt-stash/file")
         return json(res, 200, await stashFile(chatProvider, store, promptStash, input));
       if (url.pathname === "/api/terminals/stop") {
@@ -1583,14 +1634,14 @@ const server = createServer(async (req, res) => {
             if (saved === null) {
               if (store.get(`act-as-delivered:${messageId}`))
                 throw new Error("This message already has a different recipient.");
-              workArea.bindRequest(messageId, input, access);
+              bindChatWindow(messageId, input, access);
               store.set(key, identity);
             }
           });
         } else {
           if (store.get(`project-bot-input:${messageId}`))
             throw new Error("This message already belongs to a project bot.");
-          workArea.bindRequest(messageId, input, access);
+          bindChatWindow(messageId, input, access);
         }
         if (!projectConversation) {
           const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
@@ -1608,16 +1659,11 @@ const server = createServer(async (req, res) => {
           });
           if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
         }
-        return json(
-          res,
-          200,
-          await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
-            context,
-            threadId,
-            participants,
-            projectConversation,
-          }),
-        );
+        const delivery = await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
+          context, threadId, participants, projectConversation,
+        });
+        orderedAccepted = delivery.delivered;
+        return json(res, 200, delivery);
       }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))
@@ -2193,7 +2239,8 @@ const server = createServer(async (req, res) => {
           favoriteModels: uniqueFavorites,
           projectBotModel,
         });
-        if (chatProvider.active() && chatProvider.session()?.state === "idle")
+        if (Object.keys(input).some((key) => key !== "favoriteModels") &&
+            chatProvider.active() && chatProvider.session()?.state === "idle")
           await chatProvider.refreshInstructions();
         notify();
         return json(res, 200, { ok: true });
@@ -2480,7 +2527,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/message" || url.pathname === "/api/message/context") {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
-        workArea.bindRequest(message.id, input, access);
+        bindChatWindow(message.id, input, access);
         const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
         let context: ChatMessage["context"];
         if (sender === chatProvider) {
@@ -2510,6 +2557,7 @@ const server = createServer(async (req, res) => {
           ensureGoal(store, work.id, goal.projectId, message.goalWorkId);
           associateRequest(store, work.id, ownerRequestId(store, message.goalWorkId));
         }
+        orderedAccepted = true;
         return json(res, 202, work);
       }
       if (url.pathname === "/api/work/progress") {
@@ -2912,14 +2960,10 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/messages") {
       if (url.searchParams.get("view") === "native") void chatProvider.syncPublicFacts().catch(() => {});
       else await chatProvider.syncPublicFacts();
-      return json(
-        res,
-        200,
-        projector.messages(
-          pageLimit(url.searchParams.get("limit"), 50),
-          url.searchParams.get("before"),
-        ),
-      );
+      const page = projector.messages(pageLimit(url.searchParams.get("limit"), 50), url.searchParams.get("before"));
+      const id = url.searchParams.get("trackMessageId");
+      const trackedSend = id && /^[a-zA-Z0-9-]{16,80}$/.test(id) ? chatProvider.trackedSend(id) : undefined;
+      return json(res, 200, { ...page, trackedSend });
     }
     if (url.pathname.startsWith("/api/work/")) {
       const work = engine.work(decodeURIComponent(url.pathname.slice("/api/work/".length)));
@@ -3168,6 +3212,8 @@ const server = createServer(async (req, res) => {
       const pins = environment ? pinnedProjects(store, environment) : new Set<string>();
       return json(res, 200, {
         serverTimeMs: Date.now(),
+        orderedChatDelivery: true,
+        inlineChatWindow: true,
         latestReplyId: projector.latestAssistantReplyId(),
         projectBots: sortProjectChannels(actAs.projectBots(), recent, pins).map((bot) => {
           const threadId = actAs.threadOf(bot.id);
@@ -3302,14 +3348,17 @@ const server = createServer(async (req, res) => {
       if (nativeEnvironment) {
         data.items = data.items.map((item) => {
           const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
+          const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
+            ? intake.clientRequestId
+            : item.type === "user_message" && item.messageId
+              ? personaThreads.projectClientRequestId(nativeEnvironment, threadId, item.messageId)
+              : undefined;
           return {
             ...item,
             ...(item.attachments?.length ? {
               photos: item.attachments.map((file) => ({ ...file, threadId, itemId: item.itemId })),
             } : {}),
-            ...(intake?.environmentId === nativeEnvironment && intake.threadId === threadId ? {
-              clientRequestId: intake.clientRequestId,
-            } : {}),
+            ...(clientRequestId ? { clientRequestId } : {}),
           };
         });
       }
@@ -3320,9 +3369,22 @@ const server = createServer(async (req, res) => {
         await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
         data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
       } else data.artifacts = [];
+      const id = url.searchParams.get("trackMessageId");
+      if (nativeEnvironment && id && /^[a-zA-Z0-9-]{16,80}$/.test(id)) {
+        const trackedSend = personaThreads.trackedProjectSend(id, data);
+        if (trackedSend) return json(res, 200, { ...data, trackedSend });
+      }
       return json(res, 200, data);
     }
     if (url.pathname === "/api/events") {
+      if (url.searchParams.get("chatUpdates") === "1") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+        pairing.stream(access.device, res);
+        chatUpdateClients.add(res);
+        res.once("close", () => chatUpdateClients.delete(res));
+        writeEvent(res, "data: ready\n\n");
+        return;
+      }
       const revision = stateFeed.snapshot().rev;
       res.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
       clients.add(res);
@@ -3443,6 +3505,8 @@ const server = createServer(async (req, res) => {
       json(res, isRecord(error) && typeof error.status === "number" ? error.status : 400, {
         error: errorMessage(error),
       });
+  } finally {
+    finishOrder?.(orderedAccepted);
   }
 });
 server.on("upgrade", (req, socket, head) => {
@@ -3597,6 +3661,7 @@ const stopThread = chatProvider.live.subscribe((frame) => {
   for (const response of clients) if (!nativeClients.has(response)) writeEvent(response, text);
 });
 const heartbeat = setInterval(() => {
+  for (const response of chatUpdateClients) writeEvent(response, ": heartbeat\n\n");
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
 // Recovery and reconciliation only react to Tot's own task data, so they run when it has changed
@@ -3734,6 +3799,7 @@ function close() {
   clearInterval(hapstackRefresh);
   clearInterval(pullRequestRefresh);
   for (const response of clients) response.end();
+  for (const response of chatUpdateClients) response.end();
   server.close();
   server.closeAllConnections();
   // Durable writes are synchronous, so nothing is pending once the listener closes. Other clients' and

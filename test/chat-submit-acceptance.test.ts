@@ -41,12 +41,17 @@ test("host acknowledges durable text before provider dispatch resolves and dedup
   const id = "host-acceptance-message-001";
   const work = await chat.submit("Send promptly", id);
   assert.equal(work.id, id);
+  assert.deepEqual(chat.trackedSend(id), { id, working: true });
   assert.equal(store.all("messages", "id=?", id)[0]!.text, "Send promptly");
   assert.equal(store.get(`provider-input:${id}`), null);
   assert.equal((await chat.submit("Send promptly", id)).id, id);
   assert.equal(dispatch.mock.callCount(), 1);
   await assert.rejects(chat.submit("Different text", id), /different saved input/);
   finish();
+  store.put("work", { ...work, status: "completed" });
+  assert.deepEqual(chat.trackedSend(id), { id, working: false });
+  chat.saveSession({ ...chat.requireSession(), epoch: "another-epoch" });
+  assert.equal(chat.trackedSend(id), undefined);
 });
 
 test("host accepts startup follow-ups and dispatches them as steering when the run is ready", async (t) => {
@@ -168,6 +173,7 @@ test("startup follow-ups retain a stop on the turn they followed", async (t) => 
   const dispatch = t.mock.method(chat, "dispatch", async () => {});
   T3ChatCoordinator.prototype.recover.call(chat);
   assert.equal(dispatch.mock.callCount(), 0);
+  assert.deepEqual(chat.trackedSend(id), { id, working: false });
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
 });
 
@@ -203,6 +209,7 @@ test("a reconnecting host saves new user input and dispatches it only after sync
   const id = "send-during-reconnection";
   await chat.submit("Pick this up when connected", id);
   assert.equal(dispatch.mock.callCount(), 0);
+  assert.deepEqual(chat.trackedSend(id), { id, working: true });
   assert.equal(store.get(`chat-intake:${id}`)?.delivery, "pending");
   chat.subscription = true;
   chat.catalogSubscription = true;

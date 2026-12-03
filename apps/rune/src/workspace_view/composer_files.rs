@@ -39,6 +39,7 @@ const REMOVE: Icon = Icon {
 
 /// Whether Send may go: words or files, every file uploaded, and within the length limit.
 pub(crate) fn send_ready(s: &State) -> bool {
+    if s.page == crate::Page::Main && s.surfaces.composer_model_switching { return false; }
     let text = s.composed_text();
     let files = s.accepts_attachments() && !s.attachments.entries(&s.page).is_empty();
     if files && !s.attachments.all_ready(&s.page) {

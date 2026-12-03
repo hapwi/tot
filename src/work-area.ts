@@ -57,6 +57,7 @@ export class WorkArea {
   }
   register(
     input: {
+      windowKey?: unknown;
       clientToken?: unknown;
       nativePreview?: unknown;
       sharedBrowser?: unknown;
@@ -68,18 +69,29 @@ export class WorkArea {
     access: WorkClientAccess,
   ) {
     const now = Date.now();
+    const environmentId = this.t3.connection()?.environmentId;
     for (const [token, client] of this.clients)
       if (client.expiresAt <= now - renewableMs) this.clients.delete(token);
     // A suspended phone page misses heartbeats but keeps its token: it renews as the same window.
-    // A page without that token is a new window and cannot adopt an older window's requests.
+    // Rune also identifies concurrent registration and sends with a private per-window key.
     let client: WorkClient | null | undefined =
       typeof input.clientToken === "string" ? this.clients.get(input.clientToken) : null;
     if (
       client &&
       (client.device !== deviceKey(access) ||
-        client.environmentId !== this.t3.connection()?.environmentId)
+        client.environmentId !== environmentId)
     )
       client = null;
+    if (input.windowKey !== undefined) {
+      const key = input.windowKey;
+      if (typeof key !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(key))
+        throw new Error("Invalid Tot window identity.");
+      const existing = [...this.clients.values()].find(candidate => candidate.windowKey === key &&
+        candidate.device === deviceKey(access) && candidate.environmentId === environmentId);
+      if (client && ((existing && existing !== client) || (client.windowKey && client.windowKey !== key)))
+        throw new Error("The sending window changed.");
+      client ??= existing;
+    }
     if (!client) {
       for (const [token, lapsed] of [...this.clients].sort(
         (a, b) => a[1].expiresAt - b[1].expiresAt,
@@ -91,7 +103,7 @@ export class WorkArea {
         clientId: randomUUID(),
         bootId: this.bootId,
         device: deviceKey(access),
-        environmentId: this.t3.connection()?.environmentId,
+        environmentId,
         registeredAt: Date.now(),
         expiresAt: Date.now() + 30000,
         nativePreview: false,
@@ -101,6 +113,7 @@ export class WorkArea {
       };
       this.clients.set(client.clientToken, client);
     }
+    if (typeof input.windowKey === "string") client.windowKey = input.windowKey;
     const projects = this.store.get("discovery");
     client.nativePreview = input.nativePreview === true;
     client.sharedBrowser = !client.nativePreview && input.sharedBrowser === true;

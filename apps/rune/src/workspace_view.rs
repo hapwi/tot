@@ -470,7 +470,7 @@ fn provider_mark(s: &State, kind: Option<&str>, size: f32, c: &Colors) -> El {
 }
 
 /// Compact identity shared by the team list, In flight, and the worker header: provider
-/// mark and model. Elapsed time sits apart, in the row's trailing cluster.
+/// mark and model.
 fn agent_line(s: &State, worker: &Worker, c: &Colors) -> El {
     let kind = worker.run.driver_kind.as_deref().filter(|k| !k.is_empty());
     let mut line = row().shrink().min_w(0.).gap(6.).items_center()
@@ -494,13 +494,44 @@ fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
     Some(timing.elapsed(now))
 }
 
-/// A worker row's right-aligned end: elapsed time, then the state glyph in a fixed slot.
-fn trailing(s: &State, worker: &Worker, status: &str, c: &Colors) -> El {
-    let mut end = row().gap(8.).items_center();
-    if let Some(time) = elapsed_text(s, worker) {
-        end = end.child(label(&time, CODE_META, c.muted).key(format!("elapsed/{}", worker.thread_id)));
+/// Compact singular/plural metadata for active subagents working under a worker.
+fn subagent_text(worker: &Worker) -> Option<String> {
+    match worker.run.active_subagent_count() {
+        0 => None,
+        1 => Some("1 subagent".into()),
+        n => Some(format!("{n} subagents")),
     }
-    end.child(activity::status_slot(&s.activity, status, 15., 16., c))
+}
+
+fn subagent_indicator(text_value: &str, thread_id: &str, c: &Colors) -> El {
+    row()
+        .key(format!("subagents/{thread_id}"))
+        .h(18.)
+        .px(6.)
+        .gap(4.)
+        .items_center()
+        .radius(5.)
+        .continuous_corners()
+        .fill(c.pill)
+        .child(el().size(5., 5.).radius(3.).fill(c.working))
+        .child(label(text_value, BADGE, c.secondary))
+}
+
+/// The footer keeps the title clear of the model and clock, even on a narrow card.
+fn worker_footer(s: &State, worker: &Worker, status: &str, role: Option<&str>, c: &Colors) -> El {
+    let mut footer = row().w_full().items_center().gap(6.)
+        .child(activity::status_slot(&s.activity, status, 13., 14., c))
+        .child(agent_line(s, worker, c));
+    if let Some(role) = role { footer = footer.child(role_pill(role, c)); }
+    if let Some(subagents) = subagent_text(worker) {
+        footer = footer.child(subagent_indicator(&subagents, &worker.thread_id, c));
+    }
+    footer = footer.child(el().grow(1.));
+    if let Some(time) = elapsed_text(s, worker) {
+        footer = footer.child(label(&time, CODE_META, c.muted)
+            .key(format!("elapsed/{}", worker.thread_id)));
+    }
+    footer
 }
 
 /// Remove the provider prefix from familiar Claude model IDs. Keep other models identifiable.
@@ -567,15 +598,11 @@ fn worker_button(
     if let Some(model) = worker.run.model.as_deref().filter(|m| !m.is_empty()) {
         description.push(model.to_string());
     }
+    if let Some(subagents) = subagent_text(worker) {
+        description.push(subagents);
+    }
     if let Some(time) = elapsed_text(s, worker) {
         description.push(time);
-    }
-
-    let mut meta = row().w_full().gap(6.).items_center().child(agent_line(s, worker, c));
-    if let Some(role) = &role
-        && !narrow
-    {
-        meta = meta.child(el().grow(1.)).child(role_pill(role, c));
     }
 
     let page = Page::Worker {
@@ -583,14 +610,13 @@ fn worker_button(
         thread: worker.thread_id.clone(),
     };
     let selected = page == s.page;
-    let mut node = row()
+    let mut node = col()
         .key(format!("worker/{}", worker.thread_id))
         .w_full()
         .min_h(if narrow { 56. } else { 50. })
         .px(8.)
         .py(7.)
-        .gap(10.)
-        .items_center()
+        .gap(6.)
         .radius(8.)
         .continuous_corners()
         .role("button")
@@ -599,17 +625,8 @@ fn worker_button(
         .hover_fill(if selected { c.active } else { c.well_hover })
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut State| s.open(page.clone()))
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .gap(3.)
-                .items_start()
-                .child(label(&title, LABEL, c.text).w_full().max_lines(2))
-                .child(meta),
-        )
-        .child(trailing(s, worker, status, c));
+        .child(label(&title, LABEL, c.text).w_full().max_lines(2))
+        .child(worker_footer(s, worker, status, role.as_deref().filter(|_| !narrow), c));
     if selected {
         node = selected_fill(node, c);
     }
@@ -1333,7 +1350,6 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
         if active.is_empty() && s.decisions.reconcile_channel_activity(p).is_none() {
             continue;
         }
-        let selected = s.page == Page::Project(p.id.clone());
         let mut lead = row()
             .key(format!("flight-project/{}", p.id))
             .w_full()
@@ -1343,7 +1359,7 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             .items_center()
             .radius(8.)
             .continuous_corners()
-            .hover_fill(if selected { c.active } else { c.well_hover })
+            .hover_fill(c.hover)
             .cursor(Cursor::Pointer)
             .role("button")
             .label(format!("Open {}", p.name))
@@ -1370,16 +1386,13 @@ fn flight_view(s: &State, c: &Colors, narrow: bool) -> El {
             lead = lead.child(activity::status_slot(&s.activity, state, 15., 16., c));
         }
         lead = lead.child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
-        if selected {
-            lead = selected_fill(lead, c);
-        }
 
         let mut group = well(col().key(format!("flight-group/{}", p.id)), c, 12.)
             .w_full()
             .max_w(720.)
             .gap(2.)
             .padding(4.)
-            .child(lead);
+            .child(selected_fill(lead, c));
         for (worker, status) in active {
             group = group.child(worker_button(s, p, worker, status, c, narrow));
         }
@@ -1571,58 +1584,21 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
             let title = worker.task_title();
             let model = worker_model_label(worker);
             let provider = worker.run.driver_kind.as_deref().map_or("Unknown provider", driver_label);
+            let subagents = subagent_text(worker)
+                .map(|text| format!(" · {text}"))
+                .unwrap_or_default();
             let time = elapsed_text(s, worker).map(|t| format!(" · {t}")).unwrap_or_default();
-            let mut detail = row().w_full().gap(6.).items_center();
-            detail = detail.child(agent_line(s, worker, c));
             let selected = s.page == page;
             let confirming_delete = s.confirm_delete_worker.as_deref() == Some(worker.thread_id.as_str());
-            let open_row = row()
-                .key(format!("team/{}", worker.thread_id))
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .min_h(row_h)
-                .pl(8.)
-                .pr(4.)
-                .py(6.)
-                .gap(8.)
-                .items_center()
-                .role("button")
-                .label(format!("{title} · {state} · {provider} · {model}{time}"))
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .child(
-                    col()
-                        .grow(1.)
-                        .shrink()
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(
-                            label(&title, LABEL, if active { c.text } else { c.secondary })
-                                .w_full()
-                                .max_lines(2),
-                        )
-                        .child(detail),
-                )
-                .child(trailing(s, worker, state, c))
-                .on_press(move |s: &mut State| {
-                    s.confirm_delete_worker = None;
-                    s.open(page.clone());
-                });
-            let mut item = row()
-                .w_full()
-                .pr(if s.can_operate { 6. } else { 4. })
-                .gap(4.)
-                .items_center()
-                .radius(8.)
-                .continuous_corners()
-                .hover_fill(if selected { c.active } else { c.well_hover })
-                .child(open_row);
+            let mut heading = row().w_full().items_start().gap(4.)
+                .child(label(&title, LABEL, if active { c.text } else { c.secondary })
+                    .key(format!("team-title/{}", worker.thread_id))
+                    .grow(1.).min_w(0.).max_lines(2));
             if s.can_operate {
                 if confirming_delete {
                     let project_id = p.id.clone();
                     let tid = worker.thread_id.clone();
-                    item = item
+                    heading = heading
                         .child(
                             row()
                                 .key(format!("team-delete-confirm/{}", worker.thread_id))
@@ -1667,7 +1643,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
                             .or_else(|| worker.run.run_id.clone())
                     {
                         let tid = worker.thread_id.clone();
-                        item = item.child(
+                        heading = heading.child(
                             el().key(format!("team-stop/{}", worker.thread_id))
                                 .size(24., 24.)
                                 .center()
@@ -1687,7 +1663,7 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
                         );
                     }
                     let tid_del = worker.thread_id.clone();
-                    item = item.child(
+                    heading = heading.child(
                         el().key(format!("team-delete/{}", worker.thread_id))
                             .size(24., 24.)
                             .center()
@@ -1707,6 +1683,19 @@ fn project_team(s: &State, p: &Channel, c: &Colors, width: f32, compact: bool, d
                     );
                 }
             }
+            let mut item = col()
+                .key(format!("team/{}", worker.thread_id))
+                .w_full().min_h(row_h).px(10.).py(8.).gap(7.)
+                .radius(8.).continuous_corners()
+                .hover_fill(if selected { c.active } else { c.well_hover })
+                .role("button")
+                .label(format!("{title} · {state} · {provider} · {model}{subagents}{time}"))
+                .focusable(true).cursor(Cursor::Pointer)
+                .on_press(move |s: &mut State| {
+                    s.confirm_delete_worker = None;
+                    s.open(page.clone());
+                })
+                .child(heading).child(worker_footer(s, worker, state, None, c));
             if selected {
                 item = selected_fill(item, c);
             } else {
@@ -1830,7 +1819,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.surfaces.sidebar_update_open() {
             window = window.child(sidebar_update_overlay(s, &c, narrow));
         }
-        window = window.children(composer_model::overlays(s, &c, window_size));
+        window = window.children(composer_model::overlays(s, &c, (width, window_size.1 - keyboard - top - bottom)));
         window = window.children(composer_files::viewer(s, &c, window_size));
         if s.surfaces.active() == Some(DesktopSurface::Settings) {
             window = window.children(s.surfaces.appearance_toast(&c, content_y + 8., reduced_motion));
@@ -2404,7 +2393,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 // The sender's own name, from the host's attribution, above its message.
                 item = item.child(label(speaker, SECTION, c.secondary).key(format!("{entry}/sender")));
             }
-            if mine && !s.embedded && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
+            if mine && s.page == Page::Main && let Some((id, historical_name)) = message.addressed_recipient() {
                 let to = composer_commands::Recipient::lookup(&s.catalog, &id).unwrap_or_else(|| composer_commands::Recipient {
                     project: id.starts_with("project-bot-"), name: historical_name.unwrap_or_else(|| id.clone()), id,
                 });
@@ -2418,7 +2407,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         } else {
             let content = result_cards::markdown(body, &prose, &c, s, &entry);
-            if !s.embedded && s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
+            if s.page == Page::Main && message.role == "assistant" && previous_speaker != Some(speaker_group) {
                 let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                 if let Some(id) = sender_id {
                     let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
@@ -2443,7 +2432,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
             }
         }
-        item = message_actions::attach(item, s, &entry, message.id.as_deref(), body, (!s.embedded && s.page == Page::Main).then_some(sender_id).flatten(), &c);
+        item = message_actions::attach(item, s, &entry, message.id.as_deref(), body, (s.page == Page::Main).then_some(sender_id).flatten(), &c);
         previous_speaker = Some(speaker_group);
         transcript = transcript.child(item);
         rendered_entries += 1;
@@ -2685,6 +2674,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         })
                         .on_submit(|s: &mut State, tx| {
                             if !composer_commands::submit_picker(s, tx) && s.send() {
+                                tx.focus_when_shown("message", false);
                                 tx.scroll_to_bottom("transcript");
                             }
                         }), 1, if mini { 3 } else if narrow { 4 } else { 7 })
@@ -2709,6 +2699,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(send_face.child(send_icon))
                         .on_press_tx(|s: &mut State, tx| {
                             if s.send() {
+                                tx.focus_when_shown("message", false);
                                 tx.scroll_to_bottom("transcript");
                             }
                         }),

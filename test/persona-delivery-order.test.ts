@@ -221,6 +221,10 @@ test("project bot delivery stays in one project across retries, restart, and mod
   assert.deepEqual(f.shellRequests[0], { projectId: "calendar", leadThreadId: "thread" });
   assert.equal(f.messages[0]?.text, "Update the calendar.");
   assert.doesNotMatch(f.messages[0]?.text ?? "", /You manage "Calendar" for Tot|tot_worktree_cleanup/);
+  const assignment = JSON.stringify(f.messages[0]?.context);
+  assert.match(assignment, /dispatch the full requested outcome to its project worker now/);
+  assert.match(assignment, /Dispatch unblocked work before asking the user/);
+  assert.match(assignment, /t3_thread_send on that same worker/);
   assert.match(JSON.stringify(f.messages[0]?.context), /Code Reviewer/);
   assert.doesNotMatch(JSON.stringify(f.messages[0]), /Publish on Thursdays|tot-project-memory/);
   assert.equal(f.projectThreads.get(first.threadId!)?.projectId, "calendar");
@@ -451,6 +455,44 @@ test("project bot dispatch rejection is not acceptance; a pre-start failure clea
   assert.equal(f.threads.activity(bot.id).working, false);
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
   assert.deepEqual(f.recorded, ["act-as-reply:pre-start-failure"]);
+});
+
+test("project history identifies repeated photo captions by their original send IDs", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const photos = [{ type: "image" as const, id: "shot", name: "shot.png", mimeType: "image/png", sizeBytes: 32 }];
+  for (const id of ["first-photo", "second-photo"]) {
+    const sent = await f.threads.send(bot.id, "Same caption", id, id, photos, { projectConversation: true });
+    assert.notEqual(sent.messageId, id);
+    assert.equal(f.threads.projectClientRequestId("host", sent.threadId!, sent.messageId!), id);
+    assert.equal(f.threads.projectClientRequestId("host", "other-thread", sent.messageId!), undefined);
+  }
+});
+
+test("direct project send activity follows its native message through startup, holds and completion", async (t) => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const id = "local-project-request";
+  const sent = await f.threads.send(bot.id, "Start locally.", id, id, [], { projectConversation: true });
+  const page = {
+    thread: { threadId: sent.threadId! },
+    items: [{ type: "user_message", messageId: sent.messageId!, runId: "turn" }],
+    recentRuns: [{ runId: "turn", status: "queued", queueHeld: false }],
+  };
+  const read = () => f.threads.trackedProjectSend(id, page);
+  assert.notEqual(id, sent.messageId);
+  assert.deepEqual(read(), { id, working: true });
+  page.recentRuns[0]!.queueHeld = true;
+  assert.deepEqual(read(), { id, working: false });
+  page.recentRuns = [{ runId: "turn", status: "running", queueHeld: false }];
+  assert.deepEqual(read(), { id, working: true });
+  page.recentRuns[0]!.status = "completed";
+  assert.deepEqual(read(), { id, working: false });
+  page.items = [];
+  f.store.set(`act-as-outcome:${sent.messageId}`, "completed");
+  assert.deepEqual(read(), { id, working: false });
+  page.thread.threadId = "different-project";
+  assert.equal(read(), undefined);
 });
 
 test("follow-ups queued by a busy provider keep separate results in the project bot thread", async (t) => {
@@ -1027,6 +1069,15 @@ test("native project workers stay visible while the lead is idle and the shell r
     timing: { startMs: Date.parse(worker.activityRunStartedAt) },
     driverKind: null,
   }]);
+  const helper = { ...worker, id: "design-helper", lineage: { ...worker.lineage, parentThreadId: worker.id } };
+  streams[0]!.emit({ kind: "thread.updated", location: "active", thread: helper });
+  streams[0]!.emit({ kind: "thread.updated", location: "active", thread: { ...helper, id: "second-helper" } });
+  const roster = () => f.threads.activity(bot.id).workers;
+  assert.equal(roster().length, 1);
+  assert.equal(roster()[0]?.activeSubagentCount, 2);
+  streams[0]!.emit({ kind: "thread.removed", location: "active", threadId: "second-helper" });
+  streams[0]!.emit({ kind: "thread.updated", location: "active", thread: { ...helper, status: "completed", activeRunId: null } });
+  assert.equal(roster()[0]?.activeSubagentCount, undefined);
   streams[0]!.disconnect(new Error("Shell connection lost"));
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.threads.activity(bot.id).workers[0]?.threadId, worker.id);

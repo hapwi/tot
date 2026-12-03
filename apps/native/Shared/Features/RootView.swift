@@ -246,7 +246,10 @@ struct RootView: View {
         // Only the Rune canvas extends behind system UI. The More menu must remain
         // in SwiftUI's safe area with or without a visible navigation bar.
         ZStack(alignment: .topTrailing) {
-            RuneWorkspaceView(connection: api.record) {
+            RuneWorkspaceView(connection: api.record, visible: scenePhase == .active
+                && !channelsOpen && !showBrowser && !showPairing && section == nil
+                && chatSession == nil && channelThread == nil && activityProject == nil
+                && notificationRoutine == nil && notificationWorker == nil) {
                 guard store.api === api else { return }
                 runeUnavailable = ObjectIdentifier(api)
             }

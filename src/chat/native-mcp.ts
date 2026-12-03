@@ -43,6 +43,7 @@ import {
   privateWorkflowGuidance,
   requestWorkflow,
   workerHapmodeGuidance,
+  workerWorkflowVersion,
   workerUiGuidance,
 } from "../hapstack-context.ts";
 import { savedProjectModel } from "./requested-provider.ts";
@@ -239,9 +240,9 @@ export class NativeMcp {
             ...send,
             ...(schema ? { inputSchema: { ...schema, properties: {
               ...properties,
-              afterCurrent: { type: "boolean", description: "Queue additional work on this request's existing worker. Omit for an immediate correction." },
+              afterCurrent: { type: "boolean", description: "Run this step after the existing worker finishes its current turn." },
             } } } : {}),
-            description: "Send only the changed instruction to the exact existing worker. By default steer or start immediately. Set afterCurrent for additional steps that should run after the current turn. Never resume a stopped worker.",
+            description: "Send only the changed instruction to the exact existing worker. Steer now when supported, otherwise queue on that worker. Set afterCurrent for an ordered next step. Report the delivery from the receipt. Never resume a stopped worker.",
           };
         }),
       ...(tools.some((tool) => tool.name === "t3_thread_organize")
@@ -842,17 +843,23 @@ export class NativeMcp {
           projection,
           run.id,
         );
-        if (args.action === "wait-for-reset") {
-          if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId))
-            throw new Error("The project request is no longer authorized to continue.");
-        } else {
-          const messageId = binding?.messageId ?? run.userMessageId;
-          const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
-          let userText: string | undefined;
-          if (kind === "user" && sourceWorkId) {
+        if (!binding || binding.stopped || continuationGate(this.chat.store, binding.originId))
+          throw new Error("The project request is no longer authorized to continue.");
+        const messageId = binding.messageId ?? run.userMessageId;
+        const kind = this.chat.store.get(`persona-request-kind:${projection.thread.id}:${messageId}`);
+        let userText: string | undefined;
+        if (kind === "user" && sourceWorkId) {
+          if (this.chat.store.get(`project-conversation:${messageId}`)) {
+            // Direct project sends exist solely in the project thread. Only this bound,
+            // server-recorded human message can authorize a change.
+            userText = projection.messages.find((message) =>
+              message.id === messageId && message.threadId === projection.thread.id &&
+              message.role === "user" && message.createdBy === "user" &&
+              message.creationSource === "server" && !message.delegatedCompletion,
+            )?.text;
+          } else {
             userText = this.chat.work(sourceWorkId)?.request;
             if (userText === undefined) {
-              // Directly addressed messages are recorded in main chat without starting a Tot work row.
               const mainId = this.chat.requireSession().threadId;
               const main = await this.chat.rpc.request("orchestration.getThreadProjection", { threadId: mainId });
               assertCurrent();
@@ -863,9 +870,12 @@ export class NativeMcp {
                 )?.text;
             }
           }
-          workerControlEvidence(userText, args.evidence);
-          if (args.action === "pause" && binding) pauseOriginId = binding.originId;
         }
+        if (args.action === "wait-for-reset" && run.userMessageId !== messageId &&
+            !projection.messages.some((m) => m.id === messageId && m.runId === run.id))
+          throw new Error("Ask whether to resume at reset or continue on another model.");
+        workerControlEvidence(userText, args.evidence);
+        if (args.action === "pause") pauseOriginId = binding.originId;
       }
       const result = await controlProjectWorker(this.chat, args, assertCurrent, projection.thread.id, pauseOriginId);
       return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
@@ -1047,16 +1057,26 @@ export class NativeMcp {
         const queued = runs.filter((run) => run.status === "queued");
         if (queued.some((run) => run.queueHeld) || (queued.length && (!latest || terminalRunStatuses.has(latest.status))))
           throw new Error("The worker has held or queued work. No follow-up was sent.");
+        const { store } = this.chat;
+        const env = this.chat.requireSession().environmentId;
+        const target = { environmentId: env, threadId: thread.id };
+        const binding = (latest && actingFor(store, { ...target, runId: latest.id })) ?? actingFor(store, target);
+        if (binding && (binding.stopped || binding.projectId !== thread.projectId ||
+            continuationGate(store, binding.originId)))
+          throw new Error("The worker's assignment is stopped, held or unavailable.");
         if (afterCurrent) {
-          const { store } = this.chat;
-          const env = this.chat.requireSession().environmentId;
-          const binding = actingFor(store, { environmentId: env, threadId: thread.id });
           const request = bot?.sourceWorkId;
-          if (!request || !thread.projectId || !binding || binding.stopped ||
-              binding.projectId !== thread.projectId ||
-              continuationGate(store, binding.originId) ||
-              ownerRequestId(store, request) !== ownerRequestId(store, binding.originId))
-            throw new Error("This worker cannot queue work for the current request. Check the deliverable in the project roster. For a new assignment, use delegate_task with the requested model and effort. Only steer this worker immediately if the user is correcting its own unfinished task.");
+          if (!binding || !bot || !request || continuationGate(store, request))
+            throw new Error("The project request or worker assignment is unavailable or held.");
+          if (ownerRequestId(store, request) !== ownerRequestId(store, binding.originId)) {
+            const sender = projectBotBinding(store, env, projection, bot.run.id);
+            const input = sender?.messageId;
+            const currentUserInput = input && (input === bot.run.userMessageId ||
+              projection.messages.some(message => message.id === input && message.runId === bot.run.id)) &&
+              store.get(`persona-request-kind:${projection.thread.id}:${input}`) === "user";
+            if (!currentUserInput)
+              throw new Error("A background handoff can queue work only on its own assignment.");
+          }
         }
       }
       let isolation = args.isolation;
@@ -1076,9 +1096,23 @@ export class NativeMcp {
       }
       assertCurrent();
       workerReport?.assertCurrent();
-      const workflow = (delegate || followup) && bot?.sourceWorkId
-        ? workerHapmodeGuidance(requestWorkflow(this.chat.store, bot.sourceWorkId))
-        : null;
+      const pin = (delegate || followup) && bot?.sourceWorkId
+        ? requestWorkflow(this.chat.store, bot.sourceWorkId) : null;
+      const environmentId = bot ? this.chat.requireSession().environmentId : "";
+      const pinKey = (thread: string) => `project-worker-workflow:${environmentId}:${thread}`;
+      const pinVersion = pin && workerWorkflowVersion(pin);
+      let previousPin: string | null = null;
+      if (followup && typeof args.threadId === "string") {
+        previousPin = this.chat.store.get<string>(pinKey(args.threadId));
+        if (!previousPin) {
+          // Older hosts included the pin on each accepted project-worker dispatch.
+          const owner = actingFor(this.chat.store, { environmentId, threadId: args.threadId });
+          const prior = owner?.dispatch.startsWith("project-bot-delegate:") &&
+            this.chat.store.get(`work-hapstack-state:${owner.originId}`);
+          if (prior) previousPin = workerWorkflowVersion(prior);
+        }
+      }
+      const workflow = pin && pinVersion !== previousPin ? workerHapmodeGuidance(pin) : null;
       const { timeoutMs: _wait, afterCurrent: _afterCurrent, ...asyncArgs } = args;
       const memory = delegate && typeof args.task === "string"
         ? workerMemoryBrief(this.chat.store, projection.thread.projectId, args.task) : "";
@@ -1092,14 +1126,14 @@ export class NativeMcp {
               ...(savedModel ? { target: { providerInstanceId: savedModel.instanceId, model: savedModel.model, options: savedModel.options } } : {}),
               mode: "async",
               ...(isolation !== undefined ? { isolation } : {}),
-              task: `${args.task.trim()}\n\nWork directly in the assigned local project folder with your inherited tools. Read the repository instructions and perform the assigned work within its scope. Coordinate overlapping edits with peers. Follow the repository and user’s instructions for local commits and remote delivery. ${projection.thread.projectId?.startsWith("tot-group:") ? "Each member is a separate repository under your assigned folder. Check its instructions, changes, branch and commit individually. " : ""}If the checkout or source differs from the brief, tell the project bot before writing. Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
+              task: `${args.task.trim()}\n\nWork directly in the assigned local project folder with your inherited tools. Read the repository instructions and perform the assigned work within its scope. You may use delegate_task in your own thread for independent subtasks when useful. For a requested specialist, select the named model from orchestrator_capabilities, retain its task receipt, and integrate the result into this assignment. Coordinate overlapping edits with peers. Follow the repository and user’s instructions for local commits and remote delivery. ${projection.thread.projectId?.startsWith("tot-group:") ? "Each member is a separate repository under your assigned folder. Check its instructions, changes, branch and commit individually. " : ""}If the checkout or source differs from the brief, tell the project bot before writing. Ask it about real blockers or decisions via t3_thread_send to ${projection.thread.id}. Your final reply is delivered automatically. Include the outcome, focused checks, exact checkout and branch or commit, and unresolved work. The bot owns integration. Do not treat a handoff as permission to merge, publish or deploy.${workflow ? `\n\n${workflow}` : ""}\n\n${workerUiGuidance}${memory ? `\n\n${memory}` : ""}`,
             }
           : workerReport
             ? { ...args, clientRequestId: args.clientRequestId ?? workerReport.clientRequestId }
             : name === "t3_thread_send"
               ? {
                   ...(followup ? asyncArgs : args),
-                  mode: afterCurrent ? "queue" : "steer_or_start",
+                  mode: afterCurrent ? "queue" : "auto",
                   ...(afterCurrent && bot?.sourceWorkId && !args.clientRequestId && typeof args.message === "string"
                     ? { clientRequestId: createHash("sha256")
                         .update(JSON.stringify([bot.sourceWorkId, args.threadId, args.message])).digest("hex").slice(0, 40) }
@@ -1139,12 +1173,13 @@ export class NativeMcp {
       if (bot && !result.isError && isRecord(receipt)) {
         const value = receipt;
         const threadId = delegate ? value.childThreadId : args.threadId;
-        const environmentId = this.chat.requireSession().environmentId;
         if (
           bot.sourceWorkId &&
           typeof threadId === "string" &&
           (delegate ? typeof value.taskId === "string" : typeof value.runId === "string")
-        )
+        ) {
+          if (pinVersion && (!delegate || !this.chat.store.get(pinKey(threadId))))
+            this.chat.store.set(pinKey(threadId), pinVersion);
           bindActingFor(this.chat.store, {
             originId: bot.sourceWorkId,
             route: "child",
@@ -1155,6 +1190,7 @@ export class NativeMcp {
             projectId: projection.thread.projectId,
             dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
           });
+        }
       }
       return followup && !result.isError ? { ...result, structuredContent: receipt } : result;
     }
@@ -1916,7 +1952,7 @@ export class NativeMcp {
     if (name === "delegate_task" && typeof forwarded.task === "string")
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}\n\n${DELEGATED_HANDOFF}`;
     if (name === "t3_thread_send" && typeof forwarded.message === "string") {
-      forwarded.mode = "steer_or_start";
+      forwarded.mode = "auto";
       forwarded.message += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
     }
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);

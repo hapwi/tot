@@ -178,3 +178,23 @@ test("finishing a provider limit read releases only its own config subscription"
   assert.deepEqual(socket.sent.at(-1), { _tag: "Interrupt", requestId: request.id });
   assert.equal(client.requests.size, 0);
 });
+
+test("a project lookup shares the open dispatch socket and releases only its subscription", async (t) => {
+  const client = fixture(t);
+  await client.connect();
+  const command = client.request("server.getConfig", {});
+  const scope = { projectId: "shop", leadThreadId: "lead" };
+  const snapshot = client.shellSnapshot(scope);
+  await tick();
+  assert.equal(Socket.instances.length, 1);
+  const socket = Socket.instances[0];
+  const lookup = socket.sent.find(frame => frame.tag === "orchestration.subscribeShell")!;
+  assert.deepEqual(lookup.payload, { projectSnapshot: scope });
+  socket.receive({ _tag: "Chunk", requestId: lookup.id, values: [{ kind: "snapshot", snapshot: { threads: [] } }] });
+  assert.deepEqual(await snapshot, { threads: [] });
+  assert.equal(client.requests.size, 1);
+  assert.ok(socket.sent.some(frame => frame._tag === "Interrupt" && frame.requestId === lookup.id));
+  const read = socket.sent.find(frame => frame.tag === "server.getConfig")!;
+  socket.receive({ _tag: "Exit", requestId: read.id, exit: { _tag: "Success", value: {} } });
+  await command;
+});

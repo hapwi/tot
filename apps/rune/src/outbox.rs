@@ -67,6 +67,7 @@ impl OutboxEntry {
     }
 
     /// The host accepted it; history has not shown it yet.
+    #[cfg(test)]
     pub fn is_confirmed(&self) -> bool {
         matches!(self.status, EntryStatus::Confirmed)
     }
@@ -74,8 +75,9 @@ impl OutboxEntry {
 
 /// One message being delivered on its own thread, outside Rune's shared `Latest` workers, so
 /// background reads (catalog, history, icons) can never queue the user's send behind them.
-/// Each page has at most one, which keeps delivery FIFO; the thread ends with its request.
+/// On capable hosts, consecutive text messages share an ordered chain of intake receipts.
 struct InFlight {
+    ordered_target: Option<DeliveryTarget>,
     id: String,
     result: Receiver<Result<(), String>>,
 }
@@ -96,14 +98,14 @@ impl InFlight {
 
 struct PageOutbox {
     entries: Vec<OutboxEntry>,
-    in_flight: Option<InFlight>,
+    in_flight: Vec<InFlight>,
 }
 
 impl Default for PageOutbox {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            in_flight: None,
+            in_flight: Vec::new(),
         }
     }
 }
@@ -117,6 +119,7 @@ pub struct DeliveryCompleted<P> {
 
 /// Manages optimistic outgoing messages independently per conversation page.
 pub struct Outbox<P: Eq + Hash + Clone> {
+    pub ordered_delivery: bool,
     pages: HashMap<P, PageOutbox>,
 }
 
@@ -124,6 +127,7 @@ impl<P: Eq + Hash + Clone> Default for Outbox<P> {
     fn default() -> Self {
         Self {
             pages: HashMap::new(),
+            ordered_delivery: false,
         }
     }
 }
@@ -145,11 +149,15 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     }
 
     pub fn is_sending(&self, page: &P) -> bool {
-        self.pages.get(page).is_some_and(|p| p.in_flight.is_some())
+        self.pages.get(page).is_some_and(|p| !p.in_flight.is_empty())
+    }
+
+    pub fn sending_message(&self, page: &P, id: &str) -> bool {
+        self.pages.get(page).is_some_and(|queue| queue.in_flight.iter().any(|flight| flight.id == id))
     }
 
     pub fn any_in_flight(&self) -> bool {
-        self.pages.values().any(|p| p.in_flight.is_some())
+        self.pages.values().any(|p| !p.in_flight.is_empty())
     }
 
     pub fn first_error(&self, page: &P) -> Option<&str> {
@@ -251,7 +259,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
                 later.baseline = later.baseline.saturating_sub(1);
             }
         }
-        if queue.entries.is_empty() && queue.in_flight.is_none() {
+        if queue.entries.is_empty() && queue.in_flight.is_empty() {
             self.pages.remove(page);
         } else {
             self.dispatch_next(page, host, wake);
@@ -264,11 +272,10 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let finished: Vec<(P, String, Result<(), String>)> = self
             .pages
             .iter()
-            .filter_map(|(page, queue)| {
-                let in_flight = queue.in_flight.as_ref()?;
-                in_flight
-                    .take()
-                    .map(|result| (page.clone(), in_flight.id.clone(), result))
+            .flat_map(|(page, queue)| {
+                queue.in_flight.iter().filter_map(move |flight| {
+                    flight.take().map(|result| (page.clone(), flight.id.clone(), result))
+                })
             })
             .collect();
 
@@ -279,7 +286,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         }
         // History can confirm a timed-out attachment before an explicit retry.
         let waiting: Vec<_> = self.pages.iter().filter(|(_, queue)| {
-            queue.in_flight.is_none() && queue.entries.iter().any(OutboxEntry::is_queued)
+            queue.in_flight.is_empty() && queue.entries.iter().any(OutboxEntry::is_queued)
         }).map(|(page, _)| page.clone()).collect();
         for page in waiting { self.dispatch_next(&page, host, wake); }
         outcomes
@@ -296,9 +303,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
     ) -> bool {
         let ok = result.is_ok();
         if let Some(queue) = self.pages.get_mut(page) {
-            if queue.in_flight.as_ref().is_some_and(|f| f.id == id) {
-                queue.in_flight = None;
-            }
+            queue.in_flight.retain(|flight| flight.id != id);
             if let Some(entry) = queue.entries.iter_mut().find(|e| e.id == id) {
                 entry.status = match result {
                     Ok(()) => EntryStatus::Confirmed,
@@ -350,7 +355,7 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             }
             true
         });
-        if queue.entries.is_empty() && queue.in_flight.is_none() {
+        if queue.entries.is_empty() && queue.in_flight.is_empty() {
             self.pages.remove(page);
         }
     }
@@ -359,12 +364,13 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         let Some(queue) = self.pages.get_mut(page) else {
             return;
         };
-        if queue.in_flight.is_some() {
+        if queue.in_flight.len() >= 4 {
             return;
         }
         let Some(index) = queue.entries.iter().position(|entry| {
-            entry.is_queued() || (entry.is_failed() && !entry.attachments.is_empty()
-                && matches!(entry.target, DeliveryTarget::Worker { .. }))
+            entry.is_queued() || (entry.is_failed() &&
+                ((self.ordered_delivery && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_)))
+                 || (!entry.attachments.is_empty() && matches!(entry.target, DeliveryTarget::Worker { .. }))))
         }) else {
             return;
         };
@@ -372,6 +378,13 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
         // An unconfirmed worker attachment must be retried or edited before a later
         // follow-up overtakes it. The worker may act on those instructions immediately.
         if entry.is_failed() { return; }
+        let ordered = self.ordered_delivery && entry.attachments.is_empty()
+            && matches!(entry.target, DeliveryTarget::Main | DeliveryTarget::Project(_));
+        let after = if let Some(last) = queue.in_flight.last() {
+            if !ordered || last.ordered_target.as_ref() != Some(&entry.target) { return; }
+            Some(last.id.clone())
+        } else { None };
+        let ordered_target = ordered.then(|| entry.target.clone());
         entry.status = EntryStatus::Sending;
         let id = entry.id.clone();
         let text = entry.text.clone();
@@ -387,13 +400,13 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             .spawn(move || {
                 let reply_id = reply.as_ref().map(|r| r.id.as_str());
                 let outcome = match target {
-                    DeliveryTarget::Main => host.send_with(None, &text, &req_id, &photos, reply_id),
+                    DeliveryTarget::Main => host.send_ordered(None, &text, &req_id, &photos, reply_id, ordered, after.as_deref()),
                     DeliveryTarget::Addressed(to) => {
                         let reply = reply.as_ref().filter(|r| r.recipient.as_deref() == Some(&to.id));
                         host.send_addressed(&to.id, &text, &req_id, &photos, reply.map(|r| r.id.as_str()))
                     }
                     DeliveryTarget::Project(channel) => {
-                        host.send_with(Some(&channel), &text, &req_id, &photos, reply_id)
+                        host.send_ordered(Some(&channel), &text, &req_id, &photos, reply_id, ordered, after.as_deref())
                     }
                     DeliveryTarget::Worker { thread, run } => {
                         host.steer(&thread, &run, &text, &req_id, &photos)
@@ -408,19 +421,19 @@ impl<P: Eq + Hash + Clone> Outbox<P> {
             entry.status = EntryStatus::Failed("Couldn’t start sending. Retry this message.".into());
             return;
         }
-        queue.in_flight = Some(InFlight { id, result });
+        queue.in_flight.push(InFlight { id, result, ordered_target });
     }
 
     #[cfg(test)]
     pub(crate) fn clear_in_flight(&mut self, page: &P) {
         if let Some(queue) = self.pages.get_mut(page) {
-            queue.in_flight = None;
+            queue.in_flight.clear();
         }
     }
 
     #[cfg(test)]
     pub(crate) fn wait_in_flight(&self, page: &P) -> Option<Result<(), String>> {
-        let in_flight = self.pages.get(page)?.in_flight.as_ref()?;
+        let in_flight = self.pages.get(page)?.in_flight.first()?;
         let start = std::time::Instant::now();
         loop {
             if let Some(res) = in_flight.take() {

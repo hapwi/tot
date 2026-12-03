@@ -800,7 +800,7 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
                 r#"{"available":true,"drivers":["codex","claudeAgent"],"providers":[{"instanceId":"codex_work","driver":"codex","name":"Codex Work","enabled":true,"installed":true,"status":"ready","config":{"binaryPath":"/opt/bin/codex","homePath":"/tmp/codex-work","launchArgs":"","customModels":0,"environment":[]}}]}"#.into(),
             );
         }
-        if method == "GET" && path == "/api/state" {
+        if method == "GET" && path.starts_with("/api/state") {
             return (
                 200,
                 r#"{"coordinator":{"backend":"tot-t3"},"work":[],"selection":{"providerId":"codex","providerTitle":"Codex","modelId":"gpt-5","modelTitle":"GPT-5"},"discovery":{"providers":[{"providerInstanceId":"codex","driverKind":"codex","displayName":"Codex","canRunChildTask":true,"models":[{"id":"gpt-5","label":"GPT-5"},{"id":"gpt-5-mini","label":"GPT-5 Mini"}]}]}}"#.into(),
@@ -916,6 +916,206 @@ fn provider_create_path_edit_and_lead_model_use_disposable_http_fixture() {
 
     let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
     let _ = handle.join();
+}
+
+#[test]
+fn providers_settings_groups_enabled_disabled_and_distinguishes_lead_from_worker() {
+    let client = DesktopClient::new("http://127.0.0.1:1", "", "", None, None).unwrap();
+    let mut surfaces =
+        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
+    surfaces.active = Some(DesktopSurface::Settings);
+    surfaces.settings_tab = SettingsTab::Providers;
+    surfaces.lead_model_data = Some(LeadModelSnapshot {
+        coordinator_backend: Some("tot-t3".into()),
+        selection: Some(LeadModelSelection {
+            provider_id: "codex".into(),
+            provider_title: "Codex".into(),
+            model_id: "gpt-5".into(),
+            model_title: "GPT-5".into(),
+            ..LeadModelSelection::default()
+        }),
+        providers: vec![LeadModelProvider {
+            provider_instance_id: "codex".into(),
+            driver_kind: "codex".into(),
+            display_name: Some("Codex".into()),
+            can_run_child_task: true,
+            models: vec![LeadModelOption {
+                id: "gpt-5".into(),
+                label: Some("GPT-5".into()),
+                options: vec![],
+            }],
+            ..LeadModelProvider::default()
+        }],
+        ..LeadModelSnapshot::default()
+    });
+    surfaces.providers_data = Some(ProvidersSnapshot {
+        available: true,
+        update_checks: true,
+        drivers: vec!["codex".into(), "claudeAgent".into()],
+        providers: vec![
+            // Disabled listed first in host payload to verify grouping separates On/Off sections.
+            ProviderRow {
+                instance_id: "opencode".into(),
+                driver: "opencode".into(),
+                name: "OpenCode".into(),
+                enabled: false,
+                installed: true,
+                version: Some("0.9.0".into()),
+                status: "disabled".into(),
+                ..ProviderRow::default()
+            },
+            // Enabled but missing install should sit after installed enabled providers.
+            ProviderRow {
+                instance_id: "gemini".into(),
+                driver: "gemini".into(),
+                name: "Gemini".into(),
+                enabled: true,
+                installed: false,
+                status: "warning".into(),
+                ..ProviderRow::default()
+            },
+            // Lead model provider (in_use because selected as main conversation lead model).
+            ProviderRow {
+                instance_id: "codex".into(),
+                driver: "codex".into(),
+                name: "Codex".into(),
+                enabled: true,
+                installed: true,
+                version: Some("0.4.0".into()),
+                status: "ready".into(),
+                auth: "authenticated".into(),
+                auth_label: Some("ChatGPT Plus".into()),
+                in_use: true,
+                latest_version: Some("0.5.0".into()),
+                behind_latest: true,
+                can_update: true,
+                ..ProviderRow::default()
+            },
+            // Non-lead provider with in_use = true (active worker thread depends on it).
+            ProviderRow {
+                instance_id: "claude".into(),
+                driver: "claudeAgent".into(),
+                name: "Claude".into(),
+                enabled: true,
+                installed: true,
+                version: Some("2.1.0".into()),
+                status: "ready".into(),
+                auth: "authenticated".into(),
+                in_use: true,
+                ..ProviderRow::default()
+            },
+            // Removable disabled custom instance.
+            ProviderRow {
+                instance_id: "codex_work".into(),
+                driver: "codex".into(),
+                name: "Codex Work".into(),
+                enabled: false,
+                installed: false,
+                status: "disabled".into(),
+                config: Some(ProviderConfig::default()),
+                ..ProviderRow::default()
+            },
+        ],
+        ..ProvidersSnapshot::default()
+    });
+
+    let mut rt = Runtime::new(
+        HarnessState { surfaces },
+        |s: &HarnessState, cx| {
+            let c = s.surfaces.colors(cx.system_dark());
+            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default())
+        },
+        (1100., 1400.),
+        Env::new(false, 1.),
+    );
+    rt.frame(0.);
+
+    let elements = rt.elements();
+    let find_rect = |key: &str| {
+        elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .map(|el| el.rect)
+            .unwrap_or_else(|| panic!("missing element {key}"))
+    };
+    let texts: Vec<&str> = elements.iter().filter_map(|el| el.text.as_deref()).collect();
+
+    // Confusing old "In use" badge is gone; distinct Lead model & Active worker labels appear.
+    assert!(!texts.contains(&"In use"), "old 'In use' badge must not render: {texts:?}");
+    assert!(texts.contains(&"Lead model"));
+    assert!(texts.contains(&"Active worker"));
+    assert!(texts.contains(&"Ready"));
+    assert!(texts.contains(&"Not installed"));
+
+    // Separate Enabled and Disabled sections, with installed enabled rows above missing installs,
+    // and Disabled section strictly below Enabled section.
+    let enabled_list = find_rect("providers-enabled-list");
+    let disabled_list = find_rect("providers-disabled-list");
+    assert!(
+        enabled_list[1] + enabled_list[3] < disabled_list[1],
+        "disabled list must render below enabled list"
+    );
+
+    let codex_row = find_rect("provider-row-codex");
+    let claude_row = find_rect("provider-row-claude");
+    let gemini_row = find_rect("provider-row-gemini");
+    let opencode_row = find_rect("provider-row-opencode");
+    assert!(codex_row[1] < gemini_row[1], "installed enabled row sits ahead of missing install");
+    assert!(claude_row[1] < gemini_row[1], "installed enabled row sits ahead of missing install");
+    assert!(gemini_row[1] < opencode_row[1], "enabled rows sit above disabled rows");
+
+    // Safety: in-use lead & worker toggles remain locked and do not mutate on click.
+    click_key(&mut rt, "provider-enable-codex");
+    assert!(!rt.state.surfaces.mutation.is_pending());
+    click_key(&mut rt, "provider-enable-claude");
+    assert!(!rt.state.surfaces.mutation.is_pending());
+
+    // Update still requires two-step confirmation before mutating.
+    click_key(&mut rt, "provider-update-codex");
+    assert_eq!(rt.state.surfaces.provider_confirm_update_id.as_deref(), Some("codex"));
+    assert!(!rt.state.surfaces.mutation.is_pending());
+    click_key(&mut rt, "provider-update-confirm-codex-cancel");
+    assert!(rt.state.surfaces.provider_confirm_update_id.is_none());
+
+    // Apps action works on enabled installed provider.
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("provider-open-apps-codex"))
+    );
+
+    // Disabled custom provider can still open Configure, reach Remove confirmation, and cancel safely.
+    click_key(&mut rt, "provider-configure-codex_work");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("provider-remove-codex_work"))
+    );
+    click_key(&mut rt, "provider-remove-codex_work");
+    assert_eq!(
+        rt.state.surfaces.provider_confirm_remove_id.as_deref(),
+        Some("codex_work")
+    );
+    assert!(!rt.state.surfaces.mutation.is_pending());
+    click_key(&mut rt, "provider-remove-confirm-codex_work-cancel");
+    assert!(rt.state.surfaces.provider_confirm_remove_id.is_none());
+
+    // Empty enabled state renders clearly when all providers are turned off.
+    for p in &mut rt.state.surfaces.providers_data.as_mut().unwrap().providers {
+        p.enabled = false;
+    }
+    rt.invalidate();
+    rt.frame(1. / 60.);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("providers-enabled-empty"))
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("providers-disabled-list"))
+    );
 }
 
 #[test]

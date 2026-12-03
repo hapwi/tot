@@ -137,7 +137,10 @@ export function restartContinuationRun(
   );
   if (!run) return;
   const preparedContinuation =
-    run.status === "starting" && run.restartContinuationOfRunId !== undefined;
+    run.restartContinuationOfRunId !== undefined &&
+    (run.status === "starting" ||
+      (run.status === "running" &&
+        latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId) === undefined));
   const settled = run.status === "completed" || run.status === "waiting";
   if (run.status !== "running" && !preparedContinuation && !settled) return;
   if (restartContinuationBlocked(projection, run, now, settled)) return;

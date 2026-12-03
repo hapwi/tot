@@ -2,8 +2,37 @@
 
 ## Unreleased
 
+Candidate: 1.3.1
+
 - Keep desktop Live Voice controls in an inset sidebar call panel during a call, or a movable floating call panel when the sidebar is hidden. While connected, it shows the call status, elapsed timer, a recessed audio-responsive waveform, and inset Mute, Interrupt and End call controls.
 - Talk with Tot in Live Voice from the desktop or iPhone. Start it from the microphone in an empty main chat composer on the desktop, or the waveform button on iPhone. Each spoken request is sent to Tot chat in order, and Tot reads its reply aloud as it arrives, skipping code, cards and links. Approvals stay in the chat. Live Voice uses your own OpenAI API key. Save it in Rune under Settings › Providers › Live Voice on the computer that hosts Tot. The key stays on the host, and saving or removing it takes effect without a restart. `TOT_OPENAI_VOICE_API_KEY` still overrides it. On the desktop, the microphone pauses while Tot speaks; use Interrupt to stop it. On iPhone you can talk over Tot, and calls continue with the screen locked.
+- Worker follow-ups steer immediately when the provider can accept them, or queue on the same thread. You can give a project bot an ordered next step for its worker in a later chat message.
+
+## 1.3.0 - 2026-12-03
+
+GitHub published release `467729907` as Latest stable from `0878ffee8b7374235a5b60af111ef7cb78f247f3` with twelve verified assets. [Tot 1.3.0](https://github.com/hapwi/tot/releases/tag/v1.3.0)
+
+- An update that restarts a worker twice can pick it up again even while its provider is still accepting the resumed turn.
+- Project bots can steer an existing worker to assign a specialist subtask on the requested model. Team and In flight show a small count while its subagents work.
+- The Providers page groups enabled and disabled providers and distinguishes the lead model from worker use and sign-in status. Worker routine tools now declare their app reference format for providers such as Neon.
+
+## 1.2.0 - 2026-12-03
+
+GitHub published release `467673079` as Latest stable from `bfe0e51c6b373149e8e2c8727bd7f054d86aacde` with twelve verified assets. [Tot 1.2.0](https://github.com/hapwi/tot/releases/tag/v1.2.0)
+
+- Direct project chats replace the pending photo or text bubble when the host confirms the message.
+- Addressed messages in Tot chat appear above their project bot replies, including after reopening the conversation.
+- A usage-limited project worker asks whether to resume at reset or continue on another model. Your choice in direct project chat carries the existing thread and checkout forward.
+- Every project bot in In flight has the same raised header above its workers.
+- The model picker shows your choice immediately. Stars have their own buttons, and you can add or remove several favorites while they save.
+
+- Main chat, direct project chats and addressed Rune messages now identify their sending window in the message request. A cold or renewing desktop window can send without a separate registration round trip on compatible hosts.
+
+- Keep Working visible as a sent message enters host history and reuse the open host connection for project lookups. Tot and its workers start implementation and tests locally and carry development targets and PR holds through follow-ups.
+
+- Send consecutive text messages to Tot and project bots without waiting for each HTTP response. Compatible hosts accept them in order and notify Rune when replies change. The composer keeps keyboard focus after Enter or Send.
+- Bring the model picker, saved prompts, project and persona addressing, and unread receipts to Rune on iPhone. Worker cards in Team and In flight put the timer in the lower right, with room for the title and actions above.
+- Project bots assign approved feature and PR work immediately, ask about unresolved decisions while the worker proceeds, and steer the same worker with the answer. Follow-ups carry the correction alone when the worker already has the current Hapstack instructions.
 
 ## 1.1.0 - 2026-12-03
 

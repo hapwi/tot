@@ -200,9 +200,11 @@ function fixture(t: test.TestContext) {
               }
             : {}),
           ...(input as { arguments: object }).arguments,
-          // The native send contract returns the exact run it started or steered.
+          // The native send contract returns the accepted run and delivery.
           ...((input as { name: string }).name === "t3_thread_send"
-            ? { runId: "child-send-run", messageId: "child-send-message", status: "running", delivery: "started" }
+            ? { runId: "child-send-run", messageId: "child-send-message",
+                ...((input as { arguments: { mode?: string } }).arguments.mode === "queue"
+                  ? { status: "queued", delivery: "queued" } : { status: "running", delivery: "started" }) }
             : {}),
         },
       };
@@ -1204,8 +1206,12 @@ test("a project bot delegates in its project and keeps authority when the native
   );
   assert.ok(!correction.result.isError, JSON.stringify(correction.result));
   assert.equal(f.nativeCalls.at(-1)?.name, "t3_thread_send");
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "steer_or_start");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode: string }).mode, "auto");
   assert.match((f.nativeCalls.at(-1)?.arguments as { message: string }).message, /Hapstack is ON.*hap-mode\/SKILL\.md/);
+  const decision = "Keep the PR open and apply the agreed credit rule.";
+  const steered = await f.invoke("t3_thread_send", { threadId: "prior-thread", message: decision }, claims);
+  assert.ok(!steered.result.isError);
+  assert.equal((f.nativeCalls.at(-1)?.arguments as {message: string}).message, decision);
   assert.equal(correction.result.structuredContent.threadId, "prior-thread");
   assert.equal(
     actingFor(f.store, {
@@ -1221,6 +1227,14 @@ test("a project bot delegates in its project and keeps authority when the native
     id: "prior-provider", providerInstanceId: "fixture-provider", providerSessionId: "prior-session",
   } as ChatProjection["providerThreads"][number]);
   const workerClaims = { threadId: "prior-thread", runtimeProviderSessionId: "prior-session" };
+  const specialist = {
+    task: "Implement the call UI on the current assignment.",
+    target: { providerInstanceId: "antigravity", model: "gemini-4-neon" },
+    clientRequestId: "call-ui-helper",
+  };
+  const nested = await f.invoke("delegate_task", specialist, workerClaims);
+  assert.ok(!nested.result.isError, JSON.stringify(nested));
+  assert.deepEqual(f.nativeCalls.at(-1)?.arguments, specialist);
   const reportArgs = { threadId, message: "The guide does not specify the timezone." };
   const initial = await f.invoke("t3_thread_send", reportArgs, workerClaims);
   assert.equal(Boolean(initial.result.isError), false, JSON.stringify(initial.result));
@@ -1351,6 +1365,37 @@ function signedWorkerFixture(t: test.TestContext) {
   return { ...f, botId, call };
 }
 
+test("a later project chat message can queue a next step on its existing worker", async (t) => {
+  const f = signedWorkerFixture(t);
+  const threadId = "neon-worker";
+  const run = nativeRun("neon-run", threadId, "running");
+  f.projections.set(threadId, nativeProjection({
+    thread: nativeThread(threadId, {
+      lineage: { parentThreadId: f.botId, relationshipToParent: "subagent", rootThreadId: f.botId },
+    }),
+    runs: [run],
+  }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, projectId: "project",
+    originId: "original-ui-assignment", route: "child", dispatch: "start-neon",
+  });
+  const next = { threadId, message: "Refresh the Mac dev app after the UI work.", afterCurrent: true };
+  const send = () => f.call("t3_thread_send", next);
+  const response = await send();
+  assert.equal(response.result.structuredContent.delivery, "queued");
+  const args = f.nativeCalls.at(-1)?.arguments as { mode: string; clientRequestId: string };
+  assert.equal(args.mode, "queue");
+  assert.ok(args.clientRequestId);
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: response.result.structuredContent.runId })?.originId, "input");
+  assert.equal(actingFor(f.store, { environmentId: "native", threadId })?.originId, "original-ui-assignment");
+
+  f.store.set(`persona-request-kind:${f.botId}:bot-original`, "routine");
+  assert.match((await send()).result.content[0].text, /own assignment/);
+  f.store.set(`persona-request-kind:${f.botId}:bot-original`, "user");
+  f.store.set("stop:original-ui-assignment", true);
+  assert.match((await send()).result.content[0].text, /stopped/);
+});
+
 test("signed project bot send distinguishes queued work, native refusal and verified acceptance", async (t) => {
   const f = signedWorkerFixture(t);
   const threadId = "delivery-fixture";
@@ -1428,7 +1473,7 @@ test("signed project bot send distinguishes queued work, native refusal and veri
   assert.equal(rejected.result.isError, true);
   assert.match(rejected.result.content[0].text, /Nothing was queued/);
   assert.deepEqual(calls, ["refusal"]);
-  assert.deepEqual(mode(), { mode: "steer_or_start", id: "title-fix" });
+  assert.deepEqual(mode(), { mode: "auto", id: "title-fix" });
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
 
   run.status = "completed";
@@ -1439,7 +1484,7 @@ test("signed project bot send distinguishes queued work, native refusal and veri
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" }), null);
   response = "accepted";
   assert.equal((await send("idle-title-fix")).result.structuredContent.delivery, "started");
-  assert.deepEqual(mode(), { mode: "steer_or_start", id: "idle-title-fix" });
+  assert.deepEqual(mode(), { mode: "auto", id: "idle-title-fix" });
   assert.equal(actingFor(f.store, { environmentId: "native", threadId, runId: "child-send-run" })?.taskId, "accepted-native-task");
 
   const beforeRejections = calls.length;
@@ -1465,7 +1510,7 @@ test("signed project bot send distinguishes queued work, native refusal and veri
     activeRefusalMs: activeMs, fixtureTotalMs: performance.now() - startedAt, nativeCalls: calls }));
 });
 
-test("Tot arms a native worker's verified provider reset without a scheduling request", async (t) => {
+test("a worker completion asks for a choice and an explicit reset choice arms the same worker", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "native", owner: "tot" });
   f.store.set("chat-t3-runtime", { environmentId: "native" });
@@ -1528,13 +1573,43 @@ test("Tot arms a native worker's verified provider reset without a scheduling re
   });
   const input = { action: "wait-for-reset", threadId, runId: run.id };
   const first = await f.invoke("tot_worker_control", input, { threadId: botId, runtimeProviderSessionId: "bot-session" });
-  assert.equal(JSON.parse(first.result.content[0].text).status, "waiting-for-reset");
+  assert.equal(first.result.isError, true);
+  assert.equal(commands.length, 0);
+  const bot = f.projections.get(botId)!;
+  const direct = nativeMessage("direct-choice", {
+    threadId: botId, runId: "bot-wake", createdBy: "user", creationSource: "server",
+    text: "resume at reset",
+  });
+  bot.messages.push(direct);
+  bindActingFor(f.store, { environmentId: "native", threadId: botId, messageId: direct.id,
+    projectId: "project", originId: "phone-choice", route: "persona", dispatch: "accepted" });
+  f.store.set(`persona-request-kind:${botId}:${direct.id}`, "user");
+  f.store.set(`project-conversation:${direct.id}`, true);
+  const invoke = (args: Record<string, unknown>) => f.invoke("tot_worker_control", args,
+    { threadId: botId, runtimeProviderSessionId: "bot-session" });
+  const confirmed = await invoke({ ...input, evidence: direct.text });
+  assert.equal(JSON.parse(confirmed.result.content[0].text).status, "waiting-for-reset");
   assert.equal((await controlProjectWorker(f.chat, input)).status, "waiting-for-reset");
   assert.equal(commands.length, 1);
   assert.equal(commands[0]?.type, "thread.metadata.update");
   assert.deepEqual(worker.thread.limitRecovery, { runId: run.id, resetAt, autoResume: true });
-  worker.thread.limitRecovery.autoResume = false;
-  assert.equal((await controlProjectWorker(f.chat, input)).status, "recovery-disabled");
+  // Choosing another model starts a continuation bound to the failed run itself.
+  const modelSelection = { instanceId: "codex", model: "gpt-6.2-sol", options: [] };
+  t.mock.method(f.chat, "composerCatalog", () => ({providers: [{providerInstanceId: "codex",
+    canRunChildTask: true, models: [{id: modelSelection.model}]}]}) as never);
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: any[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, args: any) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, args as never);
+    sends.push(args);
+    return {threadId, runId: "continued", messageId: args.messageId, delivery: "started"};
+  });
+  direct.text = "use 6.2 sol";
+  const switched = await invoke({action: "set-model", threadId, runId: run.id, modelSelection, evidence: direct.text});
+  assert.notEqual(switched.result.isError, true, switched.result.content[0].text);
+  assert.equal(sends.length, 1);
+  assert.deepEqual([sends[0].threadId, sends[0].resumeRunId, sends[0].modelSelection.model],
+    [threadId, run.id, modelSelection.model]);
   worker.runs.push(nativeRun("held-follow-up", threadId, "queued", { queueHeld: true }));
   await assert.rejects(controlProjectWorker(f.chat, input), /on hold/);
   assert.equal(commands.length, 1);
@@ -2047,7 +2122,7 @@ test("a second request continues an existing private child and owns only that ch
     mode: "queue",
   });
   assert.notEqual(sent.result.isError, true, sent.result.content?.[0]?.text);
-  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "steer_or_start");
+  assert.equal((f.nativeCalls.at(-1)?.arguments as { mode?: string }).mode, "auto");
   const { actingFor } = await import("../src/acting-for.ts");
   // No refocus was needed: the new run acts for the second request; the original delegation keeps its own.
   assert.equal(
@@ -3792,6 +3867,8 @@ test("public conversation facts exclude private threads and partial facts", (t) 
 test("public conversation facts backfill after upgrade and retry without dispatching work", async (t) => {
   const f = fixture(t);
   let reads = 0;
+  const addressed = nativeMessage("original-outbox-id", {creationSource: "server",
+    createdAt: "2026-10-19T00:00:00Z", text: 'Hello\n\n<tot-act-as>{"invoke":"fantasy"}</tot-act-as>'});
   const persona = nativeMessage("act-as-reply:existing", {
     threadId: "thread",
     runId: null,
@@ -3807,11 +3884,12 @@ test("public conversation facts backfill after upgrade and retry without dispatc
     );
     reads++;
     if (reads === 1) throw new Error("Temporary read failure");
-    return nativeProjection({ messages: [persona] });
+    return nativeProjection({ messages: [addressed, persona] });
   });
   await assert.rejects(f.chat.syncPublicFacts(), /Temporary read failure/);
   await Promise.all([f.chat.syncPublicFacts(), f.chat.syncPublicFacts()]);
   await f.chat.syncPublicFacts();
+  assert.equal(f.store.all("messages", "id=?", addressed.id)[0]?.created_at, addressed.createdAt);
   assert.equal(reads, 2, "Reads coalesce and successful backfill is once per session identity");
   assert.equal(
     f.store.all("messages", "id=?", "tot-chat-message:native:act-as-reply:existing")[0]?.text,

@@ -21,6 +21,7 @@ export interface WorkAreaRecord {
   tabId?: string | null;
 }
 export interface WorkClient {
+  windowKey?: string;
   clientToken: string;
   clientId: string;
   bootId: string;

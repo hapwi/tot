@@ -668,7 +668,7 @@ impl DesktopClient {
         if !self.scopes.can_read {
             return Err("Read access is required.".into());
         }
-        let state: Value = self.get_json("/api/state")?;
+        let state: Value = self.get_json("/api/state?native=1&messages=1")?;
         Ok(LeadModelSnapshot::from_state_json(&state))
     }
 
@@ -685,7 +685,7 @@ impl DesktopClient {
         provider_id: &str,
         model_id: &str,
         use_tot_t3: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<LeadModelSelection>, String> {
         self.write_lead_selection(provider_id, model_id, use_tot_t3, None, None)
     }
 
@@ -696,7 +696,7 @@ impl DesktopClient {
         use_tot_t3: bool,
         options: Option<serde_json::Map<String, Value>>,
         runtime_mode: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<LeadModelSelection>, String> {
         if !self.scopes.can_write_settings {
             return Err("Changing the lead model requires settings:write access.".into());
         }
@@ -715,8 +715,9 @@ impl DesktopClient {
         if let Some(mode) = runtime_mode {
             body["runtimeMode"] = Value::String(mode.to_owned());
         }
-        let _: Value = self.post_json(path, &body)?;
-        Ok(())
+        let reply: Value = self.post_json(path, &body)?;
+        Ok(serde_json::from_value::<LeadModelSelection>(reply).ok()
+            .filter(|s| s.provider_id == provider_id && s.model_id == model_id))
     }
 
     pub fn update_provider(
