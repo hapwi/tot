@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 1.5.0
+## 1.5.0 - 2026-12-03
+
+GitHub published release `468479220` as Latest stable from `439c8d03d6f48ec8cd9775dff1c6b6c2d6291be9` with twelve verified assets. [Tot 1.5.0](https://github.com/hapwi/tot/releases/tag/v1.5.0)
 
 Talk with Tot in Live Voice and use a smoother desktop workspace.
 
