@@ -310,6 +310,16 @@ export interface ProjectionRecordFilter {
   readonly contextTransferStatuses?: ReadonlyArray<OrchestrationV2ContextTransfer["status"]>;
   readonly omitSettledLeafNodes?: boolean;
   /**
+   * Adapted from T3 Code (MIT): skips already-settled subagent tasks whose completion delivery
+   * has completed and whose parent run is no longer active.
+   */
+  readonly omitSettledSubagents?: boolean;
+  /**
+   * Adapted from T3 Code (MIT): skips provider threads belonging only to settled subagents and
+   * uses indexed UNION seeks instead of scanning all nodes and provider_threads.
+   */
+  readonly omitSettledSubagentRecords?: boolean;
+  /**
    * Adapted from T3 Code (MIT): narrows attempts, nodes, messages, provider turns, and
    * user_message turn items to live, queued, latest, latest-executed, named, and keepMessageId
    * runs so long threads do not decode thousands of historical items on every send.
@@ -3294,9 +3304,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             : window === undefined
               ? sql<PayloadRow>`
             SELECT payload_json
-            FROM orchestration_v2_projection_subagents
-            WHERE thread_id = ${threadId}
-            ORDER BY COALESCE(started_at, ''), subagent_id ASC
+            FROM orchestration_v2_projection_subagents AS task
+            WHERE task.thread_id = ${threadId}
+              ${
+                filter?.omitSettledSubagents === true
+                  ? sql`AND NOT (
+                      task.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+                      AND COALESCE(json_extract(task.payload_json, '$.completionDelivery.state'), '') IN ('acknowledged', 'delivered', 'disposed')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM orchestration_v2_projection_runs AS run
+                        WHERE run.run_id = task.run_id
+                          AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+                      )
+                    )`
+                  : sql``
+              }
+            ORDER BY COALESCE(task.started_at, ''), task.subagent_id ASC
           `
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_subagents
@@ -3336,18 +3359,69 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? sql<PayloadRow>`
             SELECT payload_json
             FROM orchestration_v2_projection_provider_threads
-            WHERE thread_id = ${threadId}
+            WHERE ${
+              filter?.omitSettledSubagentRecords === true
+                ? sql`rowid IN (
+              SELECT rowid FROM orchestration_v2_projection_provider_threads
+              WHERE thread_id = ${threadId}
+              UNION
+              SELECT rowid FROM orchestration_v2_projection_provider_threads
+                INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+              WHERE owner_node_id IN (
+                SELECT owner.node_id
+                FROM orchestration_v2_projection_provider_threads AS owned
+                  INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+                CROSS JOIN orchestration_v2_projection_nodes AS owner
+                  ON owner.node_id = owned.owner_node_id
+                WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
+              )
+              UNION
+              SELECT rowid FROM orchestration_v2_projection_provider_threads
+              WHERE provider_thread_id IN (
+                SELECT task.provider_thread_id
+                FROM orchestration_v2_projection_subagents AS task
+                WHERE task.thread_id = ${threadId}
+                  AND task.provider_thread_id IS NOT NULL
+                  AND NOT (
+                    task.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+                    AND COALESCE(json_extract(task.payload_json, '$.completionDelivery.state'), '') IN ('acknowledged', 'delivered', 'disposed')
+                    AND NOT EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_runs AS run
+                      WHERE run.run_id = task.run_id
+                        AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+                    )
+                  )
+              )
+              UNION
+              SELECT rowid FROM orchestration_v2_projection_provider_threads AS shared
+                INDEXED BY orchestration_v2_projection_provider_threads_session_idx
+              WHERE provider_session_id IN (
+                  SELECT provider_session_id
+                  FROM orchestration_v2_projection_provider_session_bindings
+                  WHERE thread_id = ${threadId}
+                )
+                AND EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_subagents AS owner
+                  WHERE owner.provider_thread_id = shared.provider_thread_id
+                    AND owner.thread_id = ${threadId}
+                )
+            )`
+                : sql`(thread_id = ${threadId}
                OR owner_node_id IN (
-                 SELECT node_id
-                 FROM orchestration_v2_projection_nodes
-                 WHERE thread_id = ${threadId}
+                 SELECT owner.node_id
+                 FROM orchestration_v2_projection_provider_threads AS owned
+                   INDEXED BY orchestration_v2_projection_provider_threads_owner_idx
+                 CROSS JOIN orchestration_v2_projection_nodes AS owner
+                   ON owner.node_id = owned.owner_node_id
+                 WHERE owned.owner_node_id IS NOT NULL AND owner.thread_id = ${threadId}
                )
                OR provider_thread_id IN (
                  SELECT provider_thread_id
                  FROM orchestration_v2_projection_subagents
                  WHERE thread_id = ${threadId}
                    AND provider_thread_id IS NOT NULL
-               )
+               ))`
+            }
             ORDER BY COALESCE(first_run_ordinal, 0), provider_thread_id ASC
           `
               : sql<PayloadRow>`

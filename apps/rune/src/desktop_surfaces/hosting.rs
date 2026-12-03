@@ -27,9 +27,20 @@ struct LocalInstall {
     reply: mpsc::Sender<Result<(), String>>,
 }
 static LOCAL_INSTALL: OnceLock<mpsc::Sender<LocalInstall>> = OnceLock::new();
+/// True when this desktop is running on the same computer as the local host, but a separate
+/// local hosting desktop process (such as the Linux background hosting session) holds the updater lease.
+static DELEGATED_TO_LOCAL_CONTROLLER: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn coordinates_local_host() -> bool {
+    LOCAL_INSTALL.get().is_some() && !DELEGATED_TO_LOCAL_CONTROLLER.load(Ordering::Acquire)
+}
+
+pub(super) fn shares_local_host() -> bool {
     LOCAL_INSTALL.get().is_some()
+}
+
+pub(super) fn delegated_to_local_host_controller() -> bool {
+    LOCAL_INSTALL.get().is_some() && DELEGATED_TO_LOCAL_CONTROLLER.load(Ordering::Acquire)
 }
 
 pub(super) fn install_local(staged: StagedUpdate) -> Result<(), String> {
@@ -210,43 +221,50 @@ pub fn start_host_update_controller(
             } else {
                 json!({})
             };
-            if let Ok(view) = controller.report(report) {
-                last_error = None;
-                if active.is_none()
-                    && !relaunch_requested()
-                    && let Some(request) = view.request.filter(|r| {
-                        r.phase == "queued"
-                            || (r.phase == "installing"
-                                && r.version == controller.env.app_version
-                                && view.backend_version != r.version)
-                    })
-                {
-                    let progress = DownloadProgressTracker::default();
-                    active = Some((request.id.clone(), progress.clone()));
-                    let (owner, install, bundle, done) = (
-                        controller.clone(),
-                        install.clone(),
-                        bundle.clone(),
-                        done.clone(),
-                    );
-                    thread::spawn(move || {
-                        let result = if request.phase == "installing" {
-                            // A verified desktop reopened before its matching backend finished.
-                            owner
-                                .phase(&request.id, &request.version, "installing")
-                                .and_then(|()| install(&bundle, &request.version))
-                        } else {
-                            owner.apply(
-                                &request.id,
-                                &request.version,
-                                &bundle,
-                                &progress,
-                                &*install,
-                            )
-                        };
-                        let _ = done.send(result);
-                    });
+            match controller.report(report) {
+                Ok(view) => {
+                    DELEGATED_TO_LOCAL_CONTROLLER.store(false, Ordering::Release);
+                    last_error = None;
+                    if active.is_none()
+                        && !relaunch_requested()
+                        && let Some(request) = view.request.filter(|r| {
+                            r.phase == "queued"
+                                || (r.phase == "installing"
+                                    && r.version == controller.env.app_version
+                                    && view.backend_version != r.version)
+                        })
+                    {
+                        let progress = DownloadProgressTracker::default();
+                        active = Some((request.id.clone(), progress.clone()));
+                        let (owner, install, bundle, done) = (
+                            controller.clone(),
+                            install.clone(),
+                            bundle.clone(),
+                            done.clone(),
+                        );
+                        thread::spawn(move || {
+                            let result = if request.phase == "installing" {
+                                // A verified desktop reopened before its matching backend finished.
+                                owner
+                                    .phase(&request.id, &request.version, "installing")
+                                    .and_then(|()| install(&bundle, &request.version))
+                            } else {
+                                owner.apply(
+                                    &request.id,
+                                    &request.version,
+                                    &bundle,
+                                    &progress,
+                                    &*install,
+                                )
+                            };
+                            let _ = done.send(result);
+                        });
+                    }
                 }
+                Err(err) if err.contains("Another hosting desktop owns the updater") => {
+                    DELEGATED_TO_LOCAL_CONTROLLER.store(true, Ordering::Release);
+                }
+                Err(_) => {}
             }
             if let Ok(local) = incoming.recv_timeout(Duration::from_secs(4)) {
                 if active.is_some() || last_error.is_some() || relaunch_requested() {

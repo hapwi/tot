@@ -493,29 +493,35 @@ export class TotChatRuntime {
               saved.environmentId)) &&
         ["preparing", "dispatching", "uncertain"].includes(input.phase),
     );
-    // The old intake is already stopped. A scheduled result with a durable queue command
-    // can keep its unresolved acknowledgement across the upgrade. Any run the command did
+    // The old intake is already stopped. An orphaned or unverified scheduled/background
+    // result with a durable queue command (and no created run) can keep its unresolved
+    // acknowledgement across the upgrade, whether the session is still unverified on it
+    // or has already returned to idle after a later turn completed. Any run the command did
     // create will be in the exact native projection and must pass the usual pause checks.
-    const background = unsettled.length === 1 ? unsettled[0] : undefined;
-    const command = background?.command;
+    const isRetainableBackgroundReceipt = (input: InputReceipt) => {
+      const command = input.command;
+      const matchesSession =
+        (session.state === "unverified" && input.id === session.activeInputId) ||
+        (session.state === "idle" && !session.activeInputId);
+      return Boolean(
+        controlled &&
+          matchesSession &&
+          !session.activeRunId &&
+          !session.nativeChildGate &&
+          input.kind === "tool-result" &&
+          input.sessionId === session.id &&
+          input.phase === "uncertain" &&
+          !input.runId &&
+          command?.type === "message.dispatch" &&
+          command.threadId === session.threadId &&
+          command.commandId === input.commandId &&
+          command.messageId === input.messageId &&
+          command.dispatchMode?.type === "queue_after_active" &&
+          !this.store.get(`stop:${input.workId}`),
+      );
+    };
     const retainScheduledReceipt =
-      controlled &&
-      session.state === "unverified" &&
-      !session.activeRunId &&
-      !session.nativeChildGate &&
-      background &&
-      background.id === session.activeInputId &&
-      background.kind === "tool-result" &&
-      background.sessionId === session.id &&
-      background.routineScope &&
-      background.phase === "uncertain" &&
-      !background.runId &&
-      command?.type === "message.dispatch" &&
-      command.threadId === session.threadId &&
-      command.commandId === background.commandId &&
-      command.messageId === background.messageId &&
-      command.dispatchMode?.type === "queue_after_active" &&
-      !this.store.get(`stop:${background.workId}`);
+      unsettled.length > 0 && unsettled.every(isRetainableBackgroundReceipt);
     if (unsettled.length && !retainScheduledReceipt)
       throw new HostUpdateBusyError("Waiting for Tot to confirm delivery of its current input.");
     const client = new T3ChatClient(this.store);

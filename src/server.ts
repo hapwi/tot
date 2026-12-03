@@ -151,7 +151,7 @@ import { TaskCheckVerifier } from "./task-checks.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
-import { controlProjectWorker } from "./chat/project-worker-control.ts";
+import { controlProjectWorker, dismissProjectWorker } from "./chat/project-worker-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
@@ -2681,6 +2681,14 @@ const server = createServer(async (req, res) => {
           "threadId" in result && typeof result.threadId === "string" &&
           "runId" in result && typeof result.runId === "string")
           personaThreads.refreshWorkerDisposition(result.threadId, result.runId);
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/agent/dismiss") {
+        const result = await dismissProjectWorker(chatProvider, input);
+        agentsCache = null;
+        personaThreads.removeDismissedWorker(result.threadId);
+        engine.recover();
+        notify();
         return json(res, 200, result);
       }
       if (url.pathname === "/api/agent/resume") {

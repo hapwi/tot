@@ -41,12 +41,14 @@ pub fn well_box(node: El, c: &ThemeColors, radius: f32) -> El {
         })
 }
 
-/// Raised card inside the inset panel with lit top edge and quiet bottom edge.
+/// Raised card inside the inset panel with lit top edge, quiet bottom edge, and subtle 3D depth.
 pub fn card_box(node: El, c: &ThemeColors, radius: f32) -> El {
+    let shadow_alpha = if c.dark { 0.34 } else { 0.08 };
     node.fill(c.card)
         .radius(radius)
         .continuous_corners()
         .border_gradient(1., c.edge_top, c.edge)
+        .shadow(1., 4., c.shadow.alpha(shadow_alpha))
 }
 
 /// A settings row keeps actions at the trailing edge. Text fields move under their labels
@@ -84,7 +86,7 @@ pub fn primary_button<S: 'static>(
     let fg = if disabled { c.muted } else { c.on_action };
     let top_edge = if disabled { c.edge_soft } else { c.action_top };
     let bottom_edge = if disabled { c.edge } else { c.action };
-    row()
+    let mut btn = row()
         .key(key.into())
         .h(30.)
         .px(12.)
@@ -104,7 +106,11 @@ pub fn primary_button<S: 'static>(
             Cursor::Pointer
         })
         .child(txt(label_text, LABEL, fg))
-        .on_press(on_press)
+        .on_press(on_press);
+    if !disabled {
+        btn = btn.shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
+    }
+    btn
 }
 
 pub fn danger_button<S: 'static>(
@@ -158,13 +164,23 @@ pub fn neutral_focus(node: El, c: &ThemeColors) -> El {
 pub(crate) fn inset_control(node: El, selected: bool, disabled: bool, c: &ThemeColors) -> El {
     let node = neutral_focus(node, c);
     if disabled {
-        return node.fill(c.card).border(1., c.edge_soft);
+        return node
+            .fill(c.well.alpha(0.72))
+            .border(1., c.edge_soft);
     }
     if selected {
         return lifted(node, c).hover_fill(c.active).focus_fill(c.active);
     }
     node.fill(c.well)
         .border_gradient(1., c.well_top, c.well_rim)
+        .box_shadow(Shadow {
+            x: 0.,
+            y: 1.,
+            blur: 2.,
+            spread: 0.,
+            color: c.well_shade,
+            inset: true,
+        })
         .hover_fill(c.well_hover)
         .focus_fill(c.well_hover)
 }
@@ -273,21 +289,19 @@ pub fn toggle_pill<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
-    let track_bg = if disabled {
-        c.pill
-    } else if checked {
-        c.action
-    } else {
-        c.well
+    let (track_bg, thumb_fg, top_border, bottom_border) = match (checked, disabled) {
+        (true, false) => (c.action, c.on_action, c.action_top, c.action),
+        // Keep an On toggle visibly filled even when locked/disabled so it never looks hollowed out.
+        (true, true) => (
+            c.action.alpha(if c.dark { 0.45 } else { 0.55 }),
+            c.on_action.alpha(0.82),
+            c.action_top.alpha(0.55),
+            c.action.alpha(0.5),
+        ),
+        (false, false) => (c.well, c.secondary, c.well_top, c.well_rim),
+        (false, true) => (c.well.alpha(0.68), c.muted, c.edge_soft, c.edge_soft),
     };
-    let thumb_fg = if disabled {
-        c.muted
-    } else if checked {
-        c.on_action
-    } else {
-        c.secondary
-    };
-    row()
+    let mut pill = row()
         .key(key.into())
         .h(26.)
         .px(10.)
@@ -296,11 +310,7 @@ pub fn toggle_pill<S: 'static>(
         .radius(13.)
         .continuous_corners()
         .fill(track_bg)
-        .border_gradient(
-            1.,
-            if checked { c.action_top } else { c.well_top },
-            if checked { c.action } else { c.well_rim },
-        )
+        .border_gradient(1., top_border, bottom_border)
         .role("switch")
         .label(label_text)
         .focusable(true)
@@ -312,7 +322,23 @@ pub fn toggle_pill<S: 'static>(
         })
         .child(el().size(7., 7.).radius(4.).fill(thumb_fg))
         .child(txt(if checked { "On" } else { "Off" }, BADGE, thumb_fg))
-        .on_press(on_press)
+        .on_press(on_press);
+    if checked && !disabled {
+        pill = pill.shadow(1., 3., c.shadow.alpha(if c.dark { 0.45 } else { 0.16 }));
+    } else if !checked {
+        pill = pill.box_shadow(Shadow {
+            x: 0.,
+            y: 1.,
+            blur: 2.,
+            spread: 0.,
+            color: c.well_shade,
+            inset: true,
+        });
+        if !disabled {
+            pill = pill.hover_fill(c.well_hover);
+        }
+    }
+    pill
 }
 
 pub fn banner(message: &str, is_error: bool, c: &ThemeColors) -> El {

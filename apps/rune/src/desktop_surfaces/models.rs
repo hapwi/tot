@@ -1576,6 +1576,8 @@ pub struct HostUpdateView {
     #[serde(default)]
     pub instance_id: String,
     #[serde(default)]
+    pub host_name: Option<String>,
+    #[serde(default)]
     pub backend_version: String,
     #[serde(default)]
     pub app_version: Option<String>,

@@ -967,6 +967,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageRoles: ["user"],
           contextTransferStatuses: ["pending"],
           omitSettledLeafNodes: true,
+          omitSettledSubagents: true,
+          omitSettledSubagentRecords: true,
           ...(recent === undefined ? {} : { sinceLastCompaction: recent }),
         },
       )

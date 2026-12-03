@@ -24,12 +24,11 @@ pub fn settings_providers_body<S: 'static>(
     mut body: El,
 ) -> El {
     let scopes = s.client.scopes();
-    let busy = s.providers_load.is_pending()
-        || s.lead_model_load.is_pending()
-        || s.mutation.is_pending();
+    let loading = s.providers_load.is_pending() || s.lead_model_load.is_pending();
+    let mutating = s.mutation.is_pending();
 
     // 1. Lead model section (matches web Settings -> Providers -> Model)
-    body = body.child(lead_model_section(s, write, c, s.mutation.is_pending()));
+    body = body.child(lead_model_section(s, write, c, mutating));
 
     body = body.child(
         row()
@@ -40,28 +39,28 @@ pub fn settings_providers_body<S: 'static>(
             .child(el().grow(1.))
             .child(secondary_button(
                 "providers-check".into(),
-                if busy { "Checking…" } else { "Check for updates" },
+                if loading { "Checking…" } else { "Check for updates" },
                 false,
-                !scopes.can_write_settings || busy,
+                !scopes.can_write_settings || loading || mutating,
                 c,
                 move |root: &mut S| write(root).trigger_check_providers(),
-            ))
+            ).min_w(128.))
             .child(secondary_button(
                 "providers-refresh".into(),
                 "Refresh",
                 false,
-                busy,
+                loading || mutating,
                 c,
                 move |root: &mut S| {
                     let st = write(root);
                     st.request_providers_load();
                     st.request_lead_model_load();
                 },
-            )),
+            ).min_w(72.)),
     );
 
     let Some(snapshot) = &s.providers_data else {
-        if busy {
+        if loading || mutating {
             body = body.child(txt("Loading providers…", BODY, c.secondary));
         }
         return body;
@@ -80,21 +79,21 @@ pub fn settings_providers_body<S: 'static>(
         body = body.child(banner(err, true, c));
     }
 
-    // One inset surface: a summary strip with the automatic-check switch, then every provider.
+    // One raised surface: a summary strip with the automatic-check switch, then every provider.
     let mut list = col()
         .key("providers-list")
         .w_full()
-        .child(providers_summary(snapshot, scopes, busy, write, c));
+        .child(providers_summary(snapshot, scopes, mutating, write, c));
     for provider in &snapshot.providers {
         list = list
             .child(divider(c))
-            .child(provider_row(s, provider, scopes, busy, write, c));
+            .child(provider_row(s, provider, scopes, mutating, write, c));
     }
     body = body.child(card_box(list, c, 10.));
 
     // Data-backed provider creation (host-local only, matching web `local && view.drivers.length > 0`)
     if scopes.can_host_control && !snapshot.drivers.is_empty() {
-        body = body.child(provider_add_card(s, snapshot, scopes, busy, write, c));
+        body = body.child(provider_add_card(s, snapshot, scopes, mutating, write, c));
     }
 
     body
@@ -132,13 +131,15 @@ fn providers_summary<S: 'static>(
         .w_full()
         .flex_wrap()
         .px(12.)
-        .py(8.)
+        .py(10.)
         .gap(10.)
         .items_center()
         .child(
             txt(&summary, META, if updates > 0 { c.text } else { c.secondary })
                 .grow(1.)
-                .min_w(0.),
+                .shrink()
+                .min_w(140.)
+                .wrap(),
         )
         .child(
             row()
@@ -230,35 +231,8 @@ fn provider_row<S: 'static>(
         detail.push(msg.to_owned());
     }
 
-    let mut info = col()
-        .w(220.)
-        .grow(1.)
-        .min_w(0.)
-        .gap(2.)
-        .child(title);
-    if !detail.is_empty() {
-        info = info.child(txt(&detail.join(" · "), META, c.secondary).w_full().wrap());
-    }
-
-    // Controls: the one timely action first, then quiet utilities, then the switch.
-    let mut controls = row().flex_wrap().gap(6.).items_center().justify_end();
-    if provider.can_trigger_update() {
-        let pid_upd = pid.clone();
-        let label = provider
-            .update_target_version()
-            .map(|v| format!("Update to {}", v.trim_start_matches('v')))
-            .unwrap_or_else(|| "Update…".into());
-        controls = controls.child(secondary_button(
-            format!("provider-update-{}", provider.instance_id),
-            &label,
-            confirming_update,
-            !scopes.can_t3_connect || busy,
-            c,
-            move |root: &mut S| {
-                write(root).provider_confirm_update_id = Some(pid_upd.clone());
-            },
-        ));
-    }
+    // Compact right-hand controls that never squeeze or overlap the provider copy.
+    let mut controls = row().gap(6.).items_center().justify_end();
     if provider.installed {
         let pid_apps = pid.clone();
         controls = controls.child(secondary_button(
@@ -289,36 +263,91 @@ fn provider_row<S: 'static>(
         move |root: &mut S| write(root).set_provider_enabled(pid_toggle.clone(), !enabled),
     ));
 
+    let brand_tile = well_box(
+        el().size(30., 30.).center().child(
+            super::ui::provider_brand_mark(&provider.driver, 16., c).unwrap_or_else(|| {
+                let initial = display_name
+                    .chars()
+                    .find(|ch| ch.is_alphanumeric())
+                    .map_or("?".to_owned(), |ch| ch.to_uppercase().collect());
+                txt(&initial, LABEL, c.secondary)
+            }),
+        ),
+        c,
+        8.,
+    );
+
+    let header = row()
+        .w_full()
+        .flex_wrap()
+        .gap(10.)
+        .items_center()
+        .child(
+            row()
+                .grow(1.)
+                .shrink()
+                .min_w(140.)
+                .gap(10.)
+                .items_center()
+                .child(el().size(8., 8.).radius(4.).fill(dot))
+                .child(brand_tile)
+                .child(title.grow(1.).shrink().min_w(0.)),
+        )
+        .child(controls);
+
     let mut card = col()
         .key(format!("provider-row-{}", provider.instance_id))
         .w_full()
         .px(12.)
-        .py(10.)
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(10.)
-                .items_center()
-                .child(
-                    row()
-                        .w(220.)
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(10.)
-                        .items_center()
-                        .child(el().size(8., 8.).radius(4.).fill(dot))
-                        .child(el().size(28., 28.).radius(8.).continuous_corners().fill(c.pill).center()
-                            .child(super::ui::provider_brand_mark(&provider.driver, 16., c).unwrap_or_else(|| {
-                                let initial = display_name.chars().find(|ch| ch.is_alphanumeric())
-                                    .map_or("?".to_owned(), |ch| ch.to_uppercase().collect());
-                                txt(&initial, LABEL, c.secondary)
-                            })))
-                        .child(info),
-                )
-                .child(controls),
+        .py(11.)
+        .gap(8.)
+        .child(header);
+
+    if !detail.is_empty() {
+        card = card.child(
+            el().w_full()
+                .pl(48.)
+                .child(txt(&detail.join(" · "), META, c.secondary).w_full().wrap()),
         );
+    }
+
+    if provider.can_trigger_update() && !confirming_update {
+        let pid_upd = pid.clone();
+        let target_ver = provider
+            .update_target_version()
+            .map(|v| v.trim_start_matches('v').to_owned());
+        let btn_label = target_ver
+            .as_deref()
+            .map(|v| format!("Update to {v}"))
+            .unwrap_or_else(|| "Update…".into());
+        let note = target_ver
+            .as_deref()
+            .map(|v| format!("Version {v} is ready to install on this host."))
+            .unwrap_or_else(|| "A newer provider version is available.".into());
+        card = card.child(
+            el().w_full().pl(48.).child(well_box(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .px(10.)
+                    .py(7.)
+                    .gap(10.)
+                    .items_center()
+                    .child(txt(&note, META, c.secondary).grow(1.).shrink().min_w(140.).wrap())
+                    .child(primary_button(
+                        format!("provider-update-{}", provider.instance_id),
+                        &btn_label,
+                        !scopes.can_t3_connect || busy,
+                        c,
+                        move |root: &mut S| {
+                            write(root).provider_confirm_update_id = Some(pid_upd.clone());
+                        },
+                    )),
+                c,
+                8.,
+            )),
+        );
+    }
 
     if editing {
         card = card.child(provider_edit_drawer(s, provider, scopes, busy, write, c));
@@ -705,6 +734,25 @@ fn lead_model_section<S: 'static>(
 
     let picker_disabled = busy || locked_reason.is_some() || ready.is_empty();
 
+    let active_driver = lm
+        .selection
+        .as_ref()
+        .and_then(|sel| {
+            lm.providers
+                .iter()
+                .find(|p| p.provider_instance_id == sel.provider_id)
+                .map(|p| p.driver_kind.as_str())
+        })
+        .unwrap_or("");
+    let brand_tile = well_box(
+        el().size(32., 32.).center().child(
+            super::ui::provider_brand_mark(active_driver, 17., c)
+                .unwrap_or_else(|| rune::icon(&crate::icons::SPARK, 16.).color(c.secondary)),
+        ),
+        c,
+        9.,
+    );
+
     let mut card = col()
         .key("lead-model-card")
         .w_full()
@@ -713,30 +761,40 @@ fn lead_model_section<S: 'static>(
         .child(
             row()
                 .w_full()
+                .flex_wrap()
                 .gap(10.)
                 .items_center()
                 .child(
-                    col()
+                    row()
                         .grow(1.)
                         .shrink()
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(txt("Lead model", LABEL, c.text))
+                        .min_w(160.)
+                        .gap(10.)
+                        .items_center()
+                        .child(brand_tile)
                         .child(
-                            txt(
-                                locked_reason
-                                    .unwrap_or("Model that leads Tot’s main conversation."),
-                                META,
-                                c.secondary,
-                            )
-                            .w_full()
-                            .wrap(),
+                            col()
+                                .grow(1.)
+                                .shrink()
+                                .min_w(0.)
+                                .gap(2.)
+                                .child(txt("Lead model", LABEL, c.text))
+                                .child(
+                                    txt(
+                                        locked_reason
+                                            .unwrap_or("Model that leads Tot’s main conversation."),
+                                        META,
+                                        c.secondary,
+                                    )
+                                    .w_full()
+                                    .wrap(),
+                                ),
                         ),
                 )
                 .child(secondary_button(
                     "lead-model-picker-toggle".into(),
                     &current_label,
-                    s.lead_model_picker_open,
+                    s.lead_model_picker_open || !picker_disabled,
                     picker_disabled,
                     c,
                     move |root: &mut S| write(root).toggle_lead_model_picker(),
@@ -780,7 +838,7 @@ fn lead_model_section<S: 'static>(
                 .w_full()
                 .gap(4.)
                 .child(txt(provider.title(), META, c.muted));
-            let mut chips = row().w_full().gap(6.).items_center();
+            let mut chips = row().w_full().flex_wrap().gap(6.).items_center();
             for model in matching {
                 let is_current = lm.selection.as_ref().is_some_and(|sel| {
                     sel.provider_id == provider.provider_instance_id && sel.model_id == model.id
@@ -824,7 +882,8 @@ pub fn settings_apps_body<S: 'static>(
     mut body: El,
 ) -> El {
     let can_write = s.client.scopes().can_write_settings;
-    let busy = s.apps_load.is_pending() || s.plugins_load.is_pending() || s.mutation.is_pending();
+    let loading = s.apps_load.is_pending() || s.plugins_load.is_pending();
+    let busy = s.mutation.is_pending();
 
     let subtab_row = row()
         .w_full()
@@ -849,12 +908,12 @@ pub fn settings_apps_body<S: 'static>(
         .child(el().grow(1.))
         .child(secondary_button(
             "apps-refresh".into(),
-            if busy { "Loading…" } else { "Refresh" },
+            if loading { "Loading…" } else { "Refresh" },
             false,
-            busy,
+            loading || busy,
             c,
             move |root: &mut S| write(root).request_apps_load(),
-        ));
+        ).min_w(78.));
 
     body = body.child(subtab_row);
 
@@ -958,7 +1017,7 @@ pub fn settings_apps_body<S: 'static>(
                     }
                     body = body.child(list);
                 }
-            } else if busy {
+            } else if loading || busy {
                 body = body.child(txt("Loading provider apps…", BODY, c.secondary));
             } else {
                 body = body.child(card_box(
@@ -1171,7 +1230,7 @@ pub fn settings_apps_body<S: 'static>(
 
                     body = body.child(card_box(card, c, 10.));
                 }
-            } else if busy {
+            } else if loading || busy {
                 body = body.child(txt("Loading connections…", BODY, c.secondary));
             }
         }

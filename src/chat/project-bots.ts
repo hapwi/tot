@@ -187,11 +187,45 @@ export function projectActivity(
       },
     };
   }).sort((a, b) => b.rank - a.rank);
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const dismissedRows = store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key GLOB ? AND json_extract(value, '$.projectId') = ?",
+    )
+    .all(`dismissed-worker:${environmentId}:*`, thread.projectId) as { value: string }[];
+  const dismissedByUser = dismissedRows
+    .map((row) => {
+      try {
+        return JSON.parse(row.value) as {
+          threadId: string;
+          title: string;
+          dismissedAt: string;
+          note?: string;
+        };
+      } catch {
+        return null;
+      }
+    })
+    .filter(
+      (item): item is { threadId: string; title: string; dismissedAt: string; note?: string } =>
+        Boolean(item && Date.parse(item.dismissedAt) >= weekAgo),
+    )
+    .toSorted((a, b) => String(b.dismissedAt).localeCompare(String(a.dismissedAt)))
+    .slice(0, 10)
+    .map((item) => ({
+      threadId: item.threadId,
+      title: item.title.slice(0, 200),
+      dismissedAt: item.dismissedAt,
+      note:
+        item.note ??
+        "User deleted this worker thread because it is no longer needed. Forget it and do not follow up on it.",
+    }));
   return {
     workers: workers.slice(0, limit).map(([threadId, row]) => ({ threadId, ...row.run })),
     omittedWorkers: Math.max(0, workers.length - limit),
     workspaces: teams.slice(0, limit).map(({ team }) => team),
     omittedWorkspaces: Math.max(0, teams.length - limit),
+    ...(dismissedByUser.length ? { dismissedByUser } : {}),
   };
 }
 

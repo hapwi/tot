@@ -2286,6 +2286,7 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_blocks_peer
     surfaces.updates_data = Some(UpdatesSnapshot {
         host_update: Some(HostUpdateView {
             instance_id: "inst-a".into(),
+            host_name: None,
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
@@ -2306,6 +2307,7 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_blocks_peer
         control: true,
         status: Some(HostUpdateView {
             instance_id: "inst-p1".into(),
+            host_name: None,
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
@@ -2448,6 +2450,7 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
         control: true,
         status: Some(HostUpdateView {
             instance_id: "inst-rem".into(),
+            host_name: None,
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
@@ -2674,6 +2677,7 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
     surfaces.updates_data = Some(UpdatesSnapshot {
         host_update: Some(HostUpdateView {
             instance_id: "inst-host".into(),
+            host_name: None,
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
@@ -2695,6 +2699,7 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             control: true,
             status: Some(HostUpdateView {
                 instance_id: "inst-p1".into(),
+                host_name: None,
                 backend_version: "0.80.0".into(),
                 app_version: Some("0.80.0".into()),
                 available: true,
@@ -2710,6 +2715,7 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
             control: true,
             status: Some(HostUpdateView {
                 instance_id: "inst-p2".into(),
+                host_name: None,
                 backend_version: "0.80.0".into(),
                 app_version: Some("0.80.0".into()),
                 available: true,
@@ -2797,6 +2803,7 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
     st.surfaces.updates_data = Some(UpdatesSnapshot {
         host_update: Some(HostUpdateView {
             instance_id: "inst-ws".into(),
+            host_name: None,
             backend_version: "0.80.0".into(),
             app_version: Some("0.80.0".into()),
             available: true,
@@ -2872,6 +2879,13 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
     }
     assert!(!has(&rt, "sidebar-update-popover"));
     assert!(has(&rt, "sidebar-update"), "sidebar update button persists after offers disappear");
-    assert!(has(&rt, "sidebar-update-status"), "actionable status capsule persists in sidebar");
-    assert!(has(&rt, "sidebar-update-capsule-action"), "inline retry action shown in sidebar capsule");
+    assert!(!has(&rt, "sidebar-update-status"), "compact sidebar button replaces the large status capsule");
+    assert_eq!(rt.state.surfaces.sidebar_update_visual(), super::fleet::SidebarUpdateVisual::Error);
+    // Re-opening the compact button reveals the actionable error popover with retry!
+    click(&mut rt, "sidebar-update");
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+    assert!(has(&rt, "sidebar-update-popover"), "clicking compact error icon opens popover");
+    assert!(has(&rt, "sidebar-update-retry"), "retry action is available inside popover");
 }
